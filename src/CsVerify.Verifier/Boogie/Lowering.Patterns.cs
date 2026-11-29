@@ -99,10 +99,24 @@ namespace CsVerify.Verifier.Boogie
 
         private KExpr Pattern(IPatternOperation p, KExpr v, ITypeSymbol type, LowerMode mode)
         {
-            // (a boxed value is an object of its own, its value not modeled: a test of it as a value type unboxes)
+            // (a boxed value is an object of its own: a test of it as a value type unboxes. Whether it is a box of that
+            // type, and the value it holds, are the object's, which never change)
             if (Unboxes(p, type))
             {
-                throw new NotTranslated("unboxing: the pattern " + p.Syntax + " of a value of type " + type);
+                var of = p switch
+                {
+                    IConstantPatternOperation c => c.Value.Type, IRelationalPatternOperation r => r.Value.Type,
+                    IDeclarationPatternOperation d => d.MatchedType, ITypePatternOperation t => t.MatchedType, _ => null,
+                };
+                if (!(Unboxed(v, of) is var (isBox, held)))
+                {
+                    throw new NotTranslated("unboxing: the pattern " + p.Syntax + " of a value of type " + type);
+                }
+                if (p is IDeclarationPatternOperation { DeclaredSymbol: ILocalSymbol named })
+                {
+                    Bind(named, held, mode);
+                }
+                return AndAlso(AndAlso(NotNull(v), isBox), p is IConstantPatternOperation or IRelationalPatternOperation ? Pattern(p, held, of, mode) : KLit.True);
             }
             switch (p)
             {
@@ -389,6 +403,28 @@ namespace CsVerify.Verifier.Boogie
                 }
                 default: throw new NotTranslated("the pattern " + p.Kind);
             }
+        }
+
+        /// <summary>
+        /// An object as a box of a value type whose values are integers or booleans (an int, an enum, a bool): whether it
+        /// is one ($valbox.is.T), and the value it then holds ($valbox.of.T), functions of the object. Null for any other type.
+        /// </summary>
+        private (KExpr isBox, KExpr held)? Unboxed(KExpr o, ITypeSymbol type)
+        {
+            if (type == null || !type.IsValueType || IsNullableValue(type) || !InSubset(type) || !(TypeOf(type) is "int" or "bool") || !(Scalar(type) || type.TypeKind == TypeKind.Enum))
+            {
+                return null;
+            }
+            var name = Ident(type.ToDisplayString());
+            _p.AddFunction($"function $valbox.is.{name}(o: Ref): bool;");
+            _p.AddFunction($"function $valbox.of.{name}(o: Ref): {TypeOf(type)};");
+            var held = new KOp("$valbox.of." + name, o);
+            if (IsIntegral(type))
+            {
+                var (lo, hi) = Range(type);
+                _p.AddFunction($"axiom (forall o: Ref :: {{ $valbox.of.{name}(o) }} {(lo < 0 ? $"({lo})" : lo.ToString())} <= $valbox.of.{name}(o) && $valbox.of.{name}(o) <= {hi});");
+            }
+            return (new KOp("$valbox.is." + name, o), held);
         }
 
         private static bool Unboxes(IPatternOperation p, ITypeSymbol type) => type is { IsReferenceType: true } && p switch

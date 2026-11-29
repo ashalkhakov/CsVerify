@@ -65,6 +65,8 @@ namespace CsVerify.Verifier
         public readonly List<ForeignKey> ForeignKeys = new List<ForeignKey>();
         /// <summary>The contexts read.</summary>
         public readonly List<string> Contexts = new List<string>();
+        /// <summary>A value generator of a model read may work asynchronously: a HiLo sequence's, or one the program names.</summary>
+        public bool AsyncGenerators;
         /// <summary>Why a context's model couldn't be read: the context and the reason.</summary>
         public readonly List<(string context, string why)> Failures = new List<(string, string)>();
         /// <summary>A service a context asked its host for where its model was built, which a stand-in answered: the context and the service.</summary>
@@ -913,6 +915,7 @@ namespace CsVerify.Verifier
         private void ReadModel(object model, Loader load)
         {
             var relational = load.Shared.All().FirstOrDefault(a => a.GetName().Name == "Microsoft.EntityFrameworkCore.Relational");
+            AsyncGenerators |= Many(Call(model, "GetEntityTypes")).SelectMany(t => Many(Call(t, "GetProperties"))).Prepend(model).Any(GeneratesAsync);
             foreach (var et in Many(Call(model, "GetEntityTypes")))
             {
                 var clr = (Type)Get(et, "ClrType");
@@ -1143,6 +1146,15 @@ namespace CsVerify.Verifier
         }
 
         private static List<string> Names(object properties) => Many(properties).Select(p => (string)Get(p, "Name")).ToList();
+
+        /// <summary>
+        /// Is the model, or a property, given a value generator that may await: a HiLo strategy (a provider's
+        /// ...:ValueGenerationStrategy, its sequence's name), or a generator of the program's own?
+        /// </summary>
+        private static bool GeneratesAsync(object annotated) =>
+            Many(Call(annotated, "GetAnnotations")).Any(a => (string)Get(a, "Name") is string name &&
+                (name.StartsWith("ValueGeneratorFactory", StringComparison.Ordinal) || name.Contains("HiLo") ||
+                 name.EndsWith(":ValueGenerationStrategy", StringComparison.Ordinal) && (Get(a, "Value")?.ToString() ?? "").Contains("HiLo")));
 
         private static IEnumerable<object> Many(object o) => o == null ? Enumerable.Empty<object>() : ((IEnumerable)o).Cast<object>().ToList();
 

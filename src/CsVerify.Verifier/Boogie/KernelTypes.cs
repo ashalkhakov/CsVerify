@@ -791,8 +791,10 @@ namespace CsVerify.Verifier.Boogie
         /// project): a reference, whose members are library calls that may run the program's code (its implementations).
         /// </summary>
         public static bool IsLibraryInterface(ITypeSymbol t) =>
-            t is INamedTypeSymbol { TypeKind: TypeKind.Interface, IsGenericType: false } n && n.DeclaringSyntaxReferences.Length == 0 &&
+            t is INamedTypeSymbol { TypeKind: TypeKind.Interface } n && n.DeclaringSyntaxReferences.Length == 0 &&
             n.ContainingNamespace?.ToDisplayString() is string ns && !ns.StartsWith("CsVerify") && !ns.StartsWith("System.Collections") && !ns.StartsWith("System.Linq") &&
+            // (a generic one of a library outside System, ILogger<T>: its type arguments say nothing of what it is)
+            (!n.IsGenericType || ns != "System" && !ns.StartsWith("System.") && !ns.StartsWith("Microsoft.EntityFrameworkCore")) &&
             !IsEfTransaction(n) || IsReadOnlyDictionary(t);
 
         /// <summary>
@@ -1098,7 +1100,11 @@ namespace CsVerify.Verifier.Boogie
             n.ContainingNamespace?.ToDisplayString() != SpecSymbols.Namespace &&
             // (its implementations may run concurrently: [RunsConcurrently], as a class may be)
             !n.GetAttributes().Any(a => a.AttributeClass?.ContainingNamespace?.ToDisplayString() == SpecSymbols.Namespace && a.AttributeClass.Name is not ("RunsConcurrentlyAttribute" or "TakesNoLocksAttribute")) &&
-            n.GetMembers().All(InterfaceMemberOfTheSubset) && n.AllInterfaces.All(IsInterface);
+            // (it may extend IDisposable or IAsyncDisposable, as a class may implement them)
+            n.GetMembers().All(InterfaceMemberOfTheSubset) && n.AllInterfaces.All(i => IsInterface(i) || IsDisposal(i));
+
+        /// <summary>IDisposable or IAsyncDisposable: what releases an object, which a class or an interface of the program's may have.</summary>
+        public static bool IsDisposal(ITypeSymbol t) => t?.ToDisplayString() is "System.IDisposable" or "System.IAsyncDisposable";
 
         /// <summary>
         /// An interface's member of the subset: abstract, not static, none of CsVerify's attributes but [Pure] and
@@ -1154,7 +1160,7 @@ namespace CsVerify.Verifier.Boogie
         private static bool InterfacesOfTheSubset(INamedTypeSymbol n) => IsContext(n) || n.AllInterfaces.All(i => InterfaceOfTheSubset(n, i));
 
         private static bool InterfaceOfTheSubset(INamedTypeSymbol n, INamedTypeSymbol i) =>
-            IsInterface(i) || i.ToDisplayString() == "System.IDisposable" || i.ToDisplayString() == "System.Runtime.Serialization.ISerializable" && IsException(n) || IsLibraryCollectionInterface(i) ||
+            IsInterface(i) || IsDisposal(i) || i.ToDisplayString() == "System.Runtime.Serialization.ISerializable" && IsException(n) || IsLibraryCollectionInterface(i) ||
             EquatableOf(n, i) || ImplementableLibraryInterface(i);
 
         /// <summary>

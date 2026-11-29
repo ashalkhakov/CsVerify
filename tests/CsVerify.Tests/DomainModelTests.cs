@@ -1207,9 +1207,10 @@ public static class Uses
         }
 
         [Fact]
-        public void APatternOverABoxedValue_IsNotVerified_Unboxing()
+        public void APatternOverABoxOfATypeNotModeled_IsNotVerified_Unboxing()
         {
-            // (#118: a boxed value's value isn't modeled; the other methods verify as they would without it)
+            // (#118, #143: a box of an integer holds its value; one of a decimal isn't modeled, and the other methods
+            // verify as they would without it)
             var r = Harness.Verify(@"public sealed class Account { public long Balance { get; set; } }
 public static class Failures
 {
@@ -1222,6 +1223,8 @@ public static class Failures
     public static bool IsSmall(object number) => number is < 10;
     public static bool IsNotOne(object number) => number is not 1;
     public static bool IsText(object o) => o is ""text"";
+    public static bool IsHalf(object o) => o is 0.5m;
+    public static bool IsPrice(object o) => o is decimal d && d > 0m;
     public static void Credit(Account a, long amount)
     {
         Spec.Requires(amount > 0 && a.Balance >= 0 && a.Balance <= long.MaxValue - amount);
@@ -1229,12 +1232,14 @@ public static class Failures
         Spec.Assert(a.Balance > 0);
     }
 }");
-            foreach (var m in new[] { "IsDuplicate", "IsDuplicateTyped", "IsSmall", "IsNotOne" })
+            foreach (var m in new[] { "IsHalf", "IsPrice" })
             {
                 Assert.Contains(r[m].Diagnostics, d => d.Id == "CSV1902" && d.Message.Contains("unboxing"));
             }
-            Assert.True(r.Errors("IsText").Length == 0, r.Explain("IsText"));
-            Assert.True(r.Errors("Credit").Length == 0, r.Explain("Credit"));
+            foreach (var m in new[] { "IsDuplicate", "IsDuplicateTyped", "IsSmall", "IsNotOne", "IsText", "Credit" })
+            {
+                Assert.True(r.Errors(m).Length == 0, r.Explain(m));
+            }
         }
 
         [Fact]

@@ -46,8 +46,8 @@ public sealed class Parcels
         var p = _shop.Parcels.AsNoTracking().SingleOrDefault(x => x.Code == code);
         return p == null ? 0 : p.Weight;
     }
-    // (#118: not verified, and the rest as they would be without it)
-    public static bool IsDuplicate(Exception e) => e.InnerException?.GetType().GetProperty(""Number"")?.GetValue(e.InnerException) is 2601 or 2627;
+    // (#118: a box of a decimal isn't modeled: not verified, and the rest as they would be without it)
+    public static bool IsDuplicate(Exception e) => e.InnerException?.GetType().GetProperty(""Number"")?.GetValue(e.InnerException) is 2601m or 2627m;
 }";
 
         [Fact]

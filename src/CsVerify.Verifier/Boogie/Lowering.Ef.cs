@@ -105,6 +105,59 @@ namespace CsVerify.Verifier.Boogie
             }
         }
 
+        /// <summary>The table a query reads, below its operators (Where, OrderBy and the rest); null where it has none.</summary>
+        private DbTable TableBelow(IOperation op)
+        {
+            for (int depth = 0; depth < 64 && op != null; depth++)
+            {
+                if (TableOf(op) is DbTable t)
+                {
+                    return t;
+                }
+                op = Unconverted(op);
+                while (op is IFlowCaptureReferenceOperation r && _captured.TryGetValue(r.Id, out var v))
+                {
+                    op = Unconverted(v);
+                }
+                if (!(op is IInvocationOperation c && (IsQueryableMethod(c.TargetMethod) || IsEfMethod(c.TargetMethod)) && c.Arguments.Length > 0))
+                {
+                    return null;
+                }
+                op = c.Arguments.OrderBy(a => a.Parameter.Ordinal).First().Value;
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// SelectMany(x => x.Nav) of a database query, Nav a one-to-many navigation of the rows' entity: the table of the
+        /// entity it holds, read as the query's own table is (the same context, tracked or not, its filters applied or
+        /// not). Each of its rows belongs to one row of the outer table at most. Null for any other call.
+        /// </summary>
+        private DbTable NavigatedTable(IInvocationOperation q)
+        {
+            if (KernelTypes.Ef == null || q.TargetMethod.Name != "SelectMany")
+            {
+                return null;
+            }
+            var args = q.Arguments.OrderBy(a => a.Parameter.Ordinal).Where(a => !IsToken(a.Parameter.Type)).ToList();
+            if (args.Count != 2 || !(PureLambda(args[1].Value) is var (body, p1, _)) || p1 == null ||
+                !(Unconverted(body) is IPropertyReferenceOperation { Instance: IParameterReferenceOperation of } nav) || !SymbolEqualityComparer.Default.Equals(of.Parameter, p1) ||
+                !(KernelTypes.Ef.EntityOf(p1.Type) is EfModel.Entity outer) || !outer.OneToMany.Contains(nav.Property.OriginalDefinition) ||
+                !(KernelTypes.Ef.EntityOf(EfModel.NavigationTarget(nav.Property.Type, out _)) is EfModel.Entity held) || !(TableBelow(args[0].Value) is DbTable root))
+            {
+                return null;
+            }
+            return new DbTable
+            {
+                Context = root.Context,
+                Entity = held,
+                NoTracking = root.NoTracking,
+                IdentityResolution = root.IdentityResolution,
+                IgnoreFilters = root.IgnoreFilters,
+                At = q.Syntax,
+            };
+        }
+
         /// <summary>
         /// What an EF operator that doesn't change which rows a query gives (AsNoTracking, IgnoreQueryFilters, Include...)
         /// makes of the table it reads; null for another.
@@ -1886,6 +1939,7 @@ namespace CsVerify.Verifier.Boogie
             switch (name)
             {
                 case "Add" or "Attach" or "Update" or "Remove" when onContext && given == 1 && Discarded(inv):
+                case "AddRange" when onContext && given == 1 && Discarded(inv):
                 case "SaveChanges" when onContext && (given == 0 || given == 1 && m.Parameters[0].Type.SpecialType == SpecialType.System_Boolean):
                 case "Find" when onContext && receiver is INamedTypeSymbol { Name: "DbSet" } && !m.Name.EndsWith("Async"):
                     return null;

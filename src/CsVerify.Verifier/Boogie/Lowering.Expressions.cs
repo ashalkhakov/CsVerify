@@ -1206,10 +1206,16 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
 
         private KExpr Boxed(IConversionOperation bx)
         {
-            Emit(KAssign.Of(Declare("t$" + _temps++, bx.Operand.Type), Expr(bx.Operand)));
+            var value = Declare("t$" + _temps++, bx.Operand.Type);
+            Emit(KAssign.Of(value, Expr(bx.Operand)));
             var boxed = Declare("t$" + _temps++, bx.Type);
             Emit(KHavoc.Of(boxed));
             Emit(KAssume.Of(NotNull(new KVar(boxed))));
+            // (a box of its type, holding the value: what a pattern that unboxes it reads, Unboxed)
+            if (Unboxed(new KVar(boxed), bx.Operand.Type) is var (isBox, held))
+            {
+                Emit(KAssume.Of(AndAlso(isBox, Eq(held, new KVar(value)))));
+            }
             return new KVar(boxed);
         }
 

@@ -535,6 +535,113 @@ public sealed class Silent
         }
 
         [Fact]
+        public void APatternThatUnboxes_ReadsWhatTheBoxHolds()
+        {
+            // (#143 D1: o is 2601 of an object. Whether it is a box of the type, and the value it holds, are the object's;
+            // a value boxed here is known to be one, of that value)
+            var r = Harness.Verify(@"public enum Kind { A, B }
+public static class Codes
+{
+    public static bool IsDuplicate(object? number) => number is 2601 or 2627;
+    public static void OfNull() { object? o = null; var d = IsDuplicate(o); Spec.Assert(!d); }
+    public static void Boxed() { object o = 2601; var d = o is 2601; Spec.Assert(d); var e = o is 2627; Spec.Assert(!e); }
+    public static void Flag() { object o = true; var t = o is true; Spec.Assert(t); }
+    public static int Held(object o) => o is int n && n > 0 ? n : 0;
+    public static bool IsB(object o) => o is Kind.B;
+    public static void Twice(object o) { var a = o is > 5; var b = o is > 5; Spec.Assert(a == b); }
+    public static void Unknown(object o) { var d = o is 2601; Spec.Assert(d); }
+}");
+            Verifies(r, "IsDuplicate", "OfNull", "Boxed", "Flag", "Held", "IsB", "Twice");
+            Fails(r, "CSV1004", "Unknown");
+        }
+
+        [Fact]
+        public void AReadOnlyDictionarysValues_AreASequenceNotKnown()
+        {
+            // (#143 D2: IReadOnlyDictionary's Keys and Values as a LINQ source)
+            var r = Harness.Verify(@"using System.Collections.Generic;
+using System.Linq;
+public sealed record Totals(decimal Total, decimal Units);
+public sealed record Pending(decimal Total, IReadOnlyDictionary<long, decimal> UnitsByItem)
+{
+    public Totals Totals => new(Total, UnitsByItem.Values.Sum());
+}
+public static class Sums
+{
+    public static int Count(IReadOnlyDictionary<long, int> d) { Spec.Ensures<int>(r => r >= 0); return d.Keys.Count(); }
+    public static void None(IReadOnlyDictionary<long, int> d) { var n = d.Values.Count(); Spec.Assert(n == 0); }
+}");
+            Verifies(r, "get_Totals", "Count");
+            Fails(r, "CSV1004", "None");
+        }
+
+        [Fact]
+        public void AnInterfaceOfThePrograms_MayExtendIAsyncDisposable()
+        {
+            // (#143 D3: an interface that extends IAsyncDisposable, a class of it, a Task of it; its delegate's call is
+            // still what its precondition says)
+            var r = Harness.Verify(@"using System.Threading;
+using System.Threading.Tasks;
+public interface IUnit : IAsyncDisposable { Task CommitAsync(CancellationToken cancellationToken = default); }
+public interface IInner : IAsyncDisposable { Task CommitAsync(CancellationToken cancellationToken = default); }
+public sealed class Units
+{
+    public async Task<IUnit> BeginAsync(Func<Task<IInner>> begin) { Spec.Requires(Spec.Pre(begin)); return new Unit(await begin()); }
+    public async Task<IUnit> Unsaid(Func<Task<IInner>> begin) => new Unit(await begin());
+    public static async Task Use(IUnit unit) { await unit.CommitAsync(); await unit.DisposeAsync(); }
+    public static async Task Scoped(Units units, Func<Task<IInner>> begin)
+    {
+        Spec.Requires(Spec.Pre(begin));
+        await using var unit = await units.BeginAsync(begin);
+        await unit.CommitAsync();
+    }
+    private sealed class Unit : IUnit
+    {
+        private readonly IInner inner;
+        public Unit(IInner inner) => this.inner = inner;
+        public Task CommitAsync(CancellationToken cancellationToken = default) => inner.CommitAsync(cancellationToken);
+        public ValueTask DisposeAsync() => inner.DisposeAsync();
+    }
+}");
+            Verifies(r, "BeginAsync", "Use", "Scoped", "Unit..ctor", "Unit.CommitAsync", "Unit.DisposeAsync");
+            Fails(r, "CSV1001", "Unsaid");
+        }
+
+        [Fact]
+        public void AFoldOverAnAccumulatorThatIsNoScalar_GivesAValueNotKnown()
+        {
+            // (#143 D4: Aggregate building a string; Enumerable.Range and Repeat as sequences, with what they throw for)
+            var r = Harness.Verify(@"using System.Linq;
+public static class Codes
+{
+    private const string Characters = ""ABCDEFGH"";
+    public static string Make(int length, int seed)
+    {
+        Spec.Requires(0 <= length && length <= 100);
+        return Enumerable.Range(1, length).Select(i => Characters[(int)((((long)i + seed) % 8 + 8) % 8)]).Aggregate("""", (s, c) => s + c);
+    }
+    public static void Counted(int n)
+    {
+        Spec.Requires(0 <= n && n <= 10);
+        var c = Enumerable.Range(5, n).Count();
+        var total = Enumerable.Range(1, 3).Sum();
+        var r = Enumerable.Repeat(7, n).Count();
+        Spec.Assert(c == n && total == 6 && r == n);
+    }
+    public static int Below(int n) => Enumerable.Range(0, n).Count();
+    public static void Text(int n)
+    {
+        Spec.Requires(0 <= n && n <= 10);
+        var s = Enumerable.Range(0, n).Aggregate("""", (a, i) => a + ""x"");
+        Spec.Assert(s.Length == n);
+    }
+}");
+            Verifies(r, "Make", "Counted");
+            Fails(r, "CSV1001", "Below");
+            Fails(r, "CSV1004", "Text");
+        }
+
+        [Fact]
         public void ThisCapturedBeforeAnArgumentThatBranches_IsThis()
         {
             // (#141: M(a ?? b) in a constructor. The flow graph captures the receiver, this, before the argument's branch;

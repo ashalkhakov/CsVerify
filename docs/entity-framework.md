@@ -171,6 +171,12 @@ var row = await db.Orders.AsNoTracking().Where(o => o.Id == id)
 // row == null || row.Customer.Id == row.Order.CustomerId
 ```
 
+`SelectMany` through a one-to-many navigation (`db.Teams.Where(t => t.Id == id).SelectMany(t => t.Badges)`, the
+navigation a list, or a read-only one kept in a field) gives rows of the table the navigation holds, each once, since
+a row there is of one principal: that table's keys and unique indexes hold of them, so a later `OrderBy` on its key
+fixes an order and a `SingleOrDefault` by its key is one row at most. Which of its rows, those of the principals the
+query keeps, isn't said.
+
 **Tracking.** Read with `AsNoTracking()`, the rows are new objects, and so are what EF makes with them:
 - a reference navigation not `Include`d is null; a collection not included is as the entity's constructor left it,
   empty where its initializer is an empty list (`= new List<Order>()`), null where there is none;
@@ -294,7 +300,9 @@ One that gives a sequence, `EF.CompileAsyncQuery`'s, and one declared in another
   and `Skip` need the query ordered by a key or a unique index (`OrderBy(o => o.Placed).ThenBy(o => o.Id)`, as its
   relational type says), or at most
   one row that matches (`FirstOrDefault(o => o.Id == id)`, proved; a `Select` of the rows keeps their count, so
-  `Where(o => o.Id == id).Select(o => o.Number).FirstOrDefault()` too).
+  `Where(o => o.Id == id).Select(o => o.Number).FirstOrDefault()` too). A sort key that is no column
+  (`OrderByDescending(v => v.SeenAt ?? v.Made)`) sorts by what it sorts by and leaves its ties to the keys after it:
+  the order is fixed where the columns among its keys hold a key (`.ThenByDescending(v => v.Id)`).
 - **CSV1032**, what EF can't translate to SQL: in a query's lambda, what depends on the row may read columns and
   navigations and call what EF translates (operators, string, `Math` and date members, LINQ over navigations and over
   lists passed in); a method of the program, or a property computed in C# or `[NotMapped]`, makes EF throw when the
@@ -310,7 +318,13 @@ A context's tracked entities, their states (`EntityState`), its unsaved changes 
 the verifier follows from call to call: `Add`, `Attach`, `Update`, `Remove`, `Entry(e).State = ...`, `Find`,
 `SaveChanges`, `Entry(e).Reload()`, `ChangeTracker.Clear()`, and a write of a tracked entity's field (which makes it
 modified). Their `...Async` forms are the same, read where they're awaited; an entity made for one before the await
-(`await set.AddAsync(new T { ... })`) is no other code's while it runs.
+(`await set.AddAsync(new T { ... })`) is no other code's while it runs. `AddAsync` and `AddRangeAsync` await only a
+value generator that does, EF says: where the model has none (no HiLo sequence, no `HasValueGenerator`), they add
+where they are called, before other code runs, so what the caller says of an entity it hands over
+(`Spec.Requires(s.Id == 0)`) is still so. `AddRange` of a sequence is `Add` of each
+element: every one added, none null, and none of a key the context tracks or another element has (CSV1033), which
+keys still to be generated never are (`Spec.Forall(0, xs.Count, i => xs[i] != null && xs[i].Id == 0)`; elements a
+`Select` makes there, `xs.Select(x => new T { ... })`, are new, and what the initializer doesn't set is its default).
 
 An entry is a value: `ctx.Entry(o)` is its context and its entity, and `entry.Property(x => x.P)`, `Property("P")` or
 `Property<T>("Shadow")` of one is that and a column of the model (a property of the class, or a shadow column).
