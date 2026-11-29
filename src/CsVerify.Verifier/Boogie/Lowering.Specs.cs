@@ -39,6 +39,30 @@ namespace CsVerify.Verifier.Boogie
             {
                 return given;
             }
+            // (and a value of one of its type parameters compared with null: never null, where the call's type has no null)
+            if (_defining.Count > 0 && e is IBinaryOperation { OperatorKind: BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals } nullity &&
+                (nullity.LeftOperand.ConstantValue is { HasValue: true, Value: null } ? nullity.RightOperand : nullity.RightOperand.ConstantValue is { HasValue: true, Value: null } ? nullity.LeftOperand : null) is IOperation compared &&
+                Resolve(Unconverted(compared).Type) is ITypeSymbol valued && !SymbolEqualityComparer.Default.Equals(valued, Unconverted(compared).Type))
+            {
+                // (of a type that has a null: the value itself, compared)
+                if (!valued.IsValueType || IsNullableValue(valued))
+                {
+                    var value = Spec(Unconverted(compared), result);
+                    return nullity.OperatorKind == BinaryOperatorKind.Equals ? Eq(value, KLit.Null) : Ne(value, KLit.Null);
+                }
+                return nullity.OperatorKind == BinaryOperatorKind.Equals ? KLit.False : KLit.True;
+            }
+            // (and a tuple it makes: of the types the call has for its parts)
+            if (_defining.Count > 0 && Unconverted(e) is ITupleOperation made && Resolve(made.Type) is ITypeSymbol tuple && IsTuple(tuple))
+            {
+                return new KOp(TupleMaker(tuple), made.Elements.Select(x => Spec(x, result)).ToArray());
+            }
+            // (and a sequence seen as another sequence type, a sort as an IEnumerable: the same one)
+            if (_defining.Count > 0 && e is IConversionOperation { IsImplicit: true, Operand.Type.IsReferenceType: true } seen && Unconverted(seen) is IInvocationOperation same &&
+                DefinitionOperation(same, result) is KExpr converted)
+            {
+                return converted;
+            }
             // (and the default of one of its type parameters: of the type the call has for it)
             if (_defining.Count > 0 && Unconverted(e) is IDefaultValueOperation none && Resolve(none.Type) is ITypeSymbol actual &&
                 !SymbolEqualityComparer.Default.Equals(actual, none.Type))

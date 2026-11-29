@@ -59,6 +59,9 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>The Boogie procedures of each method: its own, and its contract's well-formedness check.</summary>
         public readonly Dictionary<MethodResult, List<string>> Procedures = new Dictionary<MethodResult, List<string>>();
 
+        /// <summary>A lambda checked where it is applied: the methods whose procedures it is inlined in, which prove it.</summary>
+        public readonly Dictionary<MethodResult, HashSet<MethodResult>> AppliedIn = new Dictionary<MethodResult, HashSet<MethodResult>>();
+
         /// <summary>The warnings of a method's procedure (none if it isn't one).</summary>
         public IEnumerable<VerificationDiagnostic> Warnings(MethodResult r) => _warnings.TryGetValue(r, out var w) ? w : Enumerable.Empty<VerificationDiagnostic>();
 
@@ -1041,6 +1044,7 @@ namespace CsVerify.Verifier.Boogie
                     foreach (var lambda in _pending.Where(l => l.Source.Result != null && caller.Source.AppliedLambdas.Contains(l.Source.Method.OriginalDefinition) &&
                                                                _printer.CheckedWhereApplied(l.Source.Method) && Procedures.ContainsKey(l.Source.Result)))
                     {
+                        (AppliedIn.TryGetValue(lambda.Source.Result, out var callers) ? callers : AppliedIn[lambda.Source.Result] = new HashSet<MethodResult>()).Add(caller.Source.Result);
                         foreach (var name in Procedures[caller.Source.Result].Where(n => !Procedures[lambda.Source.Result].Contains(n)).ToList())
                         {
                             Procedures[lambda.Source.Result].Add(name);

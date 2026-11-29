@@ -672,11 +672,10 @@ namespace CsVerify.Verifier.Boogie
         {
             KExpr e;
             // (a lambda a case of this file applies, not a definition (Lowering.Queries): verified on its own)
-            if (!_fromDefinition && _inDatabase == 0 && f.p1?.ContainingSymbol is IMethodSymbol { MethodKind: MethodKind.AnonymousFunction } read)
+            if (_fromDefinition == 0 && _inDatabase == 0 && f.p1?.ContainingSymbol is IMethodSymbol { MethodKind: MethodKind.AnonymousFunction } read)
             {
                 _p.UncheckedLambdas.Add(read.OriginalDefinition);
             }
-            _fromDefinition = false;
             var outer = _applyIndex;
             _applying++;
             _applyIndex = i;
@@ -2022,9 +2021,10 @@ namespace CsVerify.Verifier.Boogie
         }
 
         /// <summary>The sequence a lambda's value is (an array, a List): its length and elements.</summary>
-        private LSeq Inner(KExpr value, IOperation body)
+        private LSeq Inner(KExpr value, IOperation body) => Inner(value, Unconverted(body).Type);
+
+        private LSeq Inner(KExpr value, ITypeSymbol type)
         {
-            var type = Unconverted(body).Type;
             var elem = ElementOf(type);
             if (IsArray(type))
             {
@@ -2120,6 +2120,11 @@ namespace CsVerify.Verifier.Boogie
             if (IsString(t))
             {
                 return new KOp("streq", a, b);
+            }
+            // (a nullable scalar: one reference for each value, and null for none, so the same reference)
+            if (IsNullableValue(t) && Scalar(Underlying(t)))
+            {
+                return Eq(a, b);
             }
             throw new NotTranslated("LINQ's equality of " + t);
         }
