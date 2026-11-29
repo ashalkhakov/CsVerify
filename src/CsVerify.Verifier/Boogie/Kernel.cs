@@ -826,6 +826,15 @@ namespace CsVerify.Verifier.Boogie
         public List<string> Maps = new List<string>();
     }
 
+    /// <summary>
+    /// A path of its own: what follows, up to its end, runs on a branch that ends there. What a comprehension's
+    /// lambdas must show is shown on one, of an arbitrary element (Lowering.Queries); nothing it does is kept.
+    /// </summary>
+    internal sealed class KSide : KStmt
+    {
+        public bool End;
+    }
+
     /// <summary>An await: other code may run, changing anything but the objects of these (confined) locals.</summary>
     internal sealed class KAwait : KStmt
     {
@@ -1220,6 +1229,14 @@ namespace CsVerify.Verifier.Boogie
         public void AddBlock(KBlock block) => Blocks.Add(block);
 
         public bool AddCall(IMethodSymbol call) => Calls.Add(call);
+
+        /// <summary>
+        /// The lambdas a LINQ member's definition applies here, each checked where the comprehension binds its element
+        /// (its procedure called there, on an arbitrary one); and those applied somewhere without that, which are
+        /// verified on their own, for every argument, as any lambda is.
+        /// </summary>
+        public HashSet<IMethodSymbol> AppliedLambdas = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+        public HashSet<IMethodSymbol> UncheckedLambdas = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
 
         public void AddCaptured((string input, ITypeSymbol type, bool notNull) captured) => Captured.Add(captured);
 

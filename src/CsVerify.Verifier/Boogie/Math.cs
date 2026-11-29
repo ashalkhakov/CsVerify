@@ -717,6 +717,12 @@ namespace CsVerify.Verifier.Boogie
         public void AddMap(string map) => Maps.Add(map);
     }
 
+    /// <summary>A path of its own (KSide): what follows up to its end runs on a branch that ends there.</summary>
+    internal sealed class MSide : MStmt, IHeapStmt
+    {
+        public bool End;
+    }
+
     /// <summary>An await: other code may run, changing anything but the objects of these (confined) locals.</summary>
     internal sealed class MAwait : MStmt, IHeapStmt
     {

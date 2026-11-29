@@ -324,6 +324,8 @@ namespace CsVerify.Verifier.Boogie
                 var first = TypeErrors(program.Text).FirstOrDefault();
                 throw new InvalidOperationException(($"the translated program doesn't type check: {first.message} (line {first.line})\n" + output).TrimEnd());
             }
+            // (a lambda checked where a comprehension applies it: its procedure, {:inline 1}, in place of each call of it)
+            engine.Inline(parsed);
             var failures = new List<(MethodResult, VerificationDiagnostic)>();
             var lines = new Dictionary<VerificationDiagnostic, int>();
             var undecided = new List<string>();

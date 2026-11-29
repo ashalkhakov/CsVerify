@@ -721,6 +721,9 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>A library member whose stub is async (Stream.ReadAsync's): awaited, its contract is of what its task gives.</summary>
         [System.ThreadStatic] public static System.Func<IMethodSymbol, bool> AsyncStub;
+
+        /// <summary>The [Comprehensions] method that defines a library member (Bcl/Linq.cs), or null: what Lowering.Queries reads.</summary>
+        [System.ThreadStatic] public static System.Func<IMethodSymbol, IMethodSymbol> QueryOf;
         [System.ThreadStatic] public static System.Func<Microsoft.CodeAnalysis.Operations.IInvocationOperation, bool> WritesFieldsAt;
         /// <summary>May a library member run the program's code (what it is handed, its receiver)? A stub's call changes what it says, and, where it may, anything.</summary>
         [System.ThreadStatic] public static System.Func<IMethodSymbol, bool> RunsUserCode;

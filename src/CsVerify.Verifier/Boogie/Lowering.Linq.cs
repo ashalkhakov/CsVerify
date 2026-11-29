@@ -671,6 +671,12 @@ namespace CsVerify.Verifier.Boogie
         private KExpr Apply((IOperation body, IParameterSymbol p1, IParameterSymbol p2) f, KExpr x, KExpr i = null, IInvocationOperation through = null)
         {
             KExpr e;
+            // (a lambda a case of this file applies, not a definition (Lowering.Queries): verified on its own)
+            if (!_fromDefinition && _inDatabase == 0 && f.p1?.ContainingSymbol is IMethodSymbol { MethodKind: MethodKind.AnonymousFunction } read)
+            {
+                _p.UncheckedLambdas.Add(read.OriginalDefinition);
+            }
+            _fromDefinition = false;
             var outer = _applyIndex;
             _applying++;
             _applyIndex = i;
@@ -1127,6 +1133,11 @@ namespace CsVerify.Verifier.Boogie
                     Elem = KAbs.Of(i, Sel(items, i)),
                     Type = resultElem,
                 };
+            }
+            // (a member whose definition is read, Lowering.Queries: what its definition gives)
+            if (ReadByDefinition(q, sequence: true) is LSeq defined)
+            {
+                return defined;
             }
             // (a lazy operator whose lambda isn't pure, of LINQ to Objects: the lambda must accept anything (it may change
             // what it is called with), what it may change changes, and what it gives isn't known)
@@ -2344,6 +2355,11 @@ namespace CsVerify.Verifier.Boogie
             // (a CancellationToken an async form takes says nothing of what it gives)
             var args = call.Arguments.OrderBy(a => a.Parameter.Ordinal).Where(a => !IsToken(a.Parameter.Type)).ToList();
             var at = call.Syntax;
+            // (a member whose definition is read, Lowering.Queries: the value its definition gives)
+            if (name == m.Name && ReadByDefinition(call, sequence: false) is KExpr defined)
+            {
+                return LinqValue(defined, callType, at);
+            }
             switch (name)
             {
                 case "ToArray" when args.Count == 1 && IsArray(callType):

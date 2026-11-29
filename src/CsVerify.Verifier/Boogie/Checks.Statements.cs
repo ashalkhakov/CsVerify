@@ -222,6 +222,9 @@ namespace CsVerify.Verifier.Boogie
                     Lambda(lam);
                     return;
                 }
+                case KSide side:
+                    Emit(new MSide { End = side.End });
+                    return;
                 case KAwait aw:
                     Emit(new MAwait
                     {

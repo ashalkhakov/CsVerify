@@ -820,6 +820,11 @@ namespace CsVerify.Verifier.Boogie
             _printer.Declarations(_pending.SelectMany(p => p.Source.Functions).Concat(_signatures.Values.SelectMany(s => s.Functions)).Distinct().OrderBy(x => x, StringComparer.Ordinal));
             _printer.OwnedMaps = fields.Where(IsOwnedField).Select(FieldMap).ToHashSet();
             _printer.Recursive = (a, b) => Recursive(a.OriginalDefinition, b.OriginalDefinition);
+            // (the lambdas checked where a comprehension applies them: every use of one checked so, and its procedure there to inline)
+            var applied = new HashSet<IMethodSymbol>(_pending.SelectMany(p => p.Source.AppliedLambdas), SymbolEqualityComparer.Default);
+            applied.ExceptWith(_pending.SelectMany(p => p.Source.UncheckedLambdas));
+            applied.IntersectWith(_pending.Where(p => !p.Source.Abstract).Select(p => p.Source.Method.OriginalDefinition));
+            _printer.CheckedWhereApplied = m => applied.Contains(m.OriginalDefinition);
             foreach (var p in _pending.Where(p => IsFunction(p.Source.Method) && !p.Source.IsPredicate))
             {
                 // (its lines are its method's: a definition Boogie doesn't type check leaves that method out, not all)
@@ -1026,6 +1031,23 @@ namespace CsVerify.Verifier.Boogie
                         .AddRange(new[] { p.Source.Name, p.Source.Name + "$wf" });
                 }
                 Obligations[p.Source.Result] = p.Obligations;
+            }
+            // (a lambda checked where it is applied is proved where it is inlined: by its callers' procedures, and theirs)
+            for (bool more = true; more;)
+            {
+                more = false;
+                foreach (var caller in _pending.Where(c => c.Source.Result != null && Procedures.ContainsKey(c.Source.Result)))
+                {
+                    foreach (var lambda in _pending.Where(l => l.Source.Result != null && caller.Source.AppliedLambdas.Contains(l.Source.Method.OriginalDefinition) &&
+                                                               _printer.CheckedWhereApplied(l.Source.Method) && Procedures.ContainsKey(l.Source.Result)))
+                    {
+                        foreach (var name in Procedures[caller.Source.Result].Where(n => !Procedures[lambda.Source.Result].Contains(n)).ToList())
+                        {
+                            Procedures[lambda.Source.Result].Add(name);
+                            more = true;
+                        }
+                    }
+                }
             }
             // the twins of what throws, for the ways calls of them throw
             foreach (var callee in _printer.Throwing.OrderBy(x => x.ToDisplayString(), StringComparer.Ordinal).ToList())

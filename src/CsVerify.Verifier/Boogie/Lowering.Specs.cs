@@ -34,6 +34,17 @@ namespace CsVerify.Verifier.Boogie
             {
                 return entryValue;
             }
+            // (inside a LINQ member's definition: Q's constructs, the lambdas it was given, other definitions)
+            if (_defining.Count > 0 && e is IInvocationOperation defined && DefinitionOperation(defined, result) is KExpr given)
+            {
+                return given;
+            }
+            // (and the default of one of its type parameters: of the type the call has for it)
+            if (_defining.Count > 0 && Unconverted(e) is IDefaultValueOperation none && Resolve(none.Type) is ITypeSymbol actual &&
+                !SymbolEqualityComparer.Default.Equals(actual, none.Type))
+            {
+                return Default(actual) ?? throw new NotTranslated("LINQ: the default of " + actual);
+            }
             if (KernelTypes.Ef != null && e is IInvocationOperation { Instance: not null } ei && EntryReadOnly(ei))
             {
                 return EntryTerm(ei, result, spec: true);

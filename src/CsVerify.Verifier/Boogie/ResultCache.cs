@@ -132,8 +132,15 @@ namespace CsVerify.Verifier.Boogie
                         {
                             continue;
                         }
-                        texts.Add(TextOf(d, d is Procedure));
+                        // (a procedure inlined where it is called, a lambda's checked where it is applied: its body is part
+                        // of the proof, as its caller's is)
+                        var inlined = d is Procedure called && Inlined(called) && byName.TryGetValue(called.Name, out var body) ? body : null;
+                        texts.Add(TextOf(d, d is Procedure && inlined == null));
                         foreach (var n in d is Procedure p ? Names.Of(p) : d is Function f ? Names.Of(f) : Enumerable.Empty<Declaration>())
+                        {
+                            work.Push(n);
+                        }
+                        foreach (var n in inlined == null ? Enumerable.Empty<Declaration>() : Names.Of(inlined))
                         {
                             work.Push(n);
                         }
@@ -157,6 +164,18 @@ namespace CsVerify.Verifier.Boogie
                 keys[name] = Hash(salt + "\n" + types + "\n" + string.Join("\n", texts));
             }
             return keys;
+        }
+
+        private static bool Inlined(Procedure p)
+        {
+            for (var kv = p.Attributes; kv != null; kv = kv.Next)
+            {
+                if (kv.Key == "inline")
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         public static string Hash(string s) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(s)));

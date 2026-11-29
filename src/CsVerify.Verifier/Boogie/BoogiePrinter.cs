@@ -1078,6 +1078,14 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>The side branches of checks not assumed after.</summary>
         private int _sides;
+        private readonly Stack<string> _sidesOpen = new Stack<string>();
+
+        /// <summary>
+        /// The lambdas checked where a comprehension applies them (KProcedure.AppliedLambdas): each one's procedure is
+        /// inlined at those calls, so that what its body must show is shown of the elements it is given, and it isn't
+        /// verified on its own.
+        /// </summary>
+        public Func<IMethodSymbol, bool> CheckedWhereApplied = _ => false;
         private bool _leading;
 
         /// <summary>The callees started as tasks or threads (their twins, of free preconditions, are declared once the procedures are).</summary>
@@ -1570,7 +1578,8 @@ namespace CsVerify.Verifier.Boogie
                 .Concat(m.Parameters.Where(x => x.RefKind is RefKind.Ref or RefKind.Out).Select(x => $"{Local(x)}: {TypeOf(x.Type)}")).ToList();
             var ret = outs.Count == 0 ? "" : $" returns ({string.Join(", ", outs)})";
             // (an abstract member's: a declaration, its specifications after it, no body)
-            Line($"procedure {p.Source.Name}({ps}){ret}{(p.Source.Abstract ? ";" : "")}", Undecided(p));
+            var inlined = !p.Source.Abstract && CheckedWhereApplied(m) ? "{:inline 1} {:verify false} " : "";
+            Line($"procedure {inlined}{p.Source.Name}({ps}){ret}{(p.Source.Abstract ? ";" : "")}", Undecided(p));
             if (modifies.Count > 0)
             {
                 Line($"  modifies {string.Join(", ", Heap.Globals.Where(modifies.Contains).Concat(modifies.Where(x => x.StartsWith("$F.")).OrderBy(x => x, System.StringComparer.Ordinal)))};");
@@ -2104,6 +2113,20 @@ namespace CsVerify.Verifier.Boogie
                     {
                         Line($"    assume (forall o: Ref :: ({string.Join(" || ", keep.Keep.Select(x => $"o == {E(new MVar(x), cx)}"))}) ==> {m.name}[o] == k${keep.Id}{m.name}[o]);");
                     }
+                    return;
+                // (a path of its own, which ends where it ends)
+                case MSide { End: false }:
+                {
+                    var side = $"sd${_sides++}";
+                    _sidesOpen.Push(side);
+                    Line($"    goto {side}, {side}$go;");
+                    Line($"  {side}:");
+                    return;
+                }
+                case MSide _:
+                    Line("    assume false;");
+                    Line("    return;");
+                    Line($"  {_sidesOpen.Pop()}$go:");
                     return;
                 case MAwait aw:
                 {
