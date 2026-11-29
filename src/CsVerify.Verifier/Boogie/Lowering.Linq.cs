@@ -522,6 +522,23 @@ namespace CsVerify.Verifier.Boogie
             return (oc, fn.Symbol.Parameters[0], members, through);
         }
 
+        /// <summary>Do the constructors of a class and of its bases, each without parameters, run nothing: no body, no initializer of a member?</summary>
+        private static bool RunsNothing(INamedTypeSymbol t)
+        {
+            for (; t != null && t.SpecialType != SpecialType.System_Object; t = t.BaseType)
+            {
+                var ctor = t.InstanceConstructors.FirstOrDefault(c => c.Parameters.Length == 0);
+                if (ctor == null || t.DeclaringSyntaxReferences.Length == 0 ||
+                    !(ctor.IsImplicitlyDeclared || ctor.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is Microsoft.CodeAnalysis.CSharp.Syntax.ConstructorDeclarationSyntax { Body.Statements.Count: 0, Initializer: null }) ||
+                    t.GetMembers().Any(m => m.DeclaringSyntaxReferences.Any(r => r.GetSyntax() is Microsoft.CodeAnalysis.CSharp.Syntax.PropertyDeclarationSyntax { Initializer: not null } or
+                                                                                 Microsoft.CodeAnalysis.CSharp.Syntax.VariableDeclaratorSyntax { Initializer: not null })))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
         /// <summary>
         /// Select's new objects (MadeSelector): one of each element, different, none allocated before and each allocated
         /// now, its properties the values of its element.
@@ -548,6 +565,16 @@ namespace CsVerify.Verifier.Boogie
                 _p.AddField(m.OriginalDefinition);
                 var j = Atom();
                 ShapeFact(Over(KLit.Zero, n, j, Eq(Column(m, Sel(objs, j)), Apply((v, p, null), src.Elem.At(j), j, through))), at);
+            }
+            // (a constructor that runs nothing: each field the initializer doesn't set is its type's default)
+            if (made.Initializer != null && RunsNothing(made.Type.BaseType))
+            {
+                foreach (var f in InstanceFields(made.Type).Where(f => !IsTypeParameter(FieldType(f)) && !members.Any(m => SymbolEqualityComparer.Default.Equals(m.member.OriginalDefinition, f))))
+                {
+                    _p.AddField(f);
+                    var d = Atom();
+                    ShapeFact(Over(KLit.Zero, n, d, Eq(new KField { Field = f, Instance = Sel(objs, d), OnThis = false, At = _decl, InstanceAt = _decl }, Default(FieldType(f)))), at);
+                }
             }
             // (allocated: these, and no other)
             _p.AddModifies("$Alloc");
@@ -865,12 +892,22 @@ namespace CsVerify.Verifier.Boogie
             // (and a query passed in, #126: rows of which only what the caller's specification says is known)
             // (and one of two, a ?? b, c ? a : b, as the flow graph keeps it: whichever it is)
             if (elem != null && InSubset(elem) && (IsSequence(type) || IsLinqGroup(type) || IsQueryHandle(type) && src is IParameterReferenceOperation) &&
-                (src is IParameterReferenceOperation or ILocalReferenceOperation || src is IFlowCaptureReferenceOperation { Id: var either } && _branched.Contains(either) && IsSequence(type)))
+                (src is IParameterReferenceOperation or ILocalReferenceOperation || src is IFlowCaptureReferenceOperation { Id: var either } && _branched.Contains(either) && IsSequence(type) ||
+                 // (the keys or the values of a dictionary behind its interface: what it maps isn't modeled)
+                 src is IPropertyReferenceOperation { Property.Name: "Keys" or "Values", Instance: { } behind } && IsReadOnlyDictionary(behind.Type) && IsSequence(type)))
             {
-                var given = Expr(src);
-                if (IsSequence(type) || IsQueryHandle(type))
+                // (a dictionary's keys or values: the dictionary read, which mustn't be null; the view itself never is)
+                if (src is IPropertyReferenceOperation { Instance: { } map } view && IsReadOnlyDictionary(map.Type))
                 {
-                    Emit(KCheck.Of(NotNull(given), "CSV1013", src.Syntax, $"'{src.Syntax}' might be null: LINQ would throw ArgumentNullException"));
+                    Emit(KCheck.Of(NotNull(Expr(map)), "CSV1013", map.Syntax, $"'{map.Syntax}' might be null in '{view.Syntax}'"));
+                }
+                else
+                {
+                    var given = Expr(src);
+                    if (IsSequence(type) || IsQueryHandle(type))
+                    {
+                        Emit(KCheck.Of(NotNull(given), "CSV1013", src.Syntax, $"'{src.Syntax}' might be null: LINQ would throw ArgumentNullException"));
+                    }
                 }
                 var items = new KVar(LinqMap("[int]" + TypeOf(elem)));
                 var n = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Int32));
@@ -1140,6 +1177,31 @@ namespace CsVerify.Verifier.Boogie
             }
             switch (m.Name)
             {
+                // (Enumerable.Range(start, count): count integers from start; it throws for a count below zero, or a last
+                // one past int's)
+                case "Range" when args.Count == 2 && m.IsStatic:
+                {
+                    var from = Declare("t$" + _temps++, args[0].Value.Type);
+                    var count = Declare("t$" + _temps++, args[1].Value.Type);
+                    var given = Operands(args[0].Value, args[1].Value);
+                    Emit(KAssign.Of(from, given[0]));
+                    Emit(KAssign.Of(count, given[1]));
+                    CheckPrecondition(AndAlso(Ge(new KVar(count), KLit.Zero), Le(Plus(new KVar(from), new KVar(count)), new KLit("2147483648"))),
+                        "count >= 0 && start + count - 1 <= int.MaxValue", q.Syntax, "Range");
+                    var at = Atom();
+                    return new LSeq { Length = new KVar(count), Elem = KAbs.Of(at, Plus(new KVar(from), at)), Type = resultElem };
+                }
+                // (Enumerable.Repeat(x, count): x, count times; it throws for a count below zero)
+                case "Repeat" when args.Count == 2 && m.IsStatic && resultElem != null && InSubset(resultElem):
+                {
+                    var x = Declare("t$" + _temps++, args[0].Value.Type);
+                    var count = Declare("t$" + _temps++, args[1].Value.Type);
+                    var given = Operands(args[0].Value, args[1].Value);
+                    Emit(KAssign.Of(x, given[0]));
+                    Emit(KAssign.Of(count, given[1]));
+                    CheckPrecondition(Ge(new KVar(count), KLit.Zero), "count >= 0", q.Syntax, "Repeat");
+                    return new LSeq { Length = new KVar(count), Elem = KAbs.Of(Atom(), new KVar(x)), Type = resultElem };
+                }
                 // (Enumerable.Empty<T>(): a sequence of none)
                 case "Empty" when args.Count == 0 && resultElem != null && InSubset(resultElem):
                     return new LSeq { Length = KLit.Zero, Elem = KAbs.Of(Atom(), Default(resultElem)), Type = resultElem };
@@ -1446,6 +1508,15 @@ namespace CsVerify.Verifier.Boogie
                 // (Order() and OrderDescending(): a stable sort by the elements themselves)
                 case "Order" or "OrderDescending" when args.Count == 1 && resultElem != null && Itself(resultElem, q.Syntax) is var (body, p1, p2):
                     return Sort(Sequence(args[0].Value), new List<((IOperation, IParameterSymbol, IParameterSymbol) key, ITypeSymbol type, bool down)> { ((body, p1, p2), resultElem, m.Name == "OrderDescending") }, q.Syntax);
+                // (through a one-to-many navigation, in a database query: rows of the table of what it holds, each once;
+                // which of them, those of the outer rows the query keeps, isn't said here)
+                case "SelectMany" when args.Count == 2 && _inDatabase > 0 && NavigatedTable(q) is DbTable held:
+                {
+                    Sequence(args[0].Value);
+                    var keep = new KVar(LinqMap("[int]bool"));
+                    var j = Atom();
+                    return FilterAt(ReadTable(held), KAbs.Of(j, Sel(keep, j)), q.Syntax);
+                }
                 case "SelectMany" when args.Count is 2 or 3:
                 {
                     var src = Sequence(args[0].Value);
@@ -2535,6 +2606,37 @@ namespace CsVerify.Verifier.Boogie
                     var j2 = Atom();
                     LinqFact(Over(KLit.Zero, s.Length, j2, Eq(Sel(sum, Plus(j2, KLit.One)), Plus(Sel(sum, j2), s.Elem.At(j2)))), at);
                     return LinqValue(new KOp("$fp.div64", new KOp("$fp.ofReal64", new KOp("$toreal", Sel(sum, s.Length))), count), callType, at);
+                }
+                // (a fold over an accumulator that is no scalar, a string built up: its step runs once for each element,
+                // changes nothing and takes whatever it is given; what the fold gives isn't known, but of its type)
+                case "Aggregate" when (args.Count == 2 || args.Count == 3) && InSubset(callType) && _inDatabase == 0:
+                {
+                    var s = Sequence(args[0].Value);
+                    var f = LambdaArg(call, args.Count - 1);
+                    if (f.p2 == null)
+                    {
+                        throw new NotTranslated("LINQ's Aggregate of a function of one parameter");
+                    }
+                    // (the step is handed accumulators not known here: it must take any)
+                    if (args[args.Count - 1].Value.DescendantsAndSelf().OfType<IAnonymousFunctionOperation>().Any(fn => _contractOf?.Invoke(fn.Symbol)?.Requires.Count > 0))
+                    {
+                        throw new NotTranslated("LINQ's Aggregate of a step that states a precondition, over an accumulator that isn't a scalar");
+                    }
+                    if (args.Count == 2)
+                    {
+                        CheckPrecondition(Gt(s.Length, KLit.Zero), "Q.Count(source) > 0", at, name);
+                    }
+                    else
+                    {
+                        Emit(KAssign.Of(Declare("t$" + _temps++, args[1].Value.Type), Expr(args[1].Value)));
+                    }
+                    var folded = Declare("t$" + _temps++, callType);
+                    Emit(KHavoc.Of(folded));
+                    if (IsNullable(callType) && NotNullable(callType))
+                    {
+                        Emit(KAssume.Of(NotNull(new KVar(folded))));
+                    }
+                    return new KVar(folded);
                 }
                 // (a query kept as a value, returned or handed on: an object of the library's)
                 case var _ when QueryAsValue(call, callType) is KExpr kept:

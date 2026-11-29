@@ -212,6 +212,10 @@ namespace CsVerify.Verifier
                 {
                     d.ReferenceColumns[toPrincipal] = fk.Properties;
                 }
+                if (toDependent != null && !fk.Unique && NavigationTarget(toDependent.Type, out bool held) != null && held)
+                {
+                    p.OneToMany.Add(toDependent.OriginalDefinition);
+                }
                 if (fk.Unique)
                 {
                     // (its unique index: of all rows, or of those the dependent's query filter keeps)
@@ -244,6 +248,7 @@ namespace CsVerify.Verifier
                 }
             }
             FromRuntime = runtime.Failures.Count == 0;
+            _runtimeAsyncGenerators = runtime.AsyncGenerators;
             if (FromRuntime)
             {
                 Unread.Clear();

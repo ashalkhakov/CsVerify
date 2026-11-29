@@ -687,8 +687,9 @@ it may change changes. A lambda of the library's own delegate type that it runs 
 (CSV1027); a `Func` or an `Action` run alongside (`Task.Run`, a continuation) is a task's (see Tasks). Its `ref` and `out` arguments and its
 result are values not known, not null where they're declared so; its receiver mustn't be null (CSV1013). A library
 object (`Random`) is a reference, its `new` a new one; an argument boxed to `object` for it is evaluated as what it is.
-So is a library interface, not generic, of none of the kernel's models (`IServiceProvider`, `IServiceScopeFactory`, a
-referenced project's): a call through it may run any implementation, the program's too, so it may change anything.
+So is a library interface of none of the kernel's models (`IServiceProvider`, `IServiceScopeFactory`, a
+referenced project's; a generic one too where it is not `System`'s or EF Core's own, as `ILogger<T>` and `IOptions<T>`
+are): a call through it may run any implementation, the program's too, so it may change anything.
 Where exceptions are seen it may throw, once it has done what it does (a fork to the handlers). A collection's element
 written with a value that branches (`d[k] = c ? a : b`) is its setter's call, of its receiver and index as they are
 then. Under cell permissions (`Spec.Acc`), where it's handed only arrays, scalars and strings, all the cells of each
@@ -841,8 +842,10 @@ each element as its pattern says, those after a slice counted from the end; in c
 (`.. var rest`) matches a new array of the elements between, as C#'s `GetSubArray` makes; in a specification, which
 makes nothing, `rest` is the slice itself: its `Length` the count between, `rest[i]` `a[start + i]`, defined where
 `0 <= i < rest.Length` (CSV1012), nothing else of it; `a is [1, ..] b` binds `b` to the array); a string's constant pattern (`s is "a"`, a string's value). A boxed value is an object of
-its own, its value not modeled: a pattern that tests an `object` (or an interface) as a value type unboxes it (`o is
-2601`, `o is int n`, `o is > 0`), and its method is not verified (CSV1902, unboxing).
+its own. A box of an integer, a `bool`, a `char` or an enum holds its value: boxing says so, and a pattern that tests
+an `object` (or an interface) as that type (`o is 2601`, `o is int n`, `o is > 0`, `o is Status.Open`) holds where the
+object isn't null, is a box of that type, and the value it holds is as the pattern says. A box of another value type
+(a `decimal`, a struct, a nullable) is not modeled: a pattern that unboxes one is not translated (CSV1902, unboxing).
 
 **Frames.** `Spec.Modifies(W)`, Dafny's dynamic frames: `W` is an `ObjSet` (`ObjSet.Empty`, `ObjSet.Of(x)`, `.Add(x)`,
 `.Union(s)`, `.Contains(x)`), a `[Ref]bool`. Its procedure writes a field or an array's cell only of an object in `W`
@@ -960,7 +963,10 @@ exception type, where classes have dynamic types too: see "Dynamic types").
   catches. A `return`'s value is kept before the finally runs.
 - `using` is its `try`/`finally`: the resource disposed if it isn't null. A program class may implement `IDisposable`;
   its `Dispose` called through the interface, as `using` calls it, is code whose contract isn't known (its contract is
-  partly the library interface's), so it may change anything (`$havoc`), as for a delegate.
+  partly the library interface's), so it may change anything (`$havoc`), as for a delegate. An interface of the
+  program may extend `IDisposable` or `IAsyncDisposable` and stays an interface of the program: its own members are
+  called by their contracts, a `Task` of it is a task of a reference, and `Dispose` or `DisposeAsync` through it
+  (written out, or by `using` and `await using`) is that same call of code not known.
 
 - An exception filter (`catch (E e) when (cond)`): the handler's type is tested, then its filter runs; false, the
   exception goes on to the next handler (or outward) as if the type hadn't matched. An exception thrown inside a filter
@@ -1403,7 +1409,13 @@ capture written on each path, which is a variable, and no name for what one path
 `OrderDescending()` are a stable sort by the elements themselves; `MinBy` and `MaxBy` take a date's or a time's key
 too; a typed id (a record struct) is compared by its value in `Distinct` and the like. A collection made of another
 (`new Dictionary<K, V>(other)`), where no stub says more, is a new one: of a collection of its own type, what that
-one holds; of anything else, what isn't said, and it may throw. `x is var y` names any value. An array of a
+one holds; of anything else, what isn't said, and it may throw. `x is var y` names any value. Objects a `Select` makes
+(`xs.Select(x => new T { A = x.A })`, of a class whose constructors run nothing) have each member the initializer
+leaves out at its type's default. `Enumerable.Range(start, count)` is
+`count` integers from `start` (CSV1001 where `count` may be negative or the last is past `int.MaxValue`: .NET throws),
+`Enumerable.Repeat(x, count)` `count` of `x`. An `Aggregate` whose accumulator is no integer or `double` (a string
+built up, an object) is a fold nobody defines here: its step is pure and states no precondition, its seed is
+evaluated, without a seed the source has an element (CSV1001), and it gives a value of its type, not known. An array of a
 non-nullable reference type that a library member without a stub hands back (`Split`'s) holds no null there, as the
 library's type says. A property with a
 setter of its own, assigned a value that branches (`P = x ?? throw ...`), has its setter called there.
@@ -1476,7 +1488,8 @@ and reading collections through their interfaces. A dictionary's `Keys` and `Val
 as its count, each key one it has, each value its key's, in some order), and kept as a collection they are a view of
 the dictionary, read through its interface. `GetValueOrDefault` is the dictionary's value of the key where it has
 it. `IReadOnlyDictionary<K, V>` is a reference to something that maps keys: its members are library calls, which
-change nothing and say nothing of what they give.
+change nothing and say nothing of what they give. Its `Keys` and `Values` as a LINQ source (`rates.Values.Sum()`) are
+a sequence not known, of elements of their type; the dictionary mustn't be null (CSV1013).
 
 Also: delegates handed to library members (each element's precondition where the member calls it with the
 elements, Parallel.For's indices, totality otherwise), ref locals, `await foreach` over library streams, library

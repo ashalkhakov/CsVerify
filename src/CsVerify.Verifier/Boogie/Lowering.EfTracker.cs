@@ -529,6 +529,18 @@ namespace CsVerify.Verifier.Boogie
                     Track(name, ctx, o, e, at);
                     return (true, null);
                 }
+                // (AddRange(xs), AddRangeAsync(xs): Add of each element of a sequence the kernel reads, in order)
+                case "AddRange" when args.Count == 1 && !(args[0].Parameter.IsParams && Unconverted(args[0].Value) is IArrayCreationOperation):
+                {
+                    var given = Unconverted(args[0].Value);
+                    var e = setEntity ?? KernelTypes.Ef.EntityOf(ElementOf(given.Type));
+                    if (e == null)
+                    {
+                        throw new NotTranslated("EF's " + m.Name + " of what isn't an entity");
+                    }
+                    AddEach(ctx, Sequence(given), e, at);
+                    return (true, null);
+                }
                 case "SaveChanges" when args.Count == 0 || args.Count == 1 && args[0].Parameter.Type.SpecialType == SpecialType.System_Boolean:
                     foreach (var a in args)
                     {
@@ -706,6 +718,49 @@ namespace CsVerify.Verifier.Boogie
             var others = new KVar(LinqMap("[Ref]int"));
             SetStates(c, Store(Ite(new KVar(empty), States(c), others), o, next));
             SetUnsaved(c, how == "Attach" ? OrElse(OrElse(Unsaved(c), new KVar(unsetNow)), Not(new KVar(empty))) : KLit.True);
+        }
+
+        /// <summary>
+        /// Add of each element of a sequence (AddRange): each is tracked as added, the others as they were where none
+        /// brings a graph along. EF throws where one meets another instance of its key: one the context tracks already,
+        /// or another of the elements (CSV1033); not where its key is still to be generated, or it is tracked itself.
+        /// </summary>
+        private void AddEach(KExpr c, LSeq xs, EfModel.Entity e, SyntaxNode at)
+        {
+            UsableContext(c, at);
+            var count = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Int32));
+            Emit(KAssign.Of(count, xs.Length));
+            var n = new KVar(count);
+            var each = Atom();
+            Emit(KSpecStmt.AssumedFree(Named(Over(KLit.Zero, n, each, Isa(xs.Elem.At(each), e))), at, argumentAt: at));
+            if (IsNullable(xs.Type) && !NotNullable(xs.Type))
+            {
+                var some = Atom();
+                TrackerCheck(Named(Over(KLit.Zero, n, some, NotNull(xs.Elem.At(some)))), "CSV1013", at, $"an element might be null in '{at}'");
+            }
+            if (e.Key.Count > 0)
+            {
+                var (i, j, k) = (Atom(), Atom(), Atom());
+                var x = xs.Elem.At(i);
+                var apart = Over(KLit.Zero, n, j, OrElse(Eq(xs.Elem.At(j), x), Not(KeyColumnsEqual(e, xs.Elem.At(j), x))));
+                var alone = AndAlso(AndAlso(NoOtherWithKey(c, x, e), apart), Over(KLit.Zero, n, k, NavigationsEmpty(xs.Elem.At(k), e)));
+                TrackerCheck(Named(Over(KLit.Zero, n, i, OrElse(OrElse(Ne(State(c, x), I(EfDetached)), KeyUnset(e, x)), alone))), "CSV1033", at,
+                    $"'{at}' may meet another {e.Type.Name} with the same key, one the context already tracks or another it is given, and EF throws: " +
+                    "add ones whose keys are still to be generated, or to a context that tracks none");
+            }
+            var plain = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Boolean));
+            var p = Atom();
+            Emit(KAssign.Of(plain, Named(Over(KLit.Zero, n, p, NavigationsEmpty(xs.Elem.At(p), e)))));
+            var next = new KVar(LinqMap("[Ref]int"));
+            var a = Atom();
+            Emit(KSpecStmt.AssumedFree(Named(Over(KLit.Zero, n, a, Eq(Sel(next, xs.Elem.At(a)), I(Added)))), at, argumentAt: at));
+            // (any other object: as it was, where no element's navigations bring more along)
+            var q = Atom();
+            var other = new KVar("y$");
+            Emit(KSpecStmt.AssumedFree(Named(Implies(new KVar(plain),
+                KQuant.ForAll("y$", "Ref", Implies(Over(KLit.Zero, n, q, Ne(xs.Elem.At(q), other)), Eq(Sel(next, other), State(c, other)))))), at, argumentAt: at));
+            SetUnsaved(c, OrElse(Unsaved(c), Gt(n, KLit.Zero)));
+            SetStates(c, next);
         }
 
         /// <summary>Every concurrency token of o is the value the context read (where it read o) (CSV1034).</summary>

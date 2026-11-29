@@ -221,6 +221,18 @@ namespace CsVerify.Verifier.Boogie
                     var value = AwaitedCallOf(theCall);
                     return new Awaited { Value = aw.Type == null || aw.Type.SpecialType == SpecialType.System_Void ? null : value };
                 }
+                // (AddAsync, AddRangeAsync: asynchronous only for a value generator that is, EF says; where the model
+                // has none, they add where they are called, before the others run)
+                case IInvocationOperation add when _failed != null && add.TargetMethod.Name is "AddAsync" or "AddRangeAsync" && !KernelTypes.Ef.AsyncGenerators &&
+                                                   (IsEfMethod(add.TargetMethod) || KernelTypes.Ef.IsContextType(add.TargetMethod.ContainingType)):
+                {
+                    var (handled, tv) = TrackerCall(add, awaited: true);
+                    if (!handled)
+                    {
+                        throw new NotTranslated("an await of " + add.Syntax);
+                    }
+                    return new Awaited { ThrowsAlready = true, Value = tv };
+                }
                 // (EF's tracker's ...Async operations: read after the others have run, as a query is; they say how they throw)
                 case IInvocationOperation eft when _failed != null && eft.TargetMethod.Name.EndsWith("Async") &&
                                                    (IsEfMethod(eft.TargetMethod) || KernelTypes.Ef.IsContextType(eft.TargetMethod.ContainingType) || IsTransactionType(eft.TargetMethod.ContainingType) ||

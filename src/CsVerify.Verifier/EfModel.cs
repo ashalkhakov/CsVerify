@@ -84,6 +84,11 @@ namespace CsVerify.Verifier
             public List<IPropertySymbol> Collections = new List<IPropertySymbol>();
             /// <summary>A reference navigation's foreign key, a property of this entity (where the model says which).</summary>
             public Dictionary<IPropertySymbol, IPropertySymbol> ForeignKeys = new Dictionary<IPropertySymbol, IPropertySymbol>(SymbolEqualityComparer.Default);
+            /// <summary>
+            /// The collection navigations whose entities each point back by a foreign key (one-to-many, as EF's model
+            /// has it): a row of the entity held is in one such collection at most.
+            /// </summary>
+            public HashSet<IPropertySymbol> OneToMany = new HashSet<IPropertySymbol>(SymbolEqualityComparer.Default);
             /// <summary>A collection navigation's foreign key, a property of the entity it holds (where the model says which).</summary>
             public Dictionary<IPropertySymbol, IPropertySymbol> CollectionKeys = new Dictionary<IPropertySymbol, IPropertySymbol>(SymbolEqualityComparer.Default);
 
@@ -112,6 +117,14 @@ namespace CsVerify.Verifier
 
         /// <summary>Model configuration this reading does not understand, where it could change what is proved.</summary>
         public readonly List<(Location at, string what)> Unread = new List<(Location, string)>();
+
+        /// <summary>
+        /// May a value generator of the model await (a HiLo sequence's, one the program names)? Then AddAsync and
+        /// AddRangeAsync may let other code run before they add; else they add where they are called, as EF says.
+        /// EF's own model says so where it was read; else the configuration's source, and anything of it not read.
+        /// </summary>
+        public bool AsyncGenerators => FromRuntime ? _runtimeAsyncGenerators : _runtimeAsyncGenerators || _namesGenerators || Unread.Count > 0 || _entities.Values.Any(e => e.Unread);
+        private bool _namesGenerators, _runtimeAsyncGenerators;
 
         public INamedTypeSymbol DbContextType { get; }
 
@@ -171,6 +184,7 @@ namespace CsVerify.Verifier
                 .Select(i => i.Expression is MemberAccessExpressionSyntax ma ? ma.Name.Identifier.Text : (i.Expression as IdentifierNameSyntax)?.Identifier.Text)
                 .Where(n => n != null).ToList();
             _providers.UnionWith(called.Where(n => Providers.Contains(n)));
+            _namesGenerators = called.Any(n => n.Contains("HiLo") || n.StartsWith("HasValueGenerator", StringComparison.Ordinal));
             _collation = called.Any(n => n == "UseCollation" || n == "Collate") ||
                 userTrees.Any(t => t.GetRoot().DescendantNodes().OfType<LiteralExpressionSyntax>()
                     .Any(l => l.Token.ValueText.IndexOf("COLLATE", StringComparison.OrdinalIgnoreCase) >= 0 || l.Token.ValueText.Contains("Relational:Collation")));

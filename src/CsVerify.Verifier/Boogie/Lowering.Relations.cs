@@ -188,6 +188,11 @@ namespace CsVerify.Verifier.Boogie
 
         private Rel Step(IInvocationOperation c)
         {
+            // (through a one-to-many navigation: rows of the table of what it holds, with that table's keys)
+            if (NavigatedTable(c) is DbTable held)
+            {
+                return new Rel { Table = held.Entity, Keys = KeysOf(held.Entity, "", 0, true, filtered: !held.IgnoreFilters).ToList() };
+            }
             var args = c.Arguments.OrderBy(a => a.Parameter.Ordinal).Where(a => !IsToken(a.Parameter.Type)).ToList();
             var r = RelOf(args[0].Value)?.Copy();
             if (r == null)
@@ -200,8 +205,15 @@ namespace CsVerify.Verifier.Boogie
                     return Filtered(r, args[1].Value);
                 case "OrderBy" or "OrderByDescending" or "ThenBy" or "ThenByDescending" when args.Count == 2:
                 {
+                    // (the columns among the sort keys: a key that is no column, a ?? b, sorts by what it sorts by, and leaves
+                    // its ties to the keys after it; the order is fixed where those columns hold a key of the rows)
                     var col = PureLambda(args[1].Value) is var (body, p, _) && p != null ? ColumnOf(body, p, r) : null;
-                    r.Order = col == null ? null : c.TargetMethod.Name.StartsWith("Then") ? r.Order?.Append(col).ToList() : new List<string> { col };
+                    var sorted = c.TargetMethod.Name.StartsWith("Then") ? r.Order?.ToList() ?? new List<string>() : new List<string>();
+                    if (col != null)
+                    {
+                        sorted.Add(col);
+                    }
+                    r.Order = sorted;
                     return r;
                 }
                 case "Select" when args.Count == 2:

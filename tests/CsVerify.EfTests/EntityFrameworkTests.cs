@@ -1119,8 +1119,8 @@ public sealed class Store(Db db)
         Spec.Requires(card.Id == 0);
         db.Set<Card>().Add(card);
     }
-    public string Code(int length) =>
-        string.Concat(Enumerable.Range(1, length).Select(_ => digits[System.Security.Cryptography.RandomNumberGenerator.GetInt32(digits.Length)]));
+    public string Code(int length) { Spec.Requires(0 <= length);
+        return string.Concat(Enumerable.Range(1, length).Select(_ => digits[System.Security.Cryptography.RandomNumberGenerator.GetInt32(digits.Length)])); }
     public async Task<Member?> ByEmail(string email) =>
         await db.Set<Member>().AsNoTracking().FirstOrDefaultAsync(m => m.Email!.Equals(email));
 }");
@@ -2320,6 +2320,154 @@ public sealed class Store(Db db)
             {
                 Assert.True(r.Errors("Store." + bad).SequenceEqual(new[] { "CSV1001" }), bad + ": " + r.Explain("Store." + bad));
             }
+        }
+
+        [Fact]
+        public void AnOrder_IsFixedByTheColumnsAmongItsKeys()
+        {
+            // #143, F1: OrderBy(x => x.A ?? x.B).ThenBy(x => x.Id). A sort key that is no column sorts by what it sorts by
+            // and leaves its ties to the keys after it: the order is fixed where the columns among the keys hold a key
+            var r = VerifyEf(@"public sealed class Visit { public long Id { get; set; } public long Owner { get; set; } public DateTime Made { get; set; } public DateTime? SeenAt { get; set; } }
+public sealed class Db(DbContextOptions<Db> options) : DbContext(options)
+{
+    protected override void OnModelCreating(ModelBuilder b) => b.Entity<Visit>().HasKey(x => x.Id);
+}
+public sealed class Visits(Db db)
+{
+    public async Task<List<Visit>> BySeenOrMade(long owner, int take) =>
+        await db.Set<Visit>().AsNoTracking().Where(x => x.Owner == owner).OrderByDescending(x => x.SeenAt ?? x.Made).ThenByDescending(x => x.Id).Take(take).ToListAsync();
+    public async Task<List<Visit>> KeyFirst(int take) =>
+        await db.Set<Visit>().AsNoTracking().OrderBy(x => x.Id).ThenByDescending(x => x.SeenAt ?? x.Made).Take(take).ToListAsync();
+    public async Task<List<Visit>> BySeenOnly(long owner, int take) =>
+        await db.Set<Visit>().AsNoTracking().Where(x => x.Owner == owner).OrderByDescending(x => x.SeenAt ?? x.Made).Take(take).ToListAsync();
+    public async Task<List<Visit>> ThenOwner(int take) =>
+        await db.Set<Visit>().AsNoTracking().OrderByDescending(x => x.SeenAt ?? x.Made).ThenBy(x => x.Owner).Take(take).ToListAsync();
+}");
+            foreach (var ok in new[] { "BySeenOrMade", "KeyFirst" })
+            {
+                Assert.True(r.Errors(ok).Length == 0, r.Explain(ok));
+            }
+            Assert.Equal(new[] { "CSV1031" }, r.Errors("BySeenOnly"));
+            Assert.Equal(new[] { "CSV1031" }, r.Errors("ThenOwner"));
+        }
+
+        [Fact]
+        public void SelectMany_ThroughAOneToManyNavigation_GivesRowsOfTheTableItHolds()
+        {
+            // #143, F2: db.Set<Team>().Where(...).SelectMany(t => t.Badges): rows of Badge's table, each once (a badge is
+            // of one team), so Badge's keys hold of them; which rows, those of the teams the query keeps, isn't said.
+            // The navigation is a read-only list kept in a field
+            var r = VerifyEf(@"public sealed class Badge { public long RowId { get; private set; } public DateTime? GivenAt { get; private set; } }
+public sealed class Team
+{
+    private readonly List<Badge> badges = new();
+    public long Id { get; private set; }
+    public IReadOnlyList<Badge> Badges => badges;
+}
+public sealed class Db(DbContextOptions<Db> options) : DbContext(options)
+{
+    protected override void OnModelCreating(ModelBuilder b)
+    {
+        b.Entity<Team>().HasKey(x => x.Id);
+        b.Entity<Team>().HasMany(x => x.Badges).WithOne().HasForeignKey(""TeamId"");
+        b.Entity<Team>().Navigation(x => x.Badges).HasField(""badges"").UsePropertyAccessMode(PropertyAccessMode.Field);
+        b.Entity<Badge>().HasKey(x => x.RowId);
+    }
+}
+public sealed class Teams(Db db)
+{
+    public async Task<List<Badge>> Given(long team, int take)
+    {
+        Spec.Ensures<List<Badge>>(r => Spec.Forall(0, r.Count, i => r[i].GivenAt != null));
+        return await db.Set<Team>().AsNoTracking().Where(t => t.Id == team).SelectMany(t => t.Badges)
+            .Where(b => b.GivenAt != null).OrderByDescending(b => b.GivenAt).ThenByDescending(b => b.RowId).Take(take).ToListAsync();
+    }
+    public async Task<List<Badge>> NotGiven(long team, int take)
+    {
+        Spec.Ensures<List<Badge>>(r => Spec.Forall(0, r.Count, i => r[i].GivenAt == null));
+        return await db.Set<Team>().AsNoTracking().Where(t => t.Id == team).SelectMany(t => t.Badges)
+            .Where(b => b.GivenAt != null).OrderByDescending(b => b.RowId).Take(take).ToListAsync();
+    }
+    public async Task<List<Badge>> ByDateOnly(long team, int take) =>
+        await db.Set<Team>().AsNoTracking().Where(t => t.Id == team).SelectMany(t => t.Badges).OrderByDescending(b => b.GivenAt).Take(take).ToListAsync();
+    public async Task<Badge?> One(long team, long row) =>
+        await db.Set<Team>().AsNoTracking().Where(t => t.Id == team).SelectMany(t => t.Badges).SingleOrDefaultAsync(b => b.RowId == row);
+    public async Task<Badge?> Any(long team) =>
+        await db.Set<Team>().AsNoTracking().Where(t => t.Id == team).SelectMany(t => t.Badges).SingleOrDefaultAsync();
+}");
+            foreach (var ok in new[] { "Given", "One" })
+            {
+                Assert.True(r.Errors(ok).Length == 0, r.Explain(ok));
+            }
+            Assert.Equal(new[] { "CSV1002" }, r.Errors("NotGiven"));
+            Assert.Equal(new[] { "CSV1031" }, r.Errors("ByDateOnly"));
+            Assert.Equal(new[] { "CSV1001" }, r.Errors("Any"));
+        }
+
+        [Fact]
+        public void AddRange_AddsEachElement_AndALibrarysGenericInterfaceIsAReference()
+        {
+            // #143, D5: AddRange(xs) is Add of each element: EF throws where one meets another instance of its key, so the
+            // keys are still to be generated, or it is CSV1033 as a single Add is. ILogger<T>: a reference of a library's.
+            // AddAsync and AddRangeAsync await only a value generator that does: where the model has none they add where
+            // they are called, so what the caller says of the entities holds; with one, other code runs first
+            const string seeder = @"using Microsoft.Extensions.Logging;
+public sealed class Slot { public long Id { get; set; } public int Start { get; set; } }
+public sealed class Store : DbContext
+{
+    public Store(DbContextOptions<Store> options) : base(options) { }
+    public DbSet<Slot> Slots => Set<Slot>();
+    protected override void OnModelCreating(ModelBuilder b) { b.Entity<Slot>().HasKey(x => x.Id); /*generator*/ }
+}
+public sealed class Ids : Microsoft.EntityFrameworkCore.ValueGeneration.ValueGenerator<long>
+{
+    public override bool GeneratesTemporaryValues => false;
+    public override long Next(Microsoft.EntityFrameworkCore.ChangeTracking.EntityEntry entry) => 1;
+}
+public sealed class Seeder
+{
+    private readonly ILogger<Seeder> logger;
+    public Seeder(ILogger<Seeder> logger) => this.logger = logger;
+    public void AddNew(Store store, List<Slot> missing)
+    {
+        Spec.Requires(Spec.Forall(0, missing.Count, i => missing[i] != null && missing[i].Id == 0));
+        if (missing.Count == 0) { return; }
+        store.Slots.AddRange(missing);
+        logger.LogInformation(""Adding {Count} slots"", missing.Count);
+    }
+    public void AddKeyed(Store store, List<Slot> missing) { store.Slots.AddRange(missing); }
+    public async Task AddLater(Store store, List<Slot> missing) { await store.Slots.AddRangeAsync(missing); }
+    public async Task AddNewLater(Store store, IReadOnlyList<Slot> missing)
+    {
+        Spec.Requires(Spec.Forall(0, missing.Count, i => missing[i] != null && missing[i].Id == 0));
+        await store.Slots.AddRangeAsync(missing);
+        try { await store.SaveChangesAsync(); } catch (DbUpdateException) { }
+    }
+    public async Task OneLater(Store store, Slot s)
+    {
+        Spec.Requires(s.Id == 0);
+        await store.Slots.AddAsync(s);
+        Spec.Assert(store.Entry(s).State == EntityState.Added);
+    }
+    public async Task Made(Store store, List<int> starts) { await store.Slots.AddRangeAsync(starts.Select(s => new Slot { Start = s })); }
+    public void MadeList(Store store, List<int> starts) { var xs = starts.Select(s => new Slot { Start = s }).ToList(); store.Slots.AddRange(xs); }
+    public void MadeKeyed(Store store, List<int> starts) { store.Slots.AddRange(starts.Select(s => new Slot { Id = s, Start = s })); }
+}";
+            var r = VerifyEf(seeder);
+            foreach (var ok in new[] { "Seeder..ctor", "AddNew", "AddNewLater", "OneLater", "Made", "MadeList" })
+            {
+                Assert.True(r.Errors(ok).Length == 0, r.Explain(ok));
+            }
+            foreach (var keyed in new[] { "AddKeyed", "AddLater", "MadeKeyed" })
+            {
+                Assert.Equal(new[] { "CSV1033" }, r.Errors(keyed));
+            }
+            // (a value generator of the program's may await: the entities are as other code left them)
+            var g = VerifyEf(seeder.Replace("/*generator*/", "b.Entity<Slot>().Property(x => x.Id).HasValueGenerator<Ids>();"));
+            Assert.True(g.Errors("AddNew").Length == 0, g.Explain("AddNew"));
+            Assert.True(g.Errors("Made").Length == 0, g.Explain("Made"));
+            Assert.Equal(new[] { "CSV1033" }, g.Errors("AddNewLater"));
+            Assert.Equal(new[] { "CSV1033" }, g.Errors("OneLater"));
         }
 
         [Fact]
