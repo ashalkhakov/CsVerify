@@ -1090,6 +1090,8 @@ namespace CsVerify.Verifier.Boogie
             // (and one of two, a ?? b, c ? a : b, as the flow graph keeps it: whichever it is)
             if (elem != null && InSubset(elem) && (IsSequence(type) || IsLinqGroup(type) || IsQueryHandle(type) && src is IParameterReferenceOperation) &&
                 (src is IParameterReferenceOperation or ILocalReferenceOperation || src is IFlowCaptureReferenceOperation { Id: var either } && _branched.Contains(either) && IsSequence(type) ||
+                 // (a tuple's or an anonymous object's part: a value it was made with)
+                 src is IMemberReferenceOperation { Instance: { } madeOf } && IsTuple(madeOf.Type) && IsSequence(type) ||
                  // (the keys or the values of a dictionary behind its interface: what it maps isn't modeled)
                  src is IPropertyReferenceOperation { Property.Name: "Keys" or "Values", Instance: { } behind } && IsReadOnlyDictionary(behind.Type) && IsSequence(type)))
             {
@@ -1655,33 +1657,6 @@ namespace CsVerify.Verifier.Boogie
                         Elem = KAbs.Of(i, new KOp(TupleMaker(resultElem), a.Elem.At(i), b.Elem.At(i))),
                     };
                 }
-                // (the first group of a GroupBy: the source's elements of its first element's key, in order, as the element
-                // selector makes them, if it has one; none: it throws)
-                case "First" when args.Count == 1 && Unconverted(args[0].Value) is IInvocationOperation gb && IsEnumerableCall(gb.TargetMethod) && gb.TargetMethod.Name == "GroupBy" && _inDatabase == 0 &&
-                                  (gb.Arguments.Length == 2 || gb.Arguments.Length == 3 && LambdaArg(gb, 2).p2 == null):
-                {
-                    var gsrc = Sequence(gb.Arguments.First(a => a.Parameter.Ordinal == 0).Value);
-                    var gkey = LambdaArg(gb, 1);
-                    Emit(KCheck.Of(
-                        Gt(gsrc.Length, KLit.Zero),
-                        "CSV1001",
-                        q.Syntax,
-                        "precondition 'Q.Count(source) > 0' of 'First' might not hold"));
-                    var k = Atom();
-                    var members = FilterAt(gsrc, KAbs.Of(k, SameValue(Apply(gkey, gsrc.Elem.At(k)), Apply(gkey, gsrc.Elem.At(KLit.Zero)), gkey.body.Type)), q.Syntax);
-                    if (gb.Arguments.Length == 2)
-                    {
-                        return members;
-                    }
-                    var es = LambdaArg(gb, 2);
-                    var i = Atom();
-                    return new LSeq
-                    {
-                        Length = members.Length,
-                        Elem = KAbs.Of(i, Apply(es, members.Elem.At(i))),
-                        Type = resultElem,
-                    };
-                }
                 case "Zip" when args.Count == 3:
                 {
                     var a = Sequence(args[0].Value);
@@ -1794,9 +1769,9 @@ namespace CsVerify.Verifier.Boogie
                     var union = FilterAt(both, Unseen(both.Length, same, q.Syntax), q.Syntax);
                     return _inDatabase > 0 ? Sort(union, new List<((IOperation, IParameterSymbol, IParameterSymbol), ITypeSymbol, bool)>(), q.Syntax) : union;
                 }
-                // (groups as values, of a selector that reads their key and count: GroupValue. A database's counts are
-                // bounds; LINQ to Objects' are exact: how many of the source have the key)
-                case "GroupBy" when args.Count == 2 || args.Count == 3 && _inDatabase == 0 && LambdaArg(q, 2).p2 != null:
+                // (a database's groups, of a selector that reads their key and count: GroupValue. Their counts are bounds.
+                // LINQ to Objects' groups are read from GroupBy's definition, Lowering.Queries)
+                case "GroupBy" when args.Count == 2 && _inDatabase > 0:
                 {
                     var src = Sequence(args[0].Value);
                     var key = LambdaArg(q, 1);
@@ -1809,18 +1784,6 @@ namespace CsVerify.Verifier.Boogie
                     var count = LinqMapTerm("[int]int");
                     var j2 = Atom();
                     ShapeFact(Over(KLit.Zero, src.Length, j2, AndAlso(Le(KLit.One, Sel(count, j2)), Le(Sel(count, j2), src.Length))), q.Syntax);
-                    if (_inDatabase == 0)
-                    {
-                        // (exactly: a running count of those with j's key, over the source)
-                        var rc = LinqMapTerm("[int][int]int");
-                        var j3 = Atom();
-                        LinqFact(Over(KLit.Zero, src.Length, j3, Eq(Sel(rc, j3, KLit.Zero), KLit.Zero)), q.Syntax);
-                        var j4 = Atom();
-                        var k = Atom();
-                        LinqFact(Over(KLit.Zero, src.Length, j4, Over(KLit.Zero, src.Length, k, Eq(Sel(rc, j4, Plus(k, KLit.One)), Plus(Sel(rc, j4, k), Ite(SameValue(Apply(key, src.Elem.At(k)), Apply(key, src.Elem.At(j4)), key.body.Type), KLit.One, KLit.Zero))))), q.Syntax);
-                        var j = Atom();
-                        LinqFact(Over(KLit.Zero, src.Length, j, Eq(Sel(count, j), Sel(rc, j, src.Length))), q.Syntax);
-                    }
                     _groupsOf[q] = (src, key, count);
                     var groups = new LSeq
                     {
@@ -1829,23 +1792,6 @@ namespace CsVerify.Verifier.Boogie
                         Type = resultElem,
                         Groups = q,
                     };
-                    // (GroupBy(key, (k, g) => ...): each group's key and itself, to the selector)
-                    if (args.Count == 3)
-                    {
-                        var sel = LambdaArg(q, 2);
-                        _groupParams[sel.p2] = (src, key, count);
-                        var i = Atom();
-                        return new LSeq
-                        {
-                            Length = firsts.Length,
-                            Type = resultElem,
-                            Elem = KAbs.Of(i, Apply(sel, Apply(key, src.Elem.At(firsts.Index.At(i))), firsts.Index.At(i))),
-                        };
-                    }
-                    if (_inDatabase == 0)
-                    {
-                        return groups;
-                    }
                     var sorted = Sort(groups, new List<((IOperation, IParameterSymbol, IParameterSymbol), ITypeSymbol, bool)>(), q.Syntax);
                     sorted.Groups = q;
                     return sorted;
@@ -1870,65 +1816,10 @@ namespace CsVerify.Verifier.Boogie
                     };
                     return _inDatabase > 0 ? Sort(joined, new List<((IOperation, IParameterSymbol, IParameterSymbol), ITypeSymbol, bool)>(), q.Syntax) : joined;
                 }
-                // (each outer element with its matches, in LINQ to Objects: how many, exactly, as the selector reads them)
-                case "GroupJoin" when args.Count == 5 && _inDatabase == 0:
-                {
-                    var o = Sequence(args[0].Value);
-                    var inner = Sequence(args[1].Value);
-                    var (okey, ikey, sel) = (LambdaArg(q, 2), LambdaArg(q, 3), LambdaArg(q, 4));
-                    var count = LinqMapTerm("[int]int");
-                    var rc = LinqMapTerm("[int][int]int");
-                    var j2 = Atom();
-                    LinqFact(Over(KLit.Zero, o.Length, j2, Eq(Sel(rc, j2, KLit.Zero), KLit.Zero)), q.Syntax);
-                    var j3 = Atom();
-                    var k = Atom();
-                    LinqFact(Over(KLit.Zero, o.Length, j3, Over(KLit.Zero, inner.Length, k, Eq(Sel(rc, j3, Plus(k, KLit.One)), Plus(Sel(rc, j3, k), Ite(JoinKeysEqual(Apply(okey, o.Elem.At(j3)), Apply(ikey, inner.Elem.At(k)), okey.body.Type), KLit.One, KLit.Zero))))), q.Syntax);
-                    var j4 = Atom();
-                    LinqFact(Over(KLit.Zero, o.Length, j4, Eq(Sel(count, j4), Sel(rc, j4, inner.Length))), q.Syntax);
-                    var j = Atom();
-                    ShapeFact(Over(KLit.Zero, o.Length, j, AndAlso(Le(KLit.Zero, Sel(count, j)), Le(Sel(count, j), inner.Length))), q.Syntax);
-                    _groupParams[sel.p2] = (inner, null, count);
-                    var i = Atom();
-                    return new LSeq
-                    {
-                        Length = o.Length,
-                        Elem = KAbs.Of(i, Apply(sel, o.Elem.At(i), i)),
-                        Type = resultElem,
-                    };
-                }
-                // (RightJoin: each inner element, in order, with its matches in the outer's order, or with none (the default)
-                // where it has none, as LeftJoin's the other way round)
-                case "RightJoin" when args.Count == 5 && _inDatabase == 0:
-                {
-                    var o = Sequence(args[0].Value);
-                    var inner = Sequence(args[1].Value);
-                    var (okey, ikey, sel) = (LambdaArg(q, 2), LambdaArg(q, 3), LambdaArg(q, 4));
-                    var none = IsNullable(sel.p1.Type) ? KLit.Null : Default(sel.p1.Type) ?? throw new NotTranslated("a RightJoin's default of " + sel.p1.Type);
-                    var j2 = Atom();
-                    var ext = new LSeq
-                    {
-                        Length = Plus(o.Length, KLit.One),
-                        Type = o.Type,
-                        Elem = KAbs.Of(j2, Ite(Lt(j2, o.Length), o.Elem.At(j2), none)),
-                    };
-                    var pairs = Flatten(inner, Atom(), ext, q.Syntax, out var byInner, out var within, whole: true);
-                    var i2 = Atom();
-                    var j = Atom();
-                    var kept = FilterAt(pairs, KAbs.Of(i2, Ite(Lt(within.At(i2), o.Length), KeysMatch(within.At(i2), byInner.At(i2), okey, o, ikey, inner),
-                        Not(Over(KLit.Zero, o.Length, j, KeysMatch(j, byInner.At(i2), okey, o, ikey, inner), forall: false)))), q.Syntax);
-                    var sx = (sel.body, sel.p1, (IParameterSymbol)null);
-                    var i = Atom();
-                    return new LSeq
-                    {
-                        Length = kept.Length,
-                        Type = resultElem,
-                        Elem = KAbs.Of(i, KLet.Of("q$" + sel.p2.Name, inner.Elem.At(byInner.At(kept.Index.At(i))), Apply(sx, ext.Elem.At(within.At(kept.Index.At(i)))))),
-                    };
-                }
                 // (LeftJoin: each outer element, in order, with its matches in the inner's order, or with none (the
                 // default) where it has none: the pairs of an outer element and an inner one, or the default after them,
                 // that are kept)
-                case "LeftJoin" when args.Count == 5:
+                case "LeftJoin" when args.Count == 5 && _inDatabase > 0:
                 {
                     var o = Sequence(args[0].Value);
                     var inner = Sequence(args[1].Value);
@@ -1979,34 +1870,18 @@ namespace CsVerify.Verifier.Boogie
                 src = Unconverted(tq.Operation);
             }
             ILocalSymbol groupOf = src is ILocalReferenceOperation gl && IsGrouping(gl.Type) ? gl.Local : null;
-            // (a GroupJoin's rows, and a row's group: row.os)
-            ILocalSymbol joinGroupOf = src is IPropertyReferenceOperation { Instance: ILocalReferenceOperation jr } jp && _joinRows.TryGetValue(jr.Local, out var jrow) &&
-                                       jrow.members.TryGetValue(jp.Property.Name, out var jm) && jm == "group" ? jr.Local : null;
-            bool joinRows = src is IInvocationOperation gjq && IsEnumerableCall(gjq.TargetMethod) && gjq.TargetMethod.Name == "GroupJoin";
             // (and a collection interface's, of any expression, a variable or a property: read where the loop starts, as a
             // query is)
-            if (groupOf == null && joinGroupOf == null && !(src is IInvocationOperation q && IsEnumerableCall(q.TargetMethod)) &&
-                !IsCollectionInterface(src.Type))
+            // (and a sequence a tuple or an anonymous object was made with, a GroupJoin row's matches: read as a value)
+            if (groupOf == null && !(src is IInvocationOperation q && IsEnumerableCall(q.TargetMethod)) &&
+                !IsCollectionInterface(src.Type) && !(src is IMemberReferenceOperation { Instance: { } madeOf } && IsTuple(madeOf.Type) && IsSequence(src.Type)))
             {
                 return false;
             }
             var element = fo.Locals.FirstOrDefault()?.Type;
-            if (element == null || !(InSubset(element) || IsGrouping(element) || joinRows))
+            if (element == null || !(InSubset(element) || IsGrouping(element)))
             {
                 return false;
-            }
-            if (joinRows)
-            {
-                var members = JoinRowMembers((IInvocationOperation)src);
-                foreach (var l in fo.Locals)
-                {
-                    _joinRows[l] = ((IInvocationOperation)src, members, null);
-                    // (a row is its outer element's index)
-                    if (!_p.Locals.Any(x => x.Name == Local(l)))
-                    {
-                        _p.AddLocal(KLocal.Of(Local(l), "int"));
-                    }
-                }
             }
             var capture = cfg.Blocks.SelectMany(b => b.Operations).OfType<IFlowCaptureOperation>()
                 .FirstOrDefault(c => c.Syntax == fs.Expression && c.Value is IInvocationOperation gi && gi.TargetMethod.Name == "GetEnumerator");
@@ -2024,13 +1899,12 @@ namespace CsVerify.Verifier.Boogie
                 Type = collection.Type,
                 Element = element,
                 At = fs.Expression,
-                Query = joinGroupOf == null ? src : null,
+                Query = src,
                 GroupOf = groupOf,
-                JoinGroupOf = joinGroupOf,
                 Mat = "fe$" + n + "$m",
                 Count = Declare($"fe${n}$n", _model.Compilation.GetSpecialType(SpecialType.System_Int32)),
             };
-            _p.AddLocal(KLocal.Of(fe.Mat, "[int]" + (IsGrouping(element) || joinRows ? "int" : TypeOf(element))));
+            _p.AddLocal(KLocal.Of(fe.Mat, "[int]" + (IsGrouping(element) ? "int" : TypeOf(element))));
             _forEach[capture.Id] = fe;
             _forEachAt[head.Ordinal] = fe;
             foreach (var l in fo.Locals)
@@ -2066,46 +1940,6 @@ namespace CsVerify.Verifier.Boogie
                 var gv = new KVar(Declare(Local(fe.GroupOf), fe.GroupOf.Type));
                 var x = Atom();
                 seq = Filter(src, KAbs.Of(x, SameValue(Apply(g.key, x), Apply(g.key, src.Elem.At(gv)), g.key.Item1.Type)), at);
-            }
-            else if (fe.JoinGroupOf != null)
-            {
-                // (a GroupJoin row's group: the inner elements, as read where the rows were, whose key is the row's outer element's)
-                var j = _joinRows[fe.JoinGroupOf].read ?? throw new NotTranslated("a GroupJoin's group not of its rows read here");
-                var rv = new KVar(Declare(Local(fe.JoinGroupOf), fe.JoinGroupOf.Type));
-                var i = Atom();
-                var inner = new LSeq
-                {
-                    Length = new KVar(j.innerCount),
-                    Elem = KAbs.Of(i, Sel(j.innerMap, i)),
-                    Type = j.innerType,
-                };
-                var outerElem = Sel(j.outerMap, rv);
-                var x = Atom();
-                seq = Filter(inner, KAbs.Of(x, SameValue(Apply(j.ikey, x), Apply(j.okey, outerElem), j.okey.Item1.Type)), at);
-            }
-            else if (Unconverted(fe.Query) is IInvocationOperation gj && gj.TargetMethod.Name == "GroupJoin" && gj.Arguments.Length == 5)
-            {
-                // (a GroupJoin: a row for each outer element, in order, its group the inner ones of its key; both read now)
-                var args = gj.Arguments.OrderBy(a => a.Parameter.Ordinal).ToList();
-                var outer = Sequence(args[0].Value);
-                var innerSrc = Sequence(args[1].Value);
-                var (okey, ikey) = (LambdaArg(gj, 2), LambdaArg(gj, 3));
-                var oc = Declare("t$" + _temps++, _model.Compilation.GetSpecialType(SpecialType.System_Int32));
-                Emit(KAssign.Of(oc, outer.Length));
-                var ic = Declare("t$" + _temps++, _model.Compilation.GetSpecialType(SpecialType.System_Int32));
-                Emit(KAssign.Of(ic, innerSrc.Length));
-                var read = (outerMap: ReadIntoMap(outer, at), outerCount: oc, innerMap: ReadIntoMap(innerSrc, at), innerCount: ic, okey, ikey, outerType: outer.Type, innerType: innerSrc.Type);
-                foreach (var l in _forEachOf.Where(kv => kv.Value == fe).Select(kv => kv.Key))
-                {
-                    _joinRows[l] = (_joinRows[l].join, _joinRows[l].members, read);
-                }
-                var i = Atom();
-                seq = new LSeq
-                {
-                    Length = new KVar(oc),
-                    Elem = KAbs.Of(i, i),
-                    Type = fe.Element,
-                };
             }
             else if (Unconverted(fe.Query) is IInvocationOperation gb && gb.TargetMethod.Name == "GroupBy" && gb.Arguments.Length == 2 && IsGrouping(fe.Element) && OfDatabase(gb))
             {
@@ -2148,62 +1982,6 @@ namespace CsVerify.Verifier.Boogie
             var i3 = Atom();
             LinqFact(Over(KLit.Zero, new KVar(fe.Count), i3, Eq(Sel(fe.Mat, i3), seq.Elem.At(i3))), at);
             Emit(KAssign.Of(fe.Index, KLit.Zero));
-        }
-
-        private string ReadIntoMap(LSeq sq, SyntaxNode at)
-        {
-            var map = LinqMap("[int]" + TypeOf(sq.Type));
-            var i = Atom();
-            LinqFact(Over(KLit.Zero, sq.Length, i, Eq(Sel(map, i), sq.Elem.At(i))), at);
-            return map;
-        }
-
-        /// <summary>A GroupJoin's rows by their variable: the query, what each member of a row is (the outer element, or the group), and what was read where the loop started.</summary>
-        private readonly Dictionary<ILocalSymbol, (IInvocationOperation join, Dictionary<string, string> members,
-            (string outerMap, string outerCount, string innerMap, string innerCount, (IOperation, IParameterSymbol, IParameterSymbol) okey, (IOperation, IParameterSymbol, IParameterSymbol) ikey, ITypeSymbol outerType, ITypeSymbol innerType)? read)> _joinRows =
-            new Dictionary<ILocalSymbol, (IInvocationOperation, Dictionary<string, string>, (string, string, string, string, (IOperation, IParameterSymbol, IParameterSymbol), (IOperation, IParameterSymbol, IParameterSymbol), ITypeSymbol, ITypeSymbol)?)>(SymbolEqualityComparer.Default);
-
-        /// <summary>A GroupJoin's result selector, (c, os) => new { c, os }: each member of the row, "outer" or "group".</summary>
-        private static Dictionary<string, string> JoinRowMembers(IInvocationOperation join)
-        {
-            var arg = Unconverted(join.Arguments.First(a => a.Parameter.Ordinal == 4).Value);
-            if (arg is IDelegateCreationOperation dc)
-            {
-                arg = Unconverted(dc.Target);
-            }
-            if (!(arg is IAnonymousFunctionOperation f) || f.Symbol.Parameters.Length != 2 || f.Body.Operations.Length != 1 ||
-                !(f.Body.Operations[0] is IReturnOperation { ReturnedValue: var rv } && Unconverted(rv) is IAnonymousObjectCreationOperation ao))
-            {
-                throw new NotTranslated("a GroupJoin whose result isn't an anonymous object of its row and its group");
-            }
-            var members = new Dictionary<string, string>();
-            foreach (var init in ao.Initializers)
-            {
-                if (!(init is ISimpleAssignmentOperation { Target: IPropertyReferenceOperation tp, Value: var v } && Unconverted(v) is IParameterReferenceOperation pr))
-                {
-                    throw new NotTranslated("a GroupJoin's result member that isn't its row or its group");
-                }
-                members[tp.Property.Name] = SymbolEqualityComparer.Default.Equals(pr.Parameter, f.Symbol.Parameters[0]) ? "outer" : "group";
-            }
-            return members;
-        }
-
-        /// <summary>A GroupJoin row's outer member (row.c): the outer element at the row's index; null for anything else.</summary>
-        private KExpr JoinRowMember(IPropertyReferenceOperation p)
-        {
-            if (!(p.Instance is ILocalReferenceOperation l) || !_joinRows.TryGetValue(l.Local, out var row) || !row.members.TryGetValue(p.Property.Name, out var kind))
-            {
-                return null;
-            }
-            if (kind != "outer")
-            {
-                throw new NotTranslated("a GroupJoin's group other than as a foreach's");
-            }
-            if (row.read == null)
-            {
-                throw new NotTranslated("a GroupJoin's row not read here");
-            }
-            return Sel(row.read.Value.outerMap, new KVar(Declare(Local(l.Local), l.Local.Type)));
         }
 
         /// <summary>A group's Key: its first element's key.</summary>

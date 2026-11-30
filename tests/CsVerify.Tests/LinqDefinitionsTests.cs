@@ -205,6 +205,16 @@ public sealed class Tag { public int Id { get; set; } public int W { get; set; }
         var n = (from x in a join y in b on x equals y into ys select ys.Count()).First();
         Spec.Assert(n == 2);
     }
+    // (rows that keep their matches: a sequence made for each, read where the row's part is)
+    public static void Rows(int[] a, int[] b)
+    {
+        Spec.Requires(a.Length == 2 && b.Length == 3 && a[0] == 2 && a[1] == 9 && b[0] == 2 && b[1] == 5 && b[2] == 2);
+        var rows = a.GroupJoin(b, x => x, y => y, (x, ys) => new { x, ys }).ToList();
+        var n = rows[0].ys.Count();
+        Spec.Assert(rows.Count == 2 && n == 2);
+        foreach (var row in from x in a join y in b on x equals y into ys select new { x, ys })
+            foreach (var y in row.ys) Spec.Assert(y == row.x);
+    }
     public static void Wrong(int[] a)
     {
         Spec.Requires(a.Length == 3 && a[0] == 2 && a[1] == 2 && a[2] == 5);
@@ -218,7 +228,7 @@ public sealed class Tag { public int Id { get; set; } public int W { get; set; }
         Spec.Assert(first.Key == 3);
     }
 }");
-            Verifies(r, "L.Keys", "L.Sizes", "L.Sums", "L.Doubled", "L.AsValues", "L.Joined");
+            Verifies(r, "L.Keys", "L.Sizes", "L.Sums", "L.Doubled", "L.AsValues", "L.Joined", "L.Rows");
             Assert.Equal(new[] { "CSV1004" }, r.Errors("L.Wrong"));
             Assert.Equal(new[] { "CSV1004" }, r.Errors("L.WrongKey"));
         }

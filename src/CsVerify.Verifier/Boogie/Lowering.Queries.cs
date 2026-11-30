@@ -785,7 +785,7 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>
         /// A term as it leaves the reading of definitions, for the program's code or for the solver: a group in it is
-        /// the value it is (GroupValue); a comprehension of each element is no value there.
+        /// the value it is (GroupValue), and a comprehension the sequence made for it (SequenceValue).
         /// </summary>
         private KExpr Leaving(KExpr term) => _queryTerms.Count > 0 || _groupTerms.Count > 0 ? new Leave(this).Visit(term) : term;
 
@@ -800,12 +800,12 @@ namespace CsVerify.Verifier.Boogie
 
             protected override KExpr VisitVar(KVar v) =>
                 _lowering._groupTerms.TryGetValue(v.Name, out var g) ? _lowering.GroupValue(g, new KExpr[0])
-                : _lowering._queryTerms.ContainsKey(v.Name) ? throw new NotTranslated("LINQ: a comprehension as a value")
+                : _lowering._queryTerms.ContainsKey(v.Name) ? _lowering.SequenceValue(v, null, null)
                 : v;
 
             protected override KExpr Rebuild(KExpr e) =>
                 e is KOp op && _lowering._groupTerms.TryGetValue(op.Op, out var g) ? _lowering.GroupValue(g, All(op.Args))
-                : e is KOp of && _lowering._queryTerms.ContainsKey(of.Op) ? throw new NotTranslated("LINQ: a comprehension of each element, as a value")
+                : e is KOp of && _lowering._queryTerms.ContainsKey(of.Op) ? _lowering.SequenceValue(new KOp(of.Op, All(of.Args)), null, null)
                 : base.Rebuild(e);
         }
 
@@ -873,12 +873,14 @@ namespace CsVerify.Verifier.Boogie
                 }
                 try
                 {
+                    at ??= _decl;
+                    var elements = Compile(q, at);
+                    element ??= q.ElementType ?? elements.Type;
                     var value = q.Value = LinqMapTerm("Ref");
                     if (_side > 0)
                     {
                         _sideValues.Add(q);
                     }
-                    var elements = Compile(q, at);
                     ShapeFact(AndAlso(NotNull(value), SequenceMade(value)), at);
                     ShapeFact(Eq(SequenceLength(value), elements.Length), at, SequenceLength(value));
                     var i = Atom();

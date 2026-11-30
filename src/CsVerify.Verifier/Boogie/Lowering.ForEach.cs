@@ -47,8 +47,6 @@ namespace CsVerify.Verifier.Boogie
             /// variable), into the map Mat of Count elements.</summary>
             public IOperation Query;
             public ILocalSymbol GroupOf;
-            /// <summary>A GroupJoin's group of a row (the loop over row.os): the row's variable.</summary>
-            public ILocalSymbol JoinGroupOf;
             public string Mat, Count;
             public SyntaxNode At;
         }

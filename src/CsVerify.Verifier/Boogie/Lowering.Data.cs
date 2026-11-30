@@ -282,8 +282,6 @@ namespace CsVerify.Verifier.Boogie
                     }
                     return key;
                 }
-                case IPropertyReferenceOperation jrm when jrm.Instance is ILocalReferenceOperation jrl && _joinRows.ContainsKey(jrl.Local) && JoinRowMember(jrm) is KExpr jrv:
-                    return jrv;
                 case IPropertyReferenceOperation ap when ap.Instance != null && ap.Instance.Type?.IsAnonymousType == true && IsTuple(ap.Instance.Type) && PartIndex(ap.Instance.Type, ap.Property.Name) is int pi && pi >= 0:
                     return TupleItem(Lower(ap.Instance, mode), ap.Instance.Type, pi);
                 // (a pointer's or a memory view's ghost property: a function of it)

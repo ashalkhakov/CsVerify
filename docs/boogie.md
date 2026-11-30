@@ -568,10 +568,10 @@ are bounds); over a database's `GroupBy`, each group is its key's first element'
 over it the source's elements of that key, as read when the groups were (LINQ to Objects' groups are values, below). Lambdas are inlined where they are pure
 expressions (anonymous objects and tuples in them are tuples, made by a function of their parts); the running counts
 and permutations are maps havocked where the call is, their definitions assumed, so a call in a loop gets new ones each
-time round. Query syntax (`from s in xs let b = ... where ... select b`) is the calls it is. A `GroupJoin` looped over
-(`from c in cs join o in os on k(c) equals k'(o) into g select new { c, g }`) is a row for each outer element, its
-index, both sequences read where the loop starts; `row.c` is the outer element, and a loop over `row.g` runs over the
-inner elements whose key is the row's. The members not named here are not translated (CSV1902).
+time round. Query syntax (`from s in xs let b = ... where ... select b`) is the calls it is. A `GroupJoin` whose rows
+keep their matches (`from c in cs join o in os on k(c) equals k'(o) into g select new { c, g }`) is read like any
+other: each row a tuple whose part is the sequence made for that row's matches (below), which a loop over `row.g`
+or a member called on it reads. The members not named here are not translated (CSV1902).
 
 **A comprehension for each element.** A definition's body may yield a comprehension or a group for each element
 it binds (`GroupBy`'s groups, `GroupJoin`'s matches), and a lambda's body may call a member on its element's own
@@ -592,10 +592,12 @@ leaves the reader: `Leaving`) is a value of its own for each index it was made u
 each used where it is read (its own term the trigger); one a method is given is a value nothing more is known of,
 with one element at least (`Q.Group` throws on none). So `g.Key`, `g.Count()`, a `foreach` over a group and a
 lambda's procedure called with a group all read the same functions. A comprehension a lambda takes as an
-`IEnumerable<T>` (`(k, g) => g.Sum()`, `(x, ys) => ys.Count()`) is likewise an object made for it, marked
-`$seq.made(s)`, with `$seq.len(s)` and `$seq.elem.T(s, i)` (`SequenceValue`); a sequence a method is given has
-those where it is one made. Where the reader can't give a term a value (a comprehension of each element kept in
-a tuple), the call is read as it was before definitions were (`_declinable`, what was written for it taken back).
+`IEnumerable<T>` (`(k, g) => g.Sum()`, `(x, ys) => ys.Count()`), or that a row keeps (`new { c, os }`), is
+likewise an object made for it, marked `$seq.made(s)`, with `$seq.len(s)` and `$seq.elem.T(s, i)`
+(`SequenceValue`); a sequence a method is given, or a tuple's part, has those where it is one made. Where a call
+has what only the reader reads and the reader can't finish (a lambda's body it has no term for), the call is read
+as it was before definitions were (`_declinable`, what was written for it taken back). The cases of
+`Lowering.Linq` for groups and joins are a database's now; LINQ to Objects has none of its own for them.
 
 **Quantifier weights.** A fact that names a new element of each element it is used of (`Unseen`'s witness: where
 an element isn't the first of its value, `seen[j]` is an earlier one that is) is an instance generator: each

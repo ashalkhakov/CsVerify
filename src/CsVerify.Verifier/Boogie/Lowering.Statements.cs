@@ -577,7 +577,7 @@ namespace CsVerify.Verifier.Boogie
         {
             switch (op)
             {
-                case IFlowCaptureOperation qe when _forEach.TryGetValue(qe.Id, out var qf) && (qf.Query != null || qf.GroupOf != null || qf.JoinGroupOf != null):
+                case IFlowCaptureOperation qe when _forEach.TryGetValue(qe.Id, out var qf) && (qf.Query != null || qf.GroupOf != null):
                     StartQueryLoop(qf);
                     return;
                 case IFlowCaptureOperation ae when _asyncEach.ContainsKey(ae.Id):

@@ -280,8 +280,9 @@ namespace CsVerify.Verifier.Boogie
                 case IPropertyReferenceOperation { Property.Name: "Value", Instance: IPropertyReferenceOperation { Property.Name: "Obj" } obj } when IsView(obj.Instance?.Type) || IsShare(obj.Instance?.Type):
                     return Spec(obj.Instance, result);
                 // (a [Pure] computed property: its getter, a function; in a contract class, the member it specifies)
+                // (of a type parameter's type, read where the type is known: the value in the box, as a field's is)
                 case IPropertyReferenceOperation cp when Specified(cp.Property) is IPropertySymbol sp && IsComputed(sp) && sp.GetMethod != null && _isFunction(sp.GetMethod):
-                    return new KFnCall
+                    return Unbox(new KFnCall
                     {
                         Callee = OnThis(Specified(cp.Property).GetMethod, cp.Instance),
                         Receiver = cp.Instance == null ? null : Spec(cp.Instance, result),
@@ -289,7 +290,7 @@ namespace CsVerify.Verifier.Boogie
                         ReceiverAt = cp.Instance?.Syntax,
                         Args = cp.Arguments.OrderBy(a => a.Parameter.Ordinal).Select(a => Spec(a.Value, result)).ToArray(),
                         At = cp.Syntax,
-                    };
+                    }, sp.OriginalDefinition.Type, cp.Property.Type);
                 case IPropertyReferenceOperation pf when !(IsComputed(pf.Property) && !IsField(pf.Property.OriginalDefinition) && !_isFunction(pf.Property.GetMethod)) && !LibraryProperty(pf) && !(pf.Property.Name == "Length" && IsArray(ActualArray(pf.Instance?.Type))) && !IsString(pf.Instance?.Type) && CollectionOf(pf.Instance?.Type) == null && !IsPair(pf.Instance?.Type) && !SpecSymbols.IsCsVerifyType(pf.Instance?.Type, "Seq`1") &&
                                                       !SpecSymbols.IsCsVerifyType(pf.Instance?.Type, "Ghost`1") && !SpecSymbols.IsCsVerifyType(pf.Instance?.Type, "Map`2") && !IsCollectionInterface(pf.Property.ContainingType) && !GenericCount(pf) && !IsMemValue(pf.Instance?.Type) && !IsSealedValue(pf.Instance?.Type) && !IsGivenTask(pf.Instance?.Type):
                 {

@@ -413,5 +413,42 @@ public static class Use
             Assert.Equal(new[] { "CSV1902" }, r.Errors("G.Nested"));
             Assert.Equal(new[] { "CSV1902" }, r.Errors("G.Deep"));
         }
+
+        [Fact]
+        public void AGenericClasssProperty_IsReadAsItsTypeWhereTheTypeIsKnown()
+        {
+            // (a class's field of its type parameter holds a box; a computed property of that type, read where the
+            // type argument is known, is the value in the box, as a method's result is)
+            var r = Harness.Verify(Usings + @"public sealed class Cell<T>
+{
+    private T v;
+    public Cell(T x) { v = x; }
+    public T Get() { Spec.Ensures<T>(r => Spec.Equal(Ghost.Of(r), Ghost.Of(v))); return v; }
+    public void Set(T x) { v = x; }
+    public T Value => v;
+}
+public static class G
+{
+    public static int Direct(Cell<int> c) => c.Value;
+    public static bool Flag(Cell<bool> c) => c.Value;
+    public static void Known(Cell<int> c)
+    {
+        Spec.Requires(c.Value == 7);
+        var x = c.Get();
+        Spec.Assert(x == 7);
+    }
+    public static void Wrong(Cell<int> c)
+    {
+        Spec.Requires(c.Value == 7);
+        var x = c.Get();
+        Spec.Assert(x == 8);
+    }
+}");
+            foreach (var m in new[] { "G.Direct", "G.Flag", "G.Known" })
+            {
+                Assert.True(r.Errors(m).Length == 0, r.Explain(m));
+            }
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("G.Wrong"));
+        }
     }
 }
