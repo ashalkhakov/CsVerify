@@ -221,11 +221,6 @@ namespace CsVerify.Verifier.Boogie
                     case IInvocationOperation { TargetMethod: var m } when m.MethodKind != MethodKind.DelegateInvoke && !SpecSymbols.IsSpecClass(m.ContainingType) && DefinitionOf(m) is IMethodSymbol other:
                         ok &= Readable(other) && !GenericFolds(other).Any();
                         break;
-                    // (a quantifier under a comprehension's bound element, a left join's "no inner element matches": read
-                    // exactly, but the solver doesn't count through it; the tailored reading of Lowering.Linq stays for those)
-                    case IInvocationOperation { TargetMethod: { Name: "Forall" or "Exists" } m } when SpecSymbols.IsSpecClass(m.ContainingType) && UnderLambda(op):
-                        ok = false;
-                        break;
                     case IInvocationOperation { TargetMethod: var m }:
                         // (a lambda the definition was given, applied: to values, to a comprehension, to a group)
                         ok &= m.MethodKind == MethodKind.DelegateInvoke ||

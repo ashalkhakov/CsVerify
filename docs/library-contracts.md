@@ -311,7 +311,9 @@ These make views too, read the same way:
   key (by `EqualityComparer<TKey>.Default`; a null key matches none), in order. It is a filter over all the pairs, the
   normal form of a join comprehension in Cheney, Lindley and Wadler's "A Practical Theory of Language-Integrated Query"
   (ICFP 2013).
-- `LeftJoin` and `RightJoin`: the same, with each element that matches none paired with default, in its place.
+- `LeftJoin` and `RightJoin`: the same, with each element that matches none paired with default, in its place. The
+  result selector is given both kinds of pair: `(r, t) => t.W` is reported (a row with no match has `t` null),
+  `(r, t) => t == null ? 0 : r.D / t.W` is checked of the matches.
 - `SelectMany(x => x.Items)`, where the inner sequence is a List, an array or a list interface: the inner sequences one
   after another; `SelectMany(x => ..., (x, y) => ...)` the result selector's values on each pair.
 - `GroupBy(x => key)`: the groups in the order their keys first appear, each with its key (`g.Key`) and its elements,

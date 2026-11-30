@@ -263,6 +263,37 @@ public sealed class Tag { public int Id { get; set; } public int W { get; set; }
         }
 
         [Fact]
+        public void AnOuterJoinsLambda_IsCheckedOnThePairsItIsGiven()
+        {
+            // (LeftJoin's and RightJoin's definitions: each element with its matches, or with default where it has
+            // none. The result selector is given both kinds of pair, and must take the default)
+            var r = Harness.Verify(Rows + @"public static class L
+{
+    public static int Left(List<Row> rows, List<Tag> tags)
+    {
+        Spec.Requires(Spec.Forall(0, tags.Count, i => tags[i] != null && tags[i].W > 0));
+        return rows.LeftJoin(tags, r => r.D, t => t.Id, (r, t) => t == null ? 0 : r.D / t.W).Count();
+    }
+    public static int LeftAny(List<Row> rows, List<Tag> tags) => rows.LeftJoin(tags, r => r.D, t => t.Id, (r, t) => t == null ? 0 : r.D / t.W).Count();
+    public static int LeftNoMatch(List<Row> rows, List<Tag> tags) => rows.LeftJoin(tags, r => r.D, t => t.Id, (r, t) => t!.W).Count();
+    public static int Right(List<Row> rows, List<Tag> tags)
+    {
+        Spec.Requires(Spec.Forall(0, tags.Count, i => tags[i] != null && tags[i].W > 0));
+        return rows.RightJoin(tags, r => r.D, t => t.Id, (r, t) => r == null ? 0 : r.D / t.W).Count();
+    }
+    public static void Counted(int[] ids, int[] owners)
+    {
+        Spec.Requires(ids.Length == 2 && ids[0] == 1 && ids[1] == 2 && owners.Length == 2 && owners[0] == 2 && owners[1] == 2);
+        var n = ids.LeftJoin(owners, i => i, o => o, (i, o) => i).Count(); Spec.Assert(n == 3);
+        var m = ids.RightJoin(owners, i => i, o => o, (i, o) => o).Count(); Spec.Assert(m == 2);
+    }
+}");
+            Verifies(r, "L.Left", "L.Right", "L.Counted");
+            LambdaFails(r, "CSV1009", "L.LeftAny");
+            LambdaFails(r, "CSV1013", "L.LeftNoMatch");
+        }
+
+        [Fact]
         public void AnOperatorOfThePrograms_IsItsOwnDefinition()
         {
             // (a [Comprehensions] class's members are functions, as Dafny's: read where they are called, as LINQ's
