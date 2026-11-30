@@ -908,7 +908,7 @@ namespace CsVerify.Verifier.Boogie
                 // (a collection through its interface, neither an array nor a modeled collection: values of the state)
                 Line("function $ocount(r: Ref, s: St): int;");
                 Line("axiom (forall r: Ref, s: St :: { $ocount(r, s) } 0 <= $ocount(r, s) && $ocount(r, s) <= 2147483647);");
-                foreach (var k in ElementTypes.Where(t => !(t is SpecialType.System_Single or SpecialType.System_Double)).Select(t => t == SpecialType.System_Object ? "Ref" : t.ToString().Substring("System_".Length)).Append(OpaqueKind))
+                foreach (var k in ElementTypes.Where(t => !(t is SpecialType.System_Single or SpecialType.System_Double)).Select(t => t == SpecialType.System_Object ? "Ref" : t.ToString().Substring("System_".Length)).Append(OpaqueKind).Append(BoxKindName))
                 {
                     Line($"function $oitem.{k}(r: Ref, i: int, s: St): {BoogieOf(k)};");
                     if (k is not ("Ref" or "Boolean" or OpaqueKind or BoxKindName))

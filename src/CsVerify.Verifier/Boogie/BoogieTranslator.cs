@@ -183,7 +183,7 @@ namespace CsVerify.Verifier.Boogie
         private static bool ReturnsInSubset(IMethodSymbol m)
         {
             var returns = Returns(m);
-            return returns == null || InSubset(returns);
+            return returns == null || InSubset(returns) && !NestsBoxCollection(returns);
         }
 
         /// <summary>
@@ -194,7 +194,7 @@ namespace CsVerify.Verifier.Boogie
         {
             var inTaken = p.RefKind != RefKind.In || HoldsShare(p) || IsMemView(p.Type) || InValue(p);
             var shareHeld = !IsShare(p.Type) || HoldsShare(p);
-            return inTaken && p.RefKind != RefKind.RefReadOnlyParameter && InSubset(p.Type) && shareHeld;
+            return inTaken && p.RefKind != RefKind.RefReadOnlyParameter && InSubset(p.Type) && shareHeld && !NestsBoxCollection(p.Type);
         }
 
         /// <summary>Spec.Reads only of a [Pure] one, a getter, or a lambda or local function.</summary>
@@ -820,7 +820,10 @@ namespace CsVerify.Verifier.Boogie
             {
                 FunctionFields(p.Source.Method);
             }
-            var models = _pending.SelectMany(p => p.Source.Models.Values).Concat(_signatures.Values.SelectMany(s => s.Models.Values)).Concat(_functionModels.Values)
+            // (generic code may read an array's cells as boxes: the boxes' rows, declared where there is generic code)
+            var boxes = _pending.Any(p => p.Source.Method.IsGenericMethod)
+                ? new[] { new ModelMap { Name = BoxItems, Type = "[Ref][int]Box", Range = BoxKindName } } : new ModelMap[0];
+            var models = _pending.SelectMany(p => p.Source.Models.Values).Concat(_signatures.Values.SelectMany(s => s.Models.Values)).Concat(_functionModels.Values).Concat(boxes)
                 .GroupBy(m => m.Name).Select(g => g.First()).OrderBy(m => m.Name, StringComparer.Ordinal).ToList();
             _printer.Models(models, _pending.SelectMany(p => p.Source.Pairs).Concat(_signatures.Values.SelectMany(s => s.Pairs)).Distinct().ToList());
             _printer.Declarations(_pending.SelectMany(p => p.Source.Functions).Concat(_signatures.Values.SelectMany(s => s.Functions)).Distinct().OrderBy(x => x, StringComparer.Ordinal));

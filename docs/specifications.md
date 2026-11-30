@@ -156,14 +156,18 @@ Spec.Assert(r.Count == 2 && r[0] == 4 && r[1] == 8);
 - A `Func<T, R>` is whatever delegate it was given, seen through the type parameters: `Spec.Pre` and `Spec.Post` of it
   are the delegate's own, of the values it would be given. So the method's contract, proved for boxes, is each
   caller's of its own types, and the lambda's value comes back through `Spec.Post`.
-- A `List<T>` of a method's type parameter is read and written in generic code as any list is. It is one the method
-  was given, made, or got from another generic method.
+- A `List<T>`, an array `T[]` or a collection behind an interface (`IReadOnlyList<T>`, `IList<T>`, `IEnumerable<T>`)
+  of a method's type parameter is read and written in generic code as any is. It is one the method was given, made,
+  or got from another generic method: a caller that knows the element type hands its view of the elements over at
+  the call and takes it back after, so each side sees what the other did. A collection inside another value
+  (`T[][]`, a tuple with a `T[]`, a `Func<T[], R>`) is handed over by no call, so no signature may have one.
 - `ObjSet.Of(x)` of a type parameter's value is the object it is, and no object for an integer or a bool, so one
   `Spec.Reads` serves `Map(rows, r => { Spec.Reads(ObjSet.Of(r)); Spec.Requires(r.D > 0); ... })` and
   `Map(ints, x => x + 1)` alike.
-- Not yet: an array `T[]` or an interface (`IEnumerable<T>`, `IReadOnlyList<T>`) of a type parameter, which generic
-  code can hand on but not read; a list of a class's type parameter (its objects' lists are written by code that
-  knows `T`, so generic code's view of them would not follow).
+- A method that calls its delegate and writes nothing else says so (`Spec.Modifies(ObjSet.Empty)`), or its callers
+  know nothing of their objects after it: nothing is inferred of what a method changes through a delegate.
+- Not yet: a list of a class's type parameter (its objects' lists are written by code that knows `T`, with no call
+  that hands the view over).
 
 ## Enabling `CSVERIFY_SPEC`
 

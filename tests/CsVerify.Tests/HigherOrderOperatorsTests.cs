@@ -311,5 +311,107 @@ public static class F
                 Assert.Contains("CSV1004", r.Errors(m));
             }
         }
+
+        [Fact]
+        public void GenericCode_ReadsArraysAndInterfacesOfItsTypeParameter()
+        {
+            // (an array's cells and a collection behind an interface, of a method's type parameter, are read as boxes,
+            // the view a caller that knows the type hands over at the call and takes back)
+            var r = Harness.Verify(Usings + @"public static class G
+{
+    public static T HeadA<T>(T[] xs) { Spec.Requires(xs.Length > 0); return xs[0]; }
+    public static R[] MapA<T, R>(T[] xs, Func<T, R> f)
+    {
+        Spec.Requires(Spec.ChangesNothing(f));
+        Spec.Requires(Spec.Forall(0, xs.Length, i => Spec.Pre(f, xs[i])));
+        Spec.Ensures<R[]>(r => r.Length == xs.Length);
+        var ys = new R[xs.Length];
+        for (int i = 0; i < xs.Length; i++)
+        {
+            Spec.Invariant(0 <= i && i <= xs.Length);
+            ys[i] = f(xs[i]);
+        }
+        return ys;
+    }
+    public static List<R> MapR<T, R>(IReadOnlyList<T> xs, Func<T, R> f)
+    {
+        Spec.Requires(Spec.ChangesNothing(f) && Spec.Total(f));
+        var ys = new List<R>();
+        foreach (var x in xs) { ys.Add(f(x)); }
+        return ys;
+    }
+    public static int SizeE<T>(IEnumerable<T> xs) { int n = 0; foreach (var x in xs) { if (n < 1000) { n++; } } return n; }
+    public static R ApplyHead<T, R>(IReadOnlyList<T> xs, Func<T, R> f)
+    {
+        Spec.Requires(Spec.ChangesNothing(f) && xs.Count > 0 && Spec.Pre(f, xs[0]));
+        Spec.Modifies(ObjSet.Empty);
+        Spec.Ensures<R>(r => Spec.Post(f, xs[0], r));
+        return f(xs[0]);
+    }
+    public static void SetHead<T>(IList<T> xs, T v) { Spec.Requires(xs.Count > 0); xs[0] = v; }
+    // (a collection inside another value is handed over by no call: no signature has one)
+    public static int Nested<T>((T[] a, int n) p) => p.n;
+    public static int Deep<T>(T[][] xss) => xss.Length;
+}
+public static class Use
+{
+    public static int[] Ints(int[] xs)
+    {
+        Spec.Requires(Spec.Forall(0, xs.Length, i => xs[i] > 0));
+        var r = G.MapA(xs, x => { Spec.Requires(x > 0); return 10 / x; });
+        Spec.Assert(r.Length == xs.Length);
+        return r;
+    }
+    public static int[] IntsNotKnown(int[] xs) => G.MapA(xs, x => { Spec.Requires(x > 0); return 10 / x; });
+    public static int First(int[] xs) { Spec.Requires(xs.Length == 2 && xs[0] == 9); return G.HeadA(xs); }
+    public static List<int> FromList(List<int> xs) => G.MapR(xs, x => x < 100 ? x + 1 : 0);
+    public static List<int> FromArray(int[] xs) => G.MapR(xs, x => x < 100 ? x + 1 : 0);
+    public static List<int> FromInterface(IReadOnlyList<int> xs) => G.MapR(xs, x => x < 100 ? x + 1 : 0);
+    public static int Size(IEnumerable<string> xs) => G.SizeE(xs);
+    // (the generic code's view of a list follows what the caller does to it between calls)
+    public static void Follows(List<int> xs)
+    {
+        Spec.Requires(xs.Count == 1 && xs[0] == 3);
+        var a = G.ApplyHead(xs, x => x < 100 ? x + 1 : 0);
+        Spec.Assert(a == 4);
+        xs[0] = 7;
+        var b = G.ApplyHead(xs, x => x < 100 ? x + 1 : 0);
+        Spec.Assert(b == 8);
+    }
+    public static void FollowsArray(int[] xs)
+    {
+        Spec.Requires(xs.Length == 1 && xs[0] == 3);
+        var a = G.ApplyHead(xs, x => x < 100 ? x + 1 : 0);
+        xs[0] = 7;
+        var b = G.ApplyHead(xs, x => x < 100 ? x + 1 : 0);
+        Spec.Assert(a == 4 && b == 8);
+    }
+    public static void Stale(List<int> xs)
+    {
+        Spec.Requires(xs.Count == 1 && xs[0] == 3);
+        var a = G.ApplyHead(xs, x => x < 100 ? x + 1 : 0);
+        xs[0] = 7;
+        var b = G.ApplyHead(xs, x => x < 100 ? x + 1 : 0);
+        Spec.Assert(b == 4);
+    }
+    // (and the caller's view follows what generic code did: what it wrote isn't as it was)
+    public static void Written(List<int> xs)
+    {
+        Spec.Requires(xs.Count == 1 && xs[0] == 3);
+        G.SetHead(xs, 9);
+        Spec.Assert(xs.Count == 0 || xs[0] == 3);
+    }
+}");
+            foreach (var m in new[] { "G.HeadA", "G.MapA", "G.MapR", "G.SizeE", "G.ApplyHead", "G.SetHead", "Use.Ints", "Use.First", "Use.FromList", "Use.FromArray",
+                                      "Use.FromInterface", "Use.Size", "Use.Follows", "Use.FollowsArray" })
+            {
+                Assert.True(r.Errors(m).Length == 0, r.Explain(m));
+            }
+            Assert.Equal(new[] { "CSV1001" }, r.Errors("Use.IntsNotKnown"));
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("Use.Stale"));
+            Assert.Contains("CSV1004", r.Errors("Use.Written"));
+            Assert.Equal(new[] { "CSV1902" }, r.Errors("G.Nested"));
+            Assert.Equal(new[] { "CSV1902" }, r.Errors("G.Deep"));
+        }
     }
 }

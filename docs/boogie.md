@@ -1114,12 +1114,16 @@ functions of it and the arguments, per signature (`Int32.Int32` for `Func<int, i
   boxes), axioms say the view is the delegate's own of the values unboxed:
   `$has.K(d) ==> $pre.G(d, bx) == $pre.K(d, $unbox.int(bx))`, and so for `$post`, `$preS`, `$postS`, `$readsS`,
   `$frame` and `$total`. A generic method is verified once, of boxes; no axiom is needed inside it.
-- **A list of a type parameter's values** (`List<T>`, `T` a method's) has the `Box` kind's models
-  (`$F.$M.Items.Box`), and one stub for every such list (the list's own, `List<T>.Add`). Where a list whose element
-  type the caller knows is handed to a generic method, its boxes' row is its own row, boxed
-  (`Items.Box[xs] := (lambda j :: $box.int(Items.Int32[xs][j]))`, stated through an auxiliary map); after the call
-  its own row is its boxes', unboxed, and so is the row of a list the method returns. One list, two views of its
-  items, kept the same at the only place both are in use: the call. Its size is one map, for both.
+- **A collection of a type parameter's values** (`List<T>`, `T[]`, a collection's interface or a sequence, `T` a
+  method's) is read in generic code as boxes: one map, `$F.$M.Items.Box`, holds a list's items and an array's cells
+  (each an object of its own), and a list has one stub for every such list (the list's own, `List<T>.Add`). Behind an
+  interface it is read by what the object is, as any is (`IfcRead`), the boxes' row for a list or an array. Where a
+  collection whose element type the caller knows is handed to a generic method, its boxes' row is its own, boxed
+  (`Items.Box[xs] := (lambda j :: $box.int(Items.Int32[xs][j]))`, stated through an auxiliary map, before the call's
+  other arguments are made where it is a variable); after the call its own row is its boxes', unboxed, where the
+  method could write it, and so is the row of a collection the method returns. One collection, two views of its
+  elements, made the same at the only place both are in use: the call. A signature that nests such a collection in
+  another value is refused (`NestsBoxCollection`): no call would hand its view over. Its length is one, for both.
 - **A quantified fact of a delegate** (`Spec.Forall(0, n, i => Spec.Post(f, xs[i], r[i]))`) is triggered by its
   indexed reads (`xs[i]`, `r[i]`), each alone, not by the delegate's term, which nothing has until the fact is used:
   a caller reads `r[0]`, and the fact gives `$post` of it.

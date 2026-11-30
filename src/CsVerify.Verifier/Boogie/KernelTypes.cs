@@ -136,10 +136,10 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>An element map's Boogie type of value.</summary>
         public static string ElementValue(SpecialType t) => t == SpecialType.System_Boolean ? "bool" : t == SpecialType.System_Object ? "Ref" :
             t == SpecialType.System_Single ? "float24e8" : t == SpecialType.System_Double ? "float53e11" : "int";
-        public static string ElementValue(string map) => ElementValue(ElementTypes.First(t => ElementMap(t) == map));
+        public static string ElementValue(string map) => map == BoxItems ? "Box" : ElementValue(ElementTypes.First(t => ElementMap(t) == map));
 
         /// <summary>An array's element type: a scalar, or a reference (an object, an interface's, a string, object).</summary>
-        public static bool IsElement(ITypeSymbol t) => Scalar(t) || FloatArrays && IsFloating(t) || RefArrays && (IsClass(t) || IsInterface(t) || IsString(t) || IsStruct(t) || IsData(t) || IsNullableValue(t) || t?.SpecialType == SpecialType.System_Object ||
+        public static bool IsElement(ITypeSymbol t) => IsBoxElement(t) || Scalar(t) || FloatArrays && IsFloating(t) || RefArrays && (IsClass(t) || IsInterface(t) || IsString(t) || IsStruct(t) || IsData(t) || IsNullableValue(t) || t?.SpecialType == SpecialType.System_Object ||
             // (an array of arrays, int[][]: its elements references, to arrays of their own)
             IsArray(t));
 
@@ -201,7 +201,40 @@ namespace CsVerify.Verifier.Boogie
         }
 
         /// <summary>An array of references (Shape[], string?[]): its elements in $E.Object, null where it's made.</summary>
-        public static bool IsRefArray(ITypeSymbol t) => IsArray(t) && !Scalar(((IArrayTypeSymbol)t).ElementType) && !IsFloating(((IArrayTypeSymbol)t).ElementType);
+        public static bool IsRefArray(ITypeSymbol t) => IsArray(t) && !Scalar(((IArrayTypeSymbol)t).ElementType) && !IsFloating(((IArrayTypeSymbol)t).ElementType) && !IsBoxArray(t);
+
+        /// <summary>
+        /// An array of a type parameter's values: generic code reads and writes its cells as boxes, the boxes' rows of
+        /// the lists' (BoxItems: one view for a list's items and an array's cells, each an object of its own).
+        /// </summary>
+        public static bool IsBoxArray(ITypeSymbol t) => t is IArrayTypeSymbol { IsSZArray: true } a && IsBoxElement(a.ElementType);
+
+        public const string BoxItems = "$F.$M.Items." + BoxKindName;
+
+        /// <summary>
+        /// A collection generic code reads as boxes: an array, a List, a collection's interface or a sequence of a
+        /// method's type parameter.
+        /// </summary>
+        public static bool IsBoxCollection(ITypeSymbol t) =>
+            IsBoxArray(t) || t is INamedTypeSymbol { TypeArguments: [var of] } n && IsBoxElement(of) && (CollectionKind(n) == "List" || IsCollectionInterface(n) || IsSequence(n));
+
+        /// <summary>
+        /// Does a type hold such a collection inside another value (an array of them, a tuple's part, a delegate's
+        /// argument)? Generic code reads the boxes' view of a collection it was handed (the call hands the view over),
+        /// made, or got from generic code. One inside another value is handed over by no call: it would be read as
+        /// nobody left it. So no signature of the subset has one.
+        /// </summary>
+        public static bool NestsBoxCollection(ITypeSymbol t)
+        {
+            IEnumerable<ITypeSymbol> parts = t switch
+            {
+                IArrayTypeSymbol a => new[] { a.ElementType },
+                INamedTypeSymbol { TypeKind: TypeKind.Delegate, DelegateInvokeMethod: { } invoke } => invoke.Parameters.Select(p => p.Type).Append(invoke.ReturnType),
+                INamedTypeSymbol n => n.TypeArguments,
+                _ => Enumerable.Empty<ITypeSymbol>(),
+            };
+            return parts.Any(p => IsBoxCollection(p) || NestsBoxCollection(p));
+        }
 
         /// <summary>A type of the subset: a value's, an object's, a collection's, one of CsVerify's specifications', a library's the kernel models.</summary>
         public static bool InSubset(ITypeSymbol t) => IsValueType(t) || IsObjectType(t) || IsCollectionType(t) || IsSpecType(t) || IsModeledLibraryType(t);
@@ -847,7 +880,8 @@ namespace CsVerify.Verifier.Boogie
         public static bool IsSequence(ITypeSymbol t) =>
             t is INamedTypeSymbol { TypeKind: TypeKind.Interface, Arity: 1, Name: "IEnumerable" } n && n.ContainingNamespace?.ToDisplayString() == "System.Collections.Generic" &&
             // (a reference, of whatever values of the subset: nothing is read of them but by a query, which reads each as its type's)
-            (FuncValue(n.TypeArguments[0]) || IsData(n.TypeArguments[0]) || IsOpaqueElement(n.TypeArguments[0]) || IsDecimal(n.TypeArguments[0]) || IsStruct(n.TypeArguments[0]) || IsTuple(n.TypeArguments[0]));
+            (FuncValue(n.TypeArguments[0]) || IsData(n.TypeArguments[0]) || IsOpaqueElement(n.TypeArguments[0]) || IsDecimal(n.TypeArguments[0]) || IsStruct(n.TypeArguments[0]) || IsTuple(n.TypeArguments[0]) ||
+             IsBoxElement(n.TypeArguments[0]));
 
         /// <summary>
         /// A collection's interface (IList, IReadOnlyList, ICollection, IReadOnlyCollection) of the subset's values, or of
@@ -856,7 +890,9 @@ namespace CsVerify.Verifier.Boogie
         public static bool IsCollectionInterface(ITypeSymbol t) =>
             t is INamedTypeSymbol { TypeKind: TypeKind.Interface, Arity: 1 } n && n.ContainingNamespace?.ToDisplayString() == "System.Collections.Generic" &&
             n.Name is "IList" or "IReadOnlyList" or "ICollection" or "IReadOnlyCollection" or "IReadOnlySet" or "ISet" &&
-            (FuncValue(n.TypeArguments[0]) || IsData(n.TypeArguments[0]) || IsOpaqueElement(n.TypeArguments[0]) || IsStruct(n.TypeArguments[0]) || IsTuple(n.TypeArguments[0]));
+            (FuncValue(n.TypeArguments[0]) || IsData(n.TypeArguments[0]) || IsOpaqueElement(n.TypeArguments[0]) || IsStruct(n.TypeArguments[0]) || IsTuple(n.TypeArguments[0]) ||
+             // (of a method's type parameter: generic code reads it as boxes, by what the object is)
+             IsBoxElement(n.TypeArguments[0]) && n.Name is "IList" or "IReadOnlyList" or "ICollection" or "IReadOnlyCollection");
 
         /// <summary>
         /// A Guid, a DateTime or a TimeSpan in a collection: the integer the kernel keeps for it (an id, its ticks), which
@@ -1438,7 +1474,7 @@ namespace CsVerify.Verifier.Boogie
         public static string ElementMap(SpecialType t) => "$E." + t.ToString().Substring("System_".Length);
 
         /// <summary>The map of an array type's elements.</summary>
-        public static string Elements(ITypeSymbol array) => ElementMap(IsRefArray(array) ? SpecialType.System_Object : Sp(((IArrayTypeSymbol)array).ElementType));
+        public static string Elements(ITypeSymbol array) => IsBoxArray(array) ? BoxItems : ElementMap(IsRefArray(array) ? SpecialType.System_Object : Sp(((IArrayTypeSymbol)array).ElementType));
 
         public static (BigInteger lo, BigInteger hi) Range(SpecialType t)
         {

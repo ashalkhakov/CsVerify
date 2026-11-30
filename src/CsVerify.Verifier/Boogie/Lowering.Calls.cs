@@ -906,29 +906,68 @@ namespace CsVerify.Verifier.Boogie
             return value;
         }
 
-        /// <summary>Is a list whose element type the code here knows taken, by the code called, through a type parameter?</summary>
-        private static bool ThroughTypeParameter(ITypeSymbol taken, ITypeSymbol given) =>
-            taken is INamedTypeSymbol { TypeArguments: [var of] } generic && CollectionKind(generic) == "List" && IsBoxElement(of) &&
-            given is INamedTypeSymbol { TypeArguments: [var known] } && !(known is ITypeParameterSymbol) && IsCollection(given);
+        /// <summary>
+        /// The element type of a collection the code here knows the elements of (an array's, a List's, a collection
+        /// interface's, a sequence's); null of anything else, and of a type parameter's.
+        /// </summary>
+        private static ITypeSymbol KnownElement(ITypeSymbol t) =>
+            (t is IArrayTypeSymbol { IsSZArray: true } a && IsArray(t) ? a.ElementType
+             : t is INamedTypeSymbol { TypeArguments: [var of] } n && (CollectionKind(n) == "List" && IsCollection(n) || IsCollectionInterface(n) || IsSequence(n)) ? of : null)
+            is ITypeSymbol e && !(e is ITypeParameterSymbol) ? e : null;
+
+        /// <summary>Is a collection whose element type the code here knows taken, by the code called, through a type parameter?</summary>
+        private static bool ThroughTypeParameter(ITypeSymbol taken, ITypeSymbol given) => IsBoxCollection(taken) && KnownElement(given) != null;
 
         /// <summary>
-        /// One list, two views of its items: the code that knows their type reads them by its kind's model, generic code
-        /// by the boxes'. Where a list crosses from one to the other (Call), the view it crosses to is the other's:
-        /// boxed on the way in, unboxed on the way back and for a list that code returns. Its size is one, for both.
+        /// One collection, two views of its elements: the code that knows their type reads them by its kind's maps
+        /// (an array's cells, a list's items, by what the object is behind an interface), generic code by the boxes'.
+        /// Where a collection crosses from one to the other (Call), the view it crosses to is the other's: boxed on the
+        /// way in; unboxed on the way back, where the generic code may have written it, and for one that code returns.
+        /// Its length is one, for both.
         /// </summary>
-        private void ItemsAs(KExpr list, INamedTypeSymbol known, INamedTypeSymbol generic, bool boxes, SyntaxNode at)
+        private void ItemsAs(KExpr list, ITypeSymbol known, ITypeSymbol generic, bool boxes, SyntaxNode at, bool returned = false)
         {
-            foreach (var m in ModelsOf(known).Concat(ModelsOf(generic)))
+            var element = KnownElement(known);
+            var parameter = generic is IArrayTypeSymbol ga ? ga.ElementType : ((INamedTypeSymbol)generic).TypeArguments[0];
+            var listOf = (INamedTypeSymbol)KernelTypes.Compilation.GetTypeByMetadataName("System.Collections.Generic.List`1").Construct(element);
+            // (the maps the object's elements may be in: an array's, a list's; behind an interface, either)
+            bool array = known is IArrayTypeSymbol, list0 = !array && CollectionKind(known) == "List";
+            string cells = Kind(element) == OpaqueKind || list0 ? null : Elements(array ? known : KernelTypes.Compilation.CreateArrayTypeSymbol(element));
+            string items = array ? null : ModelOf("Items", listOf).Name;
+            if (items != null)
             {
-                _p.Models[m.Name] = m;
+                foreach (var m in ModelsOf(listOf))
+                {
+                    _p.Models[m.Name] = m;
+                }
             }
-            var (own, boxed) = (ModelOf("Items", known).Name, ModelOf("Items", generic).Name);
-            var element = known.TypeArguments[0];
             var j = new KVar("i$r");
-            var row = new KVar(LinqMap(boxes ? "[int]Box" : "[int]" + BoogieOf(Kind(element))));
-            var value = boxes ? Box(Sel(own, list, j), generic.TypeArguments[0], element) : Unbox(Sel(boxed, list, j), generic.TypeArguments[0], element);
-            Emit(KSpecStmt.AssumedFree(KQuant.ForAll("i$r", Eq(Sel(row, j), value)), at, argumentAt: at));
-            Emit(KRow.Of(boxes ? boxed : own, list, row));
+            if (boxes)
+            {
+                var read = array ? Sel(cells, list, j) : list0 ? Sel(items, list, j) : IfcRead(list, j, element);
+                var row = new KVar(LinqMap("[int]Box"));
+                Emit(KSpecStmt.AssumedFree(KQuant.ForAll("i$r", Eq(Sel(row, j), Box(read, parameter, element))), at, argumentAt: at));
+                Emit(KRow.Of(BoxItems, list, row));
+                return;
+            }
+            // (back: of what generic code can write through, an array, a List, an IList or an ICollection; of what it returns)
+            if (!returned && generic is INamedTypeSymbol { Name: "IReadOnlyList" or "IReadOnlyCollection" or "IEnumerable" })
+            {
+                return;
+            }
+            var unboxed = Unbox(Sel(BoxItems, list, j), parameter, element);
+            foreach (var (map, type, mine) in new[] { (cells, cells == null ? null : "[int]" + ElementValue(cells), (KExpr)new KOp("$arr", list)), (items, "[int]" + BoogieOf(Kind(element)), new KOp("$coll", list)) })
+            {
+                if (map == null)
+                {
+                    continue;
+                }
+                var row = new KVar(LinqMap(type));
+                // (behind an interface: the map the object's elements are in; the other's row is as it was)
+                var value = array || list0 ? unboxed : Ite(mine, unboxed, Sel(map, list, j));
+                Emit(KSpecStmt.AssumedFree(KQuant.ForAll("i$r", Eq(Sel(row, j), value)), at, argumentAt: at));
+                Emit(KRow.Of(map, list, row));
+            }
         }
 
         private KExpr CallCore(IInvocationOperation call)
@@ -1562,7 +1601,7 @@ namespace CsVerify.Verifier.Boogie
                     (Unconverted(ins[k].Value) is ILocalReferenceOperation l ? (ISymbol)l.Local : ((IParameterReferenceOperation)Unconverted(ins[k].Value)).Parameter) is ISymbol variable &&
                     NeverWrittenIn(call.Syntax, variable))
                 {
-                    ItemsAs(Expr(Unconverted(ins[k].Value)), (INamedTypeSymbol)given, (INamedTypeSymbol)taken, boxes: true, at);
+                    ItemsAs(Expr(Unconverted(ins[k].Value)), given, taken, boxes: true, at);
                     viewed.Add(k);
                 }
             }
@@ -1588,7 +1627,7 @@ namespace CsVerify.Verifier.Boogie
             }
             // (a delegate handed to code that takes it through a type parameter: it is of the signature its type here says;
             // a list handed so: its items as that code reads them, boxes, are its items here, boxed)
-            var handed = new List<(KExpr list, INamedTypeSymbol known, INamedTypeSymbol generic)>();
+            var handed = new List<(KExpr list, ITypeSymbol known, ITypeSymbol generic)>();
             for (int k = 0; k < ins.Count && !list; k++)
             {
                 var (taken, given) = (callee.OriginalDefinition.Parameters[ins[k].Parameter.Ordinal].Type, ins[k].Parameter.Type);
@@ -1600,10 +1639,10 @@ namespace CsVerify.Verifier.Boogie
                 }
                 if (ThroughTypeParameter(taken, given))
                 {
-                    handed.Add((inValues[k], (INamedTypeSymbol)given, (INamedTypeSymbol)taken));
+                    handed.Add((inValues[k], given, taken));
                     if (!viewed.Contains(k))
                     {
-                        ItemsAs(inValues[k], (INamedTypeSymbol)given, (INamedTypeSymbol)taken, boxes: true, at);
+                        ItemsAs(inValues[k], given, taken, boxes: true, at);
                     }
                 }
             }
@@ -1763,7 +1802,7 @@ namespace CsVerify.Verifier.Boogie
             // (a list generic code gives back: its items here are its boxes, unboxed)
             if (!list && gives != null && ThroughTypeParameter(Returns(callee.OriginalDefinition), gives))
             {
-                ItemsAs(new KVar(result), (INamedTypeSymbol)gives, (INamedTypeSymbol)Returns(callee.OriginalDefinition), boxes: false, at);
+                ItemsAs(new KVar(result), gives, Returns(callee.OriginalDefinition), boxes: false, at, returned: true);
             }
             if (gives != null && HasInvariants(gives))
             {

@@ -158,6 +158,20 @@ namespace CsVerify.Verifier.Boogie
                             // (a negative size throws: the path ends)
                             stmts.Add(MAssume.Of(Ge(n.Size, MLit.Zero)));
                             Allocate(stmts, n.Var, AndAlso(Eq(Length(t), n.Size), new MOp("$arr", t)));
+                            // (of a type parameter's values: each cell the default of a T generic code doesn't know, a box
+                            // nothing is known of; the cells an initializer gives are those)
+                            if (IsBoxArray(n.ArrayType))
+                            {
+                                if (n.Cells != null)
+                                {
+                                    stmts.Add(MAssume.Of(RowIs(map, t, n.Cells)));
+                                }
+                                for (int k = 0; k < (n.Elements?.Length ?? 0); k++)
+                                {
+                                    stmts.Add(MAssume.Of(Eq(Sel(new MVar(map), t, new MLit(k.ToString())), n.Elements[k])));
+                                }
+                                break;
+                            }
                             var zero = ElementValue(map) switch { "bool" => "false", "Ref" => "null", _ => "0" };
                             // (a struct's array: each cell the struct's default value)
                             var element = ((IArrayTypeSymbol)n.ArrayType).ElementType;
