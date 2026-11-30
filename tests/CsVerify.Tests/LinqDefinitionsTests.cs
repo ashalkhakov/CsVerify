@@ -167,13 +167,25 @@ public sealed class Tag { public int Id { get; set; } public int W { get; set; }
             // elements of that key. A group is a value: the first one, each one of a loop, one a lambda is given)
             var r = Harness.Verify(Rows + @"public static class L
 {
-    public static void Values(int[] a)
+    public static void Keys(int[] a)
     {
         Spec.Requires(a.Length == 4 && a[0] == 2 && a[1] == 5 && a[2] == 2 && a[3] == 7);
         var n = a.GroupBy(x => x).Count(); Spec.Assert(n == 3);
         var keys = a.GroupBy(x => x).Select(g => g.Key).ToList(); Spec.Assert(keys.Count == 3 && keys[0] == 2 && keys[1] == 5);
+    }
+    public static void Sizes(int[] a)
+    {
+        Spec.Requires(a.Length == 4 && a[0] == 2 && a[1] == 5 && a[2] == 2 && a[3] == 7);
         var sizes = a.GroupBy(x => x).Select(g => g.Count()).ToList(); Spec.Assert(sizes.Count == 3 && sizes[0] == 2 && sizes[1] == 1);
+    }
+    public static void Sums(int[] a)
+    {
+        Spec.Requires(a.Length == 4 && a[0] == 2 && a[1] == 5 && a[2] == 2 && a[3] == 7);
         var sums = a.GroupBy(x => x, (k, g) => g.Sum()).ToList(); Spec.Assert(sums[0] == 4);
+    }
+    public static void Doubled(int[] a)
+    {
+        Spec.Requires(a.Length == 4 && a[0] == 2 && a[1] == 5 && a[2] == 2 && a[3] == 7);
         var doubled = a.GroupBy(x => x, x => x * 2).Select(g => g.First()).ToList(); Spec.Assert(doubled[1] == 10);
     }
     public static void AsValues(int[] a)
@@ -199,15 +211,16 @@ public sealed class Tag { public int Id { get; set; } public int W { get; set; }
         var sizes = a.GroupBy(x => x).Select(g => g.Count()).ToList();
         Spec.Assert(sizes[0] == 1);
     }
-    public static void WrongMembers(int[] a)
+    public static void WrongKey(int[] a)
     {
-        foreach (var g in a.GroupBy(x => x % 3))
-            foreach (var x in g) Spec.Assert(x % 3 == 0);
+        Spec.Requires(a.Length == 3 && a[0] == 6 && a[1] == 3 && a[2] == 6);
+        var first = a.GroupBy(x => x).First();
+        Spec.Assert(first.Key == 3);
     }
 }");
-            Verifies(r, "L.Values", "L.AsValues", "L.Joined");
+            Verifies(r, "L.Keys", "L.Sizes", "L.Sums", "L.Doubled", "L.AsValues", "L.Joined");
             Assert.Equal(new[] { "CSV1004" }, r.Errors("L.Wrong"));
-            Assert.Equal(new[] { "CSV1004" }, r.Errors("L.WrongMembers"));
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("L.WrongKey"));
         }
 
         [Fact]
