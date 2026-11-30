@@ -222,7 +222,8 @@ public static T First<T>(IEnumerable<T> source, Func<T, bool> predicate)
 
 `Q.For(s, x => body)` is the body's elements for each x of s, one after another, `Q.If(c, q)` is q where c holds and
 nothing otherwise, and `Q.Yield(v)` is v alone; `Q.Count`, `Q.At`, `Q.Range`, `Q.Fold`, `Q.Scan`, `Q.Sort`/`Q.ThenSort`
-(stable) and `Q.Group` are the rest. A definition's Spec.Requires is where the member throws (proved at each call), and
+(stable) and `Q.Group(key, k => elements)` (a group: its key and its elements, one at least) are the rest. What a
+body yields may itself be a comprehension or a group, one for each x (`GroupBy`'s groups, `GroupJoin`'s matches). A definition's Spec.Requires is where the member throws (proved at each call), and
 its Spec.Ensures are facts of its result (Min and Max are no larger, and no smaller, than every element: induction the
 solver would not do). The verifier reads a definition at what the call is given (Lowering.Linq): it puts the comprehension
 into the normal form of Cheney, Lindley and Wadler's "A Practical Theory of Language-Integrated Query" (ICFP 2013),
@@ -314,13 +315,17 @@ These make views too, read the same way:
 - `SelectMany(x => x.Items)`, where the inner sequence is a List, an array or a list interface: the inner sequences one
   after another; `SelectMany(x => ..., (x, y) => ...)` the result selector's values on each pair.
 - `GroupBy(x => key)`: the groups in the order their keys first appear, each with its key (`g.Key`) and its elements,
-  the source's with that key, in order. A group can be enumerated, counted and read like a view, and a `foreach`
-  over the groups may contain one over each group. With an element selector, a group's elements are its values;
-  with a result selector, `(k, g) => ...` is applied to each key and group, and may read the group (`g.Count()`).
-  Where a group comes from elsewhere (a lambda's `IGrouping<TKey, T>` parameter), its `Key` is some value, not null
-  where `TKey` isn't nullable: the key selector's return is checked against it.
+  the source's with that key, in order. With an element selector, a group's elements are its values; with a result
+  selector, `(k, g) => ...` is applied to each key and its elements. A group is a value like any other: the first
+  one (`First().Key`), each one of a `foreach` (which may contain a `foreach` over the group), one a lambda is
+  given (`Select(g => g.Sum())`, `ToDictionary(g => g.Key, g => g.Count())`). What a lambda does with a group is
+  checked of the groups it is given, so `g.First()` needs no check (a group has an element) and `100 / g.Key` is a
+  division by what the key selector gave. Where a group comes from elsewhere (a method's `IGrouping<TKey, T>`
+  parameter), it has one element at least, and its `Key` is some value, not null where `TKey` isn't nullable: the
+  key selector's return is checked against it.
 - `GroupJoin(inner, x => key, y => key, (x, ys) => ...)`: for each outer element in order, the selector applied to it
-  and its matches, the inner elements with an equal key (not null), in order.
+  and its matches, the inner elements with an equal key (not null), in order. The selector is checked of the
+  matches it is given (`ys.First()` where each outer element has one).
 - A `HashSet<T>` as a source (and in a `foreach` that changes nothing): its `Count` elements, each a member and none
   twice, in the order its enumerator gives, of which nothing else is known.
 - `Concat`, `Reverse`, `Append`, `Prepend`, `DefaultIfEmpty`, `TakeLast`, `SkipLast`, `TakeWhile`, `SkipWhile`,
@@ -336,10 +341,11 @@ no key is null, and none repeats (else it throws); the dictionary is a library v
 `HashSet<T>` whose members are the elements: `Contains` is whether some element is that value, and `Count` is the
 number of elements where no two are the same, at most that otherwise.
 
-A lambda the verifier inlines may call these members, as long as they cannot throw: `(k, g) => g.Count()` is read,
-`(x, ys) => ys.First()` is not (the call is a library call). Which lambdas .NET runs, and when, depends on the
-operator (`Count()` of a `GroupJoin` runs its selector, of an array's `Select` not); the definitions do not say, so a
-lambda's precondition could not be checked where it applies.
+A lambda may call these members itself, on a list or an array of its element or on the group it is given:
+`rows.Select(r => r.Parts.Count(p => p > 5))`, `rows.Where(r => r.Parts.Any())`, `(k, g) => g.Sum()`. The call is
+read by its definition there, one comprehension for each element, and what it requires is the lambda's to show:
+`rows.Select(r => r.Parts.First())` reports that `First` may find no element, in the lambda, unless every row is
+known to have a part (a `Where(r => r.Parts.Count > 0)` before it is enough).
 
 **Query syntax** is the method calls it stands for (C#'s translation): `from x in a from y in b select e` is
 `SelectMany` with a result selector, `join ... into` a `GroupJoin`, `group ... by ... into g` a `GroupBy`. A `let`, or

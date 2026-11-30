@@ -63,9 +63,9 @@ namespace CsVerify.Verifier.Boogie
             {
                 return converted;
             }
-            // (and one it was given or named, a list seen as an IEnumerable: the same one)
+            // (and one it was given or named, a list seen as an IEnumerable, a group as its elements: the same one)
             if (_defining.Count > 0 && e is IConversionOperation { IsImplicit: true, Operand.Type.IsReferenceType: true } held &&
-                Unconverted(held) is IParameterReferenceOperation or ILocalReferenceOperation && Spec(Unconverted(held), result) is KVar named && _queryTerms.ContainsKey(named.Name))
+                Unconverted(held) is IParameterReferenceOperation or ILocalReferenceOperation && Spec(Unconverted(held), result) is KExpr named && QueryOf(named) != null)
             {
                 return named;
             }
@@ -82,6 +82,17 @@ namespace CsVerify.Verifier.Boogie
             if (_applying > 0 && _applyIndex != null && e is IInvocationOperation qc && qc.TargetMethod.DeclaringSyntaxReferences.Length == 0 && QuietLibraryCall(qc))
             {
                 return QuietValue(qc, result);
+            }
+            // (in a lambda the reader of definitions applies: a call of a member with a definition, by its definition;
+            // a group's key, the key it was made with)
+            if (_applying > 0 && _fromDefinition > 0 && e is IInvocationOperation nc && NestedValue(nc) is KExpr nested)
+            {
+                return nested;
+            }
+            if (_groupTerms.Count > 0 && e is IPropertyReferenceOperation { Property.Name: "Key", Instance: { } keyed } && IsLinqGroup(keyed.Type) &&
+                Unconverted(keyed) is IParameterReferenceOperation ofGroup && _boundParams.TryGetValue(ofGroup.Parameter.OriginalDefinition, out var groupTerm) && GroupOf(groupTerm) is { } theGroup)
+            {
+                return theGroup.Key;
             }
             if (_applying > 0 && e is IInvocationOperation ic && ic.TargetMethod.DeclaringSyntaxReferences.Length > 0 && InlinedBody(ic) != null)
             {

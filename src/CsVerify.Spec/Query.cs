@@ -122,9 +122,16 @@ namespace CsVerify
             source is Sorted<T> s ? new Sorted<T>(s.Source, new List<Comparison<T>>(s.Keys) { By(key, descending) })
                                   : throw new ArgumentException("not a Q.Sort", nameof(source));
 
-        /// <summary>A group: its key and its elements, which are what the function gives for the key.</summary>
+        /// <summary>
+        /// A group: its key and its elements, which are what the function gives for the key. One element at least, as
+        /// every group LINQ gives has (and as the verifier takes any group to have): of none, it throws.
+        /// </summary>
         [Pure]
-        public static IGrouping<K, T> Group<K, T>(K key, Func<K, IEnumerable<T>> elementsOf) => new Grouping<K, T>(key, elementsOf(key));
+        public static IGrouping<K, T> Group<K, T>(K key, Func<K, IEnumerable<T>> elementsOf)
+        {
+            var elements = elementsOf(key).ToList();
+            return elements.Count > 0 ? new Grouping<K, T>(key, elements) : throw new ArgumentException("a group of no elements", nameof(elementsOf));
+        }
 
         private static Comparison<T> By<T, K>(Func<T, K> key, bool descending)
         {

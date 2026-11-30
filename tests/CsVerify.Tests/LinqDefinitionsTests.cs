@@ -161,6 +161,108 @@ public sealed class Tag { public int Id { get; set; } public int W { get; set; }
         }
 
         [Fact]
+        public void AGroup_IsItsKeyAndItsElements()
+        {
+            // (GroupBy's definition: the groups in the order their keys first appear, each its key and the source's
+            // elements of that key. A group is a value: the first one, each one of a loop, one a lambda is given)
+            var r = Harness.Verify(Rows + @"public static class L
+{
+    public static void Values(int[] a)
+    {
+        Spec.Requires(a.Length == 4 && a[0] == 2 && a[1] == 5 && a[2] == 2 && a[3] == 7);
+        var n = a.GroupBy(x => x).Count(); Spec.Assert(n == 3);
+        var keys = a.GroupBy(x => x).Select(g => g.Key).ToList(); Spec.Assert(keys.Count == 3 && keys[0] == 2 && keys[1] == 5);
+        var sizes = a.GroupBy(x => x).Select(g => g.Count()).ToList(); Spec.Assert(sizes.Count == 3 && sizes[0] == 2 && sizes[1] == 1);
+        var sums = a.GroupBy(x => x, (k, g) => g.Sum()).ToList(); Spec.Assert(sums[0] == 4);
+        var doubled = a.GroupBy(x => x, x => x * 2).Select(g => g.First()).ToList(); Spec.Assert(doubled[1] == 10);
+    }
+    public static void AsValues(int[] a)
+    {
+        Spec.Requires(a.Length == 3 && a[0] == 6 && a[1] == 3 && a[2] == 6);
+        var first = a.GroupBy(x => x).First();
+        var size = first.Count();
+        Spec.Assert(first.Key == 6 && size == 2);
+        foreach (var g in a.GroupBy(x => x % 3))
+            foreach (var x in g) Spec.Assert(x % 3 == g.Key);
+    }
+    public static void Joined(int[] a, int[] b)
+    {
+        Spec.Requires(a.Length == 2 && b.Length == 3 && a[0] == 2 && a[1] == 9 && b[0] == 2 && b[1] == 5 && b[2] == 2);
+        var counts = a.GroupJoin(b, x => x, y => y, (x, ys) => ys.Count()).ToList();
+        Spec.Assert(counts.Count == 2 && counts[0] == 2 && counts[1] == 0);
+        var n = (from x in a join y in b on x equals y into ys select ys.Count()).First();
+        Spec.Assert(n == 2);
+    }
+    public static void Wrong(int[] a)
+    {
+        Spec.Requires(a.Length == 3 && a[0] == 2 && a[1] == 2 && a[2] == 5);
+        var sizes = a.GroupBy(x => x).Select(g => g.Count()).ToList();
+        Spec.Assert(sizes[0] == 1);
+    }
+    public static void WrongMembers(int[] a)
+    {
+        foreach (var g in a.GroupBy(x => x % 3))
+            foreach (var x in g) Spec.Assert(x % 3 == 0);
+    }
+}");
+            Verifies(r, "L.Values", "L.AsValues", "L.Joined");
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("L.Wrong"));
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("L.WrongMembers"));
+        }
+
+        [Fact]
+        public void ALambdaGivenAGroup_IsCheckedOnTheGroupsItIsGiven()
+        {
+            // (a group is never empty, and its key is what the key selector gave: First of it has an element, a
+            // division by its key is by what the elements' keys are known to be, its sum is of those elements)
+            var r = Harness.Verify(Rows + @"public static class L
+{
+    public static List<int> Firsts(int[] a) => a.GroupBy(x => x).Select(g => g.First()).ToList();
+    public static List<int> Quotients(List<Row> rows)
+    {
+        Spec.Requires(Spec.Forall(0, rows.Count, i => rows[i] != null && rows[i].D > 0));
+        return rows.GroupBy(r => r.D).Select(g => 100 / g.Key).ToList();
+    }
+    public static List<int> QuotientsAny(List<Row> rows) => rows.GroupBy(r => r.D).Select(g => 100 / g.Key).ToList();
+    public static int Sum(int[] a) { Spec.Requires(a.Length == 3 && a[0] == 2 && a[1] == 2 && a[2] == 5); return a.GroupBy(x => x).Select(g => g.Sum()).First(); }
+    public static int SumBy(int[] a) { Spec.Requires(a.Length == 3 && a[0] == 2 && a[1] == 2 && a[2] == 5); return a.GroupBy(x => x, (k, g) => g.Sum()).First(); }
+    public static int Halved(int[] a) { Spec.Requires(a.Length == 2 && a[0] == 4 && a[1] == 4); return a.GroupBy(x => x, x => x * 2).First().First(); }
+}");
+            Verifies(r, "L.Firsts", "L.Quotients", "L.Sum", "L.SumBy", "L.Halved");
+            LambdaFails(r, "CSV1009", "L.QuotientsAny");
+        }
+
+        [Fact]
+        public void ACallInALambda_IsReadByItsDefinitionToo()
+        {
+            // (a member called on each element's own list: one comprehension for each element, read by the member's
+            // definition; what it requires is the lambda's to show, of the elements the lambda is given)
+            var r = Harness.Verify(Rows + @"public static class L
+{
+    public static void Counts(List<Row> rows)
+    {
+        Spec.Requires(rows.Count == 2 && rows[0] != null && rows[1] != null && rows[0].Parts.Count == 2 && rows[0].Parts[0] == 3 && rows[0].Parts[1] == 7 && rows[1].Parts.Count == 0);
+        var big = rows.Select(r => r.Parts.Count(p => p > 5)).ToList();
+        Spec.Assert(big.Count == 2 && big[0] == 1 && big[1] == 0);
+        var any = rows.Where(r => r.Parts.Any(p => p > 5)).ToList();
+        Spec.Assert(any.Count == 1);
+    }
+    public static List<int> Heads(List<Row> rows)
+    {
+        Spec.Requires(Spec.Forall(0, rows.Count, i => rows[i] != null));
+        return rows.Where(r => r.Parts.Count > 0).Select(r => r.Parts.First()).ToList();
+    }
+    public static List<int> HeadsAny(List<Row> rows)
+    {
+        Spec.Requires(Spec.Forall(0, rows.Count, i => rows[i] != null));
+        return rows.Select(r => r.Parts.First()).ToList();
+    }
+}");
+            Verifies(r, "L.Counts", "L.Heads");
+            LambdaFails(r, "CSV1001", "L.HeadsAny");
+        }
+
+        [Fact]
         public void AnOperatorOfThePrograms_IsItsOwnDefinition()
         {
             // (a [Comprehensions] class's members are functions, as Dafny's: read where they are called, as LINQ's

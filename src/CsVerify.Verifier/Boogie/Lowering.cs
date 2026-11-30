@@ -632,6 +632,11 @@ namespace CsVerify.Verifier.Boogie
 
         private void Emit(KStmt s)
         {
+            // (under a comprehension's bound index, Lowering.Linq's _lift: only what is said of every such index)
+            if (_lift.Count > 0 && !(s is KHavoc or KSpecStmt or KCheck))
+            {
+                throw new NotTranslated("LINQ: a statement of each element of a comprehension");
+            }
             _block.AddStmt(s);
             Track(s);
         }

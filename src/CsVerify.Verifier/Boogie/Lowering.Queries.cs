@@ -29,6 +29,17 @@ namespace CsVerify.Verifier.Boogie
         {
             public ITypeSymbol ElementType;
             public LSeq Compiled;
+            /// <summary>
+            /// The bound indices it was made under (Lowering.Linq's _lift): what it may depend on, and so what it is
+            /// compiled of. Null: those it is compiled under.
+            /// </summary>
+            public List<(KVar atom, KExpr lo, KExpr hi)> Lift;
+            /// <summary>The term that stands for it.</summary>
+            public KExpr Term;
+            /// <summary>Made in a lambda's body read as a term (TermOnly): compiled as one, nothing checked.</summary>
+            public bool InTerm;
+            /// <summary>It as a value (Lowering.Linq's model of a sequence made), once it is one: of each index it was made under.</summary>
+            public KExpr Value;
         }
 
         /// <summary>A sequence of its own: a source the program gave, a range.</summary>
@@ -114,8 +125,8 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>Which elements of a comprehension are the first of their value (Q.Unseen), once for each comprehension.</summary>
         private readonly Dictionary<Qry, KAbs> _unseen = new Dictionary<Qry, KAbs>();
 
-        /// <summary>Q's constructs this reads: the comprehension's, and a sequence's count and elements.</summary>
-        private static readonly HashSet<string> Constructs = new HashSet<string> { "For", "If", "Yield", "Empty", "Range", "Count", "At", "Sort", "ThenSort", "Fold", "Scan", "Unseen" };
+        /// <summary>Q's constructs this reads: the comprehension's, a group, and a sequence's count and elements.</summary>
+        private static readonly HashSet<string> Constructs = new HashSet<string> { "For", "If", "Yield", "Empty", "Range", "Count", "At", "Sort", "ThenSort", "Fold", "Scan", "Unseen", "Group" };
 
         [ThreadStatic] private static Dictionary<IMethodSymbol, bool> _readable;
 
@@ -178,7 +189,7 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>
         /// Is a definition one this reads: its statements Spec.Requires, locals and one return; what it calls Q's
         /// constructs (above), other such definitions, the lambdas it is given, and integer Min and Max; a lambda of its
-        /// own only a For's body, with no For in it (one comprehension for each element is not read yet).
+        /// own a For's body, a Group's elements or a fold's step, of one expression.
         /// </summary>
         private static bool Readable(IMethodSymbol definition)
         {
@@ -216,8 +227,8 @@ namespace CsVerify.Verifier.Boogie
                         ok = false;
                         break;
                     case IInvocationOperation { TargetMethod: var m }:
-                        // (a lambda the definition was given, applied to values: not to a comprehension, which a lambda reads as a group)
-                        ok &= m.MethodKind == MethodKind.DelegateInvoke && !((IInvocationOperation)op).Arguments.Any(a => a.Value.Type is INamedTypeSymbol { Name: "IEnumerable" }) ||
+                        // (a lambda the definition was given, applied: to values, to a comprehension, to a group)
+                        ok &= m.MethodKind == MethodKind.DelegateInvoke ||
                               SpecSymbols.IsSpecClass(m.ContainingType) && m.Name is "Requires" or "Ensures" or "Forall" or "Exists" or "Equal" ||
                               SpecSymbols.IsCsVerifyType(m.ContainingType, "Ghost") && m.Name == "Of" ||
                               m.ContainingType?.ToDisplayString() == "System.Math" && m.Name is "Min" or "Max" ||
@@ -239,7 +250,7 @@ namespace CsVerify.Verifier.Boogie
                             break;
                         }
                         ok &= up is IArgumentOperation { Parent: IInvocationOperation { TargetMethod: var fm } } use && IsQ(fm.ContainingType) &&
-                              (fm.Name == "For" && use.Parameter.Ordinal == 1 || fm.Name is "Fold" or "Scan" && use.Parameter.Ordinal == 2) &&
+                              (fm.Name is "For" or "Group" && use.Parameter.Ordinal == 1 || fm.Name is "Fold" or "Scan" && use.Parameter.Ordinal == 2) &&
                               fn.Body.Operations is [IReturnOperation { ReturnedValue: not null }];
                         break;
                     }
@@ -312,19 +323,41 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         private object ReadByDefinition(IInvocationOperation call, bool sequence)
         {
-            var value = DefinitionValue(call, sequence);
-            if (value is KVar q && _queryTerms.TryGetValue(q.Name, out var query))
+            var (block, written, declinable) = (_block, _block.Stmts.Count, _declinable);
+            var applied = new HashSet<IMethodSymbol>(_p.AppliedLambdas, SymbolEqualityComparer.Default);
+            _declinable = false;
+            try
             {
-                var read = Compile(query, call.Syntax);
-                return new LSeq
+                var value = DefinitionValue(call, sequence);
+                if (sequence && value != null && QueryOf(value) is Qry query)
                 {
-                    Length = read.Length,
-                    Elem = read.Elem,
-                    Type = ElementOf(call.Type) is ITypeSymbol e && InSubset(e) ? e : read.Type,
-                    Index = read.Index,
-                };
+                    var read = Compile(query, call.Syntax);
+                    var each = Atom();
+                    return new LSeq
+                    {
+                        Length = Leaving(read.Length),
+                        Elem = KAbs.Of(each, Leaving(read.Elem.At(each))),
+                        Type = ElementOf(call.Type) is ITypeSymbol e && InSubset(e) ? e : read.Type,
+                        Index = read.Index,
+                    };
+                }
+                return value == null || ReferenceEquals(value, Unspecified) ? value : Leaving(value);
             }
-            return value;
+            // (a library's member, where this can't read what only this reads: as it was read before definitions were)
+            catch (NotTranslated declined) when (_declinable && ReferenceEquals(block, _block) && !IsComprehension((call.TargetMethod.ReducedFrom ?? call.TargetMethod).OriginalDefinition))
+            {
+                if (Environment.GetEnvironmentVariable("CSVERIFY_TRACE") == "q")
+                {
+                    Console.Error.WriteLine($"[declined] {call.TargetMethod.Name}: {declined.Message}");
+                }
+                block.Stmts.RemoveRange(written, block.Stmts.Count - written);
+                _p.AppliedLambdas.IntersectWith(applied);
+                return null;
+            }
+            finally
+            {
+                _declinable = declinable;
+            }
         }
 
         /// <summary>A call of a member with a definition that isn't read by it: why, for the method that isn't verified.</summary>
@@ -344,7 +377,9 @@ namespace CsVerify.Verifier.Boogie
             {
                 Console.Error.WriteLine($"[not read] {traced.Name}/{traced.Parameters.Length}: {call.Syntax}");
             }
-            if (_inDatabase > 0 || _applying > 0 || _inBinder > 0 || _cfgBlock == null || DefinitionOf(call.TargetMethod) is not IMethodSymbol definition ||
+            // (in a lambda's body the reader applies: a term, TermOnly)
+            bool nested = TermOnly;
+            if (_inDatabase > 0 || (nested ? _fromDefinition == 0 : _inBinder > 0) || _cfgBlock == null || DefinitionOf(call.TargetMethod) is not IMethodSymbol definition ||
                 !Readable(definition) || sequence != definition.ReturnType is INamedTypeSymbol { Name: "IEnumerable" or "IOrderedEnumerable" })
             {
                 return null;
@@ -362,11 +397,9 @@ namespace CsVerify.Verifier.Boogie
             {
                 return null;
             }
-            // (a sequence of groups: what a group is, its key and its elements, isn't read from definitions yet)
-            if (given.Any(g => ElementOf(Unconverted(g).Type) is ITypeSymbol e && IsLinqGroup(e) || IsLinqGroup(Unconverted(g).Type)))
-            {
-                return null;
-            }
+            _declinable |= nested || BodyOf(definition).Descendants().OfType<IInvocationOperation>().Any(i =>
+                i.TargetMethod.Name == "Group" && IsQ(i.TargetMethod.ContainingType) ||
+                i.TargetMethod.MethodKind == MethodKind.DelegateInvoke && i.Arguments.Any(a => a.Value.Type is INamedTypeSymbol { Name: "IEnumerable" or "IGrouping" }));
             var lambdas = new Dictionary<int, (IOperation body, IParameterSymbol p1, IParameterSymbol p2)>();
             for (int k = 0; k < given.Count; k++)
             {
@@ -375,7 +408,24 @@ namespace CsVerify.Verifier.Boogie
                     continue;
                 }
                 // (a library's call of values in it is a value of each element, not known: of one parameter, the element)
-                if (MadeSelector(given[k]) != null || QuietLambda(given[k]) is not { } lambda || lambda.p2 != null && HasQuietCalls(lambda.body, 0))
+                if (MadeSelector(given[k]) != null)
+                {
+                    return null;
+                }
+                // (a call in it of a member with a definition: read there by its definition)
+                int reads = _nestedReads;
+                _nestedReads = 1;
+                (IOperation body, IParameterSymbol p1, IParameterSymbol p2)? quiet;
+                try
+                {
+                    quiet = QuietLambda(given[k]);
+                    _declinable |= _nestedReads > 1;
+                }
+                finally
+                {
+                    _nestedReads = reads;
+                }
+                if (quiet is not { } lambda || lambda.p2 != null && HasQuietCalls(lambda.body, 0))
                 {
                     return null;
                 }
@@ -400,13 +450,33 @@ namespace CsVerify.Verifier.Boogie
                     {
                         source = Unconverted(kept);
                     }
-                    values.Add(source is IInvocationOperation inner && DefinitionValue(inner, sequence: true) is KExpr composed
-                        ? composed
-                        : QueryTerm(new QSeq { Make = () => Sequence(arg), ElementType = ElementOf(Unconverted(arg).Type) }));
+                    // (a parameter that is a comprehension or a group, of a lambda or a definition: that one)
+                    if (source is IParameterReferenceOperation held && _boundParams.TryGetValue(held.Parameter.OriginalDefinition, out var bound) && QueryOf(bound) is Qry of)
+                    {
+                        values.Add(QueryTerm(of));
+                    }
+                    else if (source is IInvocationOperation inner && DefinitionValue(inner, sequence: true) is KExpr composed)
+                    {
+                        values.Add(composed);
+                    }
+                    else if (!nested)
+                    {
+                        values.Add(QueryTerm(new QSeq { Make = () => Sequence(arg), ElementType = ElementOf(Unconverted(arg).Type) }));
+                    }
+                    // (in a lambda's body: an array's or a List's elements, a term)
+                    else if (Unconverted(arg).Type is ITypeSymbol listed && (IsArray(listed) || IsList(listed)))
+                    {
+                        var list = Spec(arg, null);
+                        values.Add(QueryTerm(new QSeq { Make = () => Inner(list, listed), OfEach = true, ElementType = ElementOf(listed) }));
+                    }
+                    else
+                    {
+                        return null;
+                    }
                 }
                 else
                 {
-                    values.Add(Expr(arg));
+                    values.Add(nested ? Spec(arg, null) : Expr(arg));
                 }
             }
             if (Environment.GetEnvironmentVariable("CSVERIFY_TRACE") == "q")
@@ -414,7 +484,7 @@ namespace CsVerify.Verifier.Boogie
                 Console.Error.WriteLine($"[definition] {definition.Name}/{definition.Parameters.Length}: {call.Syntax}");
             }
             // (a library's call in a lambda may throw, where the elements are read)
-            if (lambdas.Values.Any(l => HasQuietCalls(l.body, 0)))
+            if (!nested && lambdas.Values.Any(l => HasQuietCalls(l.body, 0)))
             {
                 MayThrow();
             }
@@ -464,6 +534,11 @@ namespace CsVerify.Verifier.Boogie
                             break;
                         case IExpressionStatementOperation { Operation: IInvocationOperation requires }:
                         {
+                            // (in a lambda's body read as a term: the lambda's own procedure checks it)
+                            if (TermOnly)
+                            {
+                                break;
+                            }
                             var said = requires.Arguments[0].Value;
                             _showing++;
                             try
@@ -497,7 +572,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     return Unspecified;
                 }
-                if (IsThrow(block.Operations[^1]) && Resolve(definition.ReturnType) is ITypeSymbol given && InSubset(given))
+                if (IsThrow(block.Operations[^1]) && !TermOnly && Resolve(definition.ReturnType) is ITypeSymbol given && InSubset(given))
                 {
                     var unknown = new KVar(Declare("t$" + _temps++, given));
                     Emit(KHavoc.Of(unknown.Name));
@@ -611,18 +686,218 @@ namespace CsVerify.Verifier.Boogie
             return t;
         }
 
+        /// <summary>
+        /// A term that stands for a comprehension. One made under bound indices is a term of them: where the term is
+        /// read at other values of the indices (another element's), it stands for the comprehension at those.
+        /// </summary>
         private KExpr QueryTerm(Qry q)
         {
+            if (q.Term != null)
+            {
+                return q.Term;
+            }
+            q.Lift ??= new List<(KVar, KExpr, KExpr)>(_lift);
+            q.InTerm |= TermOnly;
             var name = "qry$" + _queryIds++;
             _queryTerms[name] = q;
-            return new KVar(name);
+            return q.Term = q.Lift.Count == 0 ? new KVar(name) : new KOp(name, q.Lift.Select(b => (KExpr)b.atom).ToArray());
         }
 
-        private Qry QryOf(KExpr term) =>
+        /// <summary>
+        /// A lambda's body is being read as a term (a call in it read by its definition, Lowering.Specs): nothing is
+        /// checked or called there. What the body must show, the lambda's own procedure shows, where the lambda is
+        /// applied (Applied) or on its own.
+        /// </summary>
+        private bool TermOnly => _applying > 0 || _termOnly > 0;
+        private int _termOnly;
+
+        /// <summary>The call being read has what only this reads (a group, a comprehension of each element, a call in a lambda): where it can't be, the call is read as it was before.</summary>
+        private bool _declinable;
+
+        /// <summary>A call in a lambda's body the reader applies, of a member with a definition: what the definition gives, a term. Null where it isn't read so.</summary>
+        private KExpr NestedValue(IInvocationOperation call)
+        {
+            if (_inDatabase > 0 || DefinitionOf(call.TargetMethod) is not IMethodSymbol definition)
+            {
+                return null;
+            }
+            var value = DefinitionValue(call, definition.ReturnType is INamedTypeSymbol { Name: "IEnumerable" or "IOrderedEnumerable" });
+            return ReferenceEquals(value, Unspecified) ? throw new NotTranslated(NotRead(call)) : value;
+        }
+
+        /// <summary>A group a definition makes (Q.Group): its key, and its elements, a comprehension.</summary>
+        private sealed class Grp
+        {
+            public KExpr Key;
+            public Qry Elements;
+            public ITypeSymbol KeyType, ElementType;
+            public SyntaxNode At;
+            public List<(KVar atom, KExpr lo, KExpr hi)> Lift;
+            /// <summary>The group as a value (Lowering.Linq's model of one), once it is one: of each index it was made under.</summary>
+            public KExpr Value;
+        }
+
+        private readonly Dictionary<string, Grp> _groupTerms = new Dictionary<string, Grp>();
+
+        private KExpr GroupTerm(Grp g)
+        {
+            g.Lift = new List<(KVar, KExpr, KExpr)>(_lift);
+            var name = "grp$" + _queryIds++;
+            _groupTerms[name] = g;
+            return g.Lift.Count == 0 ? new KVar(name) : new KOp(name, g.Lift.Select(b => (KExpr)b.atom).ToArray());
+        }
+
+        /// <summary>The indices a term has other values for than those its comprehension was made under, each with its value.</summary>
+        private static List<(KVar index, KExpr value)> Indices(List<(KVar atom, KExpr lo, KExpr hi)> made, KExpr[] read)
+        {
+            var at = new List<(KVar, KExpr)>();
+            for (int k = 0; k < made.Count && k < read.Length; k++)
+            {
+                if (!(read[k] is KVar same && same.Name == made[k].atom.Name))
+                {
+                    at.Add((made[k].atom, read[k]));
+                }
+            }
+            return at;
+        }
+
+        /// <summary>The group a term stands for, at the indices the term has; null for any other term.</summary>
+        private Grp GroupOf(KExpr term)
+        {
+            if (term is KVar v && _groupTerms.TryGetValue(v.Name, out var g))
+            {
+                return g;
+            }
+            if (term is KOp op && _groupTerms.TryGetValue(op.Op, out var made))
+            {
+                var at = Indices(made.Lift, op.Args);
+                return at.Count == 0 ? made : new Grp { Key = TermWith(made.Key, at), Elements = QryWith(made.Elements, at), KeyType = made.KeyType, ElementType = made.ElementType, At = made.At };
+            }
+            return null;
+        }
+
+        /// <summary>The comprehension a term stands for (a group: its elements); null for any other term.</summary>
+        private Qry QueryOf(KExpr term) =>
             term is KVar v && _queryTerms.TryGetValue(v.Name, out var q) ? q
+            : term is KOp op && _queryTerms.TryGetValue(op.Op, out var made) ? QryWith(made, Indices(made.Lift, op.Args))
+            : GroupOf(term)?.Elements;
+
+        private Qry QryOf(KExpr term) =>
+            QueryOf(term)
             // (a lambda's value that is an array or a List: its elements)
-            : _sequenceTerms.TryGetValue(term, out var type) ? new QSeq { Make = () => Inner(term, type), OfEach = true, ElementType = ElementOf(type) }
-            : throw new NotTranslated("LINQ: a sequence a definition doesn't give");
+            ?? (_sequenceTerms.TryGetValue(term, out var type) ? new QSeq { Make = () => Inner(term, type), OfEach = true, ElementType = ElementOf(type) }
+            : throw new NotTranslated("LINQ: a sequence a definition doesn't give"));
+
+        /// <summary>
+        /// A term as it leaves the reading of definitions, for the program's code or for the solver: a group in it is
+        /// the value it is (GroupValue); a comprehension of each element is no value there.
+        /// </summary>
+        private KExpr Leaving(KExpr term) => _queryTerms.Count > 0 || _groupTerms.Count > 0 ? new Leave(this).Visit(term) : term;
+
+        private sealed class Leave : KRewriter
+        {
+            private readonly Lowering _lowering;
+
+            public Leave(Lowering lowering)
+            {
+                _lowering = lowering;
+            }
+
+            protected override KExpr VisitVar(KVar v) =>
+                _lowering._groupTerms.TryGetValue(v.Name, out var g) ? _lowering.GroupValue(g, new KExpr[0])
+                : _lowering._queryTerms.ContainsKey(v.Name) ? throw new NotTranslated("LINQ: a comprehension as a value")
+                : v;
+
+            protected override KExpr Rebuild(KExpr e) =>
+                e is KOp op && _lowering._groupTerms.TryGetValue(op.Op, out var g) ? _lowering.GroupValue(g, All(op.Args))
+                : e is KOp of && _lowering._queryTerms.ContainsKey(of.Op) ? throw new NotTranslated("LINQ: a comprehension of each element, as a value")
+                : base.Rebuild(e);
+        }
+
+        /// <summary>
+        /// A group as a value, at these values of the indices it was made under: a value of its own for each, whose
+        /// key, length and elements (Lowering.Linq's model of a group) are the group's. Said once, of every index.
+        /// </summary>
+        private KExpr GroupValue(Grp g, KExpr[] at)
+        {
+            if (g.Value == null)
+            {
+                var (lift, inBinder, checking) = (_lift, _inBinder, _checking);
+                _lift = g.Lift;
+                if (_lift.Count > 0)
+                {
+                    _inBinder++;
+                    _checking = 0;
+                }
+                try
+                {
+                    var value = g.Value = LinqMapTerm("int");
+                    if (_side > 0)
+                    {
+                        _sideGroups.Add(g);
+                    }
+                    var elements = Compile(g.Elements, g.At);
+                    // (each said where it is read of the value: its key where its key is, its elements where one is)
+                    ShapeFact(Eq(GroupKey(value, g.KeyType), g.Key), g.At, GroupKey(value, g.KeyType));
+                    ShapeFact(Eq(GroupLength(value), elements.Length), g.At, GroupLength(value));
+                    var i = Atom();
+                    ShapeFact(Over(KLit.Zero, elements.Length, i, Eq(GroupElement(value, i, g.ElementType), elements.Elem.At(i)), trigger: new[] { GroupElement(value, i, g.ElementType) }), g.At);
+                }
+                finally
+                {
+                    (_lift, _inBinder, _checking) = (lift, inBinder, checking);
+                }
+            }
+            return TermWith(g.Value, Indices(g.Lift, at));
+        }
+
+        private readonly List<Grp> _sideGroups = new List<Grp>();
+
+        /// <summary>
+        /// A comprehension (or a group, as its elements) as a value a lambda takes as a sequence: an object of its own
+        /// for each index it was made under, whose length and elements are the comprehension's. Said once, of every index.
+        /// </summary>
+        private KExpr SequenceValue(KExpr term, ITypeSymbol element, SyntaxNode at)
+        {
+            var (q, lift, read) = term switch
+            {
+                KVar v when _queryTerms.TryGetValue(v.Name, out var made) => (made, made.Lift, new KExpr[0]),
+                KOp op when _queryTerms.TryGetValue(op.Op, out var made) => (made, made.Lift, op.Args),
+                KVar v when _groupTerms.TryGetValue(v.Name, out var g) => (g.Elements, g.Lift, new KExpr[0]),
+                KOp op when _groupTerms.TryGetValue(op.Op, out var g) => (g.Elements, g.Lift, op.Args),
+                _ => throw new NotTranslated("LINQ: a sequence a definition doesn't give"),
+            };
+            if (q.Value == null)
+            {
+                var (was, inBinder, checking) = (_lift, _inBinder, _checking);
+                _lift = lift;
+                if (_lift.Count > 0)
+                {
+                    _inBinder++;
+                    _checking = 0;
+                }
+                try
+                {
+                    var value = q.Value = LinqMapTerm("Ref");
+                    if (_side > 0)
+                    {
+                        _sideValues.Add(q);
+                    }
+                    var elements = Compile(q, at);
+                    ShapeFact(AndAlso(NotNull(value), SequenceMade(value)), at);
+                    ShapeFact(Eq(SequenceLength(value), elements.Length), at, SequenceLength(value));
+                    var i = Atom();
+                    ShapeFact(Over(KLit.Zero, elements.Length, i, Eq(SequenceElement(value, i, element), elements.Elem.At(i)), trigger: new[] { SequenceElement(value, i, element) }), at);
+                }
+                finally
+                {
+                    (_lift, _inBinder, _checking) = (was, inBinder, checking);
+                }
+            }
+            return TermWith(q.Value, Indices(lift, read));
+        }
+
+        private readonly List<Qry> _sideValues = new List<Qry>();
 
         /// <summary>The lambdas' values that are sequences (an array's, a List's), each with its type: read where a comprehension is over one.</summary>
         private readonly Dictionary<KExpr, ITypeSymbol> _sequenceTerms = new Dictionary<KExpr, ITypeSymbol>(ReferenceEqualityComparer.Instance);
@@ -646,7 +921,7 @@ namespace CsVerify.Verifier.Boogie
         {
             var target = inv.TargetMethod;
             // (not while a lambda's applications are being checked at an element of their own: that reading is no one's but its own)
-            if (_checking > 0 || _defining.Count == 0 || target.MethodKind == MethodKind.DelegateInvoke || SpecSymbols.IsSpecClass(target.ContainingType) ||
+            if (_checking > 0 || _side > 0 || _defining.Count == 0 || target.MethodKind == MethodKind.DelegateInvoke || SpecSymbols.IsSpecClass(target.ContainingType) ||
                 !(IsQ(target.ContainingType) || DefinitionOf(target) != null))
             {
                 return DefinitionOperationOnce(inv, result);
@@ -724,6 +999,7 @@ namespace CsVerify.Verifier.Boogie
                     var value = fn.Body.Operations is [IReturnOperation { ReturnedValue: { } v }] ? v : throw new NotTranslated("Q.For of a lambda that isn't one expression");
                     var env = Captured();
                     var x = fn.Symbol.Parameters[0];
+                    bool inTerm = TermOnly;
                     return QueryTerm(new QFor
                     {
                         Source = S(0),
@@ -731,7 +1007,15 @@ namespace CsVerify.Verifier.Boogie
                         Body = e => InDefinition(env, () =>
                         {
                             _boundParams[x] = e;
-                            return QryOf(Spec(value, null));
+                            _termOnly += inTerm ? 1 : 0;
+                            try
+                            {
+                                return QryOf(Spec(value, null));
+                            }
+                            finally
+                            {
+                                _termOnly -= inTerm ? 1 : 0;
+                            }
                         }),
                     });
                 }
@@ -747,6 +1031,19 @@ namespace CsVerify.Verifier.Boogie
                 }
                 case "Yield":
                     return QueryTerm(new QYield { Value = A(0), ElementType = element });
+                // (a group: its key, and the comprehension its function gives for the key)
+                case "Group":
+                {
+                    var fn = Unconverted(Op(1)) is IDelegateCreationOperation { Target: IAnonymousFunctionOperation { Body.Operations: [IReturnOperation { ReturnedValue: not null }] } of } ? of
+                        : throw new NotTranslated("Q.Group of what isn't a lambda of one expression");
+                    var key = A(0);
+                    var elements = InDefinition(Captured(), () =>
+                    {
+                        _boundParams[fn.Symbol.Parameters[0]] = key;
+                        return QryOf(Spec(((IReturnOperation)fn.Body.Operations[0]).ReturnedValue, null));
+                    });
+                    return GroupTerm(new Grp { Key = key, Elements = elements, KeyType = Resolve(m.TypeArguments[0]), ElementType = Resolve(m.TypeArguments[1]), At = _defining.Peek().At });
+                }
                 case "Empty":
                     return QueryTerm(new QEmpty { ElementType = element });
                 case "Range":
@@ -814,7 +1111,7 @@ namespace CsVerify.Verifier.Boogie
                         throw new NotTranslated("Q." + m.Name + " by what isn't a lambda");
                     }
                     // (acc[0] the seed, acc[j + 1] the step of acc[j] and element j)
-                    var acc = new KVar(LinqMap("[int]" + TypeOf(accumulator)));
+                    var acc = LinqMapTerm("[int]" + TypeOf(accumulator));
                     ShapeFact(Eq(Sel(acc, KLit.Zero), seed), at);
                     var next = OverBinder(s.Length, j => step(Sel(acc, j), s.Elem.At(j)), at);
                     var j2 = Atom();
@@ -845,9 +1142,19 @@ namespace CsVerify.Verifier.Boogie
                         var s = Compile(q, at);
                         var compared = Resolve(m.TypeArguments[0]);
                         var (earlier, later) = (Atom(), Atom());
-                        unseen = Unseen(s.Length, KAbs.Of(earlier, later, SameValue(s.Elem.At(earlier), s.Elem.At(later), compared)), at);
+                        // (of the comprehension alone: of the bound indices it was made under, not of those this is read under)
+                        var lift = _lift;
+                        _lift = q.Lift ?? _lift;
+                        try
+                        {
+                            unseen = Unseen(s.Length, KAbs.Of(earlier, later, SameValue(s.Elem.At(earlier), s.Elem.At(later), compared)), at);
+                        }
+                        finally
+                        {
+                            _lift = lift;
+                        }
                         // (not kept from a reading that checks, on a path of its own: what is said there isn't said after)
-                        if (_checking == 0)
+                        if (_checking == 0 && _side == 0)
                         {
                             _unseen[q] = unseen;
                         }
@@ -883,7 +1190,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 // (a library's call in it: a value of the element at this index, QuietValue)
                 var index = values.Count == 1 && _boundIndex.Count > 0 && HasQuietCalls(lambda.body, 0) ? _boundIndex.Peek() : null;
-                var value = OfProgram(() => Apply(lambda, values[0], values.Count > 1 ? values[1] : index));
+                var value = OfProgram(() => ApplyBound(lambda, values[0], values.Count > 1 ? values[1] : index));
                 if (Unconverted(lambda.body).Type is ITypeSymbol type && (IsArray(type) || IsList(type)))
                 {
                     _sequenceTerms[value] = type;
@@ -893,6 +1200,40 @@ namespace CsVerify.Verifier.Boogie
             finally
             {
                 _fromDefinition--;
+            }
+        }
+
+        /// <summary>
+        /// A lambda's body of these values, its parameters bound to them (not let: a value may be a comprehension or a
+        /// group, which the body reads as one, and what a call in the body says is said of the values).
+        /// </summary>
+        private KExpr ApplyBound((IOperation body, IParameterSymbol p1, IParameterSymbol p2) f, KExpr x, KExpr i)
+        {
+            var held = new Dictionary<IParameterSymbol, KExpr>(_boundParams, SymbolEqualityComparer.Default);
+            var outer = _applyIndex;
+            bool quiet = i != null && f.p2 == null && _inDatabase == 0;
+            _applying++;
+            _applyIndex = i;
+            _quietCalls += quiet ? 1 : 0;
+            _boundParams[f.p1] = x;
+            if (f.p2 != null)
+            {
+                _boundParams[f.p2] = i ?? throw new NotTranslated("a lambda of an index");
+            }
+            try
+            {
+                return Spec(f.body, null);
+            }
+            finally
+            {
+                _quietCalls -= quiet ? 1 : 0;
+                _applying--;
+                _applyIndex = outer;
+                _boundParams.Clear();
+                foreach (var (p, v) in held)
+                {
+                    _boundParams[p] = v;
+                }
             }
         }
 
@@ -914,17 +1255,20 @@ namespace CsVerify.Verifier.Boogie
             try
             {
                 _boundIndex.Push(i);
+                var lift = _lift;
+                _lift = new List<(KVar, KExpr, KExpr)>(lift) { (i, from, to) };
                 try
                 {
                     body = term(i);
                 }
                 finally
                 {
+                    _lift = lift;
                     _boundIndex.Pop();
                 }
-                if (_applications > applications && here)
+                if (_applications > applications && here && !TermOnly)
                 {
-                    Emit(new KSide());
+                    SideBegins();
                     var any = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Int32));
                     Emit(KHavoc.Of(any));
                     Emit(KSpecStmt.AssumedFree(AndAlso(Le(from, new KVar(any)), Lt(new KVar(any), to)), at));
@@ -938,7 +1282,7 @@ namespace CsVerify.Verifier.Boogie
                     {
                         _boundIndex.Pop();
                     }
-                    Emit(new KSide { End = true });
+                    SideEnds();
                 }
             }
             finally
@@ -962,6 +1306,10 @@ namespace CsVerify.Verifier.Boogie
         private void Applied((IOperation body, IParameterSymbol p1, IParameterSymbol p2) f, List<KExpr> values)
         {
             _applications++;
+            if (TermOnly)
+            {
+                return;
+            }
             if (f.p1?.ContainingSymbol is not IMethodSymbol { MethodKind: MethodKind.AnonymousFunction } lambda ||
                 KernelTypes.NestedGraphs?.ContainsKey(lambda.OriginalDefinition) != true)
             {
@@ -975,6 +1323,23 @@ namespace CsVerify.Verifier.Boogie
             if (_inBinder > 0 && _checking == 0)
             {
                 return;
+            }
+            // (given a comprehension, or a group: the value it is to a parameter of its kind, a group or a sequence;
+            // to any other parameter there is no value to call it with, so the lambda is checked on its own, of any)
+            values = new List<KExpr>(values);
+            for (int k = 0; k < values.Count && k < lambda.Parameters.Length; k++)
+            {
+                var taken = lambda.Parameters[k].Type;
+                if (QueryOf(values[k]) == null || GroupOf(values[k]) != null && IsLinqGroup(taken))
+                {
+                    continue;
+                }
+                if (!IsSequence(taken) || ElementOf(taken) is not ITypeSymbol element || !InSubset(element))
+                {
+                    _p.UncheckedLambdas.Add(lambda.OriginalDefinition);
+                    return;
+                }
+                values[k] = SequenceValue(values[k], element, lambda.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() ?? _defining.Peek().At);
             }
             List<KExpr> captured = null;
             try
@@ -993,7 +1358,7 @@ namespace CsVerify.Verifier.Boogie
             bool own = _checking == 0;
             if (own)
             {
-                Emit(new KSide());
+                SideBegins();
             }
             var at = lambda.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() ?? _defining.Peek().At;
             var given = new List<KExpr>();
@@ -1025,7 +1390,7 @@ namespace CsVerify.Verifier.Boogie
             });
             if (own)
             {
-                Emit(new KSide { End = true });
+                SideEnds();
             }
             _p.AppliedLambdas.Add(lambda.OriginalDefinition);
         }
@@ -1062,9 +1427,51 @@ namespace CsVerify.Verifier.Boogie
                         rest = f.Body(source.Elem.At(new KVar(any)));
                         continue;
                     }
+                    // (what it yields that is a group, or a comprehension of its own: read too, which checks the lambdas
+                    // applied in it at an arbitrary element of it)
+                    case QYield y:
+                    {
+                        var yielded = new Yielded(this);
+                        yielded.Visit(y.Value);
+                        foreach (var of in yielded.Found)
+                        {
+                            Compile(of, at);
+                        }
+                        return;
+                    }
                     default:
                         return;
                 }
+            }
+        }
+
+        /// <summary>The comprehensions a term has in it: those it stands for, and its groups' elements.</summary>
+        private sealed class Yielded : KRewriter
+        {
+            private readonly Lowering _lowering;
+            public readonly List<Qry> Found = new List<Qry>();
+
+            public Yielded(Lowering lowering)
+            {
+                _lowering = lowering;
+            }
+
+            protected override KExpr VisitVar(KVar v)
+            {
+                if (_lowering.QueryOf(v) is Qry q)
+                {
+                    Found.Add(q);
+                }
+                return v;
+            }
+
+            protected override KExpr Rebuild(KExpr e)
+            {
+                if (e is KOp && _lowering.QueryOf(e) is Qry q)
+                {
+                    Found.Add(q);
+                }
+                return base.Rebuild(e);
             }
         }
 
@@ -1073,12 +1480,52 @@ namespace CsVerify.Verifier.Boogie
         private LSeq NoElements(ITypeSymbol elementType) =>
             new LSeq { Length = KLit.Zero, Elem = KAbs.Of(Atom(), Default(elementType) ?? KLit.Zero), Type = elementType };
 
+        /// <summary>
+        /// Side paths being written (a lambda's check at an arbitrary element): what is compiled there is said there,
+        /// not after, so it is compiled again where it is read after.
+        /// </summary>
+        private int _side;
+        private readonly List<Qry> _sideCompiled = new List<Qry>();
+
+        private void SideBegins()
+        {
+            Emit(new KSide());
+            _side++;
+        }
+
+        private void SideEnds()
+        {
+            Emit(new KSide { End = true });
+            if (--_side == 0)
+            {
+                foreach (var q in _sideCompiled)
+                {
+                    q.Compiled = null;
+                }
+                _sideCompiled.Clear();
+                foreach (var g in _sideGroups)
+                {
+                    g.Value = null;
+                }
+                _sideGroups.Clear();
+                foreach (var q in _sideValues)
+                {
+                    q.Value = null;
+                }
+                _sideValues.Clear();
+            }
+        }
+
         /// <summary>A comprehension's sequence (once for each comprehension).</summary>
         private LSeq Compile(Qry q, SyntaxNode at)
         {
             if (q.Compiled != null)
             {
                 return q.Compiled;
+            }
+            if (_side > 0)
+            {
+                _sideCompiled.Add(q);
             }
             // (read to check it at an arbitrary index, on a path of its own: what is said of it there isn't said after)
             if (_checking > 0)
@@ -1099,6 +1546,29 @@ namespace CsVerify.Verifier.Boogie
                     }
                 }
             }
+            // (of the bound indices it was made under, not of those it happens to be read under: a source named in a
+            // comprehension's body is one sequence, not one for each element)
+            var (lift, inBinder, checking) = (_lift, _inBinder, _checking);
+            _lift = q.Lift ?? _lift;
+            if (_lift.Count > 0)
+            {
+                _inBinder++;
+                _checking = 0;
+            }
+            _termOnly += q.InTerm ? 1 : 0;
+            try
+            {
+                return CompileHere(q, at);
+            }
+            finally
+            {
+                _termOnly -= q.InTerm ? 1 : 0;
+                (_lift, _inBinder, _checking) = (lift, inBinder, checking);
+            }
+        }
+
+        private LSeq CompileHere(Qry q, SyntaxNode at)
+        {
             switch (q)
             {
                 case QSeq { OfEach: true } s:
@@ -1179,10 +1649,11 @@ namespace CsVerify.Verifier.Boogie
             // (what the lambdas applied in it must show, of an arbitrary index: once, for the comprehension as given, and
             // before what the comprehension itself says, which the lambdas' obligations don't wait for. Where it applies
             // none, there is nothing to show: what was written for it is taken back)
-            if (_lambdaTerms.Count > 0)
+            // (of each element of another comprehension, it is checked where that one is, at an arbitrary element of it)
+            if (_lambdaTerms.Count > 0 && _lift.Count == 0 && !TermOnly)
             {
                 var (block, written, calls) = (_block, _block.Stmts.Count, _appliedCalls);
-                Emit(new KSide());
+                SideBegins();
                 var any = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Int32));
                 Emit(KHavoc.Of(any));
                 Emit(KAssume.Of(Between(KLit.Zero, new KVar(any), length)));
@@ -1200,7 +1671,7 @@ namespace CsVerify.Verifier.Boogie
                     _inBinder--;
                     _checking = outer;
                 }
-                Emit(new KSide { End = true });
+                SideEnds();
                 if (_appliedCalls == calls && ReferenceEquals(block, _block))
                 {
                     block.Stmts.RemoveRange(written, block.Stmts.Count - written);
@@ -1211,105 +1682,234 @@ namespace CsVerify.Verifier.Boogie
 
         private LSeq CompileShape(KExpr length, Func<KExpr, Qry> rest, ITypeSymbol elementType, SyntaxNode at)
         {
-            // (the rest at a bound index, all of it read under the binder: a term, nothing checked)
-            Qry Read(Func<KExpr, Qry> of, KExpr i, int checking)
+            // (the rest at a bound index, read once, under it: a term of the index, nothing checked. What is compiled
+            // there is of every such index, and what is read is carried to another index by substitution, not read again:
+            // read twice, a comprehension in it would be two)
+            var (lift, checking) = (_lift, _checking);
+            var integer = KernelTypes.Compilation.GetSpecialType(SpecialType.System_Int32);
+            var a = Atom();
+            void Under(KVar index, KExpr upTo) => _lift = new List<(KVar, KExpr, KExpr)>(lift) { (index, KLit.Zero, upTo) };
+            _checking = 0;
+            _inBinder++;
+            _boundIndex.Push(a);
+            try
             {
-                int outer = _checking;
+                Under(a, length);
+                var shape = rest(a);
+                for (int steps = 0; steps < 64; steps++)
+                {
+                    switch (shape)
+                    {
+                        case QYield y:
+                            return new LSeq { Length = length, Elem = KAbs.Of(a, y.Value), Type = elementType };
+                        case QEmpty _:
+                            return NoElements(elementType);
+                        case QIf _:
+                        {
+                            // (conditions in a row are one: the indices where they hold, then what is under them there)
+                            KExpr condition = null;
+                            var then = shape;
+                            while (then is QIf c)
+                            {
+                                condition = condition == null ? c.Condition : AndAlso(condition, c.Condition);
+                                then = c.Then;
+                            }
+                            _lift = lift;
+                            var index = Atom();
+                            var kept = FilterAt(new LSeq { Length = length, Elem = KAbs.Of(index, index), Type = integer }, KAbs.Of(a, condition), at);
+                            length = kept.Length;
+                            var next = Atom();
+                            Under(next, length);
+                            shape = QryWith(then, a, kept.Elem.At(next));
+                            _boundIndex.Pop();
+                            _boundIndex.Push(a = next);
+                            continue;
+                        }
+                        case QFor { Source: QYield y } x:
+                            shape = x.Body(y.Value);
+                            continue;
+                        case QFor { Source: QEmpty _ }:
+                            return NoElements(elementType);
+                        case QFor { Source: QIf c } x:
+                            shape = new QIf { Condition = c.Condition, Then = new QFor { Source = c.Then, Body = x.Body, ElementType = x.ElementType }, ElementType = x.ElementType };
+                            continue;
+                        case QFor { Source: QFor y } x:
+                            shape = new QFor { Source = y.Source, Body = e => new QFor { Source = y.Body(e), Body = x.Body, ElementType = x.ElementType }, ElementType = x.ElementType };
+                            continue;
+                        // (each index's source, one after another: the same for every index, or one of each)
+                        case QFor { Source: QSeq } first:
+                        {
+                            var inner = Compile(first.Source, at);
+                            // (its body, of an element of the source of an index: under both)
+                            var (within, next) = (Atom(), Atom());
+                            _lift = new List<(KVar, KExpr, KExpr)>(lift) { (a, KLit.Zero, length), (within, KLit.Zero, inner.Length) };
+                            _boundIndex.Push(next);
+                            Qry body;
+                            try
+                            {
+                                body = first.Body(inner.Elem.At(within));
+                            }
+                            finally
+                            {
+                                _boundIndex.Pop();
+                            }
+                            _lift = lift;
+                            var index = Atom();
+                            var indices = new LSeq { Length = length, Elem = KAbs.Of(index, index), Type = integer };
+                            var flat = Flatten(indices, a, inner, at, out var outer, out var offset, whole: !(first.Source is QSeq { OfEach: true }));
+                            length = flat.Length;
+                            Under(next, length);
+                            shape = QryWith(body, new List<(KVar, KExpr)> { (within, offset.At(next)), (a, outer.At(next)) });
+                            _boundIndex.Pop();
+                            _boundIndex.Push(a = next);
+                            continue;
+                        }
+                        default:
+                            throw new NotTranslated("LINQ: a comprehension of this shape");
+                    }
+                }
+                throw new NotTranslated("LINQ: a comprehension without a normal form");
+            }
+            finally
+            {
+                _boundIndex.Pop();
+                _inBinder--;
                 _checking = checking;
-                _inBinder++;
-                _boundIndex.Push(i);
+                _lift = lift;
+            }
+        }
+
+        /// <summary>
+        /// A comprehension read at bound indices, of other values of them: its terms with the values for them, what
+        /// was compiled of it at the values (compiled of every index), and what it reads later read under the indices
+        /// first. One made outside the indices doesn't depend on them: itself.
+        /// </summary>
+        private Qry QryWith(Qry q, KVar index, KExpr value) => QryWith(q, new List<(KVar, KExpr)> { (index, value) });
+
+        private Qry QryWith(Qry q, List<(KVar index, KExpr value)> at)
+        {
+            bool Given(KVar atom) => at.Any(s => s.index.Name == atom.Name);
+            if (at.Count == 0 || q.Lift != null && !q.Lift.Any(b => Given(b.atom)))
+            {
+                return q;
+            }
+            // (what it reads later, a For's body: under the indices it was made under too, then of the values)
+            Qry Later(Func<Qry> read)
+            {
+                var lift = _lift;
+                _lift = new List<(KVar, KExpr, KExpr)>(lift);
+                _lift.AddRange((q.Lift ?? lift).Where(b => !lift.Any(x => x.atom.Name == b.atom.Name)));
                 try
                 {
-                    return of(i);
+                    return QryWith(read(), at);
                 }
                 finally
                 {
-                    _boundIndex.Pop();
-                    _inBinder--;
-                    _checking = outer;
+                    _lift = lift;
                 }
             }
-            for (int steps = 0; steps < 64; steps++)
+            Qry r = q switch
             {
-                var each = rest;
-                var shape = Read(rest, Atom(), 0);
-                switch (shape)
+                // (a sequence of its own: as it is compiled of the indices it was made under, at the values)
+                QSeq s => new QSeq { Make = () => SeqWith(Compile(q, null), at), OfEach = s.OfEach },
+                QFor f => new QFor { Source = QryWith(f.Source, at), Body = e => Later(() => f.Body(e)) },
+                QIf c => new QIf { Condition = TermWith(c.Condition, at), Then = QryWith(c.Then, at) },
+                QYield y => new QYield { Value = TermWith(y.Value, at) },
+                QEmpty _ => new QEmpty(),
+                QSort x => new QSort { Source = QryWith(x.Source, at), Keys = x.Keys },
+                _ => throw new NotTranslated("LINQ: a comprehension"),
+            };
+            r.ElementType = q.ElementType;
+            r.InTerm = q.InTerm;
+            r.Compiled = q.Compiled == null ? null : SeqWith(q.Compiled, at);
+            if (q.Lift != null)
+            {
+                // (it depends on what the values do, of the indices bound here: those in place of the first it had a value for)
+                var mentioned = _lift.Where(b => !q.Lift.Any(x => x.atom.Name == b.atom.Name) && at.Any(s => Mentions(s.value, b.atom))).ToList();
+                r.Lift = new List<(KVar, KExpr, KExpr)>();
+                foreach (var b in q.Lift)
                 {
-                    case QYield _:
+                    if (!Given(b.atom))
                     {
-                        var i = Atom();
-                        return new LSeq { Length = length, Elem = KAbs.Of(i, ((QYield)Read(each, i, 0)).Value), Type = elementType };
+                        r.Lift.Add((b.atom, TermWith(b.lo, at), TermWith(b.hi, at)));
                     }
-                    case QEmpty _:
-                        return NoElements(elementType);
-                    case QIf _:
+                    else if (mentioned != null)
                     {
-                        KExpr Condition(KExpr i)
-                        {
-                            KExpr c = KLit.True;
-                            for (var r = Read(each, i, 0); r is QIf x; r = x.Then)
-                            {
-                                c = AndAlso(c, x.Condition);
-                            }
-                            return c;
-                        }
-                        Qry Then(KExpr i)
-                        {
-                            var r = Read(each, i, 0);
-                            while (r is QIf x)
-                            {
-                                r = x.Then;
-                            }
-                            return r;
-                        }
-                        var (a, j) = (Atom(), Atom());
-                        var kept = FilterAt(new LSeq { Length = length, Elem = KAbs.Of(a, a), Type = KernelTypes.Compilation.GetSpecialType(SpecialType.System_Int32) }, KAbs.Of(j, Condition(j)), at);
-                        length = kept.Length;
-                        rest = k => Then(kept.Elem.At(k));
-                        continue;
+                        r.Lift.AddRange(mentioned);
+                        mentioned = null;
                     }
-                    case QFor { Source: QYield _ }:
-                        rest = i =>
-                        {
-                            var x = (QFor)each(i);
-                            return x.Body(((QYield)x.Source).Value);
-                        };
-                        continue;
-                    case QFor { Source: QEmpty _ }:
-                        return NoElements(elementType);
-                    case QFor { Source: QIf _ }:
-                        rest = i =>
-                        {
-                            var x = (QFor)each(i);
-                            var c = (QIf)x.Source;
-                            return new QIf { Condition = c.Condition, Then = new QFor { Source = c.Then, Body = x.Body, ElementType = x.ElementType }, ElementType = x.ElementType };
-                        };
-                        continue;
-                    case QFor { Source: QFor _ }:
-                        rest = i =>
-                        {
-                            var x = (QFor)each(i);
-                            var y = (QFor)x.Source;
-                            return new QFor { Source = y.Source, Body = e => new QFor { Source = y.Body(e), Body = x.Body, ElementType = x.ElementType }, ElementType = x.ElementType };
-                        };
-                        continue;
-                    // (each index's source, one after another: the same for every index, or a value of each)
-                    case QFor { Source: QSeq } first:
-                    {
-                        var at0 = Atom();
-                        var inner = Compile(((QFor)Read(each, at0, 0)).Source, at);
-                        var a = Atom();
-                        var indices = new LSeq { Length = length, Elem = KAbs.Of(a, a), Type = KernelTypes.Compilation.GetSpecialType(SpecialType.System_Int32) };
-                        var flat = Flatten(indices, at0, inner, at, out var outer, out _, whole: !(first.Source is QSeq { OfEach: true }));
-                        length = flat.Length;
-                        rest = k => ((QFor)each(outer.At(k))).Body(flat.Elem.At(k));
-                        continue;
-                    }
-                    default:
-                        throw new NotTranslated("LINQ: a comprehension of this shape");
                 }
             }
-            throw new NotTranslated("LINQ: a comprehension without a normal form");
+            return r;
+        }
+
+        /// <summary>A term read at bound indices, of other values of them (all at once: a value may be of another's name).</summary>
+        private KExpr TermWith(KExpr term, List<(KVar index, KExpr value)> at)
+        {
+            var with = term;
+            if (at.Count == 1)
+            {
+                with = Nameless.Substitute(with, at[0].index, at[0].value);
+            }
+            else
+            {
+                var own = at.Select(_ => Atom()).ToList();
+                for (int k = 0; k < at.Count; k++)
+                {
+                    with = Nameless.Substitute(with, at[k].index, own[k]);
+                }
+                for (int k = 0; k < at.Count; k++)
+                {
+                    with = Nameless.Substitute(with, own[k], at[k].value);
+                }
+            }
+            if (_sequenceTerms.TryGetValue(term, out var type))
+            {
+                _sequenceTerms[with] = type;
+            }
+            return with;
+        }
+
+        private LSeq SeqWith(LSeq s, List<(KVar index, KExpr value)> at)
+        {
+            if (at.Count == 1)
+            {
+                return s.With(at[0].index, at[0].value);
+            }
+            var own = at.Select(_ => Atom()).ToList();
+            for (int k = 0; k < at.Count; k++)
+            {
+                s = s.With(at[k].index, own[k]);
+            }
+            for (int k = 0; k < at.Count; k++)
+            {
+                s = s.With(own[k], at[k].value);
+            }
+            return s;
+        }
+
+        private static bool Mentions(KExpr term, KVar atom)
+        {
+            var seen = new Seen(atom.Name);
+            seen.Visit(term);
+            return seen.Found;
+        }
+
+        private sealed class Seen : KRewriter
+        {
+            private readonly string _name;
+            public bool Found;
+
+            public Seen(string name)
+            {
+                _name = name;
+            }
+
+            protected override KExpr VisitVar(KVar v)
+            {
+                Found |= v.Name == _name;
+                return v;
+            }
         }
     }
 }

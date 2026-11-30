@@ -265,12 +265,23 @@ namespace CsVerify.Verifier.Boogie
                     return new KOp(function, Lower(vp.Instance, mode));
                 // (a tuple written here: a value of its elements; an element of one: a function of it)
                 // (a GroupBy group's Key: its first element's key)
-                case IPropertyReferenceOperation { Property.Name: "Key", Instance: ILocalReferenceOperation gk } when IsLinqGroup(gk.Type):
+                case IPropertyReferenceOperation { Property.Name: "Key", Instance: ILocalReferenceOperation gk } when IsLinqGroup(gk.Type) && _groups.ContainsKey(gk.Local):
                     return GroupKey(gk.Local);
                 // (the first group's key: its first element's; no group, it throws)
                 case IPropertyReferenceOperation { Property.Name: "Key", Instance: IInvocationOperation { TargetMethod.Name: "First", Arguments.Length: 1 } fg } when IsLinqGroup(fg.Type) &&
-                        Unconverted(fg.Arguments[0].Value) is IInvocationOperation gb && IsEnumerableCall(gb.TargetMethod) && gb.TargetMethod.Name == "GroupBy" && gb.Arguments.Length == 2 && !mode.InSpec:
+                        Unconverted(fg.Arguments[0].Value) is IInvocationOperation gb && IsEnumerableCall(gb.TargetMethod) && gb.TargetMethod.Name == "GroupBy" && gb.Arguments.Length == 2 && !mode.InSpec && OfDatabase(gb):
                     return FirstGroupKey(gb, fg);
+                // (a group's key: the value's)
+                case IPropertyReferenceOperation { Property.Name: "Key", Instance: { } keyed } ofGroup when IsLinqGroup(keyed.Type) && InSubset(ofGroup.Type):
+                {
+                    var key = GroupKey(Lower(keyed, mode), ofGroup.Type);
+                    // (of TKey's nullability, which the key selector's return is checked against)
+                    if (!mode.InSpec && IsNullable(ofGroup.Type) && NotNullable(ofGroup.Type))
+                    {
+                        Emit(KAssume.Of(NotNull(key)));
+                    }
+                    return key;
+                }
                 case IPropertyReferenceOperation jrm when jrm.Instance is ILocalReferenceOperation jrl && _joinRows.ContainsKey(jrl.Local) && JoinRowMember(jrm) is KExpr jrv:
                     return jrv;
                 case IPropertyReferenceOperation ap when ap.Instance != null && ap.Instance.Type?.IsAnonymousType == true && IsTuple(ap.Instance.Type) && PartIndex(ap.Instance.Type, ap.Property.Name) is int pi && pi >= 0:

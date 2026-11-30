@@ -560,14 +560,47 @@ is enumerated enumerated where it is made. A double `Sum` adds in order from 0.0
 each sum as decimal `+` gives it (`$dround`). A `foreach` over a query, or over a list interface of any
 expression (a parameter, a property, a call's result), reads it into a map where the loop starts; `GroupBy` (with a result selector of the key and the group too) gives each key's first element's index, a
 selector reading its `Key` and `Count()` (exact: a running count of the source's elements of that key; a database's
-are bounds); over a `GroupBy`, each group is its key's first element's index, its `Key` that element's key, and a `foreach`
-over it the source's elements of that key, as read when the groups were. Lambdas are inlined where they are pure
+are bounds); over a database's `GroupBy`, each group is its key's first element's index, its `Key` that element's key, and a `foreach`
+over it the source's elements of that key, as read when the groups were (LINQ to Objects' groups are values, below). Lambdas are inlined where they are pure
 expressions (anonymous objects and tuples in them are tuples, made by a function of their parts); the running counts
 and permutations are maps havocked where the call is, their definitions assumed, so a call in a loop gets new ones each
 time round. Query syntax (`from s in xs let b = ... where ... select b`) is the calls it is. A `GroupJoin` looped over
 (`from c in cs join o in os on k(c) equals k'(o) into g select new { c, g }`) is a row for each outer element, its
 index, both sequences read where the loop starts; `row.c` is the outer element, and a loop over `row.g` runs over the
 inner elements whose key is the row's. The members not named here are not translated (CSV1902).
+
+**A comprehension for each element.** A definition's body may yield a comprehension or a group for each element
+it binds (`GroupBy`'s groups, `GroupJoin`'s matches), and a lambda's body may call a member on its element's own
+list (`r => r.Parts.Count(p => p > 5)`, read by the member's definition where the reader applies the lambda,
+`NestedValue`). Such a comprehension is compiled once, for every element: the bound indices it is under are a
+list (`_lift`), each map made for it has one more `[int]` index for each (`LinqMapTerm`; its row at them is the
+map), and each fact said of it is quantified over their ranges (`Lifted`), with the rows of those maps as its
+triggers, so it is used of the elements a proof refers to. The comprehension's term carries the indices
+(`qry$N(a)`, `grp$N(a)`), so reading it at another element is a substitution (`QryWith`), and a comprehension's
+body is read once at a bound index and carried to a filter's or a flattening's index the same way
+(`CompileShape`); nothing is read twice. Nothing is checked in a lambda's body read as a term (`TermOnly`): its
+own procedure shows what the body must, called at an arbitrary element (above), which reads the yielded group's
+or comprehension's lambdas there too (`CheckRest`).
+
+**Groups and sequences as values.** A group (`IGrouping`, Boogie's `int`) is a value with a key, a length and
+elements: `$grp.key.T(g)`, `$grp.len(g)`, `$grp.elem.T(g, i)`. One `Q.Group` makes (`GroupValue`, where its term
+leaves the reader: `Leaving`) is a value of its own for each index it was made under, with those three said of it,
+each used where it is read (its own term the trigger); one a method is given is a value nothing more is known of,
+with one element at least (`Q.Group` throws on none). So `g.Key`, `g.Count()`, a `foreach` over a group and a
+lambda's procedure called with a group all read the same functions. A comprehension a lambda takes as an
+`IEnumerable<T>` (`(k, g) => g.Sum()`, `(x, ys) => ys.Count()`) is likewise an object made for it, marked
+`$seq.made(s)`, with `$seq.len(s)` and `$seq.elem.T(s, i)` (`SequenceValue`); a sequence a method is given has
+those where it is one made. Where the reader can't give a term a value (a comprehension of each element kept in
+a tuple), the call is read as it was before definitions were (`_declinable`, what was written for it taken back).
+
+**Quantifier weights.** A fact that names a new element of each element it is used of (`Unseen`'s witness: where
+an element isn't the first of its value, `seen[j]` is an earlier one that is) is an instance generator: each
+element it names is one every fact of the source's elements is then used of, this one too. It carries a weight
+(`{:weight 16}`, `Late`; written as a `$weight` entry among the triggers, which the printer prints as the
+attribute), so the solver uses it late and only of terms made in few steps: a failing proof over a loop of groups
+then ends in under a second, not in the time limit. Likewise a loop's "what was allocated at its head still is"
+is triggered on the head's state (`s$h$Alloc[r]`), forwards: triggered on the current state it was asked of each
+earlier state in turn, for every object and every loop.
 
 A member of one expression that makes a list (`public IReadOnlyList<Guid> Items => lines.Select(l => l.Item).ToList();`)
 is no function, as each call makes a new list, and can state no contract. Of each collection its expression names (a

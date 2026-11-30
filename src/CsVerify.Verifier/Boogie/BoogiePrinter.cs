@@ -606,7 +606,9 @@ namespace CsVerify.Verifier.Boogie
                         _stateElsewhere++;
                         try
                         {
-                            trigger = string.Concat((q.Trigger ?? StateFreeTriggers(q)).Select(t => $"{{ {E(t, cx)} }} ").Distinct());
+                            // (a weight among them, Lowering.Linq's Weight: the quantifier's, for the solver, not a trigger)
+                            trigger = string.Concat((q.Trigger ?? StateFreeTriggers(q)).Select(t =>
+                                t is MOp { Op: "$weight", Args: [MLit weight] } ? $"{{:weight {weight.Text}}} " : $"{{ {E(t, cx)} }} ").Distinct());
                         }
                         finally
                         {
@@ -2504,9 +2506,11 @@ namespace CsVerify.Verifier.Boogie
                     // (an assume at the head: what Boogie keeps across the loop's havoc, as an invariant)
                     // (what was allocated when the loop was entered still is)
                     // (said where the loop may make objects: where it makes none, Boogie doesn't forget what is allocated)
+                    // (used of what is known allocated when the loop was entered, forwards: of every object allocated in a
+                    // later state it would be asked of each earlier one in turn, every loop's of every other's)
                     if (frame.Allocates)
                     {
-                        Line($"    assume (forall r: Ref :: {{ $Alloc[r] }} s${frame.Head}$Alloc[r] ==> $Alloc[r]);");
+                        Line($"    assume (forall r: Ref :: {{ s${frame.Head}$Alloc[r] }} s${frame.Head}$Alloc[r] ==> $Alloc[r]);");
                     }
                     if (_ofDelegates)
                     {
