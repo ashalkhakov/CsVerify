@@ -312,6 +312,8 @@ namespace CsVerify.Bcl
         public static Dictionary<K, E> ToDictionary<T, K, E>(IEnumerable<T> source, Func<T, K> keySelector, Func<T, E> elementSelector) where K : notnull
         {
             Spec.Requires(Spec.Forall(0, Q.Count(source), i => keySelector(Q.At(source, i)) != null && Q.Unseen(Select(source, keySelector), i)));
+            // (each element's value is computed: the selector is applied to every element)
+            Spec.Requires(Q.Count(Select(source, elementSelector)) == Q.Count(source));
             throw null!;
         }
 

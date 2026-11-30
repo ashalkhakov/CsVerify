@@ -995,7 +995,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 var read = definition.ReturnType is INamedTypeSymbol { Name: "IEnumerable" or "IOrderedEnumerable" }
                     ? QueryAsValue(call, call.Type)
-                    : ReadByDefinition(call, sequence: false) is KExpr defined ? LinqValue(defined, call.Type, call.Syntax) : null;
+                    : ReadByDefinition(call, sequence: false) is KExpr defined ? DefinedValue(defined, call.Type, call.Syntax) : null;
                 if (read != null)
                 {
                     return read;

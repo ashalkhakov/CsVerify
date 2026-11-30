@@ -250,5 +250,27 @@ public static class T
             Verifies(r, "Box.IndexOf", "Box.IndexOfNumber", "T.ByCode", "T.ByNumber");
             Assert.Equal(new[] { "CSV1001" }, r.Errors("T.NotDistinct"));
         }
+
+        [Fact]
+        public void ADefinitionThatOnlySaysWhereItThrows_IsReadToo()
+        {
+            // (ToDictionary's definition is its precondition, the dictionary a library's value: its lambdas are applied
+            // by it, so checked on what a filter kept; the precondition is the definition's own)
+            var r = Harness.Verify(@"using System;
+using System.Collections.Generic;
+using System.Linq;
+public sealed class Row { public int D { get; set; } public int N { get; set; } }
+public static class T
+{
+    public static Dictionary<int, Row> Filtered(List<Row> rows) => rows.Where(r => r.D != 0).DistinctBy(r => 100 / r.D).ToDictionary(r => 100 / r.D);
+    public static Dictionary<int, int> WithElement(List<Row> rows) => rows.Where(r => r.D != 0).DistinctBy(r => r.N).ToDictionary(r => r.N, r => 100 / r.D);
+    public static Dictionary<int, Row> NotDistinct(List<Row> rows) => rows.Where(r => r.D != 0).ToDictionary(r => 100 / r.D);
+    public static Dictionary<int, int> AnyElement(List<Row> rows) => rows.DistinctBy(r => r.N).ToDictionary(r => r.N, r => 100 / r.D);
+    public static int Count(List<Row> rows) { var d = rows.DistinctBy(r => r.N).ToDictionary(r => r.N); return d.Count; }
+}");
+            Verifies(r, "T.Filtered", "T.WithElement", "T.Count");
+            Assert.Contains(r["T.NotDistinct"].Diagnostics, d => d.Id == "CSV1001" && d.Message.Contains("Q.Unseen(Select(source, keySelector), i)"));
+            LambdaFails(r, "CSV1009", "T.AnyElement");
+        }
     }
 }

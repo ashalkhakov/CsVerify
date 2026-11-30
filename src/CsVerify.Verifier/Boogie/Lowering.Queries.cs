@@ -190,7 +190,8 @@ namespace CsVerify.Verifier.Boogie
             // (taken to be, while it is read: a definition that reads itself is refused below, not here)
             _readable[definition] = false;
             var block = BodyOf(definition);
-            bool ok = block != null && block.Operations.Length > 0 && block.Operations[^1] is IReturnOperation { ReturnedValue: not null } &&
+            // (its last statement its value, or a throw: a definition that says only where the member throws, its value the library's)
+            bool ok = block != null && block.Operations.Length > 0 && (block.Operations[^1] is IReturnOperation { ReturnedValue: not null } || IsThrow(block.Operations[^1])) &&
                       block.Operations.Take(block.Operations.Length - 1).All(s =>
                           s is IExpressionStatementOperation { Operation: IInvocationOperation { TargetMethod: { Name: "Requires" or "Ensures" } rm } } && SpecSymbols.IsSpecClass(rm.ContainingType) ||
                           s is IVariableDeclarationGroupOperation { Declarations: [{ Declarators: [var d] } g] } && (d.Initializer ?? g.Initializer) != null);
@@ -464,7 +465,15 @@ namespace CsVerify.Verifier.Boogie
                         case IExpressionStatementOperation { Operation: IInvocationOperation requires }:
                         {
                             var said = requires.Arguments[0].Value;
-                            CheckPrecondition(Spec(said, null), said.Syntax.ToString(), run.At, run.Member);
+                            _showing++;
+                            try
+                            {
+                                CheckPrecondition(Spec(said, null), said.Syntax.ToString(), run.At, run.Member);
+                            }
+                            finally
+                            {
+                                _showing--;
+                            }
                             break;
                         }
                         case IVariableDeclarationGroupOperation { Declarations: [{ Declarators: [var d] } g] }:
@@ -482,9 +491,54 @@ namespace CsVerify.Verifier.Boogie
                         }
                     }
                 }
+                // (a definition that ends in a throw says where the member throws, and of its value only what it ensures:
+                // a value of the library's, of the call's type, not null)
+                if (IsThrow(block.Operations[^1]) && promised.Count == 0)
+                {
+                    return Unspecified;
+                }
+                if (IsThrow(block.Operations[^1]) && Resolve(definition.ReturnType) is ITypeSymbol given && InSubset(given))
+                {
+                    var unknown = new KVar(Declare("t$" + _temps++, given));
+                    Emit(KHavoc.Of(unknown.Name));
+                    if (IsNullable(given))
+                    {
+                        ShapeFact(NotNull(unknown), run.At);
+                    }
+                    foreach (var said in promised)
+                    {
+                        _boundParams[said.Symbol.Parameters[0]] = unknown;
+                        LinqFact(Spec(((IReturnOperation)said.Body.Operations[0]).ReturnedValue, null), run.At);
+                    }
+                    return unknown;
+                }
                 throw new NotTranslated("LINQ's " + definition.Name + ": a definition without a value");
             });
         }
+
+        /// <summary>
+        /// What a definition gives that says where its member throws and nothing of its value (ToHashSet's, ToDictionary's:
+        /// "the set itself is a library value"): the value is the kernel's own construction of it, where it has one.
+        /// </summary>
+        private static readonly KVar Unspecified = new KVar("$unspecified");
+
+        /// <summary>A value a definition gave, or, where it gave none, some value of the type (not null).</summary>
+        private KExpr DefinedValue(KExpr defined, ITypeSymbol type, SyntaxNode at)
+        {
+            if (!ReferenceEquals(defined, Unspecified))
+            {
+                return LinqValue(defined, type, at);
+            }
+            var unknown = new KVar(Declare("t$" + _temps++, type));
+            Emit(KHavoc.Of(unknown.Name));
+            if (IsNullable(type))
+            {
+                ShapeFact(NotNull(unknown), at);
+            }
+            return unknown;
+        }
+
+        private static bool IsThrow(IOperation statement) => statement is IThrowOperation || statement is IExpressionStatementOperation { Operation: IThrowOperation };
 
         /// <summary>
         /// The type arguments a definition's type parameters stand for at a call: its class's, for a member of a generic
@@ -583,6 +637,9 @@ namespace CsVerify.Verifier.Boogie
         /// then takes its first; First requires one of a filter, then gives it), and it is one: read once, so that
         /// what is known of it where it is counted is known where its element is taken.
         /// </summary>
+        /// <summary>A definition's Spec.Requires is being read: what it says is to be shown where the call is.</summary>
+        private int _showing;
+
         private readonly Dictionary<(DefinitionRun run, string written, string bound), KExpr> _readOnce = new Dictionary<(DefinitionRun, string, string), KExpr>();
 
         private KExpr DefinitionOperation(IInvocationOperation inv, IParameterSymbol result)
@@ -775,6 +832,14 @@ namespace CsVerify.Verifier.Boogie
                     // (no element before it the same, as the elements' type compares them)
                     var q = S(0);
                     var at = _defining.Peek().At;
+                    // (where it is to be shown, a precondition's: what it says, of the elements; where it is known, a
+                    // comprehension's condition, a name for it with what it says: Unseen)
+                    if (_showing > 0)
+                    {
+                        var shown = Compile(q, at);
+                        var (before, it) = (Atom(), A(1));
+                        return Over(KLit.Zero, it, before, Not(SameValue(shown.Elem.At(before), shown.Elem.At(it), Resolve(m.TypeArguments[0]))));
+                    }
                     if (!_unseen.TryGetValue(q, out var unseen))
                     {
                         var s = Compile(q, at);

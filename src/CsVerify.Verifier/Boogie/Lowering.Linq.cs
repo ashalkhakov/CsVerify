@@ -2139,6 +2139,12 @@ namespace CsVerify.Verifier.Boogie
             {
                 return Eq(a, b);
             }
+            // (a float's, as double.Equals has it: == but that NaN equals NaN, so equal but for a zero's sign)
+            if (IsFloating(t))
+            {
+                var n = FloatSize(t);
+                return OrElse(new KOp("$fp.eq" + n, a, b), AndAlso(new KOp("$fp.isNaN" + n, a), new KOp("$fp.isNaN" + n, b)));
+            }
             throw new NotTranslated("LINQ's equality of " + t);
         }
 
@@ -2365,6 +2371,9 @@ namespace CsVerify.Verifier.Boogie
             return ModelOf(model, (INamedTypeSymbol)collection).Name;
         }
 
+        /// <summary>A member's definition was read for where it throws: only its value is made here (LinqCore).</summary>
+        private bool _valueOnly;
+
         private KExpr LinqCore(IInvocationOperation call, string name, ITypeSymbol resultType)
         {
             var m = call.TargetMethod;
@@ -2374,9 +2383,25 @@ namespace CsVerify.Verifier.Boogie
             var args = call.Arguments.OrderBy(a => a.Parameter.Ordinal).Where(a => !IsToken(a.Parameter.Type)).ToList();
             var at = call.Syntax;
             // (a member whose definition is read, Lowering.Queries: the value its definition gives)
-            if (name == m.Name && ReadByDefinition(call, sequence: false) is KExpr defined)
+            if (name == m.Name && !_valueOnly && ReadByDefinition(call, sequence: false) is KExpr defined)
             {
-                return LinqValue(defined, callType, at);
+                if (!ReferenceEquals(defined, Unspecified))
+                {
+                    return LinqValue(defined, callType, at);
+                }
+                // (its definition says where it throws, read above, and nothing of its value: the value is the kernel's
+                // construction below, of lambdas the definition applied and checked)
+                _valueOnly = true;
+                _fromDefinition++;
+                try
+                {
+                    return LinqCore(call, name, resultType);
+                }
+                finally
+                {
+                    _valueOnly = false;
+                    _fromDefinition--;
+                }
             }
             switch (name)
             {
@@ -2433,12 +2458,16 @@ namespace CsVerify.Verifier.Boogie
                 // (a dictionary, of the library's: only where it throws, a key that's null or an earlier one's, as its definition says)
                 case "ToDictionary" when args.Count is 2 or 3 && _inDatabase == 0 && IsCollection(callType) && LambdaArg(call, 1) is var kf && kf.p2 == null:
                 {
-                    var s = Sequence(args[0].Value);
-                    var keyType = kf.body.Type;
-                    var i = Atom();
-                    var j = Atom();
-                    CheckPrecondition(Over(KLit.Zero, s.Length, i, AndAlso(IsNullable(keyType) ? NotNull(Apply(kf, s.Elem.At(i))) : KLit.True,
-                                                                    Not(Over(KLit.Zero, i, j, SameValue(Apply(kf, s.Elem.At(j)), Apply(kf, s.Elem.At(i)), keyType), forall: false)))), "Spec.Forall(0, Q.Count(source), i => keySelector(Q.At(source, i)) != null && Q.Unseen(Select(source, keySelector), i))", at, name);
+                    // (where it throws: its definition's, where that was read)
+                    if (!_valueOnly)
+                    {
+                        var s = Sequence(args[0].Value);
+                        var keyType = kf.body.Type;
+                        var i = Atom();
+                        var j = Atom();
+                        CheckPrecondition(Over(KLit.Zero, s.Length, i, AndAlso(IsNullable(keyType) ? NotNull(Apply(kf, s.Elem.At(i))) : KLit.True,
+                                                                        Not(Over(KLit.Zero, i, j, SameValue(Apply(kf, s.Elem.At(j)), Apply(kf, s.Elem.At(i)), keyType), forall: false)))), "Spec.Forall(0, Q.Count(source), i => keySelector(Q.At(source, i)) != null && Q.Unseen(Select(source, keySelector), i))", at, name);
+                    }
                     var d = Declare("t$" + _temps++, callType);
                     Emit(KHavoc.Of(d));
                     ShapeFact(NotNull(new KVar(d)), at);
