@@ -806,6 +806,19 @@ namespace CsVerify.Verifier.Boogie
             {
                 return Query(q);
             }
+            // (a member defined as a comprehension, the program's own or a library's by its definition: what that gives)
+            if (src is IInvocationOperation dq && DefinitionOf(dq.TargetMethod) != null)
+            {
+                if (ReadByDefinition(dq, sequence: true) is LSeq read)
+                {
+                    return read;
+                }
+                // (the program's own has no other reading; a library's is read as it was before definitions were)
+                if (IsComprehension((dq.TargetMethod.ReducedFrom ?? dq.TargetMethod).OriginalDefinition))
+                {
+                    throw new NotTranslated(NotRead(dq));
+                }
+            }
             // (a dictionary's keys or its values, in some order: as many as its Size; each key one it has, no two the
             // same, never null; each value its key's)
             if (src is IPropertyReferenceOperation { Property.Name: "Keys" or "Values", Instance: { } whole } part && CollectionKind(whole.Type) == "Dictionary" && IsCollection(whole.Type) &&
@@ -1013,7 +1026,7 @@ namespace CsVerify.Verifier.Boogie
         private bool LazyQuery(ILocalSymbol local, IOperation value)
         {
             var q = Unconverted(value);
-            if (!(q is IInvocationOperation call && IsEnumerableCall(call.TargetMethod)) || !(IsSequence(local.Type) || local.Type is INamedTypeSymbol { Name: "IOrderedEnumerable" }))
+            if (!(q is IInvocationOperation call && (IsEnumerableCall(call.TargetMethod) || DefinitionOf(call.TargetMethod) != null)) || !(IsSequence(local.Type) || local.Type is INamedTypeSymbol { Name: "IOrderedEnumerable" }))
             {
                 return false;
             }
@@ -2706,7 +2719,7 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         private KExpr QueryAsValue(IInvocationOperation call, ITypeSymbol type)
         {
-            if (_inDatabase > 0 || !IsSequence(type) || !IsEnumerableCall(call.TargetMethod))
+            if (_inDatabase > 0 || !IsSequence(type) || !IsEnumerableCall(call.TargetMethod) && DefinitionOf(call.TargetMethod) == null)
             {
                 return null;
             }

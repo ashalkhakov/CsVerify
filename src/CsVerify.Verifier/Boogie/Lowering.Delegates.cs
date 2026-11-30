@@ -383,7 +383,7 @@ namespace CsVerify.Verifier.Boogie
             }
             if (!fn.ReturnsVoid)
             {
-                lam.Rename["result"] = Box(new KVar("q$r"), def.ReturnType, fn.ReturnType);
+                lam.Rename["result"] = Box(new KVar("r$q"), def.ReturnType, fn.ReturnType);
             }
             if (c.Requires.Count > 0)
             {
@@ -478,7 +478,8 @@ namespace CsVerify.Verifier.Boogie
             }
             switch (op)
             {
-                case IFieldReferenceOperation fr when !fr.Field.IsStatic && fr.Instance != null:
+                // (a field of an object, an auto-property's too: the kernel's field)
+                case IMemberReferenceOperation { Member: IFieldSymbol or IPropertySymbol, Instance: not null } fr when !fr.Member.IsStatic && IsField(fr.Member):
                     objects.Add(fr.Instance);
                     return StateRead(fr.Instance, own, objects);
                 case IArrayElementReferenceOperation ae:

@@ -347,6 +347,8 @@ namespace CsVerify.Analyzers
 
         public static bool IsPureCallee(IMethodSymbol m) =>
             m != null && (IsGhostMethod(m) || IsProofMethod(m.OriginalDefinition) || m.ContainingType?.ToDisplayString() == "System.Math" ||
+                          // (a [Comprehensions] class's members: functions of their arguments, by what the attribute says)
+                          m.ContainingType != null && HasAttribute(m.ContainingType, "ComprehensionsAttribute") ||
                           m.Name is "GetLength" or "Empty" && m.ContainingType?.SpecialType == SpecialType.System_Array ||
                           m.ContainingType?.ToDisplayString() == "System.MathF" ||
                           m.IsStatic && (m.ContainingType?.SpecialType == SpecialType.System_Double || m.ContainingType?.SpecialType == SpecialType.System_Single) ||

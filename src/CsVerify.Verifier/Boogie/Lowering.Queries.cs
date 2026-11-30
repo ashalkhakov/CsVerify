@@ -85,7 +85,25 @@ namespace CsVerify.Verifier.Boogie
             public DefinitionRun Run;
         }
 
-        private readonly Stack<DefinitionRun> _defining = new Stack<DefinitionRun>();
+        private Stack<DefinitionRun> _defining = new Stack<DefinitionRun>();
+
+        /// <summary>
+        /// The program's code read in the middle of a definition's run (a lambda it was given, applied; a source it was
+        /// given, read): the program's, not the definition's, so no definition is being read while it is.
+        /// </summary>
+        private T OfProgram<T>(Func<T> read)
+        {
+            var running = _defining;
+            _defining = new Stack<DefinitionRun>();
+            try
+            {
+                return read();
+            }
+            finally
+            {
+                _defining = running;
+            }
+        }
 
         /// <summary>The comprehensions and the program's lambdas a definition's terms stand for, by the term's name.</summary>
         private readonly Dictionary<string, Qry> _queryTerms = new Dictionary<string, Qry>();
@@ -104,6 +122,54 @@ namespace CsVerify.Verifier.Boogie
         private static bool IsQ(ITypeSymbol t) => SpecSymbols.IsCsVerifyType(t, "Q");
 
         private static bool IsDefinitions(ITypeSymbol t) => t != null && SpecSymbols.HasAttribute(t, "ComprehensionsAttribute");
+
+        [ThreadStatic] private static Dictionary<IMethodSymbol, bool> _comprehension;
+
+        /// <summary>
+        /// What defines a member as a comprehension: its [Comprehensions] definition (LINQ's, Bcl/Linq.cs; a library's,
+        /// by the program's), or itself, a method of the program's whose body is one. Null: a method called by its contract.
+        /// </summary>
+        public static IMethodSymbol DefinitionOf(IMethodSymbol m)
+        {
+            if (m == null)
+            {
+                return null;
+            }
+            if (KernelTypes.QueryOf?.Invoke(m) is IMethodSymbol definition)
+            {
+                return definition;
+            }
+            var own = (m.ReducedFrom ?? m).OriginalDefinition;
+            // (a definition another one calls: itself)
+            return IsDefinitions(own.ContainingType) && SpecSymbols.IsContractsClass(own.ContainingType) || IsComprehension(own) ? own : null;
+        }
+
+        /// <summary>
+        /// A method of the program's that is its own definition, as a function is in Dafny: static, its body a
+        /// comprehension this reads (of Q's constructs, or in a [Comprehensions] class), read where it is called, the
+        /// lambdas it is given checked on what it applies them to there. It promises nothing by Spec.Ensures: what
+        /// it gives is what its body gives.
+        /// </summary>
+        public static bool IsComprehension(IMethodSymbol m)
+        {
+            if (m == null || !m.IsStatic || m.MethodKind != MethodKind.Ordinary || m.DeclaringSyntaxReferences.Length != 1 || m.ReturnsVoid ||
+                IsQ(m.ContainingType) || SpecSymbols.IsContractsClass(m.ContainingType))
+            {
+                return false;
+            }
+            _comprehension ??= new Dictionary<IMethodSymbol, bool>(SymbolEqualityComparer.Default);
+            if (_comprehension.TryGetValue(m, out bool known))
+            {
+                return known;
+            }
+            _comprehension[m] = false;
+            var body = BodyOf(m);
+            bool marked = IsDefinitions(m.ContainingType) ||
+                          body != null && body.Descendants().OfType<IInvocationOperation>().Any(i => IsQ(i.TargetMethod.ContainingType));
+            return _comprehension[m] = marked &&
+                !body.Operations.Any(s => s is IExpressionStatementOperation { Operation: IInvocationOperation { TargetMethod: { Name: "Ensures" } e } } && SpecSymbols.IsSpecClass(e.ContainingType)) &&
+                Readable(m);
+        }
 
         private static IBlockOperation BodyOf(IMethodSymbol definition) =>
             definition.DeclaringSyntaxReferences.Length == 1 && definition.DeclaringSyntaxReferences[0].GetSyntax() is MethodDeclarationSyntax decl &&
@@ -140,8 +206,8 @@ namespace CsVerify.Verifier.Boogie
                         ok &= Constructs.Contains(m.Name);
                         break;
                     // (another definition: one this reads, whose folds don't wait for a call's type arguments)
-                    case IInvocationOperation { TargetMethod: var m } when IsDefinitions(m.ContainingType):
-                        ok &= Readable(m.OriginalDefinition) && !GenericFolds(m.OriginalDefinition).Any();
+                    case IInvocationOperation { TargetMethod: var m } when m.MethodKind != MethodKind.DelegateInvoke && !SpecSymbols.IsSpecClass(m.ContainingType) && DefinitionOf(m) is IMethodSymbol other:
+                        ok &= Readable(other) && !GenericFolds(other).Any();
                         break;
                     // (a quantifier under a comprehension's bound element, a left join's "no inner element matches": read
                     // exactly, but the solver doesn't count through it; the tailored reading of Lowering.Linq stays for those)
@@ -181,13 +247,22 @@ namespace CsVerify.Verifier.Boogie
             return _readable[definition] = ok;
         }
 
+        /// <summary>Is the operation in a lambda that binds an element (not Spec.Ensures's, which names the definition's value)?</summary>
         private static bool UnderLambda(IOperation op)
         {
             for (var up = op.Parent; up != null; up = up.Parent)
             {
-                if (up is IAnonymousFunctionOperation)
+                if (up is IAnonymousFunctionOperation fn)
                 {
-                    return true;
+                    IOperation use = fn.Parent;
+                    while (use is IDelegateCreationOperation or IConversionOperation)
+                    {
+                        use = use.Parent;
+                    }
+                    if (!(use is IArgumentOperation { Parent: IInvocationOperation { TargetMethod: { Name: "Ensures" } e } } && SpecSymbols.IsSpecClass(e.ContainingType)))
+                    {
+                        return true;
+                    }
                 }
             }
             return false;
@@ -251,6 +326,12 @@ namespace CsVerify.Verifier.Boogie
             return value;
         }
 
+        /// <summary>A call of a member with a definition that isn't read by it: why, for the method that isn't verified.</summary>
+        private string NotRead(IInvocationOperation call) =>
+            $"a call of {call.TargetMethod.Name}, defined as a comprehension, that isn't read by its definition here" +
+            (_inDatabase > 0 ? " (in a database query)" : _applying > 0 || _inBinder > 0 ? " (in a lambda)" :
+             DefinitionOf(call.TargetMethod) is IMethodSymbol d && !Readable(d) ? " (its definition isn't one this reads)" : " (an argument isn't a sequence, a value, or a lambda that is a function of its arguments)");
+
         /// <summary>
         /// What a call's definition gives for it: a value, or a term that stands for its comprehension, not yet
         /// compiled (so that a member read of it reads the comprehension: ThenBy of an OrderBy, its sort). Null where
@@ -258,18 +339,19 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         private KExpr DefinitionValue(IInvocationOperation call, bool sequence)
         {
-            if (Environment.GetEnvironmentVariable("CSVERIFY_TRACE") == "q" && KernelTypes.QueryOf?.Invoke(call.TargetMethod) is IMethodSymbol traced && !Readable(traced))
+            if (Environment.GetEnvironmentVariable("CSVERIFY_TRACE") == "q" && DefinitionOf(call.TargetMethod) is IMethodSymbol traced && !Readable(traced))
             {
                 Console.Error.WriteLine($"[not read] {traced.Name}/{traced.Parameters.Length}: {call.Syntax}");
             }
-            if (_inDatabase > 0 || _applying > 0 || _inBinder > 0 || _cfgBlock == null || KernelTypes.QueryOf?.Invoke(call.TargetMethod) is not IMethodSymbol definition ||
+            if (_inDatabase > 0 || _applying > 0 || _inBinder > 0 || _cfgBlock == null || DefinitionOf(call.TargetMethod) is not IMethodSymbol definition ||
                 !Readable(definition) || sequence != definition.ReturnType is INamedTypeSymbol { Name: "IEnumerable" or "IOrderedEnumerable" })
             {
                 return null;
             }
             // (a fold of an accumulator this doesn't compute with: a string, a float, a decimal)
             var constructed = call.TargetMethod.ReducedFrom ?? call.TargetMethod;
-            if (GenericFolds(definition).Any(a => a.Ordinal >= constructed.TypeArguments.Length || !Folded(constructed.TypeArguments[a.Ordinal])))
+            var (formal, actual) = (TypeParameters(definition), TypeArguments(constructed));
+            if (GenericFolds(definition).Any(a => formal.IndexOf(a) is var at && (at < 0 || at >= actual.Count || !Folded(actual[at]))))
             {
                 return null;
             }
@@ -354,9 +436,10 @@ namespace CsVerify.Verifier.Boogie
             // (one the program calls is its own run; one a definition calls is part of that definition's)
             var outer = called || _defining.Count == 0 ? null : _defining.Peek();
             var run = new DefinitionRun { At = outer?.At ?? at, Member = outer?.Member ?? definition.Name };
-            for (int k = 0; k < definition.TypeParameters.Length && k < constructed.TypeArguments.Length; k++)
+            var (formal, given) = (TypeParameters(definition), TypeArguments(constructed));
+            for (int k = 0; k < formal.Count && k < given.Count; k++)
             {
-                run.Types[definition.TypeParameters[k]] = outer == null ? constructed.TypeArguments[k] : Resolve(constructed.TypeArguments[k]);
+                run.Types[formal[k]] = outer == null ? given[k] : Resolve(given[k]);
             }
             var env = new DefinitionEnv
             {
@@ -402,6 +485,17 @@ namespace CsVerify.Verifier.Boogie
                 throw new NotTranslated("LINQ's " + definition.Name + ": a definition without a value");
             });
         }
+
+        /// <summary>
+        /// The type arguments a definition's type parameters stand for at a call: its class's, for a member of a generic
+        /// class (List&lt;T&gt;.Find, defined by Find&lt;T&gt;), then the member's own.
+        /// </summary>
+        private static IReadOnlyList<ITypeSymbol> TypeArguments(IMethodSymbol constructed) =>
+            (constructed.ContainingType?.TypeArguments ?? System.Collections.Immutable.ImmutableArray<ITypeSymbol>.Empty).Concat(constructed.TypeArguments).ToList();
+
+        /// <summary>A definition's type parameters, in that order: its class's (ListQueries&lt;T&gt;), then its own.</summary>
+        private static List<ITypeSymbol> TypeParameters(IMethodSymbol definition) =>
+            definition.ContainingType.TypeParameters.Concat<ITypeSymbol>(definition.TypeParameters).ToList();
 
         /// <summary>The definition's names as they are now: for a lambda of its own, read where the comprehension is compiled.</summary>
         private DefinitionEnv Captured() => new DefinitionEnv
@@ -483,7 +577,44 @@ namespace CsVerify.Verifier.Boogie
         /// Inside a definition: one of the lambdas it was given, applied; another member's definition, run here; one of
         /// Q's constructs. Null for any other call.
         /// </summary>
+        /// <summary>
+        /// What a definition's run has read already: a comprehension or a definition's call, by how it is written and
+        /// what its names are bound to. A definition says the same comprehension more than once (FindIndex counts it,
+        /// then takes its first; First requires one of a filter, then gives it), and it is one: read once, so that
+        /// what is known of it where it is counted is known where its element is taken.
+        /// </summary>
+        private readonly Dictionary<(DefinitionRun run, string written, string bound), KExpr> _readOnce = new Dictionary<(DefinitionRun, string, string), KExpr>();
+
         private KExpr DefinitionOperation(IInvocationOperation inv, IParameterSymbol result)
+        {
+            var target = inv.TargetMethod;
+            // (not while a lambda's applications are being checked at an element of their own: that reading is no one's but its own)
+            if (_checking > 0 || _defining.Count == 0 || target.MethodKind == MethodKind.DelegateInvoke || SpecSymbols.IsSpecClass(target.ContainingType) ||
+                !(IsQ(target.ContainingType) || DefinitionOf(target) != null))
+            {
+                return DefinitionOperationOnce(inv, result);
+            }
+            var names = inv.Descendants().Select(o => o switch
+            {
+                IParameterReferenceOperation p when _boundParams.TryGetValue(p.Parameter.OriginalDefinition, out var v) || _boundParams.TryGetValue(p.Parameter, out v) => (ISymbol)p.Parameter is var s ? (s, v) : default,
+                ILocalReferenceOperation l when _bound.TryGetValue(l.Local, out var v) => (l.Local, v),
+                _ => default((ISymbol, KExpr)),
+            }).Where(x => x.Item1 != null).GroupBy(x => x.Item1.Name).OrderBy(g => g.Key, StringComparer.Ordinal)
+                .Select(g => g.Key + "=" + System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(g.First().Item2));
+            var key = (_defining.Peek(), inv.Syntax.ToString(), string.Join(",", names));
+            if (_readOnce.TryGetValue(key, out var read))
+            {
+                return read;
+            }
+            var value = DefinitionOperationOnce(inv, result);
+            if (value != null)
+            {
+                _readOnce[key] = value;
+            }
+            return value;
+        }
+
+        private KExpr DefinitionOperationOnce(IInvocationOperation inv, IParameterSymbol result)
         {
             var m = inv.TargetMethod;
             if (m.MethodKind == MethodKind.DelegateInvoke && inv.Instance != null && Unconverted(inv.Instance) is IParameterReferenceOperation given &&
@@ -513,10 +644,10 @@ namespace CsVerify.Verifier.Boogie
                 var j = Atom();
                 return Over(from, to, j, each.At(j), forall: m.Name == "Forall");
             }
-            if (IsDefinitions(m.ContainingType))
+            if (!IsQ(m.ContainingType) && DefinitionOf(m) is IMethodSymbol other)
             {
-                var values = m.OriginalDefinition.Parameters.Select(p => Spec(inv.Arguments.First(a => a.Parameter.Ordinal == p.Ordinal).Value, result)).ToList();
-                return RunDefinition(m.OriginalDefinition, values, m, inv.Syntax);
+                var values = other.Parameters.Select(p => Spec(inv.Arguments.First(a => a.Parameter.Ordinal == p.Ordinal).Value, result)).ToList();
+                return RunDefinition(other, values, m, inv.Syntax);
             }
             return IsQ(m.ContainingType) ? QOperation(inv, result) : null;
         }
@@ -565,7 +696,16 @@ namespace CsVerify.Verifier.Boogie
                 {
                     var (lo, hi) = (A(0), A(1));
                     var at = Atom();
-                    var range = new LSeq { Length = Ite(Lt(lo, hi), Minus(hi, lo), KLit.Zero), Elem = KAbs.Of(at, Plus(lo, at)), Type = element };
+                    // (from 0: the indices themselves; up to a count, which is no less than 0: as many as it. So the indices
+                    // of a sequence, Range(0, Count(s)), are of its length, and index i is i: plain terms the solver matches)
+                    bool fromZero = Op(0).ConstantValue is { HasValue: true, Value: 0 };
+                    bool toCount = Unconverted(Op(1)) is IInvocationOperation { TargetMethod: { Name: "Count" } counted } && IsQ(counted.ContainingType);
+                    var range = new LSeq
+                    {
+                        Length = fromZero && toCount ? hi : Ite(Lt(lo, hi), fromZero ? hi : Minus(hi, lo), KLit.Zero),
+                        Elem = KAbs.Of(at, fromZero ? at : Plus(lo, at)),
+                        Type = element,
+                    };
                     return QueryTerm(new QSeq { Make = () => range, ElementType = element });
                 }
                 case "Sort":
@@ -678,7 +818,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 // (a library's call in it: a value of the element at this index, QuietValue)
                 var index = values.Count == 1 && _boundIndex.Count > 0 && HasQuietCalls(lambda.body, 0) ? _boundIndex.Peek() : null;
-                var value = Apply(lambda, values[0], values.Count > 1 ? values[1] : index);
+                var value = OfProgram(() => Apply(lambda, values[0], values.Count > 1 ? values[1] : index));
                 if (Unconverted(lambda.body).Type is ITypeSymbol type && (IsArray(type) || IsList(type)))
                 {
                     _sequenceTerms[value] = type;
@@ -763,7 +903,7 @@ namespace CsVerify.Verifier.Boogie
                 return;
             }
             // (a lambda that isn't of this run, as a helper's under --only: no procedure to call)
-            if (!_isProcedure(lambda))
+            if (KernelTypes.LambdaOfRun?.Invoke(lambda.OriginalDefinition) != true)
             {
                 return;
             }
@@ -897,9 +1037,9 @@ namespace CsVerify.Verifier.Boogie
             switch (q)
             {
                 case QSeq { OfEach: true } s:
-                    return s.Make();
+                    return OfProgram(s.Make);
                 case QSeq s:
-                    return q.Compiled = s.Make();
+                    return q.Compiled = OfProgram(s.Make);
                 case QYield y:
                     return q.Compiled = new LSeq { Length = KLit.One, Elem = KAbs.Of(Atom(), y.Value), Type = q.ElementType };
                 case QEmpty _:
@@ -954,17 +1094,12 @@ namespace CsVerify.Verifier.Boogie
                     // for-if
                     case QIf c:
                         return Compile(new QIf { Condition = c.Condition, Then = new QFor { Source = c.Then, Body = body, ElementType = q.ElementType }, ElementType = q.ElementType }, at);
-                    // for-for
-                    case QFor inner:
-                    {
-                        var (first, second) = (inner.Body, body);
-                        source = inner.Source;
-                        body = x => new QFor { Source = first(x), Body = second, ElementType = q.ElementType };
-                        continue;
-                    }
                 }
                 break;
             }
+            // (a comprehension over a comprehension reads the one compiled for it, not a copy fused into this one: a
+            // definition names its source more than once (DistinctBy counts it, reads it, and selects its keys), and
+            // what is known of one reading is known of the others only where they are one sequence)
             var d = Compile(source, at);
             return CompileDomain(d.Length, i => body(d.Elem.At(i)), q.ElementType, at);
         }

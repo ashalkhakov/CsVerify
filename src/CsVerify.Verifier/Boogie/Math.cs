@@ -870,19 +870,42 @@ namespace CsVerify.Verifier.Boogie
     }
 
     /// <summary>
-    /// At a loop head: the arrays the loop doesn't write (through a variable it doesn't change) are as they were when it
-    /// was entered; the program says which maps (none where the loop calls what writes arrays).
+    /// At a loop head: a loop keeps what it doesn't write. Of each map of the state, the objects allocated when the
+    /// loop was entered that none of its statements may write are as they were then. What a statement may write is its
+    /// own frame: a store's object, a callee's (its Spec.Modifies, or what its header says it keeps), a delegate's
+    /// ($frame). Heap reads the loop's statements; the program, which knows the callees, says what is kept.
     /// </summary>
     internal sealed class HLoopFrame : IHeapStmt
     {
         public int Head;
-        public List<MExpr> Writers = new List<MExpr>();
-        public HashSet<IMethodSymbol> Callees = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
-        public List<string> Maps = new List<string>();
+        /// <summary>A map written at an object (null: at any).</summary>
+        public List<(string map, MExpr at)> Stores = new List<(string, MExpr)>();
+        /// <summary>The calls in it; one of a constructor on the object it makes has no receiver here.</summary>
+        public List<(IMethodSymbol callee, MExpr receiver, MExpr[] args, bool known)> Calls = new List<(IMethodSymbol, MExpr, MExpr[], bool)>();
+        /// <summary>The delegates it calls, by signature.</summary>
+        public List<(MExpr called, string key)> Invokes = new List<(MExpr, string)>();
+        /// <summary>It runs code that may write anything (an await, a call of unknown code).</summary>
+        public bool Anything;
+        /// <summary>It may make objects: by its own statements, or by what it calls (the program says).</summary>
+        public bool Allocates;
+        /// <summary>The variables it assigns: a frame over one of them isn't the same at every iteration.</summary>
+        public HashSet<string> Assigned = new HashSet<string>();
+        /// <summary>What is kept: of a map, every object but these, these sets' and what these delegates' frames hold.</summary>
+        public List<Kept> Keeps = new List<Kept>();
 
-        public bool AddCallee(IMethodSymbol callee) => Callees.Add(callee);
-
-        public void AddWriter(MExpr writer) => Writers.Add(writer);
+        internal sealed class Kept
+        {
+            public string Map;
+            public List<MExpr> Objects = new List<MExpr>(), Sets = new List<MExpr>();
+            public List<(MExpr called, string key)> Delegates = new List<(MExpr, string)>();
+            /// <summary>
+            /// The loop writes the map only at Objects, each said of variables it doesn't assign: by stores, and by calls
+            /// of what makes no object and writes only its frame's. No delegate may write it, and no object made in the
+            /// loop has it written. Then the map at the head is the entry's with those rows as they are now, at every
+            /// object, said without a quantifier.
+            /// </summary>
+            public bool Exact = true;
+        }
     }
 
     /// <summary>On the way into a loop: the maps its frame keeps, as they are now.</summary>

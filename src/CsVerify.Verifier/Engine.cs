@@ -1177,6 +1177,12 @@ namespace CsVerify.Verifier
                         RunNested(engine, decl, model, mr.Name, result, declarations, options, forBoogie);
                         continue;
                     }
+                    // (a comprehension: its own definition, read where it is called; nothing of it to prove here)
+                    if (Boogie.Lowering.IsComprehension(method))
+                    {
+                        result.AddMethod(mr);
+                        continue;
+                    }
                     result.AddMethod(mr);
                     declarations.Add((decl, mr));
                     if (Boogie.BoogieTranslator.Candidate(method, contract) && Sequential(engine, method, decl, model))

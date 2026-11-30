@@ -317,6 +317,9 @@ namespace CsVerify.Verifier.Boogie
                 _procedures.Add(p.method.OriginalDefinition);
             }
             KernelTypes.WholeStateFunction = ReadsWholeState;
+            // (the lambdas of this run: each a procedure a comprehension that applies it calls, Lowering.Queries)
+            var lambdas = new HashSet<IMethodSymbol>(list.Where(x => x.method.MethodKind == MethodKind.AnonymousFunction).Select(x => x.method.OriginalDefinition), SymbolEqualityComparer.Default);
+            KernelTypes.LambdaOfRun = lambdas.Contains;
             var calls = new Dictionary<IMethodSymbol, HashSet<IMethodSymbol>>(SymbolEqualityComparer.Default);
             foreach (var (m, decl, model) in list)
             {
@@ -985,25 +988,26 @@ namespace CsVerify.Verifier.Boogie
                     }
                 }
             }
-            // each loop frame keeps the element maps, unless the loop calls what writes arrays
+            // each loop's frame: of each map it writes, the objects it keeps (HLoopFrame)
+            var procedures = new Dictionary<IMethodSymbol, HProcedure>(SymbolEqualityComparer.Default);
+            foreach (var p in _pending)
+            {
+                procedures[p.Source.Method] = p;
+            }
             foreach (var p in _pending)
             {
                 foreach (var frame in p.Blocks.SelectMany(b => b.Stmts).OfType<HLoopFrame>())
                 {
-                    if (frame.Callees.Any(c => writes.TryGetValue(c, out var w) && w.Any(x => x.StartsWith("$E."))))
+                    frame.Allocates |= frame.Calls.Any(c => !(writes.TryGetValue(c.callee, out var cw) || writes.TryGetValue(c.callee.OriginalDefinition, out cw)) || cw.Contains("$Alloc"));
+                    foreach (var (map, type) in _printer.StateMaps)
                     {
-                        continue;
-                    }
-                    frame.Maps = writes[p.Source.Method].Where(x => x.StartsWith("$E.")).OrderBy(x => x, StringComparer.Ordinal).ToList();
-                    if (frame.Maps.Count == 0)
-                    {
-                        continue;
+                        if (LoopKeeps(frame, map, procedures, writes, any) is HLoopFrame.Kept kept)
+                        {
+                            frame.Keeps.Add(kept);
+                            p.Source.AddLocal(KLocal.Of($"s${frame.Head}{map}", type));
+                        }
                     }
                     p.Source.AddLocal(KLocal.Of($"s${frame.Head}$Alloc", "[Ref]bool"));
-                    foreach (var map in frame.Maps)
-                    {
-                        p.Source.AddLocal(KLocal.Of($"s${frame.Head}{map}", "[Ref][int]" + ElementValue(map)));
-                    }
                 }
             }
             // the exception types named, and how they derive
@@ -1428,6 +1432,117 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>A set of globals of each procedure's, with those of everything it calls.</summary>
         /// <param name="selfWrites">With the fields of the new object a constructor not translated sets (written there only).</param>
+        /// <summary>
+        /// What a loop keeps of a map it writes: every object but those its statements may write, each by its own
+        /// frame, said of what the loop doesn't change (so the same at every iteration). Null: the map isn't written
+        /// in the loop, or a statement's frame isn't known, or isn't the same at every iteration.
+        /// </summary>
+        private HLoopFrame.Kept LoopKeeps(HLoopFrame frame, string map, Dictionary<IMethodSymbol, HProcedure> procedures,
+            Dictionary<IMethodSymbol, HashSet<string>> writes, Dictionary<IMethodSymbol, HashSet<string>> any)
+        {
+            var kept = new HLoopFrame.Kept { Map = map };
+            bool written = false;
+            bool Same(MExpr e) => e is MLit || e is MVar v && !frame.Assigned.Contains(v.Name) && !v.Name.StartsWith("$");
+            // (a set of objects that reads no state: these, and their unions)
+            bool SameSet(MExpr e) => Same(e) || e is MOp { Op: "set.union" } u && u.Args.All(SameSet) || e is MOp { Op: "set.of" or "set.ofbox", Args: [var of] } && Same(of);
+            foreach (var (_, at) in frame.Stores.Where(s => s.map == map))
+            {
+                written = true;
+                if (at == null || !Same(at))
+                {
+                    return null;
+                }
+                // (an object made in the loop: its row is written, and it wasn't there when the loop was entered)
+                kept.Exact &= at is MVar;
+                kept.Objects.Add(at);
+            }
+            foreach (var (callee, receiver, args, known) in frame.Calls)
+            {
+                var m = writes.ContainsKey(callee) ? callee : callee.OriginalDefinition;
+                if (!writes.TryGetValue(m, out var w))
+                {
+                    return null;
+                }
+                if (!w.Contains(map))
+                {
+                    continue;
+                }
+                written = true;
+                // (a callee that makes no object writes only what was there: its frame's objects, at every object)
+                kept.Exact &= !w.Contains("$Alloc");
+                if (!known || !procedures.TryGetValue(m, out var procedure))
+                {
+                    return null;
+                }
+                var (says, set, self) = _printer.ChangedBy(procedure, map, w, any.TryGetValue(m, out var a) ? a : _allMaps);
+                if (!says || self && !(receiver != null && Same(receiver)))
+                {
+                    return null;
+                }
+                if (self)
+                {
+                    kept.Objects.Add(receiver);
+                }
+                if (set != null)
+                {
+                    var given = new Dictionary<string, MExpr>();
+                    if (receiver != null)
+                    {
+                        given["this"] = receiver;
+                    }
+                    for (int k = 0; k < m.Parameters.Length && k < args.Length; k++)
+                    {
+                        given[Local(m.Parameters[k])] = args[k];
+                    }
+                    if (set.Subterms().Any(x => x is MVar v && !given.ContainsKey(v.Name)))
+                    {
+                        return null;
+                    }
+                    var here = set.Substitute(given);
+                    if (!SameSet(here))
+                    {
+                        return null;
+                    }
+                    kept.Sets.Add(here);
+                    kept.Exact &= ObjectsOf(here, kept.Objects);
+                }
+            }
+            foreach (var (called, key) in frame.Invokes)
+            {
+                written = true;
+                kept.Exact = false;
+                if (!(called is MVar && Same(called)))
+                {
+                    return null;
+                }
+                if (!kept.Delegates.Any(d => d.key == key && ((MVar)d.called).Name == ((MVar)called).Name))
+                {
+                    kept.Delegates.Add((called, key));
+                }
+            }
+            return written ? kept : null;
+        }
+
+        /// <summary>The objects of a set that is some objects' (ObjSet.Of, their unions, the empty set), added; false of any other set.</summary>
+        private static bool ObjectsOf(MExpr set, List<MExpr> objects)
+        {
+            switch (set)
+            {
+                case MOp { Op: "set.of", Args: [var one] }:
+                    objects.Add(one);
+                    return true;
+                case MOp { Op: "set.ofbox", Args: [var boxed] }:
+                    objects.Add(new MOp("$unbox.Ref", boxed));
+                    return true;
+                case MOp { Op: "set.union" } union:
+                    return union.Args.All(a => ObjectsOf(a, objects));
+                case MLit { Text: "(lambda r$: Ref :: false)" }:
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
         private Dictionary<IMethodSymbol, HashSet<string>> Closed(Func<HProcedure, HashSet<string>> own, bool selfWrites = false)
         {
             var sets = _pending.ToDictionary(p => p.Source.Method, p => new HashSet<string>(own(p)), (IEqualityComparer<IMethodSymbol>)SymbolEqualityComparer.Default);

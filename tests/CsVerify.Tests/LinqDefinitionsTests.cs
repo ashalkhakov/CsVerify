@@ -1,0 +1,254 @@
+using System.Linq;
+using CsVerify.Verifier;
+using Xunit;
+
+namespace CsVerify.Tests
+{
+    /// <summary>
+    /// LINQ to Objects read from its definitions (Bcl/Linq.cs, Lowering.Queries): what a member gives is what its
+    /// comprehension gives, and a lambda the comprehension applies is checked on the elements it is given, under the
+    /// guards before it: what a filter kept, what is known of a list's elements, a captured variable as it is.
+    /// </summary>
+    public class LinqDefinitionsTests
+    {
+        private const string Rows = @"using System.Collections.Generic;
+using System.Linq;
+public sealed class Row { public int? N { get; set; } public int D { get; set; } public List<int> Parts { get; set; } = new(); }
+public sealed class Tag { public int Id { get; set; } public int W { get; set; } }
+";
+
+        private static void Verifies(VerificationResult r, params string[] methods)
+        {
+            var failed = r.Methods.Where(m => methods.Any(n => m.Name == n || m.Name.StartsWith(n + ".<lambda")) && m.Diagnostics.Any(d => d.IsError))
+                .Select(m => m.Name + ": " + string.Join("; ", m.Diagnostics.Select(d => d.Id + " " + d.Message))).ToList();
+            Assert.True(failed.Count == 0, string.Join("\n", failed));
+            Assert.All(methods, n => Assert.Contains(r.Methods, m => m.Name == n));
+        }
+
+        /// <summary>The method verifies, and one of its lambdas reports exactly this.</summary>
+        private static void LambdaFails(VerificationResult r, string id, params string[] methods)
+        {
+            foreach (var n in methods)
+            {
+                Assert.True(r.Errors(n).Length == 0, r.Explain(n));
+                var reported = r.Methods.Where(m => m.Name.StartsWith(n + ".<lambda")).SelectMany(m => m.Diagnostics).Where(d => d.IsError).Select(d => d.Id).ToArray();
+                Assert.True(reported.SequenceEqual(new[] { id }), n + ": " + string.Join(",", reported));
+            }
+        }
+
+        [Fact]
+        public void ALambda_IsCheckedOnTheElementsItIsGiven()
+        {
+            var r = Harness.Verify(Rows + @"public static class L
+{
+    public static List<int> Values(List<Row> rows)
+    {
+        Spec.Requires(Spec.Forall(0, rows.Count, i => rows[i] != null && rows[i].N != null));
+        return rows.Select(r => r.N!.Value).ToList();
+    }
+    public static List<int> Unknown(List<Row> rows) => rows.Select(r => r.N!.Value).ToList();
+    public static List<int> Div(List<Row> rows) => rows.Select(r => 10 / r.D).ToList();
+    public static List<int> DivOk(List<Row> rows)
+    {
+        Spec.Requires(Spec.Forall(0, rows.Count, i => rows[i] != null && rows[i].D > 0));
+        return rows.Select(r => 10 / r.D).ToList();
+    }
+    public static List<int> Twice(List<int> xs) => xs.Select(x => x * 2).ToList();
+    public static List<int> Captured(List<int> xs, int d) { Spec.Requires(d != 0); return xs.Select(x => x / d).ToList(); }
+    public static List<int> CapturedAny(List<int> xs, int d) => xs.Select(x => x / d).ToList();
+    public static int Changed(List<int> xs, int d)
+    {
+        Spec.Requires(d != 0);
+        var q = xs.Where(x => x / d > 1);
+        d = 0;
+        return q.Count();
+    }
+}");
+            Verifies(r, "L.Values", "L.DivOk", "L.Captured");
+            LambdaFails(r, "CSV1013", "L.Unknown");
+            LambdaFails(r, "CSV1009", "L.Div", "L.CapturedAny", "L.Changed");
+            LambdaFails(r, "CSV1010", "L.Twice");
+        }
+
+        [Fact]
+        public void WhatAFilterKept_IsWhatTheNextLambdaIsGiven()
+        {
+            // (Where's guard is in scope for what the comprehension yields: the next member's lambda is applied to
+            // elements the predicate held of, through an order too)
+            var r = Harness.Verify(Rows + @"public static class L
+{
+    public static List<int> Filtered(List<Row> rows) => rows.Where(r => r.N != null).Select(r => r.N!.Value).ToList();
+    public static bool Every(List<Row> rows) => rows.Where(r => r.N != null).All(r => r.N!.Value > 0);
+    public static int Ordered(List<Row> rows) => rows.Where(r => r.N != null).OrderBy(r => r.N!.Value).Select(r => r.N!.Value).FirstOrDefault();
+    public static int Largest(List<Row> rows) { Spec.Requires(rows.Count > 0); return rows.Where(r => r.D > 0).Select(r => 100 / r.D).DefaultIfEmpty(0).Max(); }
+    public static List<int> Other(List<Row> rows) => rows.Where(r => r.D > 0).Select(r => r.N!.Value).ToList();
+}");
+            Verifies(r, "L.Filtered", "L.Every", "L.Ordered", "L.Largest");
+            LambdaFails(r, "CSV1013", "L.Other");
+        }
+
+        [Fact]
+        public void ALambdaOfTwoParameters_IsCheckedOnThePairsItIsGiven()
+        {
+            var r = Harness.Verify(Rows + @"public static class L
+{
+    public static int Agg(List<int> xs) => xs.Aggregate(1, (a, x) => a / x);
+    public static int AggOk(List<int> xs)
+    {
+        Spec.Requires(Spec.Forall(0, xs.Count, i => xs[i] > 0));
+        return xs.Aggregate(1000, (a, x) => a / x);
+    }
+    public static List<int> Many(List<Row> rows)
+    {
+        Spec.Requires(Spec.Forall(0, rows.Count, i => rows[i] != null && rows[i].D > 0));
+        return rows.SelectMany(r => r.Parts, (r, p) => p / r.D).ToList();
+    }
+    public static List<int> ManyAny(List<Row> rows) => rows.SelectMany(r => r.Parts, (r, p) => p / r.D).ToList();
+    public static int Joined(List<Row> rows, List<Tag> tags)
+    {
+        Spec.Requires(Spec.Forall(0, tags.Count, i => tags[i] != null && tags[i].W > 0));
+        return rows.Join(tags, r => r.D, t => t.Id, (r, t) => r.D / t.W).Count();
+    }
+    public static int JoinedAny(List<Row> rows, List<Tag> tags) => rows.Join(tags, r => r.D, t => t.Id, (r, t) => r.D / t.W).Count();
+    public static int Zipped(List<int> xs, List<int> ys) => xs.Zip(ys, (x, y) => x / y).Count();
+}");
+            Verifies(r, "L.AggOk", "L.Many", "L.Joined");
+            LambdaFails(r, "CSV1009", "L.Agg", "L.ManyAny", "L.JoinedAny", "L.Zipped");
+        }
+
+        [Fact]
+        public void AMember_GivesWhatItsDefinitionGives()
+        {
+            var r = Harness.Verify(Rows + @"public static class L
+{
+    public static void Values(List<int> xs)
+    {
+        Spec.Requires(xs.Count == 3 && xs[0] == 3 && xs[1] == 1 && xs[2] == 5);
+        var twice = xs.Select(x => x + 1).ToList();
+        Spec.Assert(twice.Count == 3 && twice[0] == 4 && twice[2] == 6);
+        var big = xs.Where(x => x > 2).ToList();
+        Spec.Assert(big.Count == 2 && big[0] == 3 && big[1] == 5);
+        var n = xs.Count(x => x > 2); Spec.Assert(n == 2);
+        var f = xs.First(x => x > 3); Spec.Assert(f == 5);
+        var t = xs.Take(2).ToList(); Spec.Assert(t.Count == 2 && t[1] == 1);
+        var s = xs.Skip(1).ToList(); Spec.Assert(s.Count == 2 && s[0] == 1);
+        var sorted = xs.OrderBy(x => x).ToList(); Spec.Assert(sorted.Count == 3 && sorted[0] == 1 && sorted[2] == 5);
+        var m = xs.Max(); Spec.Assert(m == 5);
+        var sum = xs.Sum(); Spec.Assert(sum == 9);
+        var any = xs.Any(x => x > 4); Spec.Assert(any);
+        var all = xs.All(x => x > 4); Spec.Assert(!all);
+    }
+    public static void Flattened(List<Row> rows)
+    {
+        Spec.Requires(rows.Count == 2 && rows[0] != null && rows[1] != null && rows[0].Parts.Count == 1 && rows[1].Parts.Count == 2);
+        var n = rows.SelectMany(r => r.Parts).Count();
+        Spec.Assert(n == 3);
+    }
+    public static int NoFirst(List<int> xs) => xs.First(x => x > 2);
+    public static int NoMax(List<int> xs) => xs.Max();
+    public static void Wrong(List<int> xs)
+    {
+        Spec.Requires(xs.Count == 3 && xs[0] == 1 && xs[1] == 5 && xs[2] == 7);
+        var ys = xs.Where(x => x > 2).Select(x => x + 1).ToList();
+        Spec.Assert(ys.Count == 2 && ys[0] == 6 && ys[1] == 9);
+    }
+}");
+            Verifies(r, "L.Values", "L.Flattened");
+            // (the precondition is the definition's Spec.Requires, said in its words)
+            Assert.Contains(r["L.NoFirst"].Diagnostics, d => d.Id == "CSV1001" && d.Message.Contains("Q.Count(Where(source, predicate)) > 0"));
+            Assert.Contains(r["L.NoMax"].Diagnostics, d => d.Id == "CSV1001" && d.Message.Contains("Q.Count(source) > 0"));
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("L.Wrong"));
+        }
+
+        [Fact]
+        public void AnOperatorOfThePrograms_IsItsOwnDefinition()
+        {
+            // (a [Comprehensions] class's members are functions, as Dafny's: read where they are called, as LINQ's
+            // are, generic or not; a lambda they are given is checked on what they apply it to there)
+            var r = Harness.Verify(@"using System;
+using System.Collections.Generic;
+using System.Linq;
+using CsVerify;
+public sealed class Row { public int D { get; set; } public List<int> Parts { get; set; } = new(); }
+[Comprehensions]
+public static class Ops
+{
+    // operators of the program's, each its own definition
+    public static IEnumerable<R> Each<T, R>(this IEnumerable<T> xs, Func<T, R> f) => Q.For(xs, x => Q.Yield(f(x)));
+    public static IEnumerable<T> Keep<T>(this IEnumerable<T> xs, Func<T, bool> p) => Q.For(xs, x => Q.If(p(x), Q.Yield(x)));
+    public static IEnumerable<R> KeepThen<T, R>(this IEnumerable<T> xs, Func<T, bool> p, Func<T, R> f) => xs.Keep(p).Each(f);
+    public static IEnumerable<R> ByLinq<T, R>(this IEnumerable<T> xs, Func<T, bool> p, Func<T, R> f) => xs.Where(p).Select(f);
+    public static int HowMany<T>(this IEnumerable<T> xs, Func<T, bool> p) => Q.Count(Q.For(xs, x => Q.If(p(x), Q.Yield(x))));
+    public static T Nth<T>(this IEnumerable<T> xs, int n)
+    {
+        Spec.Requires(0 <= n && n < Q.Count(xs));
+        return Q.At(xs, n);
+    }
+}
+public static class Use
+{
+    public static List<int> Divided(List<Row> rows)
+    {
+        Spec.Requires(Spec.Forall(0, rows.Count, i => rows[i] != null && rows[i].D > 0));
+        return rows.Each(r => 10 / r.D).ToList();
+    }
+    public static List<int> DividedAny(List<Row> rows) => rows.Each(r => 10 / r.D).ToList();
+    public static List<int> Kept(List<Row> rows) => rows.Keep(r => r.D != 0).Each(r => 10 / r.D).ToList();
+    public static List<int> KeptThen(List<Row> rows) => rows.KeepThen(r => r.D != 0, r => 10 / r.D).ToList();
+    public static List<int> KeptByLinq(List<Row> rows) => rows.ByLinq(r => r.D != 0, r => 10 / r.D).ToList();
+    public static List<int> Mixed(List<Row> rows) => rows.Where(r => r.D != 0).Each(r => 10 / r.D).Keep(x => x > 1).Select(x => 100 / x).ToList();
+    public static void Values(List<int> xs)
+    {
+        Spec.Requires(xs.Count == 3 && xs[0] == 3 && xs[1] == 1 && xs[2] == 5);
+        var ys = xs.Keep(x => x > 2).Each(x => x + 1).ToList();
+        Spec.Assert(ys.Count == 2 && ys[0] == 4 && ys[1] == 6);
+        var n = xs.HowMany(x => x > 2);
+        var last = xs.Nth(2);
+        Spec.Assert(n == 2 && last == 5);
+    }
+    public static int NoNth(List<int> xs) => xs.Nth(3);
+}
+");
+            Verifies(r, "Ops.Each", "Ops.Keep", "Ops.KeepThen", "Ops.ByLinq", "Ops.HowMany", "Ops.Nth",
+                "Use.Divided", "Use.Kept", "Use.KeptThen", "Use.KeptByLinq", "Use.Mixed", "Use.Values");
+            LambdaFails(r, "CSV1009", "Use.DividedAny");
+            Assert.Contains(r["Use.NoNth"].Diagnostics, d => d.Id == "CSV1001" && d.Message.Contains("0 <= n && n < Q.Count(xs)"));
+        }
+
+        [Fact]
+        public void AComprehensionADefinitionNamesTwice_IsOne()
+        {
+            // (FindIndex counts a filter and takes its first; DistinctBy counts its source, reads it and selects its
+            // keys: each is one sequence, read once, so what is known of it where it is counted is known where it is read)
+            var r = Harness.Verify(@"using System;
+using System.Collections.Generic;
+using System.Linq;
+public readonly record struct PartId(Guid Value);
+public sealed record Part(PartId Id, int N);
+public sealed record Place(string Code, bool Open, int N);
+public sealed class Box
+{
+    private readonly List<Part> parts = new();
+    private readonly List<int> numbers = new();
+    private int IndexOf(PartId id)
+    {
+        Spec.Ensures<int>(r => r == -1 || (0 <= r && r < parts.Count));
+        return parts.FindIndex(x => x.Id == id);
+    }
+    private int IndexOfNumber(int n)
+    {
+        Spec.Ensures<int>(r => r == -1 || (0 <= r && r < numbers.Count));
+        return numbers.FindIndex(x => x == n);
+    }
+}
+public static class T
+{
+    public static Dictionary<string, Place> ByCode(List<Place> ps) => ps.Where(c => c.Open).DistinctBy(c => c.Code).ToDictionary(c => c.Code);
+    public static Dictionary<int, Place> ByNumber(List<Place> ps) => ps.Where(c => c.Open).DistinctBy(c => c.N).ToDictionary(c => c.N);
+    public static Dictionary<int, Place> NotDistinct(List<Place> ps) => ps.Where(c => c.Open).ToDictionary(c => c.N);
+}");
+            Verifies(r, "Box.IndexOf", "Box.IndexOfNumber", "T.ByCode", "T.ByNumber");
+            Assert.Equal(new[] { "CSV1001" }, r.Errors("T.NotDistinct"));
+        }
+    }
+}

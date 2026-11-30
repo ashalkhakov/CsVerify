@@ -108,6 +108,63 @@ Spec.Assert(y == 2);   // what the lambda gives is its value
 - **What a delegate changes** is its frame, a function of its arguments, as a method's `Spec.Modifies` is: a call forgets only the objects and arrays in it (and nothing it makes). Nothing is known of it unless a specification says so, so a call may change anything; `Spec.ChangesNothing(g)` says it changes nothing, and `Spec.Changes(g, x => ObjSet.Of(x))` that `g(x)` changes only `x`. A lambda made a delegate has its own `Spec.Modifies` as its frame (checked in it, CSV1017), or none at all if it writes nothing; only a frame that depends on its parameters and on captured variables that never change counts. A library member that only reads (see [Limitations](limitations.md)) handed a delegate that changes nothing keeps everything.
 - **Not modeled:** whether it throws or ends (a call that may throw is handled as any call that may), and permissions: a delegate that needs `Spec.Acc` takes a delegate type with a contract.
 
+**A higher-order method of your own** is written as Dafny's are: what it requires of its delegate, for each element it
+will call it with, and what it promises of each result:
+
+```csharp
+public static List<int> Map(List<Row> xs, Func<Row, int> f)
+{
+    Spec.Requires(Spec.ChangesNothing(f));
+    Spec.Requires(Spec.Reads(f, x => ObjSet.Of(x)));          // f's precondition may read its argument's fields
+    Spec.Requires(Spec.Forall(0, xs.Count, i => xs[i] != null && Spec.Pre(f, xs[i])));
+    Spec.Ensures<List<int>>(r => r.Count == xs.Count && Spec.Forall(0, xs.Count, i => Spec.Post(f, xs[i], r[i])));
+    var ys = new List<int>();
+    for (int i = 0; i < xs.Count; i++)
+    {
+        Spec.Invariant(0 <= i && i <= xs.Count && ys.Count == i);
+        Spec.Invariant(Spec.Forall(0, i, j => Spec.Post(f, xs[j], ys[j])));
+        ys.Add(f(xs[i]));
+    }
+    return ys;
+}
+
+Map(rows, r => { Spec.Reads(ObjSet.Of(r)); Spec.Requires(r.D > 0); return 10 / r.D; });   // needs rows[i].D > 0 of each
+```
+
+The loop keeps what it doesn't write: `xs` and its elements are as they were, since `ys.Add` changes `ys` alone and
+`f` changes nothing. The lambda states what it accepts (`Spec.Requires`) and what that reads (`Spec.Reads`), as a
+lambda's `requires` and `reads` in Dafny; nothing is inferred. An operator that is a comprehension needs none of this
+(see [Your own operators, as definitions](library-contracts.md)).
+
+**Generic ones** are verified once, for every type argument, and called with each:
+
+```csharp
+public static List<R> Map<T, R>(List<T> xs, Func<T, R> f)
+{
+    Spec.Requires(Spec.ChangesNothing(f));
+    Spec.Requires(Spec.Reads(f, x => ObjSet.Of(x)));               // of a T: the object it is, where it is one
+    Spec.Requires(Spec.Forall(0, xs.Count, i => Spec.Pre(f, xs[i])));
+    Spec.Modifies(ObjSet.Empty);                                   // so a caller's lists are as they were
+    Spec.Ensures<List<R>>(r => r.Count == xs.Count && Spec.Forall(0, xs.Count, i => Spec.Post(f, xs[i], r[i])));
+    ...the same loop...
+}
+
+var r = Map(xs, x => x < 100 ? x + 1 : 0);    // xs is 3, 7
+Spec.Assert(r.Count == 2 && r[0] == 4 && r[1] == 8);
+```
+
+- A `Func<T, R>` is whatever delegate it was given, seen through the type parameters: `Spec.Pre` and `Spec.Post` of it
+  are the delegate's own, of the values it would be given. So the method's contract, proved for boxes, is each
+  caller's of its own types, and the lambda's value comes back through `Spec.Post`.
+- A `List<T>` of a method's type parameter is read and written in generic code as any list is. It is one the method
+  was given, made, or got from another generic method.
+- `ObjSet.Of(x)` of a type parameter's value is the object it is, and no object for an integer or a bool, so one
+  `Spec.Reads` serves `Map(rows, r => { Spec.Reads(ObjSet.Of(r)); Spec.Requires(r.D > 0); ... })` and
+  `Map(ints, x => x + 1)` alike.
+- Not yet: an array `T[]` or an interface (`IEnumerable<T>`, `IReadOnlyList<T>`) of a type parameter, which generic
+  code can hand on but not read; a list of a class's type parameter (its objects' lists are written by code that
+  knows `T`, so generic code's view of them would not follow).
+
 ## Enabling `CSVERIFY_SPEC`
 
 You normally **don't** define it. All `Spec` statements and `[Lemma]` methods are `[Conditional("CSVERIFY_SPEC")]`. In a build without the symbol, the C# compiler removes each call and the evaluation of its arguments, so specifications cost nothing at run time (`ErasureTests` checks this). The verifier defines the symbol itself when it compiles your code for analysis.

@@ -600,13 +600,19 @@ namespace CsVerify.Verifier.Boogie
         public static bool IsFunc(ITypeSymbol t) =>
             t is INamedTypeSymbol { TypeKind: TypeKind.Delegate } d && d.ContainingNamespace?.ToDisplayString() == "System" && d.Name is "Func" or "Action" or "Predicate" or "Comparison" or "Converter" &&
             // (a data value of a generic record too: a reference, whatever its type arguments)
-            d.DelegateInvokeMethod is IMethodSymbol inv && inv.Parameters.All(p => p.RefKind == RefKind.None && (FuncValue(p.Type) || IsData(p.Type))) &&
-            (inv.ReturnsVoid || FuncValue(inv.ReturnType) || IsData(inv.ReturnType));
+            d.DelegateInvokeMethod is IMethodSymbol inv && inv.Parameters.All(p => p.RefKind == RefKind.None && DelegateValue(p.Type)) &&
+            (inv.ReturnsVoid || DelegateValue(inv.ReturnType));
 
         // (a data value, a record's, is a reference as an object is)
         private static bool FuncValue(ITypeSymbol t) =>
             Scalar(t) || IsArray(t) || IsClass(t) || IsInterface(t) || IsString(t) || IsToken(t) || IsGivenTask(t) || t?.SpecialType == SpecialType.System_Object ||
             t is INamedTypeSymbol { IsGenericType: false } && IsData(t);
+
+        /// <summary>
+        /// What a Func takes or gives: a value above, a data value, or a type parameter's, a box: the delegate is then
+        /// every instantiation's, seen through the parameter (FuncKey's Box; the printer's views say what it is of each).
+        /// </summary>
+        private static bool DelegateValue(ITypeSymbol t) => FuncValue(t) || IsData(t) || IsTypeParameter(t);
 
         /// <summary>A Func's or an Action's signature, as Boogie's types: its parameters', then its result's (or void).</summary>
         public static string FuncKey(ITypeSymbol t)
@@ -615,7 +621,7 @@ namespace CsVerify.Verifier.Boogie
             return string.Join(".", inv.Parameters.Select(p => FunctionKey(p.Type)).Append(inv.ReturnsVoid ? "void" : FunctionKey(inv.ReturnType)));
         }
 
-        private static string FunctionKey(ITypeSymbol x) => Scalar(x) ? Sp(x).ToString().Substring("System_".Length) : "Ref";
+        private static string FunctionKey(ITypeSymbol x) => Scalar(x) ? Sp(x).ToString().Substring("System_".Length) : IsTypeParameter(x) ? "Box" : "Ref";
 
         /// <summary>A string: a value (its length, its characters), a Ref only so that null is one; never allocated.</summary>
         public static bool IsString(ITypeSymbol t) => t?.SpecialType == SpecialType.System_String;
@@ -724,6 +730,9 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>The [Comprehensions] method that defines a library member (Bcl/Linq.cs), or null: what Lowering.Queries reads.</summary>
         [System.ThreadStatic] public static System.Func<IMethodSymbol, IMethodSymbol> QueryOf;
+
+        /// <summary>Is a lambda one of this run's procedures (not a helper's under --only, which the run doesn't translate)?</summary>
+        [System.ThreadStatic] public static System.Func<IMethodSymbol, bool> LambdaOfRun;
         [System.ThreadStatic] public static System.Func<Microsoft.CodeAnalysis.Operations.IInvocationOperation, bool> WritesFieldsAt;
         /// <summary>May a library member run the program's code (what it is handed, its receiver)? A stub's call changes what it says, and, where it may, anything.</summary>
         [System.ThreadStatic] public static System.Func<IMethodSymbol, bool> RunsUserCode;
@@ -936,7 +945,7 @@ namespace CsVerify.Verifier.Boogie
             CollectionKind(t) is string kind && ((INamedTypeSymbol)t).TypeArguments.Select((a, i) => FuncValue(a) || IsOpaqueElement(a) || IsComparedStruct(a) ||
                 // (a dictionary's values may be data, which it never compares; a list's elements too, where it doesn't
                 // compare them: Lowering refuses Contains, IndexOf and Remove of them)
-                kind == "Dictionary" && i == 1 && (IsData(a) || IsStruct(a)) || kind == "List" && (IsData(a) || IsTuple(a) || IsStruct(a))).All(x => x);
+                kind == "Dictionary" && i == 1 && (IsData(a) || IsStruct(a)) || kind == "List" && (IsData(a) || IsTuple(a) || IsStruct(a) || IsBoxElement(a))).All(x => x);
 
         /// <summary>A collection's key (a dictionary's key, a set's member) as its models index it: a string marked as a key ($keyed), so that two of one content are one.</summary>
         public static KExpr Keyed(KExpr k, ITypeSymbol t) => IsString(t) ? new KOp("$keyed", k) : CustomEquality(t) ? new KOp("$eqc", k) : k;
@@ -974,13 +983,29 @@ namespace CsVerify.Verifier.Boogie
             t is INamedTypeSymbol { Arity: 2 } n && n.OriginalDefinition.ToDisplayString() == "System.Collections.Generic.KeyValuePair<TKey, TValue>" &&
             n.TypeArguments.All(FuncValue);
 
-        /// <summary>A value's kind, as Boogie keeps it: an integer type's name, Boolean, Value (a Guid's or a DateTime's integer), or Ref.</summary>
-        public static string Kind(ITypeSymbol t) => Scalar(t) ? Sp(t).ToString().Substring("System_".Length) : IsOpaqueElement(t) ? OpaqueKind : "Ref";
+        /// <summary>
+        /// A value's kind, as Boogie keeps it: an integer type's name, Boolean, Value (a Guid's or a DateTime's integer),
+        /// Box (a type parameter's), or Ref.
+        /// </summary>
+        public static string Kind(ITypeSymbol t) => Scalar(t) ? Sp(t).ToString().Substring("System_".Length) : IsOpaqueElement(t) ? OpaqueKind : IsTypeParameter(t) ? BoxKindName : "Ref";
+
+        public const string BoxKindName = "Box";
+
+        /// <summary>
+        /// A type parameter of a method's, as a List's element: generic code reads and writes the list's items as boxes
+        /// (the Box kind's models). The list is one the method was given, made, or got from another generic method, each
+        /// of which keeps that view (Lowering's calls: a caller that knows the element type hands its own view over
+        /// and takes it back). A class's type parameter is not: its objects' lists are written by code that knows T.
+        /// </summary>
+        public static bool IsBoxElement(ITypeSymbol t) =>
+            t is ITypeParameterSymbol p && IsTypeParameter(t) &&
+            // (the collection's own T too, List<T>'s: what its stubs are of, for every such list)
+            (p.TypeParameterKind == TypeParameterKind.Method || p.ContainingSymbol is INamedTypeSymbol own && CollectionKind(own) != null);
 
         public const string OpaqueKind = "Value";
 
         /// <summary>A kind's Boogie type.</summary>
-        public static string BoogieOf(string kind) => kind == "Ref" ? "Ref" : kind == "Boolean" ? "bool" : "int";
+        public static string BoogieOf(string kind) => kind == "Ref" ? "Ref" : kind == "Boolean" ? "bool" : kind == BoxKindName ? "Box" : "int";
 
         /// <summary>A model map: its name, its Boogie type, and the kind of what it holds where that has a range (else null).</summary>
         public sealed class ModelMap

@@ -63,6 +63,12 @@ namespace CsVerify.Verifier.Boogie
             {
                 return converted;
             }
+            // (and one it was given or named, a list seen as an IEnumerable: the same one)
+            if (_defining.Count > 0 && e is IConversionOperation { IsImplicit: true, Operand.Type.IsReferenceType: true } held &&
+                Unconverted(held) is IParameterReferenceOperation or ILocalReferenceOperation && Spec(Unconverted(held), result) is KVar named && _queryTerms.ContainsKey(named.Name))
+            {
+                return named;
+            }
             // (and the default of one of its type parameters: of the type the call has for it)
             if (_defining.Count > 0 && Unconverted(e) is IDefaultValueOperation none && Resolve(none.Type) is ITypeSymbol actual &&
                 !SymbolEqualityComparer.Default.Equals(actual, none.Type))
@@ -565,6 +571,10 @@ namespace CsVerify.Verifier.Boogie
                 case IInvocationOperation of when IsObjSet(of.TargetMethod.ContainingType) && of.TargetMethod.Name == "Of" && of.Arguments.Length == 1 &&
                                                   (IsRef(Unconverted(of.Arguments[0].Value).Type) || CollectionOf(Unconverted(of.Arguments[0].Value).Type) != null || Unconverted(of.Arguments[0].Value) is IInstanceReferenceOperation):
                     return new KOp("set.of", Spec(Unconverted(of.Arguments[0].Value), result));
+                // (of a type parameter's value: the object it is, where it is one; a box of anything else is of no object)
+                case IInvocationOperation of when IsObjSet(of.TargetMethod.ContainingType) && of.TargetMethod.Name == "Of" && of.Arguments.Length == 1 &&
+                                                  IsTypeParameter(Unconverted(of.Arguments[0].Value).Type):
+                    return new KOp("set.ofbox", Spec(Unconverted(of.Arguments[0].Value), result));
                 case IInvocationOperation add when IsObjSet(add.TargetMethod.ContainingType) && add.TargetMethod.Name == "Add" && add.Instance != null && IsRef(Unconverted(add.Arguments[0].Value).Type):
                     return new KOp("set.add", Spec(add.Instance, result), Spec(Unconverted(add.Arguments[0].Value), result));
                 case IInvocationOperation has when IsObjSet(has.TargetMethod.ContainingType) && has.TargetMethod.Name == "Contains" && has.Instance != null && IsRef(Unconverted(has.Arguments[0].Value).Type):

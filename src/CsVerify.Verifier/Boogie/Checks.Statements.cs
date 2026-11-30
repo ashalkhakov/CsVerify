@@ -600,7 +600,7 @@ namespace CsVerify.Verifier.Boogie
         private void Lambda(KLambda lam)
         {
             // (its facts are mathematics of its parameters and of what never changes)
-            var r = new Dictionary<string, MExpr> { ["result"] = new MVar("q$r") };
+            var r = new Dictionary<string, MExpr> { ["result"] = new MVar("r$q") };
             foreach (var kv in lam.Rename)
             {
                 r[kv.Key] = MathTerms.Math(kv.Value);

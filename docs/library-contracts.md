@@ -232,6 +232,41 @@ one after another for each nested For. The definitions are code that runs (`Q` i
 `QueryConformanceTests` runs each against the member it defines on random inputs: the same elements in the same order,
 a throw exactly where its precondition fails, its Ensures holding. Adding a member is adding its definition there.
 
+A lambda a definition applies is checked where it is applied: on the element the comprehension binds, under the
+conditions before it. So `rows.Where(r => r.N != null).Select(r => r.N!.Value)` needs no precondition (what the
+filter kept is what the selector is given), a lambda over a list's elements uses what is known of them, and one that
+divides by a captured variable is checked with that variable's value there. Such a lambda is not verified on its own
+for every argument; a failure in it is reported at the lambda.
+
+**Your own operators, as definitions.** A static class of the program's marked `[Comprehensions]` holds operators
+that are their own definitions, as a function is in Dafny: read where they are called, by the same reader, with the
+call's types (so generic ones need nothing more), and with the lambdas they are given checked on what they apply them
+to there:
+
+```csharp
+[Comprehensions]
+public static class Ops
+{
+    public static IEnumerable<R> Each<T, R>(this IEnumerable<T> xs, Func<T, R> f) => Q.For(xs, x => Q.Yield(f(x)));
+    public static IEnumerable<R> KeepThen<T, R>(this IEnumerable<T> xs, Func<T, bool> p, Func<T, R> f) => xs.Where(p).Select(f);
+    public static T Nth<T>(this IEnumerable<T> xs, int n)
+    {
+        Spec.Requires(0 <= n && n < Q.Count(xs));
+        return Q.At(xs, n);
+    }
+}
+
+rows.KeepThen(r => r.D != 0, r => 10 / r.D)   // verified: the filter's condition is known in the selector
+```
+
+A member's body is statements `Spec.Requires`, locals and one `return`, of `Q`'s constructs, other definitions
+(LINQ's members and the program's), and the lambdas it is given, applied; a lambda of its own only binds an element
+(`Q.For`'s, a fold's step). Its `Spec.Requires` is proved at each call. It states no `Spec.Ensures`: what it gives is
+what its body gives. A method outside such a class whose body calls `Q` is one too. A class marked
+`[ContractsFor(typeof(X)), Comprehensions]` defines a library's members the same way, and is trusted, as stubs are.
+The other way to write an operator is a method with a contract over its delegate (see
+[Delegates](specifications.md#delegates)): its body is hidden from its callers, and verified against the contract.
+
 **LINQ.** Over a `List`, an array, an `IReadOnlyList<T>` or an `IList<T>` (read as above), `Count`, `Any`, `All`,
 `Contains`, `First`, `FirstOrDefault`, `Last`, `LastOrDefault`, `ElementAt`, `ToList` and `ToArray`, and `List`'s `Find`,
 `FindIndex`, `Exists` and `TrueForAll`, are exact. A predicate that is a pure lambda (an expression with no assignments,

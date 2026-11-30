@@ -210,10 +210,9 @@ namespace CsVerify.Verifier.Boogie
         }
 
         /// <summary>
-        /// Each loop that writes arrays only through variables it doesn't change:
-        /// a frame at its head, and a snapshot on each way in. A write through anything else keeps nothing. What a loop
-        /// writes is read from level 2's blocks (its stores, allocations, calls); the frames go into level 3's, first in
-        /// its head and last in each block into it.
+        /// Each loop's frame at its head, and a snapshot on each way in (HLoopFrame). What a loop writes is read from
+        /// level 2's blocks (its stores, allocations, calls); the frames go into level 3's, first in its head and last in
+        /// each block into it.
         /// </summary>
         private static void LoopFrames(MProcedure p, HProcedure h)
         {
@@ -225,31 +224,67 @@ namespace CsVerify.Verifier.Boogie
                     MAssign a => a.Var, MCall c => c.Result, MInvoke iv => iv.Result, MLambda lam => lam.Var, MNew n => n.Var, MNewCollection c => c.Var, MNewObj o => o.Var, MHavoc h => h.Var, _ => null,
                 }).Where(x => x != null));
                 var frame = new HLoopFrame { Head = head };
-                bool keeps = true;
                 foreach (var s in body.SelectMany(b => b.Stmts))
                 {
                     switch (s)
                     {
-                        case MStore st when st.Array is MVar v && !assigned.Contains(v.Name):
-                            if (!frame.Writers.Any(w => ((MVar)w).Name == v.Name))
+                        case MStore st:
+                            frame.Stores.Add((Elements(st.ArrayType), st.Array));
+                            break;
+                        case MFieldStore fs:
+                            frame.Stores.Add((FieldMap(fs.Field), fs.Instance));
+                            break;
+                        case MRow row:
+                            frame.Stores.Add((row.Map, row.Ref));
+                            break;
+                        case MFill fill:
+                            frame.Stores.Add((fill.Map, null));
+                            break;
+                        // (a map assigned whole)
+                        case MAssign { Var: var whole } when whole.StartsWith("$"):
+                            frame.Stores.Add((whole, null));
+                            break;
+                        case MHavoc { Var: var forgotten } when forgotten.StartsWith("$"):
+                            frame.Stores.Add((forgotten, null));
+                            break;
+                        // (a new object's fields: of an object that wasn't there when the loop was entered)
+                        case MNewObj o:
+                            frame.Allocates = true;
+                            foreach (var field in InstanceFields(o.Type))
                             {
-                                frame.AddWriter(v);
+                                frame.Stores.Add((FieldMap(field), MLit.Null));
+                            }
+                            if (o.Ctor != null)
+                            {
+                                frame.Calls.Add((o.Ctor, MLit.Null, o.Args, true));
                             }
                             break;
-                        case MStore _:
-                            keeps = false;
-                            break;
-                        case MInvoke _: case MHavocAll _: case MAwait _:
-                            keeps = false;
-                            break; // (a delegate, or unknown code, may write any array) // (a delegate, or unknown code, may write any array)
                         case MCall c:
-                            frame.AddCallee(c.Callee);
+                            frame.Calls.Add((c.Callee, c.Receiver, c.Args, c.Phase != 2));
                             break;
-                        case MNewObj o when o.Ctor != null:
-                            frame.AddCallee(o.Ctor);
+                        // (the way a call throws: its own procedure, which says less)
+                        case MFork { Call: { } thrown }:
+                            frame.Calls.Add((thrown.Callee, thrown.Receiver, thrown.Args, false));
+                            break;
+                        case MInvoke iv:
+                            frame.Invokes.Add((iv.Delegate, iv.Key));
+                            frame.Allocates = true;
+                            break;
+                        case MNew _: case MNewCollection _: case MLambda _:
+                            frame.Allocates = true;
+                            break;
+                        case MHavocAll _: case MAwait _:
+                            frame.Anything = true;
                             break;
                     }
                 }
+                frame.Assigned.UnionWith(assigned);
+                frame.Assigned.UnionWith(body.SelectMany(b => b.Stmts).SelectMany(s => s switch
+                {
+                    MCall c => c.RefOuts.Select(x => x.var).Append(c.ThisOut),
+                    MNewExc e => new[] { e.Var },
+                    _ => Enumerable.Empty<string>(),
+                }).Where(x => x != null));
                 var entry = p.Blocks.FirstOrDefault(b => b.Label == $"b{head}");
                 var hEntry = h.Blocks.FirstOrDefault(b => b.Label == $"b{head}");
                 var hInto = h.Blocks.Where(b => b.Ordinal < head && b.Jump is KGoto g && g.Targets.Contains($"b{head}")).ToList();
@@ -369,7 +404,7 @@ namespace CsVerify.Verifier.Boogie
                         }
                     }
                 }
-                if (!keeps || entry == null)
+                if (frame.Anything || entry == null)
                 {
                     continue;
                 }

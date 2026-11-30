@@ -77,8 +77,16 @@ the field's map (`KMapUpdate`); an array allocation is a reference not allocated
 allocated, with its elements the default or the initializer's; `new C(...)` allocates an object the same way, sets its
 fields to their defaults and calls the constructor on it. What a procedure writes is what it modifies; a field it
 writes only at the object its constructor builds, or at objects it allocates, keeps its value at every other object.
-It also gives each loop that writes arrays only through variables it doesn't change a frame: the other arrays are as
-they were when the loop was entered.
+It also gives each loop its frame: what none of its statements may write is as it was when the loop was entered
+(below, "A loop keeps what it doesn't write").
+
+**What the heap holds is allocated.** A reference held in a field, an array's cell or a collection's model, of an
+allocated object, is null or allocated, in every state: a field's by `GoodField` (a `free requires` at entry, a
+`free ensures` of whatever modifies its map); a cell's and a model's row by `$held.K(map, $Alloc)`, a predicate an
+axiom unfolds (`$held.int(m, a) && a[o] ==> m[o][j] == null || a[m[o][j]]`). The second is said where a delegate's
+frame may ask it: in a procedure that speaks of delegates, at entry, after each call and at each loop head. So what a
+list held before a call was allocated then, and the call's frame says what became of it. It is said of allocated
+objects only: a new list's row is assumed where the list is made, of objects that may be made with it.
 
 **Printer** writes the [prelude](#the-prelude), each function's axioms (in a function, the maps are its parameters and
 the layer is `ly`), and each procedure: the header (ranges, allocation, the contract, what it modifies), the locals
@@ -906,10 +914,30 @@ collection, or an object of a class of the program's that implements it. Anythin
 `object` or a delegate may run anything. A translated body's frame is what it writes: a library call handed a lambda
 that writes nothing, and a collection comparing elements whose `Equals` changes nothing, write nothing.
 
-**Loops and arrays.** Boogie forgets at a loop head every map the loop modifies. A loop frame keeps the rest: only the
-arrays the loop writes through a variable it doesn't change are forgotten (and all of them where it writes through
-anything else, or calls what writes arrays). So the translation snapshots the maps on the way into the loop (`s$`*h*`$E.T`) and assumes at
-its head that every array allocated then, other than those, is as it was. A confined local's object (one the method
+**A loop keeps what it doesn't write.** Boogie forgets at a loop head every map the loop modifies. The loop's frame
+gives back what no statement of the loop may write (Dafny's rule for a loop's frame). Each statement has a frame of
+its own: a store writes the object it stores to (a field's, an array's cell); a call writes what its callee's header
+says it may (the objects of its `Spec.Modifies`, as a set over the arguments; nothing allocated before, where the
+callee writes a map only at the objects it makes); a delegate's call writes what its `$frame` holds, for any
+arguments, which is nothing where `Spec.ChangesNothing` is known of it. So the translation snapshots, on the way in,
+each map the loop writes (`s$`*h*`$F.C.f`, `s$`*h*`$E.T`, a collection's models) and what is allocated
+(`s$`*h*`$Alloc`), and assumes at the head, for each such map, that every object allocated then and outside those
+frames is as it was:
+
+```boogie
+assume (forall r: Ref :: { $F.$M.Size[r] } s$3$Alloc[r] && !(lambda r$: Ref :: r$ == l$ys)[r] &&
+        (forall x0: int :: { $frame.Int32.Int32(p$f, x0)[r] } !$frame.Int32.Int32(p$f, x0)[r]) ==> $F.$M.Size[r] == s$3$F.$M.Size[r]);
+```
+
+Where the loop writes a map only by stores at objects it doesn't reassign (no call or delegate may write it, and no
+object made in the loop has it written), the same is said without a quantifier: the map is the entry's but for those
+rows, `assume $F.C.f == s$3$F.C.f[l$x := $F.C.f[l$x]];`. The solver then has nothing to satisfy when it refutes an
+inferred loop fact that doesn't hold.
+
+A frame counts only where it is the same at every iteration: said of variables the loop doesn't assign, and reading
+no state. Where a statement's isn't (a store through a variable the loop changes, a callee without a frame, a delegate
+held in a variable the loop assigns, an await), the map is kept nowhere, as before. What was allocated when the loop
+was entered still is. A confined local's object (one the method
 made and never hands on) that the loop doesn't reassign is as it was on the way in, but for what the loop writes
 through that local, even where the loop awaits or calls what may change anything (`c$`*h* snapshots of every map).
 
@@ -1076,8 +1104,31 @@ functions of it and the arguments, per signature (`Int32.Int32` for `Func<int, i
   (an axiom makes it `$pre.K(f, x)` for every `x`), and `Spec.ChangesNothing(f)` is `$nochange(f)`.
 - A call `f(x)` checks `f` isn't null (CSV1013) and `$pre.K(f, x)` (CSV1001), then is `call r := $call.K(f, x)`: a
   procedure that may modify everything, ensures `$post.K(f, x, r)`, `r` in its type's range, and every map as it was
-  where `$nochange(f)`. A method that calls one modifies everything (its callers' frames too), and a loop that does
-  keeps no arrays.
+  where `$nochange(f)`, and at every object outside `$frame.K(f, x)` otherwise. A method that calls one modifies
+  everything (its callers' frames too, unless its `Spec.Modifies` says less); a loop that does keeps what is outside
+  the delegate's frame (above).
+- **Through a type parameter.** A `Func<T, R>`'s signature has `Box` where its type has a type parameter
+  (`Box.Box`), and its `$pre`, `$post`, `$frame` and the rest are functions of boxes. A delegate has one signature of
+  its own; `$has.K(f)` says `f` is of signature `K`, which the type of a value says where it is handed to code that
+  takes it by another (a call of a generic method). For each signature `K` and each view `G` of it (the same but for
+  boxes), axioms say the view is the delegate's own of the values unboxed:
+  `$has.K(d) ==> $pre.G(d, bx) == $pre.K(d, $unbox.int(bx))`, and so for `$post`, `$preS`, `$postS`, `$readsS`,
+  `$frame` and `$total`. A generic method is verified once, of boxes; no axiom is needed inside it.
+- **A list of a type parameter's values** (`List<T>`, `T` a method's) has the `Box` kind's models
+  (`$F.$M.Items.Box`), and one stub for every such list (the list's own, `List<T>.Add`). Where a list whose element
+  type the caller knows is handed to a generic method, its boxes' row is its own row, boxed
+  (`Items.Box[xs] := (lambda j :: $box.int(Items.Int32[xs][j]))`, stated through an auxiliary map); after the call
+  its own row is its boxes', unboxed, and so is the row of a list the method returns. One list, two views of its
+  items, kept the same at the only place both are in use: the call. Its size is one map, for both.
+- **A quantified fact of a delegate** (`Spec.Forall(0, n, i => Spec.Post(f, xs[i], r[i]))`) is triggered by its
+  indexed reads (`xs[i]`, `r[i]`), each alone, not by the delegate's term, which nothing has until the fact is used:
+  a caller reads `r[0]`, and the fact gives `$post` of it.
+- **In a state.** One that reads state has `$preS.K(f, s, x)` and `$postS.K(f, s, x, r)`, of the state `s` (`$st` of
+  the maps), and `$readsS.K(f, s, x)`, the objects those depend on; in two states that agree on those objects they are
+  the same (the frame axiom). A fact of one state is carried to another by that axiom, which the solver instantiates
+  for a term in one state and a state the procedure has named (`$named(s)`: the state at entry, and wherever an
+  assertion or an assumption speaks of a delegate in it). So `Spec.Forall(0, i, j => Spec.Post(f, xs[j], ys[j]))`,
+  known before a write that touches nothing `f` reads, is known after it.
 - A lambda made one is a new reference (allocated, so no other delegate's facts are its) with, for every argument,
   `$pre` its `Spec.Requires` (or `true`), `$post` (with `$pre`) implying its postconditions and an expression's value,
   and `$nochange` if it writes no field, cell or object and calls only what's `[Pure]`. They count only as far as they

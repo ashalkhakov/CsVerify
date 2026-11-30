@@ -207,6 +207,9 @@ namespace CsVerify.Verifier.Boogie
                 Line($"function $unbox.{t}(b: Box): {t};");
                 Line($"axiom (forall x: {t} :: {{ $box.{t}(x) }} $unbox.{t}($box.{t}(x)) == x);");
             }
+            // (a box of an integer or a bool is no object: ObjSet.Of of a type parameter's value is then of none)
+            Line("axiom (forall x: int :: { $box.int(x) } $unbox.Ref($box.int(x)) == null);");
+            Line("axiom (forall x: bool :: { $box.bool(x) } $unbox.Ref($box.bool(x)) == null);");
 
             Line("// C#'s / and % truncate toward zero; Boogie's div and mod are Euclidean");
             Optional("cs#div(", "function cs#div(a: int, b: int): int { if a >= 0 then (if b > 0 then a div b else -(a div (-b))) else (if b > 0 then -((-a) div b) else (-a) div (-b)) }");
@@ -348,6 +351,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 Line($"var {ElementMap(t)}: [Ref][int]{ElementValue(t)};");
             }
+            HeldDeclared("int");
             // (float and double as IEEE 754: Z3's floating point, rounding to nearest as .NET does)
             foreach (var (n, t, size, bv) in new[] { ("32", "float24e8", "8 24", "bv32"), ("64", "float53e11", "11 53", "bv64") })
             {
@@ -602,7 +606,7 @@ namespace CsVerify.Verifier.Boogie
                         _stateElsewhere++;
                         try
                         {
-                            trigger = q.Trigger == null ? "" : string.Concat(q.Trigger.Select(t => $"{{ {E(t, cx)} }} "));
+                            trigger = string.Concat((q.Trigger ?? StateFreeTriggers(q)).Select(t => $"{{ {E(t, cx)} }} ").Distinct());
                         }
                         finally
                         {
@@ -658,6 +662,7 @@ namespace CsVerify.Verifier.Boogie
                         case "seq.const": return $"(lambda j$: int :: {a[0]})";
                         case var mc when mc.StartsWith("map.const."): return $"(lambda k$: {mc.Substring("map.const.".Length)} :: {a[0]})";
                         case "set.of": return $"(lambda r$: Ref :: r$ == {a[0]})";
+                        case "set.ofbox": return $"(lambda r$: Ref :: r$ != null && r$ == $unbox.Ref({a[0]}))";
                         case "set.add": return $"{a[0]}[{a[1]} := true]";
                         case "set.freshc": return $"(forall r$: Ref :: {a[0]}[r$] ==> r$ == {a[2]} || !{a[1]}[r$])";
                         case "set.fresh": return $"(forall r$: Ref :: {a[0]}[r$] ==> !{a[1]}[r$])";
@@ -881,6 +886,8 @@ namespace CsVerify.Verifier.Boogie
             // once, so linear in the maps (#123); not a datatype, whose theory slows queries that never use it; a steady
             // delegate is the same in all of them)
             Line("type St;");
+            // (a state the procedure states or needs a delegate's facts in: the frame axioms relate each later term to it)
+            Line("function $named(s: St): bool;");
             Line("function $steady(d: Ref): bool;");
             var ms = string.Join(", ", _stateMaps.Select(m => $"{m.name}: {m.type}"));
             var mns = string.Join(", ", _stateMaps.Select(m => m.name));
@@ -904,7 +911,7 @@ namespace CsVerify.Verifier.Boogie
                 foreach (var k in ElementTypes.Where(t => !(t is SpecialType.System_Single or SpecialType.System_Double)).Select(t => t == SpecialType.System_Object ? "Ref" : t.ToString().Substring("System_".Length)).Append(OpaqueKind))
                 {
                     Line($"function $oitem.{k}(r: Ref, i: int, s: St): {BoogieOf(k)};");
-                    if (k is not ("Ref" or "Boolean" or OpaqueKind))
+                    if (k is not ("Ref" or "Boolean" or OpaqueKind or BoxKindName))
                     {
                         var (lo, hi) = Range((SpecialType)System.Enum.Parse(typeof(SpecialType), "System_" + k));
                         Line($"axiom (forall r: Ref, i: int, s: St :: {{ $oitem.{k}(r, i, s) }} {(lo < 0 ? $"({lo})" : lo.ToString())} <= $oitem.{k}(r, i, s) && $oitem.{k}(r, i, s) <= {hi});");
@@ -935,11 +942,15 @@ namespace CsVerify.Verifier.Boogie
                 Line($"axiom (forall d: Ref, s: St{decl} :: {{ $preS.{key}(d, s{use}) }} $steady(d) ==> $preS.{key}(d, s{use}) == $pre.{key}(d{use}));");
                 Line($"axiom (forall d: Ref, s: St{decl}{rr} :: {{ $postS.{key}(d, s{use}{ru}) }} $steady(d) ==> $postS.{key}(d, s{use}{ru}) == $post.{key}(d{use}{ru}));");
                 Line($"axiom (forall d: Ref, s: St{decl}, o: Ref :: {{ $readsS.{key}(d, s{use})[o] }} $steady(d) ==> !$readsS.{key}(d, s{use})[o]);");
+                // (what a delegate reads are objects: null is none. One made here reads no static field its precondition
+                // could depend on, Lowering's StateRead; so a Spec.Reads of a null argument is of nothing)
+                Line($"axiom (forall d: Ref, s: St{decl}, o: Ref :: {{ $readsS.{key}(d, s{use})[o] }} $readsS.{key}(d, s{use})[o] ==> o != null);");
                 Line($"axiom (forall d: Ref{decl}, o: Ref :: {{ $frame.{key}(d{use})[o] }} $nochange(d) ==> !$frame.{key}(d{use})[o]);");
                 var r1 = $"$readsS.{key}(d, s1{use})";
                 Line($"axiom (forall d: Ref, s1: St, s2: St{decl} :: {{ $preS.{key}(d, s1{use}), $preS.{key}(d, s2{use}) }} {{ {r1}, $preS.{key}(d, s2{use}) }} {{ {r1}, $readsS.{key}(d, s2{use}) }} " +
+                     $"{{ $named(s1), $preS.{key}(d, s2{use}) }} {{ $named(s1), $readsS.{key}(d, s2{use}) }} " +
                      $"{StatesAgreeOn(r1)} ==> $preS.{key}(d, s1{use}) == $preS.{key}(d, s2{use}) && {r1} == $readsS.{key}(d, s2{use}));");
-                Line($"axiom (forall d: Ref, s1: St, s2: St{decl}{rr} :: {{ $postS.{key}(d, s1{use}{ru}), $postS.{key}(d, s2{use}{ru}) }} " +
+                Line($"axiom (forall d: Ref, s1: St, s2: St{decl}{rr} :: {{ $postS.{key}(d, s1{use}{ru}), $postS.{key}(d, s2{use}{ru}) }} {{ $named(s1), $postS.{key}(d, s2{use}{ru}) }} " +
                      $"{StatesAgreeOn(r1)} ==> $postS.{key}(d, s1{use}{ru}) == $postS.{key}(d, s2{use}{ru}));");
                 Line($"procedure $call.{key}(d: Ref{decl}){(res == "void" ? "" : $" returns (res: {PartType(res)})")};");
                 if (modifies.Count > 0)
@@ -967,7 +978,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     Line($"  free ensures (forall o: Ref :: {{ {m.name}[o] }} old($Alloc[o]) && !$frame.{key}(d{use})[o] ==> {m.name}[o] == old({m.name}[o]));");
                 }
-                if (res != "void" && res != "Ref" && res != "Boolean")
+                if (res != "void" && PartType(res) == "int")
                 {
                     var (lo, hi) = Range((SpecialType)System.Enum.Parse(typeof(SpecialType), "System_" + res));
                     Line($"  free ensures {(lo < 0 ? $"({lo})" : lo.ToString())} <= res && res <= {hi};");
@@ -977,13 +988,61 @@ namespace CsVerify.Verifier.Boogie
                 {
                     Line($"  free ensures $nochange(d) ==> {string.Join(" && ", same.Select(x => $"{x} == old({x})"))};");
                 }
+
             }
+            // A delegate has one signature. Seen through a type parameter (a Func<T, R> that is a Func<Row, int>), it is
+            // the same delegate of the boxes: what it accepts, gives, reads and may change are its own, of the values
+            // unboxed. $has.K(d) says d is of signature K, which the type of a value says where it is handed to code
+            // that takes it by the other (a call of a generic method, Lowering's calls).
+            foreach (var key in all)
+            {
+                Line($"function $has.{key}(d: Ref): bool;");
+            }
+            foreach (var view in all)
+            {
+                foreach (var key in all.Where(k => Views(view, k)))
+                {
+                    var (vp, kp) = (view.Split('.'), key.Split('.'));
+                    var xs = vp.Take(vp.Length - 1).Select((t, k) => (name: $"x{k}", type: PartType(t))).ToList();
+                    string Own(string value, int k) => vp[k] == kp[k] ? value : $"$unbox.{PartType(kp[k])}({value})";
+                    var decl = string.Concat(xs.Select(x => $", {x.name}: {x.type}"));
+                    var use = string.Concat(xs.Select(x => $", {x.name}"));
+                    var own = string.Concat(xs.Select((x, k) => ", " + Own(x.name, k)));
+                    bool gives = vp[^1] != "void";
+                    var (rd, ru, ro) = gives ? ($", r: {PartType(vp[^1])}", ", r", ", " + Own("r", vp.Length - 1)) : ("", "", "");
+                    Line($"axiom (forall d: Ref{decl} :: {{ $pre.{view}(d{use}) }} $has.{key}(d) ==> $pre.{view}(d{use}) == $pre.{key}(d{own}));");
+                    Line($"axiom (forall d: Ref{decl}{rd} :: {{ $post.{view}(d{use}{ru}) }} $has.{key}(d) ==> $post.{view}(d{use}{ru}) == $post.{key}(d{own}{ro}));");
+                    Line($"axiom (forall d: Ref, s: St{decl} :: {{ $preS.{view}(d, s{use}) }} $has.{key}(d) ==> $preS.{view}(d, s{use}) == $preS.{key}(d, s{own}));");
+                    Line($"axiom (forall d: Ref, s: St{decl}{rd} :: {{ $postS.{view}(d, s{use}{ru}) }} $has.{key}(d) ==> $postS.{view}(d, s{use}{ru}) == $postS.{key}(d, s{own}{ro}));");
+                    Line($"axiom (forall d: Ref, s: St{decl} :: {{ $readsS.{view}(d, s{use}) }} $has.{key}(d) ==> $readsS.{view}(d, s{use}) == $readsS.{key}(d, s{own}));");
+                    Line($"axiom (forall d: Ref{decl} :: {{ $frame.{view}(d{use}) }} $has.{key}(d) ==> $frame.{view}(d{use}) == $frame.{key}(d{own}));");
+                    Line($"axiom (forall d: Ref :: {{ $total.{view}(d) }} $has.{key}(d) ==> $total.{view}(d) == $total.{key}(d));");
+                    Line($"axiom (forall d: Ref :: {{ $has.{key}(d) }} $has.{key}(d) ==> $has.{view}(d));");
+                }
+            }
+        }
+
+        /// <summary>Is the first signature the second seen through type parameters: the same but where it has a box?</summary>
+        private static bool Views(string view, string key)
+        {
+            var (v, k) = (view.Split('.'), key.Split('.'));
+            return view != key && v.Length == k.Length && v.Zip(k, (a, b) => a == b || a == "Box" && b != "void").All(x => x);
         }
 
         private string StatesAgreeOn(string r) => _stateMaps.Count == 0 ? "true" :
             $"(forall o: Ref :: {r}[o] ==> {string.Join(" && ", _stateMaps.Select(m => $"$st.{m.name}(s1)[o] == $st.{m.name}(s2)[o]"))})";
 
-        private string PartType(string part) => part == "Ref" ? "Ref" : part == "Boolean" ? "bool" : "int";
+        private string PartType(string part) => part == "Ref" ? "Ref" : part == "Boolean" ? "bool" : part == "Box" ? "Box" : "int";
+
+        /// <summary>An object is in a delegate's frame ($frame) for no arguments: no call of the delegate changes it.</summary>
+        private string OutsideFrame(string called, string key, string o)
+        {
+            var parts = key.Split('.');
+            var xs = parts.Take(parts.Length - 1).Select((t, k) => (name: $"x{k}", type: PartType(t))).ToList();
+            var use = string.Concat(xs.Select(x => $", {x.name}"));
+            var inFrame = $"$frame.{key}({called}{use})[{o}]";
+            return xs.Count == 0 ? $"!{inFrame}" : $"(forall {string.Join(", ", xs.Select(x => $"{x.name}: {x.type}"))} :: {{ {inFrame} }} !{inFrame})";
+        }
 
         /// <summary>A call of code whose contract isn't known: anything may change (but what's allocated stays so).</summary>
         public void Havoc(ISet<string> maps)
@@ -1263,6 +1322,10 @@ namespace CsVerify.Verifier.Boogie
                     var key = m.Type.Substring("[Ref][".Length, m.Type.IndexOf(']', 5) - "[Ref][".Length);
                     where = $" where (forall o: Ref, j: {key} :: {RangeOfKind(m.Range, $"{m.Name}[o][j]")})";
                 }
+                else if (HeldKey(m.Type) is string held)
+                {
+                    HeldDeclared(held, m.Type.EndsWith("]Box"));
+                }
                 Line($"var {m.Name}: {m.Type}{where};");
                 _stateMaps.Add((m.Name, m.Type));
                 _modelTypes[m.Name] = m.Type;
@@ -1285,9 +1348,65 @@ namespace CsVerify.Verifier.Boogie
             }
         }
 
+        /// <summary>
+        /// The maps of the state whose rows hold references (an array's cells, a collection's items): what an allocated
+        /// object's row holds is null or allocated, in every state (a heap is well formed), as its field is (GoodField).
+        /// Said where a delegate's frame may ask it: in a procedure that speaks of delegates, at entry, after each call
+        /// and at each loop's head. So what a collection or an array held before a call was allocated then, and the
+        /// call's frame says what became of it (a delegate that reads an element's state reads what it read).
+        /// </summary>
+        private string HeldOfMemory
+        {
+            get
+            {
+                var held = _stateMaps.Where(m => HeldKey(m.type) != null).Select(m => $"$held.{HeldKey(m.type)}{(m.type.EndsWith("]Box") ? ".Box" : "")}({m.name}, $Alloc)").ToList();
+                return held.Count == 0 ? "true" : string.Join(" && ", held);
+            }
+        }
+
+        /// <summary>
+        /// The key of a map from an object to rows of references, [Ref][K]Ref, or of boxes, [Ref][K]Box (a box is of an
+        /// object, or of none: $unbox.Ref of it is null); null of any other.
+        /// </summary>
+        private static string HeldKey(string type) =>
+            type.StartsWith("[Ref][") && (type.EndsWith("]Ref") || type.EndsWith("]Box")) && type.IndexOf(']', 5) == type.Length - "]Ref".Length
+                ? type.Substring("[Ref][".Length, type.IndexOf(']', 5) - "[Ref][".Length) : null;
+
+        private readonly HashSet<string> _heldDeclared = new HashSet<string>();
+
+        private void HeldDeclared(string key, bool boxes = false)
+        {
+            if (_heldDeclared.Add(key + (boxes ? ".Box" : "")))
+            {
+                var (name, of, held) = boxes ? ($"$held.{key}.Box", "Box", "$unbox.Ref(m[o][j])") : ($"$held.{key}", "Ref", "m[o][j]");
+                // (declared where some procedure says it: a program without one has no quantifier over maps for it.
+                // Of an allocated object only: one made later has its row assumed where it is made, of what is allocated then)
+                Optional(name + "(", $"function {name}(m: [Ref][{key}]{of}, a: [Ref]bool): bool;");
+                Optional(name + "(", $"axiom (forall m: [Ref][{key}]{of}, a: [Ref]bool, o: Ref, j: {key} :: {{ {name}(m, a), m[o][j] }} {name}(m, a) && a[o] ==> {held} == null || a[{held}]);");
+            }
+        }
+
+        /// <summary>
+        /// The triggers of a quantifier over an index that speaks of a delegate (Spec.Pre and Spec.Post under
+        /// Spec.Forall: a higher-order method's contract, its loop's invariant). The solver's choice would be the
+        /// delegate's term, and nothing has one until the fact is used: not a caller, which reads r[i], nor the code after
+        /// a write, where the term names another state. Its reads at the bound index instead (xs[i], r[i]), each one a
+        /// trigger, as a quantifier that names no function has. None there: the solver's choice.
+        /// </summary>
+        private static MExpr[] StateFreeTriggers(MQuant q)
+        {
+            bool Bound(MExpr e) => e.Subterms().Any(x => x is MBound);
+            if (!q.Forall || !q.Body.Subterms(x => !(x is MQuant)).Any(x => x is MOp { Op: var op } && (op.StartsWith("$pre") || op.StartsWith("$post"))))
+            {
+                return new MExpr[0];
+            }
+            return q.Body.Subterms(x => !(x is MQuant))
+                .Where(x => x is MOp { Op: "sel" } s && s.Args[^1] is MBound { Index: 0 } && !s.Args.Take(s.Args.Length - 1).Any(Bound)).ToArray();
+        }
+
         private string RangeOfKind(string kind, string at)
         {
-            if (kind == null || kind is "Ref" or "Boolean" or OpaqueKind)
+            if (kind == null || kind is "Ref" or "Boolean" or OpaqueKind or BoxKindName)
             {
                 return null;
             }
@@ -1552,9 +1671,39 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>The await of the procedure being printed (BoogieTranslator.AwaitMaps).</summary>
         private string _awaitSuffix = "";
 
+        /// <summary>
+        /// What a call of a procedure may change of a map, at the objects allocated before the call, as its header says
+        /// (Procedure, below: the same three rules): nothing; this alone (a constructor's own object); the objects of
+        /// its Spec.Modifies frame, a set over its parameters. Not known: anything.
+        /// </summary>
+        public (bool known, MExpr frame, bool self) ChangedBy(HProcedure p, string map, ISet<string> modifies, ISet<string> anyWrites)
+        {
+            if (!modifies.Contains(map))
+            {
+                return (true, null, false);
+            }
+            if (OwnedMaps.Contains(map))
+            {
+                return (false, null, false);
+            }
+            if (map.StartsWith("$E.") && (!p.Source.Abstract || p.Source.Opaque) && p.Frame == null && KernelTypes.MayWriteHeap != null && !KernelTypes.MayWriteHeap(p.Source.Method))
+            {
+                return (true, null, false);
+            }
+            if (map.StartsWith("$F.") && !anyWrites.Contains(map))
+            {
+                return (true, null, p.Source.IsCtor);
+            }
+            return p.Frame != null && (map.StartsWith("$F.") || map.StartsWith("$E.")) ? (true, p.Frame, false) : (false, null, false);
+        }
+
+        /// <summary>The procedure being printed speaks of delegates (HeldOfMemory is said in it).</summary>
+        private bool _ofDelegates;
+
         public void Procedure(HProcedure p, ISet<string> modifies, ISet<string> anyWrites, List<string> functionFields)
         {
             var m = p.Source.Method;
+            _ofDelegates = p.Source.DelegateKeys.Count > 0;
             _awaitSuffix = p.Source.AwaitSuffix;
             var ins = m.Parameters.Where(x => x.RefKind == RefKind.Ref).Select(Local).ToHashSet();
             if (p.Source.StructRefThis)
@@ -1643,6 +1792,10 @@ namespace CsVerify.Verifier.Boogie
                 Line("  " + l);
             }
             Given(p, atEntry);
+            if (p.Source.DelegateKeys.Count > 0)
+            {
+                Line($"  free requires $named({State});");
+            }
             // (a primary constructor: what its members read of its parameters)
             foreach (var x in p.Source.IsCtor ? p.Source.PrimaryParameters.OrderBy(x => x.Ordinal) : Enumerable.Empty<IParameterSymbol>())
             {
@@ -1907,6 +2060,10 @@ namespace CsVerify.Verifier.Boogie
         {
             var m = p.Source.Method;
             Line($"  free requires {InRangeOfMemory};");
+            if (p.Source.DelegateKeys.Count > 0)
+            {
+                Line($"  free requires {HeldOfMemory};");
+            }
             if (p.Source.HasThis && p.Source.ThisIsView && KernelTypes.Trees)
             {
                 Line("  free requires $root[this] == this;");
@@ -2065,11 +2222,19 @@ namespace CsVerify.Verifier.Boogie
                     return;
                 }
                 case MAssert a:
-                    Line($"    assert {E(a.Cond, cx)};", a.Check);
+                {
+                    var cond = E(a.Cond, cx);
+                    Named(cond);
+                    Line($"    assert {cond};", a.Check);
                     return;
+                }
                 case MAssume a:
-                    Line($"    assume {E(a.Cond, cx)};", a.Check);
+                {
+                    var cond = E(a.Cond, cx);
+                    Named(cond);
+                    Line($"    assume {cond};", a.Check);
                     return;
+                }
                 case MHavoc h:
                     Line($"    havoc {h.Var};");
                     return;
@@ -2139,13 +2304,14 @@ namespace CsVerify.Verifier.Boogie
                 }
                 case MInvoke iv:
                     Line($"    call {(iv.Result == null ? "" : iv.Result + " := ")}$call.{iv.Key}({string.Join(", ", new[] { iv.Delegate }.Concat(iv.Args).Select(x => E(x, cx)))});");
+                    Line($"    assume {HeldOfMemory};");
                     return;
                 case MLambda lam:
                 {
                     var pre = StatementApp("$pre." + lam.Key, "", lam);
                     Line($"    assume {ForallOver(new string[0], pre, lam.Pre == null ? pre : $"{pre} == ({E(lam.Pre, cx)})", lam)};");
-                    var rs = lam.ResultType == null ? new string[0] : new[] { $"q$r: {lam.ResultType}" };
-                    var post = StatementApp("$post." + lam.Key, lam.ResultType == null ? "" : ", q$r", lam);
+                    var rs = lam.ResultType == null ? new string[0] : new[] { $"r$q: {lam.ResultType}" };
+                    var post = StatementApp("$post." + lam.Key, lam.ResultType == null ? "" : ", r$q", lam);
                     foreach (var fact in lam.Posts)
                     {
                         Line($"    assume {ForallOver(rs, post, $"{post} && {pre} ==> ({E(fact, cx)})", lam)};");
@@ -2176,10 +2342,10 @@ namespace CsVerify.Verifier.Boogie
                     }
                     if (lam.PostsS.Count > 0)
                     {
-                        var postS = $"$postS.{lam.Key}({lam.Var}, s${string.Concat(lam.Params.Select(x => ", " + x.name))}{(lam.ResultType == null ? "" : ", q$r")})";
+                        var postS = $"$postS.{lam.Key}({lam.Var}, s${string.Concat(lam.Params.Select(x => ", " + x.name))}{(lam.ResultType == null ? "" : ", r$q")})";
                         foreach (var fact in lam.PostsS)
                         {
-                            Line($"    assume (forall s$: St{string.Concat(lam.Params.Select(x => $", {x.name}: {x.type}"))}{(lam.ResultType == null ? "" : $", q$r: {lam.ResultType}")} :: {{ {postS} }} {postS} && {InState(preS, lam)} ==> ({E(fact, atS)}));");
+                            Line($"    assume (forall s$: St{string.Concat(lam.Params.Select(x => $", {x.name}: {x.type}"))}{(lam.ResultType == null ? "" : $", r$q: {lam.ResultType}")} :: {{ {postS} }} {postS} && {InState(preS, lam)} ==> ({E(fact, atS)}));");
                         }
                     }
                     var frame = $"$frame.{lam.Key}({lam.Var}{string.Concat(lam.Params.Select(x => ", " + x.name))})";
@@ -2288,11 +2454,7 @@ namespace CsVerify.Verifier.Boogie
                     return;
                 }
                 case HSnapshot snap:
-                    if (snap.Frame.Maps.Count == 0)
-                    {
-                        return;
-                    }
-                    foreach (var map in new[] { "$Alloc" }.Concat(snap.Frame.Maps))
+                    foreach (var map in new[] { "$Alloc" }.Concat(snap.Frame.Keeps.Select(k => k.Map)))
                     {
                         Line($"    s${snap.Frame.Head}{map} := {map};");
                     }
@@ -2340,10 +2502,34 @@ namespace CsVerify.Verifier.Boogie
                     return;
                 case HLoopFrame frame:
                     // (an assume at the head: what Boogie keeps across the loop's havoc, as an invariant)
-                    foreach (var map in frame.Maps)
+                    // (what was allocated when the loop was entered still is)
+                    // (said where the loop may make objects: where it makes none, Boogie doesn't forget what is allocated)
+                    if (frame.Allocates)
                     {
-                        var others = string.Join("", frame.Writers.Select(w => $" && r != {E(w, cx)}"));
-                        Line($"    assume (forall r: Ref :: s${frame.Head}$Alloc[r]{others} ==> {map}[r] == s${frame.Head}{map}[r]);");
+                        Line($"    assume (forall r: Ref :: {{ $Alloc[r] }} s${frame.Head}$Alloc[r] ==> $Alloc[r]);");
+                    }
+                    if (_ofDelegates)
+                    {
+                        Line($"    assume {HeldOfMemory};");
+                    }
+                    foreach (var k in frame.Keeps)
+                    {
+                        var others = string.Concat(k.Objects.Where(o => !(o is MLit)).Select(o => $" && r != {E(o, cx)}").Distinct()) +
+                                     string.Concat(k.Sets.Select(s => $" && !{E(s, cx)}[r]")) +
+                                     string.Concat(k.Delegates.Select(d => " && " + OutsideFrame(E(d.called, cx), d.key, "r")));
+                        // (written only by stores at these objects: the map is the entry's but for their rows. No
+                        // quantifier, which the solver would have to satisfy to refute an inferred fact that doesn't hold)
+                        if (k.Exact)
+                        {
+                            var updated = $"s${frame.Head}{k.Map}";
+                            foreach (var o in k.Objects.Where(o => !(o is MLit)).Select(o => E(o, cx)).Distinct())
+                            {
+                                updated = $"{updated}[{o} := {k.Map}[{o}]]";
+                            }
+                            Line($"    assume {k.Map} == {updated};");
+                            continue;
+                        }
+                        Line($"    assume (forall r: Ref :: {{ {k.Map}[r] }} s${frame.Head}$Alloc[r]{others} ==> {k.Map}[r] == s${frame.Head}{k.Map}[r]);");
                     }
                     return;
                 case MCall c:
@@ -2356,9 +2542,26 @@ namespace CsVerify.Verifier.Boogie
                         Started.Add(c.Callee);
                     }
                     Line($"    call {(targets.Count == 0 ? "" : string.Join(", ", targets) + " := ")}{Name(c.Callee)}{(c.Phase == 2 ? "$started" : "")}({string.Join(", ", (c.Receiver == null ? given : new[] { c.Receiver }.Concat(given)).Select(a => E(a, cx)))});", c.Check);
+                    if (_ofDelegates)
+                    {
+                        Line($"    assume {HeldOfMemory};");
+                    }
                     return;
                 }
                 default: throw new NotTranslated("not printable: " + s.GetType().Name);
+            }
+        }
+
+        /// <summary>
+        /// Names the state where a statement speaks of a delegate in it ($named: the frame axioms' anchor). Of a
+        /// delegate only: the state is named by other things too (a collection read through its interface), which no
+        /// frame axiom of a delegate's is about, and the state's term is as long as the program's maps are many.
+        /// </summary>
+        private void Named(string printed)
+        {
+            if (_ofDelegates && (printed.Contains("$preS.") || printed.Contains("$postS.") || printed.Contains("$readsS.")))
+            {
+                Line($"    assume $named({State});");
             }
         }
 
