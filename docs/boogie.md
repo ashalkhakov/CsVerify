@@ -84,8 +84,12 @@ It also gives each loop its frame: what none of its statements may write is as i
 allocated object, is null or allocated, in every state: a field's by `GoodField` (a `free requires` at entry, a
 `free ensures` of whatever modifies its map); a cell's and a model's row by `$held.K(map, $Alloc)`, a predicate an
 axiom unfolds (`$held.int(m, a) && a[o] ==> m[o][j] == null || a[m[o][j]]`). The second is said where a delegate's
-frame may ask it: in a procedure that speaks of delegates, at entry, after each call and at each loop head. So what a
-list held before a call was allocated then, and the call's frame says what became of it. It is said of allocated
+frame may ask it: in a procedure that speaks of a delegate in a state (`$preS`, `$postS`, `$readsS`, `$frame`,
+itself or in the contract of what it calls), at entry, after each call and at each loop head. So what a list held
+before a call was allocated then, and the call's frame says what became of it. A procedure that only hands a
+delegate on (a comparison to a sort) has neither this nor its state's name (`$named`): both give the solver the
+state's maps as a function's arguments, and it then tries which maps of one type are equal, so that each map's
+facts are used of every other map's reads (CsLemon's `ResortStates` took 16 s for that one line, 0.3 s without). It is said of allocated
 objects only: a new list's row is assumed where the list is made, of objects that may be made with it.
 
 **Printer** writes the [prelude](#the-prelude), each function's axioms (in a function, the maps are its parameters and
@@ -598,9 +602,7 @@ an element isn't the first of its value, `seen[j]` is an earlier one that is) is
 element it names is one every fact of the source's elements is then used of, this one too. It carries a weight
 (`{:weight 16}`, `Late`; written as a `$weight` entry among the triggers, which the printer prints as the
 attribute), so the solver uses it late and only of terms made in few steps: a failing proof over a loop of groups
-then ends in under a second, not in the time limit. Likewise a loop's "what was allocated at its head still is"
-is triggered on the head's state (`s$h$Alloc[r]`), forwards: triggered on the current state it was asked of each
-earlier state in turn, for every object and every loop.
+then ends in under a second, not in the time limit.
 
 A member of one expression that makes a list (`public IReadOnlyList<Guid> Items => lines.Select(l => l.Item).ToList();`)
 is no function, as each call makes a new list, and can state no contract. Of each collection its expression names (a
@@ -970,7 +972,11 @@ inferred loop fact that doesn't hold.
 A frame counts only where it is the same at every iteration: said of variables the loop doesn't assign, and reading
 no state. Where a statement's isn't (a store through a variable the loop changes, a callee without a frame, a delegate
 held in a variable the loop assigns, an await), the map is kept nowhere, as before. What was allocated when the loop
-was entered still is. A confined local's object (one the method
+was entered still is: said of the objects the procedure's variables hold (`assume s$3$Alloc[l$ys] ==> $Alloc[l$ys];`),
+each an instance of it, not of every object, which the solver would carry through every later state and every
+frame. And a map's frame is said only where the procedure reads the map, itself or in the contract of what it
+calls (the printer resolves it when the procedure's text is whole, `OfMapsRead`): a method with six loops and
+calls that may write any array has thirty facts of arrays it never reads otherwise. A confined local's object (one the method
 made and never hands on) that the loop doesn't reassign is as it was on the way in, but for what the loop writes
 through that local, even where the loop awaits or calls what may change anything (`c$`*h* snapshots of every map).
 
