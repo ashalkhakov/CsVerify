@@ -582,9 +582,13 @@ or a member called on it reads. The members not named here are not translated (C
 it binds (`GroupBy`'s groups, `GroupJoin`'s matches), and a lambda's body may call a member on its element's own
 list (`r => r.Parts.Count(p => p > 5)`, read by the member's definition where the reader applies the lambda,
 `NestedValue`). Such a comprehension is compiled once, for every element: the bound indices it is under are a
-list (`_lift`), each map made for it has one more `[int]` index for each (`LinqMapTerm`; its row at them is the
-map), and each fact said of it is quantified over their ranges (`Lifted`), with the rows of those maps as its
-triggers, so it is used of the elements a proof refers to. The comprehension's term carries the indices
+list (`_lift`), each map made for it is one map of those indices and of its own together (`LinqMapTerm`:
+`ix[r, i]`, not `ix[r][i]`), and each fact said of it is one quantifier of the bound indices and of its own
+variable (`Lifted`: `forall r, i :: ...`), used of the applications of the map a proof names. That is Dafny's
+shape, a function of several arguments and a quantifier of them all. A map of rows makes each row an array of
+its own: the solver compares two rows as arrays, reads both where they differ (`array-ext(ix[r1], ix[r2])` in
+its trace), and those reads are elements no proof named, of which every fact of the comprehension is then an
+instance. A failing proof over a count for each outer element ran until its time was up that way. The comprehension's term carries the indices
 (`qry$N(a)`, `grp$N(a)`), so reading it at another element is a substitution (`QryWith`), and a comprehension's
 body is read once at a bound index and carried to a filter's or a flattening's index the same way
 (`CompileShape`); nothing is read twice. Nothing is checked in a lambda's body read as a term (`TermOnly`): its
@@ -1691,35 +1695,38 @@ that fact, `ix[i] < ix[i + 1]`, is triggered on the two indices together, as one
 without end.
 
 **Fuel.** The count, a `Sum`'s partial sums and a fold's accumulator (`Aggregate`, `Q.Fold`, `Q.Scan`) are running
-values, encoded as Dafny encodes a recursive function (`Lowering.Linq`'s `Running`). The value at an index is of a
-layer, `c[j][ly]`:
+values, encoded as Dafny encodes a recursive function (`Lowering.Linq`'s `Running`). The value is a function of an
+index and a layer together, `c[j, ly]`:
 
 ```boogie
-assume (forall ly: LayerType :: { c[0][ly] } c[0][ly] == 0);
-assume (forall j: int, ly: LayerType :: { c[j][$LS(ly)] } c[j][$LS(ly)] == c[j][ly]);
-assume (forall j: int, ly: LayerType :: { c[j][$LS(ly)] }
-  1 <= j && j < n + 1 ==> c[j][$LS(ly)] == c[j - 1][ly] + (if keep(j - 1) then 1 else 0));
+assume (forall ly: LayerType :: { c[0, ly] } c[0, ly] == 0);
+assume (forall j: int, ly: LayerType :: { c[j, $LS(ly)] } c[j, $LS(ly)] == c[j, ly]);
+assume (forall j: int, ly: LayerType :: { c[j, $LS(ly)] }
+  1 <= j && j < n + 1 ==> c[j, $LS(ly)] == c[j - 1, ly] + (if keep(j - 1) then 1 else 0));
 ```
 
 The step is said of a layer `$LS(ly)` by the layer below it, so it unfolds back from an index only as many steps as
 the term naming it has layers. The program reads the value at `$LS^6($LZ)` (`CSVERIFY_FUEL`); what is said of every
 index (`0 <= c[j] <= j`, the matches' indices) is said at `$LZ`, which unfolds nothing, and
-`c[n][$LS^6($LZ)] == c[n][$LZ]` names the last value at the read layer wherever the count is spoken of. So a proof
+`c[n, $LS^6($LZ)] == c[n, $LZ]` names the last value at the read layer wherever the count is spoken of. So a proof
 that fails ends: an unprovable `xs.Where(p).Sum(f)` is reported in a second, where the recurrence without layers
 (`c[j + 1]` of `c[j]`, which the solver used of each `c[j]` it made) ran until the time was up.
-- The layer is the last index, as it is a function's argument in Dafny. Layers as maps of their own, or as the
-  first index, are equal maps, which the solver takes to be one array: the bottom layer then unfolds too.
-- The two variables are one quantifier's (`forall j, ly`): nested, each step back would be two instantiations
-  deep, and the facts the solver uses late (a first occurrence's) aren't reached over a sequence of four.
+- One map of the two indices, one quantifier of the two variables, as a function of two arguments in Dafny. A
+  map of maps (`c[ly][j]`, `c[j][ly]`, or a map for each layer) has rows that are arrays: two layers are equal
+  arrays, and two indices' rows are where a step adds nothing, so the solver takes them for one and the bottom
+  layer unfolds too.
+- A running value read in the step of another (a count in a sum's selector) is read at one layer there, as a
+  function called in another's body has fuel 1 in Dafny.
 - Dafny reads at one or two layers and unfolds a function of literals without end (`Lit`). Nothing marks a literal
   here, so the layers are as many as a sequence written out in a test or a table has elements: a count over more
   literal elements than that isn't computed.
 - The count no longer unfolds on from its start, so the solver doesn't come to a filter's first two matches by
   itself. They are said: `c[n] >= 2 ==> ix[0] < ix[1]`. At most one match is shown by them (two rows of one key), as
   a database's `Single` of a join on keys is.
-- Not bounded yet: the facts of a filter's indices, each of which names a term the other is used of. Where a filter
-  is one of many over the same source (a count in a lambda, one for each outer element) and the proof fails, those
-  still run until the time is up. A first occurrence (no element before it the same) is a map of its own: where it is one, none before is
+- What is left to the solver: a predicate that divides by a variable (`y / x > 1`) is nonlinear, and a failing
+  proof over it takes a fraction of a second or the whole time limit, with or without an outer comprehension.
+
+A first occurrence (no element before it the same) is a map of its own: where it is one, none before is
 the same; where it isn't, `seen[j]`, one before, is. Not the `exists` itself inside the count's facts: each instance
 of that made an element the solver hadn't, whose own instances made more, and a failing group query was undecided.
 The group queries' failing assertions are decided whole, in seconds.

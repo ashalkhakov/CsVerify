@@ -644,6 +644,8 @@ public static class T
 {
     public static int Unbounded(List<int> xs) => xs.Where(x => x > 0).Sum(x => x > 1000 ? 0 : x);
     public static int Plain(List<int> xs) => xs.Sum();
+    // (a count for each outer element, over one list: a map of the outer index and its own together, no row of it an array)
+    public static int Nested(List<int> xs, List<int> ys) => xs.Where(x => x > 0).Select(x => ys.Count(y => y > x)).Sum(c => c > 1000 ? 0 : c);
     public static void Counted(List<int> xs)
     {
         var n = xs.Where(x => x > 0).Count();
@@ -657,7 +659,7 @@ public static class T
     }
 }");
             Verifies(r, "T.Literal");
-            foreach (var m in new[] { "T.Unbounded", "T.Plain" })
+            foreach (var m in new[] { "T.Unbounded", "T.Plain", "T.Nested" })
             {
                 Assert.Equal(new[] { "CSV1001" }, r.Errors(m));
             }

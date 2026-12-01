@@ -824,9 +824,25 @@ namespace CsVerify.Verifier.Boogie
                         case "len": return $"len({a[0]})";
                         case "old": return $"old({a[0]})";
                         case "wrap": return $"((({a[0]}) - ({a[1]})) mod {a[2]} + ({a[1]}))";
+                        // (a map made for each element of a comprehension, Lowering.Linq's LinqMapTerm: one map of the bound
+                        // indices and of its own, read at them all at once; its own index not given, the map of it)
+                        case "sel" or "sel2" when op.Args[0] is MOp { Op: var made } part && (made == "part" || made.StartsWith("part.")):
+                        {
+                            int own = made == "part" ? 0 : made.Split('.').Length - 1;
+                            var at = part.Args.Skip(1).Select(x => E(x, cx)).Concat(a.Skip(1).Take(own)).ToList();
+                            return $"{E(part.Args[0], cx)}[{string.Join(", ", at)}]" + string.Concat(a.Skip(1 + own).Select(x => $"[{x}]"));
+                        }
+                        case "part": return $"{a[0]}[{string.Join(", ", a.Skip(1))}]";
+                        case var rows when rows.StartsWith("part."):
+                        {
+                            var own = rows.Split('.').Skip(1).Select((type, k) => (name: $"pr${_binders.Count}${k}", type)).ToList();
+                            return $"(lambda {string.Join(", ", own.Select(x => $"{x.name}: {x.type}"))} :: {a[0]}[{string.Join(", ", a.Skip(1).Concat(own.Select(x => x.name)))}])";
+                        }
                         case "sel" when a.Length == 3 && op.Args[1] is MVar arr && cx.Elems != null && cx.Elems.TryGetValue(arr.Name, out var elems):
                             return $"{elems}[{a[2]}]";
                         case "sel": return a.Length == 2 ? $"{a[0]}[{a[1]}]" : $"{a[0]}[{a[1]}][{a[2]}]";
+                        // (a map of two indices read at both, Lowering.Linq's running values: a function of the two, no row of it a map)
+                        case "sel2": return $"{a[0]}[{a[1]}, {a[2]}]";
                         case "store": return $"{a[0]}[{a[1]} := {a[2]}]";
                         case "seq.drop": return $"(lambda j$: int :: {a[0]}[j$ + {a[1]}])";
                         case "seq.concat": return $"(lambda j$: int :: (if j$ < {a[1]} then {a[0]}[j$] else {a[2]}[j$ - {a[1]}]))";

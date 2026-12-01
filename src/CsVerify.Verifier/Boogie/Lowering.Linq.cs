@@ -157,68 +157,133 @@ namespace CsVerify.Verifier.Boogie
         private List<(KVar atom, KExpr lo, KExpr hi)> _lift = new List<(KVar, KExpr, KExpr)>();
 
         /// <summary>
-        /// A fact, of every bound index it is said under: instantiated where a map made under the indices is read at
-        /// one (its row there), so that what is said of every element is used of those the proof refers to.
+        /// A fact, of every bound index it is said under. A map made under the indices is a function of them and of
+        /// its own index together (LinqMapTerm), and the fact is one quantifier of the bound index and of its own
+        /// variable, used of the applications of the map the proof names: as Dafny has a function of several arguments
+        /// and a quantifier of them all. (A map of rows, and a quantifier of the row with one of the index inside it,
+        /// make each row an array of its own: the solver compares two rows as arrays, reads them where they differ,
+        /// and those reads are elements no proof named, of which every fact is then an instance, without end.)
         /// </summary>
         /// <param name="where">Said of a value made for each index (a group): used where this term of it is read.</param>
         private KExpr Lifted(KExpr fact, KExpr where = null)
         {
             for (int k = _lift.Count - 1; k >= 0; k--)
             {
-                var rows = new Rows(this, k + 1);
-                rows.Visit(fact);
-                var trigger = where != null && k == _lift.Count - 1 ? new[] { where } : rows.Found.Count > 0 ? rows.Found.Values.ToArray() : null;
-                fact = Over(_lift[k].lo, _lift[k].hi, _lift[k].atom, fact, trigger: trigger);
+                var (atom, lo, hi) = _lift[k];
+                if (where != null && k == _lift.Count - 1)
+                {
+                    fact = Over(lo, hi, atom, fact, trigger: new[] { where });
+                }
+                else if (fact is KQuant { Forall: true } of && UsedOf(of, atom.Name))
+                {
+                    fact = new KQuant(true, "int", null, Nameless.Close(Within(of, Between(lo, atom, hi)), atom), new KExpr[] { new KOp("$with") });
+                }
+                else
+                {
+                    var read = new Applications(this, k + 1);
+                    read.Visit(fact);
+                    fact = Over(lo, hi, atom, fact, trigger: read.Found.Count > 0 ? read.Found.ToArray() : null);
+                }
             }
             return fact;
+        }
+
+        /// <summary>Is a quantifier used of terms that name this bound index (its triggers do, or the solver chooses them)?</summary>
+        private bool UsedOf(KQuant q, string index)
+        {
+            if (q.Trigger is [KOp { Op: "$with" }])
+            {
+                return q.OpenedAt("u$" + _atoms++).body is KQuant inner && UsedOf(inner, index);
+            }
+            return q.Trigger == null || q.Trigger.All(t => t is KOp { Op: "$weight" } || new Names(index).In(t));
+        }
+
+        /// <summary>A quantifier (of one variable, or of several: $with) with this said to hold of its body: range ==> body.</summary>
+        private KQuant Within(KQuant q, KExpr range)
+        {
+            if (q.Trigger is [KOp { Op: "$with" }])
+            {
+                var name = "u$" + _atoms++;
+                return new KQuant(true, q.Type, null, Nameless.CloseName(Within((KQuant)q.OpenedAt(name).body, range), name), q.Trigger);
+            }
+            return new KQuant(true, q.Type, q.Range, Implies(range, q.Body), q.Trigger);
+        }
+
+        /// <summary>Does a term name this variable?</summary>
+        private sealed class Names : KRewriter
+        {
+            private readonly string _name;
+            private bool _found;
+
+            public Names(string name)
+            {
+                _name = name;
+            }
+
+            public bool In(KExpr e)
+            {
+                Visit(e);
+                return _found;
+            }
+
+            protected override KExpr VisitVar(KVar v)
+            {
+                _found |= v.Name == _name;
+                return v;
+            }
         }
 
         /// <summary>The maps made under bound indices (LinqMapTerm), by name.</summary>
         private readonly HashSet<string> _liftedMaps = new HashSet<string>();
 
-        /// <summary>The rows, at the first bound indices, of the maps made under them that a term reads.</summary>
-        private sealed class Rows : KRewriter
+        /// <summary>Is a term a map made under bound indices at those indices (LinqMapTerm's), its own index not yet given?</summary>
+        private static bool IsPart(KExpr e) => e is KOp { Op: var op } && (op == "part" || op.StartsWith("part."));
+
+        /// <summary>
+        /// The applications a fact makes, outside its quantifiers, of the maps made under the first bound indices, at
+        /// those indices: what a fact that is no quantifier is used of.
+        /// </summary>
+        private sealed class Applications : KRewriter
         {
             private readonly Lowering _lowering;
             private readonly int _indices;
-            public readonly Dictionary<string, KExpr> Found = new Dictionary<string, KExpr>();
+            public readonly List<KExpr> Found = new List<KExpr>();
 
-            public Rows(Lowering lowering, int indices)
+            public Applications(Lowering lowering, int indices)
             {
                 (_lowering, _indices) = (lowering, indices);
             }
 
+            private bool AtTheIndices(KExpr part) =>
+                part is KOp { Args: var at } && at.Length == _indices + 1 && at[0] is KVar map && _lowering._liftedMaps.Contains(map.Name) &&
+                Enumerable.Range(0, _indices).All(k => at[k + 1] is KVar index && index.Name == _lowering._lift[k].atom.Name);
+
             protected override KExpr Rebuild(KExpr e)
             {
-                // (map[a0]...[ak], each index the bound one)
-                var row = e;
-                for (int k = _indices - 1; k >= 0 && row != null; k--)
+                if (Depth == 0 && (e is KOp { Op: "sel" or "sel2" } read && IsPart(read.Args[0]) && AtTheIndices(read.Args[0]) || e is KOp { Op: "part" } && AtTheIndices(e)))
                 {
-                    row = row is KOp { Op: "sel", Args: { Length: 2 } at } && at[1] is KVar index && index.Name == _lowering._lift[k].atom.Name ? at[0] : null;
-                }
-                if (row is KVar map && _lowering._liftedMaps.Contains(map.Name))
-                {
-                    Found[map.Name] = e;
+                    Found.Add(e);
                 }
                 return base.Rebuild(e);
             }
         }
 
-        /// <summary>A map of the kernel's for a query, as a term: the map, or its row at the bound indices it is made under.</summary>
+        /// <summary>
+        /// A map of the kernel's for a query, as a term. Made under bound indices (one for each element of another
+        /// comprehension), it is one map of those indices and of its own (the first bracket of its type) together,
+        /// m[r, j], and the term is the map at the bound indices, its own index to come (Sel of it, At of it).
+        /// </summary>
         private KExpr LinqMapTerm(string type)
         {
             if (_lift.Count == 0)
             {
                 return new KVar(LinqMap(type));
             }
-            var map = LinqMap(string.Concat(Enumerable.Repeat("[int]", _lift.Count)) + type, lifted: true);
+            var (own, value) = type.StartsWith("[") ? (type.Substring(1, type.IndexOf(']') - 1), type.Substring(type.IndexOf(']') + 1)) : ("", type);
+            var indices = Enumerable.Repeat("int", _lift.Count).Concat(own.Length == 0 ? new string[0] : own.Split(',')).ToList();
+            var map = LinqMap($"[{string.Join(",", indices)}]{value}", lifted: true);
             _liftedMaps.Add(map);
-            KExpr row = new KVar(map);
-            foreach (var (atom, _, _) in _lift)
-            {
-                row = Sel(row, atom);
-            }
-            return row;
+            return new KOp(own.Length == 0 ? "part" : "part." + own.Replace(",", "."), _lift.Select(l => (KExpr)l.atom).Prepend(new KVar(map)).ToArray());
         }
 
         private string LinqMap(string type, bool lifted = false)
@@ -2200,8 +2265,22 @@ namespace CsVerify.Verifier.Boogie
             return ReadsOf(layers);
         }
 
+        /// <summary>
+        /// A running value read in the step of another (a count in a sum's selector) is read at one layer there, as a
+        /// function called in another's body has fuel 1 in Dafny: each step of the outer one unfolds the inner one
+        /// once, not as far as the program's own reads do. (Every layer is one value: only what unfolds changes.)
+        /// </summary>
+        private sealed class InAStep : KRewriter
+        {
+            protected override KExpr Rebuild(KExpr e) =>
+                e is KOp { Op: "$LS", Args: [KOp { Op: "$LS" }] } ? new KOp("$LS", new KLit("$LZ")) : base.Rebuild(e);
+        }
+
         /// <summary>A running value's map (Running), before its recurrence is said (Recurs).</summary>
-        private KExpr RunningLayers(string type) => LinqMapTerm("[int][LayerType]" + type);
+        private KExpr RunningLayers(string type) => LinqMapTerm("[int,LayerType]" + type);
+
+        /// <summary>A running value at an index and a layer: one read of both.</summary>
+        private static KExpr At(KExpr layers, KExpr index, KExpr layer) => new KOp("sel2", layers, index, layer);
 
         private static (Func<KExpr, KExpr> At, Func<KExpr, KExpr> Kept) ReadsOf(KExpr layers)
         {
@@ -2210,23 +2289,23 @@ namespace CsVerify.Verifier.Boogie
             {
                 top = new KOp("$LS", top);
             }
-            return (i => Sel(Sel(layers, i), top), i => Sel(Sel(layers, i), new KLit("$LZ")));
+            return (i => At(layers, i, top), i => At(layers, i, new KLit("$LZ")));
         }
 
         private void Recurs(KExpr layers, KExpr from, KExpr seed, KExpr n, Func<KExpr, KExpr, KExpr> step, SyntaxNode at)
         {
             var name = "ly$" + _atoms++;
             var ly = new KVar(name);
-            KExpr Upper(KExpr index) => Sel(Sel(layers, index), new KOp("$LS", ly));
+            KExpr Upper(KExpr index) => At(layers, index, new KOp("$LS", ly));
             KExpr Layers(KExpr body, KExpr trigger) => KQuant.Over(true, name, "LayerType", null, body, new[] { trigger });
-            ShapeFact(Layers(Eq(Sel(Sel(layers, from), ly), seed), Sel(Sel(layers, from), ly)), at);
+            ShapeFact(Layers(Eq(At(layers, from, ly), seed), At(layers, from, ly)), at);
             var j = Atom();
             // (of an index and a layer, one quantifier of both: one step back is one use of it)
             KExpr Both(KVar index, KExpr body) => new KQuant(true, "int", null, Nameless.Close(Layers(body, Upper(index)), index), new KExpr[] { new KOp("$with") });
-            ShapeFact(Both(j, Eq(Upper(j), Sel(Sel(layers, j), ly))), at);
+            ShapeFact(Both(j, Eq(Upper(j), At(layers, j, ly))), at);
             var j2 = Atom();
             var before = Minus(j2, KLit.One);
-            LinqFact(Both(j2, Implies(Between(Plus(from, KLit.One), j2, Plus(n, KLit.One)), Eq(Upper(j2), step(Sel(Sel(layers, before), ly), before)))), at);
+            LinqFact(Both(j2, Implies(Between(Plus(from, KLit.One), j2, Plus(n, KLit.One)), Eq(Upper(j2), new InAStep().Visit(step(At(layers, before, ly), before))))), at);
             // (its last value is named at the layer the program reads it at wherever it is spoken of, so that it unfolds
             // there: of each of the indices a comprehension is compiled under, where the facts of that one are used)
             var (read, kept) = ReadsOf(layers);
