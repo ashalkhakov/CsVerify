@@ -318,7 +318,7 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         private object ReadByDefinition(IInvocationOperation call, bool sequence)
         {
-            var (block, written, declinable) = (_block, _block.Stmts.Count, _declinable);
+            var (block, written, declinable, allocated) = (_block, _block.Stmts.Count, _declinable, _madeAllocated);
             var applied = new HashSet<IMethodSymbol>(_p.AppliedLambdas, SymbolEqualityComparer.Default);
             _declinable = false;
             try
@@ -328,15 +328,19 @@ namespace CsVerify.Verifier.Boogie
                 {
                     var read = Compile(query, call.Syntax);
                     var each = Atom();
-                    return new LSeq
+                    var given = new LSeq
                     {
                         Length = Leaving(read.Length),
                         Elem = KAbs.Of(each, Leaving(read.Elem.At(each))),
                         Type = ElementOf(call.Type) is ITypeSymbol e && InSubset(e) ? e : read.Type,
                         Index = read.Index,
                     };
+                    MadeAreAllocated();
+                    return given;
                 }
-                return value == null || ReferenceEquals(value, Unspecified) ? value : Leaving(value);
+                var one = value == null || ReferenceEquals(value, Unspecified) ? value : Leaving(value);
+                MadeAreAllocated();
+                return one;
             }
             // (a library's member, where this can't read what only this reads: as it was read before definitions were)
             catch (NotTranslated declined) when (_declinable && ReferenceEquals(block, _block) && !IsComprehension((call.TargetMethod.ReducedFrom ?? call.TargetMethod).OriginalDefinition))
@@ -347,6 +351,7 @@ namespace CsVerify.Verifier.Boogie
                 }
                 block.Stmts.RemoveRange(written, block.Stmts.Count - written);
                 _p.AppliedLambdas.IntersectWith(applied);
+                _madeAllocated = allocated;
                 return null;
             }
             finally
@@ -402,10 +407,17 @@ namespace CsVerify.Verifier.Boogie
                 {
                     continue;
                 }
-                // (a library's call of values in it is a value of each element, not known: of one parameter, the element)
-                if (MadeSelector(given[k]) != null)
+                // (a lambda that makes an object: a new object of each element it is applied to, MadeOfEach)
+                if (GivenLambda(given[k]) is { Symbol.Parameters: { Length: 1 or 2 } taken } maker && MadeBy(maker) is var (made, members, through))
                 {
-                    return null;
+                    var body = ((IReturnOperation)maker.Body.Operations[0]).ReturnedValue;
+                    _makers[body] = (made, members, through);
+                    if (!nested && (members.Any(m => HasQuietCalls(m.value, 0)) || through != null && HasQuietCalls(through, 0)))
+                    {
+                        MayThrow();
+                    }
+                    lambdas[k] = (body, taken[0], taken.Length > 1 ? taken[1] : null);
+                    continue;
                 }
                 // (a call in it of a member with a definition: read there by its definition)
                 int reads = _nestedReads;
@@ -1213,6 +1225,101 @@ namespace CsVerify.Verifier.Boogie
             }
         }
 
+        /// <summary>The lambdas that make an object (MadeBy), by their bodies: what each makes.</summary>
+        private readonly Dictionary<IOperation, (IObjectCreationOperation made, List<(IPropertySymbol member, IOperation value)> members, IInvocationOperation through)> _makers =
+            new Dictionary<IOperation, (IObjectCreationOperation, List<(IPropertySymbol, IOperation)>, IInvocationOperation)>();
+
+        /// <summary>What is allocated once the objects made in the comprehension being read are (MadeOfEach); null where none was made.</summary>
+        private KExpr _madeAllocated;
+
+        /// <summary>
+        /// The object a lambda makes, of the element it is applied to: one for each index the lambda is applied under,
+        /// a map of them (a new object of each element, of each pair of a join, of each element of each element).
+        /// Different at different indices, none allocated before, its properties the values the lambda gives them, of
+        /// that element. They are allocated where the comprehension has been read (MadeAreAllocated). Where the
+        /// lambda's applications are being checked, at an arbitrary element on a path of its own, the lambda's own
+        /// procedure makes the object: here it is some object.
+        /// </summary>
+        private KExpr MadeOfEach(IObjectCreationOperation made, List<(IPropertySymbol member, IOperation value)> members, IInvocationOperation through)
+        {
+            var at = made.Syntax;
+            KExpr Value(IOperation v) => through != null ? WithInlined(through, null, _ => Spec(v, null)) : Spec(v, null);
+            if (_checking > 0 || _side > 0)
+            {
+                var some = Declare("t$" + _temps++, made.Type);
+                Emit(KHavoc.Of(some));
+                Emit(KAssume.Of(NotNull(new KVar(some))));
+                return new KVar(some);
+            }
+            if (_lift.Count == 0)
+            {
+                throw new NotTranslated("LINQ: an object made by a lambda that is applied to no element of a comprehension");
+            }
+            var lift = _lift.ToList();
+            var one = LinqMapTerm("Ref");
+            // (the index of each: an object is of one)
+            var index = lift.Select(_ => (KExpr)new KVar(LinqMap("[Ref]int", lifted: true))).ToList();
+            KExpr before = _madeAllocated ?? new KVar("$Alloc");
+            KExpr fresh = AndAlso(NotNull(one), Not(Sel(before, one)));
+            for (int k = 0; k < lift.Count; k++)
+            {
+                fresh = AndAlso(fresh, Eq(Sel(index[k], one), lift[k].atom));
+            }
+            ShapeFact(fresh, at);
+            if (KernelTypes.Ef?.EntityOf(made.Type) is EfModel.Entity entity)
+            {
+                ShapeFact(Isa(one, entity), at);
+            }
+            foreach (var (member, value) in members)
+            {
+                _p.AddField(member.OriginalDefinition);
+                ShapeFact(Eq(Column(member, one), Value(value)), at);
+            }
+            // (a constructor that runs nothing: each field the initializer doesn't set is its type's default)
+            if (!(made.Initializer == null && PositionalRecord(made.Constructor)) && RunsNothing(made.Type.BaseType))
+            {
+                foreach (var f in InstanceFields(made.Type).Where(f => !IsTypeParameter(FieldType(f)) && !members.Any(m => SymbolEqualityComparer.Default.Equals(m.member.OriginalDefinition, f))))
+                {
+                    _p.AddField(f);
+                    ShapeFact(Eq(new KField { Field = f, Instance = one, OnThis = false, At = _decl, InstanceAt = _decl }, Default(FieldType(f))), at);
+                }
+            }
+            // (allocated after: what was, and these, each the object of its index)
+            var r = new KVar("r$");
+            var of = lift.Select((b, k) => (index: b.atom, value: (KExpr)Sel(index[k], r))).ToList();
+            KExpr mine = Ne(r, KLit.Null);
+            for (int k = 0; k < lift.Count; k++)
+            {
+                mine = AndAlso(mine, Between(TermWith(lift[k].lo, of), Sel(index[k], r), TermWith(lift[k].hi, of)));
+            }
+            mine = AndAlso(mine, Eq(TermWith(one, of), r));
+            var after = new KVar(LinqMap("[Ref]bool", lifted: true));
+            _lift = new List<(KVar, KExpr, KExpr)>();
+            try
+            {
+                ShapeFact(KQuant.ForAll("r$", "Ref", Eq(Sel(after, r), OrElse(Sel(before, r), mine))), at);
+            }
+            finally
+            {
+                _lift = lift;
+            }
+            _madeAllocated = after;
+            return one;
+        }
+
+        /// <summary>The comprehension has been read: the objects its lambdas made (MadeOfEach) are allocated, and no other.</summary>
+        private void MadeAreAllocated()
+        {
+            if (_madeAllocated == null || _lift.Count > 0 || TermOnly || _checking > 0 || _side > 0)
+            {
+                return;
+            }
+            _p.AddModifies("$Alloc");
+            _p.AddAnyWrite("$Alloc");
+            Emit(KRow.Of("$Alloc", null, _madeAllocated));
+            _madeAllocated = null;
+        }
+
         /// <summary>
         /// A lambda's body of these values, its parameters bound to them (not let: a value may be a comprehension or a
         /// group, which the body reads as one, and what a call in the body says is said of the values).
@@ -1232,7 +1339,7 @@ namespace CsVerify.Verifier.Boogie
             }
             try
             {
-                return Spec(f.body, null);
+                return _makers.TryGetValue(f.body, out var maker) ? MadeOfEach(maker.made, maker.members, maker.through) : Spec(f.body, null);
             }
             finally
             {

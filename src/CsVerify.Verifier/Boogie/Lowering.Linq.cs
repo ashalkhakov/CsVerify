@@ -325,7 +325,11 @@ namespace CsVerify.Verifier.Boogie
             var subqueries = fn == null ? new List<IInvocationOperation>() : body.DescendantsAndSelf().OfType<IInvocationOperation>().Where(s => Subquery(s, fn) || GivenContains(s, fn)).ToList();
             // (an EF entry read, Lowering.EfEntries': the lambda naming its column is an expression tree EF reads)
             var columns = body.DescendantsAndSelf().OfType<IAnonymousFunctionOperation>().Where(ColumnLambda).ToList();
-            foreach (var op in body.DescendantsAndSelf().Where(o => !subqueries.Any(s => s == o || s.Descendants().Contains(o)) && !columns.Any(c => c == o || c.Descendants().Contains(o))))
+            // (a lambda given to a member the reader reads that makes an object: the reader's, where it applies it, MadeOfEach)
+            var makers = _nestedReads == 0 ? new List<IAnonymousFunctionOperation>()
+                : body.Descendants().OfType<IAnonymousFunctionOperation>().Where(g => GivenToDefinition(g) && MadeBy(g) != null).ToList();
+            foreach (var op in body.DescendantsAndSelf().Where(o => !subqueries.Any(s => s == o || s.Descendants().Contains(o)) && !columns.Any(c => c == o || c.Descendants().Contains(o)) &&
+                                                                    !makers.Any(g => g.Descendants().Contains(o))))
             {
                 switch (op)
                 {
@@ -618,12 +622,19 @@ namespace CsVerify.Verifier.Boogie
         /// does nothing else, read as its body (InlinedBody). The creation, the parameter, each property with its
         /// value, and that call; else null.
         /// </summary>
-        private (IObjectCreationOperation made, IParameterSymbol p, List<(IPropertySymbol member, IOperation value)> members, IInvocationOperation through)? MadeSelector(IOperation arg)
+        private (IObjectCreationOperation made, IParameterSymbol p, List<(IPropertySymbol member, IOperation value)> members, IInvocationOperation through)? MadeSelector(IOperation arg) =>
+            GivenLambda(arg) is { Symbol.Parameters: [var p] } fn && MadeBy(fn) is var (made, members, through) ? (made, p, members, through) : null;
+
+        /// <summary>The lambda an argument is: written there, held by a variable, a query clause's, or a method group's.</summary>
+        private IAnonymousFunctionOperation GivenLambda(IOperation arg) =>
+            Unconverted(arg) is IDelegateCreationOperation dc ? dc.Target as IAnonymousFunctionOperation ?? LambdaOf(dc.Target) ?? LambdaBySymbol(dc.Target) ?? MethodGroupLambda(dc.Target)
+            : Unconverted(arg) is IAnonymousFunctionOperation quoted ? quoted
+            : Unconverted(arg) is IFlowAnonymousFunctionOperation fq ? LambdaBySymbol(fq) : null;
+
+        /// <summary>The object a lambda makes (MadeSelector's, of any parameters): the creation, each property with its value, and the call it is made through.</summary>
+        private (IObjectCreationOperation made, List<(IPropertySymbol member, IOperation value)> members, IInvocationOperation through)? MadeBy(IAnonymousFunctionOperation fn)
         {
-            var fn = Unconverted(arg) is IDelegateCreationOperation dc ? dc.Target as IAnonymousFunctionOperation ?? LambdaOf(dc.Target) ?? LambdaBySymbol(dc.Target) ?? MethodGroupLambda(dc.Target)
-                   : Unconverted(arg) is IAnonymousFunctionOperation quoted ? quoted
-                   : Unconverted(arg) is IFlowAnonymousFunctionOperation fq ? LambdaBySymbol(fq) : null;
-            if (fn == null || fn.Symbol.Parameters.Length != 1 || fn.Body.Operations.Length != 1 || fn.Body.Operations[0] is not IReturnOperation { ReturnedValue: { } body })
+            if (fn == null || fn.Body.Operations.Length != 1 || fn.Body.Operations[0] is not IReturnOperation { ReturnedValue: { } body })
             {
                 return null;
             }
@@ -651,12 +662,13 @@ namespace CsVerify.Verifier.Boogie
                     }
                 }
             }
-            else if (oc.Initializer != null && ctor.Parameters.Length == 0 && (ctor.IsImplicitlyDeclared ||
+            else if (ctor.Parameters.Length == 0 && (ctor.IsImplicitlyDeclared ||
                      ctor.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is Microsoft.CodeAnalysis.CSharp.Syntax.ConstructorDeclarationSyntax { Body.Statements.Count: 0, Initializer: null }) &&
                      !oc.Type.GetMembers().Any(m => m.DeclaringSyntaxReferences.Any(r => r.GetSyntax() is Microsoft.CodeAnalysis.CSharp.Syntax.PropertyDeclarationSyntax { Initializer: not null } or
                                                                                            Microsoft.CodeAnalysis.CSharp.Syntax.VariableDeclaratorSyntax { Initializer: not null })))
             {
-                foreach (var init in oc.Initializer.Initializers)
+                // (with an initializer, or none: new Cell())
+                foreach (var init in oc.Initializer?.Initializers ?? System.Collections.Immutable.ImmutableArray<IOperation>.Empty)
                 {
                     if (init is not ISimpleAssignmentOperation { Target: IPropertyReferenceOperation { Property: var ip, Instance: IInstanceReferenceOperation }, Value: var v } || !IsField(ip))
                     {
@@ -684,7 +696,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 _quietCalls -= _inDatabase == 0 ? 1 : 0;
             }
-            return (oc, fn.Symbol.Parameters[0], members, through);
+            return (oc, members, through);
         }
 
         /// <summary>Do the constructors of a class and of its bases, each without parameters, run nothing: no body, no initializer of a member?</summary>
@@ -732,7 +744,7 @@ namespace CsVerify.Verifier.Boogie
                 ShapeFact(Over(KLit.Zero, n, j, Eq(Column(m, Sel(objs, j)), Apply((v, p, null), src.Elem.At(j), j, through))), at);
             }
             // (a constructor that runs nothing: each field the initializer doesn't set is its type's default)
-            if (made.Initializer != null && RunsNothing(made.Type.BaseType))
+            if (!(made.Initializer == null && PositionalRecord(made.Constructor)) && RunsNothing(made.Type.BaseType))
             {
                 foreach (var f in InstanceFields(made.Type).Where(f => !IsTypeParameter(FieldType(f)) && !members.Any(m => SymbolEqualityComparer.Default.Equals(m.member.OriginalDefinition, f))))
                 {
@@ -1340,10 +1352,15 @@ namespace CsVerify.Verifier.Boogie
             {
                 return defined;
             }
+            // (CSVERIFY_TRACE=q: a call of LINQ to Objects that isn't read by a definition, and is read by a case here)
+            if (_inDatabase == 0 && Environment.GetEnvironmentVariable("CSVERIFY_TRACE") == "q")
+            {
+                Console.Error.WriteLine($"[by a case] {m.Name}/{args.Count} ({(DefinitionOf(m) == null ? "no definition" : "its definition isn't read here")}): {q.Syntax}");
+            }
             // (a lazy operator whose lambda isn't pure, of LINQ to Objects: the lambda must accept anything (it may change
             // what it is called with), what it may change changes, and what it gives isn't known)
             if (IsEnumerableCall(m) && args.Count == 2 && IsFunc(args[1].Parameter.Type) && !PureSelector(m, args[1].Value) &&
-                !(m.Name == "Select" && MadeSelector(args[1].Value) != null) &&
+                !(m.Name == "Select" && _inDatabase > 0 && MadeSelector(args[1].Value) != null) &&
                 m.Name is "Where" or "Select" or "TakeWhile" or "SkipWhile" or "OrderBy" or "OrderByDescending" && resultElem != null && InSubset(resultElem))
             {
                 var src = Sequence(args[0].Value);
@@ -1418,7 +1435,7 @@ namespace CsVerify.Verifier.Boogie
                 case "Empty" when args.Count == 0 && resultElem != null && InSubset(resultElem):
                     return new LSeq { Length = KLit.Zero, Elem = KAbs.Of(Atom(), Default(resultElem)), Type = resultElem };
                 // (a selector that makes an object: a new object of each element, #129)
-                case "Select" when args.Count == 2 && MadeSelector(args[1].Value) is var (made, mp, members, through):
+                case "Select" when args.Count == 2 && _inDatabase > 0 && MadeSelector(args[1].Value) is var (made, mp, members, through):
                     return MadeSequence(Sequence(args[0].Value), made, mp, members, through, q.Syntax);
                 case "Select" when args.Count == 2:
                 {

@@ -274,9 +274,12 @@ The other way to write an operator is a method with a contract over its delegate
 calling only `[Pure]` members: `x => x > k`, `s => s.Length == 3`) is inlined as a condition on each element, so
 `a.First(x => x > 5)` is the first element above 5 and `a.All(x => x > 0)` a quantifier. What would throw (`First` of a
 sequence with no match, `ElementAt` past the end) is reported (CSV1001). The lambda's own obligations are checked where
-it is verified, as a unit of its own, given what passed the filters before it: in `xs.Where(t => t.Owner != null)
-.Select(t => t.Owner!.Value)`, the selector's `t` passed the filter (a predicate that reads only its element, through
-orders and pages). With another lambda, or another source, the call is a library call as before.
+the member's definition applies it, of the element it is given there: in `xs.Where(t => t.Owner != null)
+.Select(t => t.Owner!.Value)`, the selector's `t` passed the filter. A lambda that makes an object
+(`x => new Dto { V = x }`, a constructor that runs nothing and an initializer of auto-properties) makes a new object
+of each element it is applied to, in any member read so: `Select`, a `Zip`'s or a `Join`'s result selector, a
+`Select` inside a `SelectMany`'s lambda. The objects are different, none is one there was before, and each has the
+values the lambda gave it. With another lambda, or another source, the call is a library call as before.
 
 `Sum`, `Min`, `Max` and `Average` of `int`, `long` or `double` elements (or of a pure selector's values of those
 types), `LongCount` and `Aggregate` (with a seed, a result selector, or neither) are exact too: a running total,

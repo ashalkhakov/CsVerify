@@ -12,6 +12,9 @@ Neither side is designed here: the source is Roslyn's own lowering of C#, its co
 dotnet csverify src/                          # every method, by Boogie
 dotnet csverify --boogie-out out.bpl src/     # and the Boogie program it verified
 CSVERIFY_TRACE=1 dotnet csverify src/         # and why each method left out was
+CSVERIFY_TRACE=q dotnet csverify src/         # and how each LINQ call was read: by its definition, or by a case
+CSVERIFY_TRACE_BPL=bad.bpl dotnet csverify src/   # the program as it was where Boogie didn't type check it
+CSVERIFY_SHARE_ALL=1 dotnet csverify src/     # every collection's elements kept as boxes (a test of that storage)
 ```
 
 ## The pipeline
@@ -590,6 +593,17 @@ outer lambda's parameter (`xs.SelectMany(x => ys.Select(y => x * y))`) makes a t
 substitution then carries too. And what a definition's `Spec.Forall` says of no index (a `Q.Scan` of the whole
 source, in `Sum`'s "every partial sum is in range") is read once, before the index is bound: read under it, it
 would be one of each index.
+
+**Objects made for each element.** A lambda whose body makes an object (`MadeBy`: a positional record's
+constructor, or a constructor that runs nothing with an initializer of auto-properties, each value pure) is read as
+any lambda the reader applies, and where it is applied under bound indices it gives a map of objects, one of each
+(`MadeOfEach`): not null, not allocated before, each the object of its indices alone (a map from an object back to
+each index), with the properties the lambda gives them, of that element. What is allocated afterwards is what was
+and these objects, written once the comprehension has been read (`MadeAreAllocated`); two lambdas' objects, and
+two readings', are apart because each is made outside what the one before it allocated. Where a lambda's
+applications are checked, at an arbitrary element on a path of its own, the lambda's own procedure makes the
+object, so what its body must show is shown of the element it was given. The hand-written case for `Select` is a
+database query's only.
 
 **Groups and sequences as values.** A group (`IGrouping`, Boogie's `int`) is a value with a key, a length and
 elements: `$grp.key.T(g)`, `$grp.len(g)`, `$grp.elem.T(g, i)`. One `Q.Group` makes (`GroupValue`, where its term

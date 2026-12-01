@@ -322,6 +322,58 @@ public static class N
         }
 
         [Fact]
+        public void ALambdaThatMakesAnObject_MakesOneOfEachElementItIsGiven()
+        {
+            // (in any member read by its definition: a new object of each element, each pair, each element of each
+            // element; different, none there was before, with what the lambda gave it of that element)
+            var r = Harness.Verify(@"using System.Collections.Generic; using System.Linq;
+public sealed class Row { public int? N { get; set; } }
+public sealed class Dto { public int V { get; set; } public int W { get; set; } }
+public static class M
+{
+    public static List<Dto> AfterAFilter(List<Row> rows)
+    {
+        Spec.Requires(Spec.Forall(0, rows.Count, i => rows[i] != null));
+        return rows.Where(r => r.N != null).Select(r => new Dto { V = r.N!.Value }).ToList();
+    }
+    public static List<Dto> OfAny(List<Row> rows)
+    {
+        Spec.Requires(Spec.Forall(0, rows.Count, i => rows[i] != null));
+        return rows.Select(r => new Dto { V = r.N!.Value }).ToList();
+    }
+    public static void Values(List<int> xs, Dto old)
+    {
+        Spec.Requires(xs.Count == 2 && xs[0] == 3 && xs[1] == 7 && old.V == 5);
+        var ds = xs.Select(x => new Dto { V = x, W = x + 1 }).ToList();
+        Spec.Assert(ds.Count == 2 && ds[0] != null && ds[0].V == 3 && ds[1].W == 8);
+        Spec.Assert(ds[0] != ds[1] && ds[0] != old && old.V == 5);
+        var again = xs.Select(x => new Dto { V = x }).ToList();
+        Spec.Assert(again[0] != ds[0]);
+    }
+    public static void Same(List<int> xs)
+    {
+        Spec.Requires(xs.Count == 2);
+        var ds = xs.Select(x => new Dto { V = x }).ToList();
+        Spec.Assert(ds[0] == ds[1]);
+    }
+    public static List<Dto> Zipped(List<int> xs, List<int> ys) => xs.Zip(ys, (x, y) => new Dto { V = x, W = y }).ToList();
+    public static List<Dto> Joined(List<int> xs, List<int> ys) => xs.Join(ys, x => x, y => y, (x, y) => new Dto { V = x, W = y }).ToList();
+    public static void OfEachOfEach()
+    {
+        var xs = new List<int> { 1, 2 };
+        var ys = new List<int> { 10, 20 };
+        var r = xs.SelectMany(x => ys.Select(y => new Dto { V = x, W = y })).ToList();
+        Spec.Assert(r.Count == 4 && r[0] != null && r[3] != null);
+        Spec.Assert(r[0].V == 1 && r[0].W == 10 && r[3].V == 2 && r[3].W == 20 && r[0] != r[3]);
+    }
+    public static int First(List<int> xs) { Spec.Requires(xs.Count > 0 && xs[0] == 4); Spec.Ensures<int>(v => v == 4); return xs.Select(x => new Dto { V = x }).First().V; }
+}");
+            Verifies(r, "M.AfterAFilter", "M.Values", "M.Zipped", "M.Joined", "M.OfEachOfEach", "M.First");
+            LambdaFails(r, "CSV1013", "M.OfAny");
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("M.Same"));
+        }
+
+        [Fact]
         public void AnOuterJoinsLambda_IsCheckedOnThePairsItIsGiven()
         {
             // (LeftJoin's and RightJoin's definitions: each element with its matches, or with default where it has
