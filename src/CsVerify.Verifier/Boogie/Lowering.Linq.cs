@@ -1173,7 +1173,7 @@ namespace CsVerify.Verifier.Boogie
                 return new LSeq
                 {
                     Length = Length(x),
-                    Elem = KAbs.Of(i, Sel(Elements(type), x, i)),
+                    Elem = KAbs.Of(i, FromItem(Sel(Elements(type), x, i), elem)),
                     Type = elem,
                 };
             }
@@ -1187,7 +1187,7 @@ namespace CsVerify.Verifier.Boogie
                 return new LSeq
                 {
                     Length = Sel(SizeMap, x),
-                    Elem = KAbs.Of(i, Sel(ModelOf("Items", (INamedTypeSymbol)type).Name, x, i)),
+                    Elem = KAbs.Of(i, FromItem(Sel(ModelOf("Items", (INamedTypeSymbol)type).Name, x, i), elem)),
                     Type = elem,
                 };
             }
@@ -2006,7 +2006,7 @@ namespace CsVerify.Verifier.Boogie
                 return new LSeq
                 {
                     Length = Length(value),
-                    Elem = KAbs.Of(i, Sel(Elements(type), value, i)),
+                    Elem = KAbs.Of(i, FromItem(Sel(Elements(type), value, i), elem)),
                     Type = elem,
                 };
             }
@@ -2020,7 +2020,7 @@ namespace CsVerify.Verifier.Boogie
                 return new LSeq
                 {
                     Length = Sel(SizeMap, value),
-                    Elem = KAbs.Of(i, Sel(ModelOf("Items", (INamedTypeSymbol)type).Name, value, i)),
+                    Elem = KAbs.Of(i, FromItem(Sel(ModelOf("Items", (INamedTypeSymbol)type).Name, value, i), elem)),
                     Type = elem,
                 };
             }
@@ -2392,7 +2392,7 @@ namespace CsVerify.Verifier.Boogie
                     DistinctRows(args[0].Value, s, at);
                     DistinctKeys(args[0].Value, s, at);
                     var t = Declare("t$" + _temps++, callType);
-                    Emit(KNewCollection.Of(t, (Model("Items", callType), MapLambda("j$", "int", s.Elem.At(new KVar("j$")))), (SizeMap, s.Length)));
+                    Emit(KNewCollection.Of(t, (Model("Items", callType), MapLambda("j$", "int", ToItem(s.Elem.At(new KVar("j$")), ((INamedTypeSymbol)callType).TypeArguments[0]))), (SizeMap, s.Length)));
                     return new KVar(t);
                 }
                 // (a new set: its members are what some element is; as many as the elements where no two are the

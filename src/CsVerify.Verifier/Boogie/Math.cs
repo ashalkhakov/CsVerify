@@ -510,10 +510,16 @@ namespace CsVerify.Verifier.Boogie
         public MExpr Array, Index, Value;
         public ITypeSymbol ArrayType;
         public SyntaxNode At, ArrayAt;
+        /// <summary>A memory cell (KStore.Memory): of its element type's own map, which no collection's storage is.</summary>
+        public bool Memory;
+
+        /// <summary>The map the cell is in: an array's storage, or memory's.</summary>
+        public string Map => Memory ? KernelTypes.ElementMap(KernelTypes.Sp(((IArrayTypeSymbol)ArrayType).ElementType)) : KernelTypes.Elements(ArrayType);
 
         /// <summary>A kernel store at level 2: of this cell, this value.</summary>
         public static MStore Of(KStore st, MExpr array, MExpr index, MExpr value) => new MStore
         {
+            Memory = st.Memory,
             Array = array,
             Index = index,
             Value = value,

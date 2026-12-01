@@ -151,13 +151,12 @@ namespace CsVerify.Verifier.Boogie
                 _p.Models[m.Name] = m;
             }
             var list = new KVar(Local(p));
-            var items = ModelOf("Items", listType).Name;
             var n = Sel(SizeMap, list);
             var ctx = Spec(contextOp, null);
             var i = Atom();
             var j = Atom();
-            ShapeFact(Over(KLit.Zero, n, i, AndAlso(Ne(State(ctx, Sel(items, list, i)), I(EfDetached)),
-                Over(KLit.Zero, i, j, Ne(Sel(items, list, j), Sel(items, list, i))))), _decl);
+            ShapeFact(Over(KLit.Zero, n, i, AndAlso(Ne(State(ctx, ListItem(listType, list, i)), I(EfDetached)),
+                Over(KLit.Zero, i, j, Ne(ListItem(listType, list, j), ListItem(listType, list, i))))), _decl);
         }
 
         /// <summary>The context a query's table is read through, where it is this object's (a field, or a primary constructor's parameter).</summary>

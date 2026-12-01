@@ -1061,6 +1061,11 @@ namespace CsVerify.Verifier
             Boogie.KernelTypes.RefArrays = Boogie.KernelTypes.NamesRefArrays(compilation);
             Boogie.KernelTypes.FloatArrays = Boogie.KernelTypes.NamesFloatArrays(compilation);
             Boogie.KernelTypes.ScalarArrays = Boogie.KernelTypes.NamesScalarArrays(compilation, engine.UserTrees);
+            Boogie.KernelTypes.SharedKinds = Boogie.SharedItems.Kinds(compilation, engine.UserTrees);
+            if (Boogie.KernelTypes.SharedKinds.Count > 0)
+            {
+                Trace("collections kept as boxes, of the kinds generic types are given: " + string.Join(", ", Boogie.KernelTypes.SharedKinds.OrderBy(x => x, StringComparer.Ordinal)));
+            }
             Boogie.KernelTypes.StaticReadonlyIds = new Dictionary<string, int>();
             Boogie.KernelTypes.StaticReadonlyNonNull = new HashSet<int>();
             Boogie.KernelTypes.StaticReadonlyTypes = new Dictionary<int, ITypeSymbol>();
@@ -1661,7 +1666,13 @@ namespace CsVerify.Verifier
                     Trace($"not type checked by Boogie: {result.Name}: {message}");
                 }
                 var illTyped = errors.Select(e => e.result).ToHashSet();
+                int before = included.Count;
                 included = included.Where(x => !illTyped.Contains(x.result)).ToList();
+                // (an error in what no method left out would take away, a stub's contract: as one outside every method's)
+                if (included.Count == before)
+                {
+                    break;
+                }
             }
             run.Phases.Add(("translate", lap.ElapsedMilliseconds - typeCheck));
             run.Phases.Add(("type check", typeCheck));

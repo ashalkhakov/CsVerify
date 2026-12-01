@@ -838,7 +838,7 @@ namespace CsVerify.Verifier.Boogie
             var v = "q$c" + _linq++;
             return AndAlso(NotNull(of), KQuant.Exists(
                 v,
-                SameValue(Sel(items.Name, of, new KVar(v)), x, lcl.TypeArguments[0]),
+                SameValue(ListItem(lcl, of, new KVar(v)), x, lcl.TypeArguments[0]),
                 range: AndAlso(Le(KLit.Zero, new KVar(v)), Lt(new KVar(v), Sel(SizeMap, of)))));
         }
 
@@ -857,7 +857,7 @@ namespace CsVerify.Verifier.Boogie
             var bound = ModelOf(dict ? "Domain" : "Size", ic);
             _p.Models[items.Name] = items;
             _p.Models[bound.Name] = bound;
-            return new KElem
+            var read = new KElem
             {
                 Model = items.Name,
                 Domain = dict ? bound.Name : null,
@@ -867,6 +867,7 @@ namespace CsVerify.Verifier.Boogie
                 At = li.Syntax,
                 ArrayAt = li.Instance.Syntax,
             };
+            return dict ? read : FromItem(read, ic.TypeArguments[0]);
         }
 
         private KExpr SpecImpureProperty(IPropertyReferenceOperation npr)

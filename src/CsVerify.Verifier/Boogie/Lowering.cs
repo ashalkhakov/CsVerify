@@ -264,7 +264,11 @@ namespace CsVerify.Verifier.Boogie
                     if (_contract.Modifies != null)
                     {
                         _p.AddModifies(model.Name);
-                        _p.AddAnyWrite(model.Name);
+                        // (a constructor's own collection is new: no collection a caller had is written)
+                        if (!_p.ListCtor)
+                        {
+                            _p.AddAnyWrite(model.Name);
+                        }
                     }
                 }
                 if (_p.ListCtor || _contract.StubFreshResult)

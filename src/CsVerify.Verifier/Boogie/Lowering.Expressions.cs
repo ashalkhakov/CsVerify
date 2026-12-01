@@ -174,16 +174,13 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         private INamedTypeSymbol CollectionOf(ITypeSymbol t)
         {
-            if (IsCollection(t))
-            {
-                return (INamedTypeSymbol)t;
-            }
+            // (in a collection member's stub, the stub's own type parameters are this collection's arguments)
             if (CollectionKind(t) != null && ((INamedTypeSymbol)t).TypeArguments.Any(a => a is ITypeParameterSymbol) && _contract.IsStub && IsCollection(_m.ContainingType) &&
                 SymbolEqualityComparer.Default.Equals(t.OriginalDefinition, _m.ContainingType.OriginalDefinition))
             {
                 return (INamedTypeSymbol)_m.ContainingType;
             }
-            return null;
+            return IsCollection(t) ? (INamedTypeSymbol)t : null;
         }
 
         /// <summary>A type as it is here: in a collection member's stub, its type parameters are the collection's arguments.</summary>
@@ -240,7 +237,8 @@ namespace CsVerify.Verifier.Boogie
         {
             var model = ModelOf(name, collection) ?? throw new NotTranslated("the model " + name);
             _p.Models[model.Name] = model;
-            return Sel(model.Name, of);
+            // (a list's items as its element type's values, where they are kept as boxes)
+            return name == "Items" ? FromRow(Sel(model.Name, of), collection.TypeArguments[0]) : Sel(model.Name, of);
         }
 
         /// <summary>A value of locals, parameters, constants and array elements, whose locals and parameters the expression doesn't write.</summary>

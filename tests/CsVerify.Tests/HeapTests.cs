@@ -141,6 +141,32 @@ public static class C {
         }
 
         [Fact]
+        public void WhatAMethodWritesOfACollectionItMade_IsNoWriteOfItsCallers()
+        {
+            // (a list or an array made here, filled and handed back: no collection a caller had is written, and no
+            // Spec.Modifies is needed to say so)
+            const string made = @"using System.Collections.Generic;
+public sealed class Holder { public List<int> L = new List<int>(); }
+public static class C
+{
+    static List<int> Make() { var l = new List<int>(); l.Add(1); var same = l; same.Add(2); return l; }
+    static int[] MakeArray() { var a = new int[3]; a[0] = 1; return a; }
+    static void Push(List<int> l) { l.Add(1); }
+    static void Through(List<int> xs) { var l = xs; l.Add(1); }
+    static void Swap(Holder h) { var l = new List<int>(); l.Add(1); h.L = l; }
+    static void Kept(List<int> xs, int[] ys) { Spec.Requires(xs.Count > 0 && xs[0] == 5 && ys.Length > 0 && ys[0] == 6); var m = Make(); var n = MakeArray(); Spec.Assert(xs[0] == 5 && ys[0] == 6 && xs.Count > 0); }
+    static void Given(List<int> xs, List<int> other) { Spec.Requires(xs.Count == 1); Push(other); Spec.Assert(xs.Count == 1); }
+    static void Copied(List<int> xs, List<int> other) { Spec.Requires(xs.Count == 1); Through(other); Spec.Assert(xs.Count == 1); }
+    static void Stored(Holder h) { Spec.Requires(h.L.Count == 0); Swap(h); Spec.Assert(h.L.Count == 0); }
+}";
+            var r = Harness.Verify(made);
+            Assert.Empty(r.Errors("Kept"));
+            Assert.Contains("CSV1004", r.Errors("Given"));
+            Assert.Contains("CSV1004", r.Errors("Copied"));
+            Assert.Contains("CSV1004", r.Errors("Stored"));
+        }
+
+        [Fact]
         public void VirtualCalls_MayWriteAnything() =>
             Assert.Equal(new[] { "CSV1004" }, Harness.Verify(Classes + @"
 public interface IAction { void Run(); }

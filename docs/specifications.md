@@ -166,8 +166,32 @@ Spec.Assert(r.Count == 2 && r[0] == 4 && r[1] == 8);
   `Map(ints, x => x + 1)` alike.
 - A method that calls its delegate and writes nothing else says so (`Spec.Modifies(ObjSet.Empty)`), or its callers
   know nothing of their objects after it: nothing is inferred of what a method changes through a delegate.
-- Not yet: a list of a class's type parameter (its objects' lists are written by code that knows `T`, with no call
-  that hands the view over).
+- A generic class reads and writes a collection of its own type parameter the same way: a `List<T>` field, a
+  `T[]`, a collection behind an interface. Such a collection may be one that code which knows `T` holds too (a
+  public field, an array handed to the constructor), and no call stands between the two. So both read one storage:
+
+  ```csharp
+  public sealed class Bag<T>
+  {
+      public readonly List<T> Items = new();
+      public T Last()
+      {
+          Spec.Requires(Items.Count > 0);
+          Spec.Ensures<T>(r => Ghost.Of(r) == Ghost.Of(Items[Items.Count - 1]));
+          return Items[Items.Count - 1];
+      }
+  }
+
+  var b = new Bag<int>();
+  b.Add(3);
+  b.Items[0] = 9;          // written by the code that knows T is int
+  var x = b.Last();        // read by the class, of any T
+  Spec.Assert(x == 9);
+  ```
+
+  `Ghost.Of(a) == Ghost.Of(b)` says two values of `T` are the same value, which `==` can't for a type parameter.
+  Nothing is handed over at a call, so such a collection may sit inside other values.
+- A dictionary, a set, a stack or a queue of a type parameter is not read in generic code yet.
 
 ## Enabling `CSVERIFY_SPEC`
 

@@ -55,6 +55,9 @@ namespace CsVerify.Verifier.Boogie
                 }
                 OfMapsRead(lines);
                 var used = string.Join("\n", lines.Where(l => !(l.Length > 0 && l[0] == '\u0001')));
+                // (the kinds of generic classes' type arguments the program speaks of: declared after it, no line moved)
+                var arguments = System.Text.RegularExpressions.Regex.Matches(used, @"\$targ\.[^\s()\[\],:=]+(?=\()").Select(m => m.Value).Distinct().OrderBy(x => x, StringComparer.Ordinal).ToList();
+                lines = lines.Concat(arguments.Select(a => $"function {a}(r: Ref): int;")).ToArray();
                 return Ascii(string.Join("\n", lines.Select(l =>
                 {
                     if (!(l.Length > 0 && l[0] == '\u0001'))
@@ -336,6 +339,28 @@ namespace CsVerify.Verifier.Boogie
             // (a box of an integer or a bool is no object: ObjSet.Of of a type parameter's value is then of none)
             Line("axiom (forall x: int :: { $box.int(x) } $unbox.Ref($box.int(x)) == null);");
             Line("axiom (forall x: bool :: { $box.bool(x) } $unbox.Ref($box.bool(x)) == null);");
+            // (a box read as an integer type's value: within the type's range, and the value itself of a box of one)
+            foreach (var t in Widths.Keys)
+            {
+                var name = t.ToString().Substring("System_".Length);
+                var (lo, hi) = Range(t);
+                Optional($"$unbox.{name}(|$unrow.{name}(", $"function $unbox.{name}(b: Box): int;");
+                Optional($"$unbox.{name}(|$unrow.{name}(", $"axiom (forall b: Box :: {{ $unbox.{name}(b) }} {lo} <= $unbox.{name}(b) && $unbox.{name}(b) <= {hi});");
+                Optional($"$unbox.{name}(|$unrow.{name}(", $"axiom (forall x: int :: {{ $box.int(x) }} {lo} <= x && x <= {hi} ==> $unbox.{name}($box.int(x)) == x);");
+            }
+            // (a collection's row of boxes as its element type's values, and a row of those as boxes: at each index)
+            foreach (var (name, of, unbox) in Widths.Keys.Select(t => t.ToString().Substring("System_".Length)).Select(n => (n, "int", "$unbox." + n))
+                         .Append(("bool", "bool", "$unbox.bool")).Append(("Ref", "Ref", "$unbox.Ref")))
+            {
+                Optional($"$unrow.{name}(", $"function $unrow.{name}(r: [int]Box): [int]{of};");
+                Optional($"$unrow.{name}(", $"axiom (forall r: [int]Box, i: int :: {{ $unrow.{name}(r)[i] }} {{ {unbox}(r[i]) }} $unrow.{name}(r)[i] == {unbox}(r[i]));");
+                Optional($"$unrow.{name}(", $"axiom (forall r: [int]Box, i: int, b: Box :: {{ $unrow.{name}(r[i := b]) }} $unrow.{name}(r[i := b]) == $unrow.{name}(r)[i := {unbox}(b)]);");
+            }
+            foreach (var of in new[] { "int", "bool", "Ref" })
+            {
+                Optional($"$row.{of}(", $"function $row.{of}(r: [int]{of}): [int]Box;");
+                Optional($"$row.{of}(", $"axiom (forall r: [int]{of}, i: int :: {{ $row.{of}(r)[i] }} $row.{of}(r)[i] == $box.{of}(r[i]));");
+            }
 
             Line("// C#'s / and % truncate toward zero; Boogie's div and mod are Euclidean");
             Optional("cs#div(", "function cs#div(a: int, b: int): int { if a >= 0 then (if b > 0 then a div b else -(a div (-b))) else (if b > 0 then -((-a) div b) else (-a) div (-b)) }");
@@ -439,6 +464,8 @@ namespace CsVerify.Verifier.Boogie
             Optional("$arr(|$coll(|$aempty(", "// what a collection behind an interface is: an array, or a modeled collection (List, Dictionary, ...), never both");
             Optional("$arr(|$coll(|$aempty(", "function $arr(r: Ref): bool;");
             Optional("$arr(|$coll(|$aempty(", "function $coll(r: Ref): bool;");
+            Optional("$ek(", "// the element kind of a collection kept as boxes: collections of two kinds are two objects");
+            Optional("$ek(", "function $ek(r: Ref): int;");
             Optional("$arr(|$coll(|$aempty(", "axiom (forall r: Ref :: { $arr(r) } { $coll(r) } !($arr(r) && $coll(r)));");
             Optional("$aempty(", "// Array.Empty<T>(): an array of none");
             Optional("$aempty(", "function $aempty(): Ref;");
@@ -703,7 +730,8 @@ namespace CsVerify.Verifier.Boogie
                     {
                         parts.AddRange(own.Select(o => f.MapsAt != null ? $"{MapAt(o.map, f, cx)}[{E(f.Args[o.arg], cx)}]" : Elements(o.map, f.Args[o.arg], cx)));
                     }
-                    parts.AddRange(f.Fields.Select(map => MapAt(map, f, cx)));
+                    // (one that reads the boxes' map only at its own arrays takes their rows, above, not the map)
+                    parts.AddRange(f.Fields.Where(map => map != BoxItems || own == null).Select(map => MapAt(map, f, cx)));
                     parts.AddRange(f.Args.Select(a => E(a, cx)));
                     return $"{f.Function}({string.Join(", ", parts)})";
                 }
@@ -1132,7 +1160,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     var (vp, kp) = (view.Split('.'), key.Split('.'));
                     var xs = vp.Take(vp.Length - 1).Select((t, k) => (name: $"x{k}", type: PartType(t))).ToList();
-                    string Own(string value, int k) => vp[k] == kp[k] ? value : $"$unbox.{PartType(kp[k])}({value})";
+                    string Own(string value, int k) => vp[k] == kp[k] ? value : $"$unbox.{UnboxOf(kp[k])}({value})";
                     var decl = string.Concat(xs.Select(x => $", {x.name}: {x.type}"));
                     var use = string.Concat(xs.Select(x => $", {x.name}"));
                     var own = string.Concat(xs.Select((x, k) => ", " + Own(x.name, k)));
@@ -1161,6 +1189,10 @@ namespace CsVerify.Verifier.Boogie
             $"(forall o: Ref :: {r}[o] ==> {string.Join(" && ", _stateMaps.Select(m => $"$st.{m.name}(s1)[o] == $st.{m.name}(s2)[o]"))})";
 
         private string PartType(string part) => part == "Ref" ? "Ref" : part == "Boolean" ? "bool" : part == "Box" ? "Box" : "int";
+
+        /// <summary>What reads a box as a signature's part (KernelTypes.UnboxKind): an integer type's own, within its range.</summary>
+        private static string UnboxOf(string part) =>
+            part == "Ref" ? "Ref" : part == "Boolean" ? "bool" : Widths.Keys.Any(t => t.ToString() == "System_" + part) ? part : "int";
 
         /// <summary>An object is in a delegate's frame ($frame) for no arguments: no call of the delegate changes it.</summary>
         private string OutsideFrame(string called, string key, string o)
@@ -1203,7 +1235,8 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>What the method's permissions cover stays: the cells it holds, the fields of the [Owned] objects whose views it holds.</summary>
         private IEnumerable<string> HeldKept(ICollection<string> modifies)
         {
-            foreach (var t in ElementTypes.Select(ElementMap).Where(modifies.Contains))
+            // (the cells it holds: of each element type's map, and of the boxes' where arrays are kept so)
+            foreach (var t in ElementTypes.Select(ElementMap).Append(BoxItems).Where(modifies.Contains))
             {
                 yield return $"  free ensures (forall a: Ref, i: int :: c[a][i] > 0.0 ==> {t}[a][i] == old({t}[a][i]));";
             }
@@ -1591,6 +1624,11 @@ namespace CsVerify.Verifier.Boogie
                 if (Kind(t) is string kind)
                 {
                     of.Add($"({map}[o] == null || {kind}({map}[o]))");
+                }
+                // (a collection of the class's own type parameter: of the kind the object's type argument is)
+                if (MathTypes.OfOwnersKind(Sel(map, new MVar("o")), new MVar("o"), f) is MExpr owners)
+                {
+                    of.Add(E(owners, InProcedure));
                 }
                 var where = of.Count > 0 ? $" where (forall o: Ref :: {{ {map}[o] }} {string.Join(" && ", of)})" : "";
                 Line($"var {map}: [Ref]{TypeOf(t)}{where};");
@@ -2276,6 +2314,15 @@ namespace CsVerify.Verifier.Boogie
             foreach (var part in MathTypes.PartsWithin(v, type))
             {
                 yield return E(part, cx);
+            }
+            // (a collection kept as boxes: one of its element kind; a generic class's object: of its type arguments' kinds)
+            if (MathTypes.OfElementKind(v, type) is MExpr kind)
+            {
+                yield return E(kind, cx);
+            }
+            foreach (var argument in MathTypes.OfTypeArguments(v, type))
+            {
+                yield return E(argument, cx);
             }
         }
 

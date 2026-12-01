@@ -216,7 +216,7 @@ namespace CsVerify.Verifier.Boogie
                     if (IsArray(st))
                     {
                         len = Length(src);
-                        element = Sel(Elements(st), src, qi);
+                        element = FromItem(Sel(Elements(st), src, qi), ((IArrayTypeSymbol)st).ElementType);
                     }
                     else
                     {
@@ -226,7 +226,7 @@ namespace CsVerify.Verifier.Boogie
                         }
                         len = Sel(SizeMap, src);
                         var items = ModelOf("Items", (INamedTypeSymbol)st).Name;
-                        element = Sel(items, src, qi);
+                        element = FromItem(Sel(items, src, qi), ((INamedTypeSymbol)st).TypeArguments[0]);
                     }
                     each = KQuant.ForAll("q$i", Implies(AndAlso(Le(KLit.Zero, qi), Lt(qi, len)), new KOp("$pre." + key, d, element)));
                     what = $"each element of {srcOp.Syntax}";
@@ -712,6 +712,12 @@ namespace CsVerify.Verifier.Boogie
                     {
                         la.AddFresh((ElementMap(t), LinqMap("[Ref][int]" + ElementValue(t))));
                     }
+                    // (and the arrays whose cells are kept as boxes)
+                    if (SharedKinds is { Count: > 0 })
+                    {
+                        _p.Models[BoxItems] = new ModelMap { Name = BoxItems, Type = "[Ref][int]Box", Range = BoxKindName };
+                        la.AddFresh((BoxItems, LinqMap("[Ref][int]Box")));
+                    }
                 }
                 foreach (var (array, type) in cellArrays)
                 {
@@ -779,7 +785,7 @@ namespace CsVerify.Verifier.Boogie
                 if (call.Type is IArrayTypeSymbol { Rank: 1, ElementType: { IsReferenceType: true, NullableAnnotation: NullableAnnotation.NotAnnotated } } filled && IsArray(filled))
                 {
                     var each = Atom();
-                    ShapeFact(Over(KLit.Zero, new KOp("len", new KVar(r)), each, NotNull(Sel(Elements(filled), new KVar(r), each))), call.Syntax);
+                    ShapeFact(Over(KLit.Zero, new KOp("len", new KVar(r)), each, NotNull(FromItem(Sel(Elements(filled), new KVar(r), each), filled.ElementType))), call.Syntax);
                 }
             }
             foreach (var (value, when) in whenNotNull)
@@ -916,7 +922,7 @@ namespace CsVerify.Verifier.Boogie
             is ITypeSymbol e && !(e is ITypeParameterSymbol) ? e : null;
 
         /// <summary>Is a collection whose element type the code here knows taken, by the code called, through a type parameter?</summary>
-        private static bool ThroughTypeParameter(ITypeSymbol taken, ITypeSymbol given) => IsBoxCollection(taken) && KnownElement(given) != null;
+        private static bool ThroughTypeParameter(ITypeSymbol taken, ITypeSymbol given) => HandedOver(taken) && KnownElement(given) != null;
 
         /// <summary>
         /// One collection, two views of its elements: the code that knows their type reads them by its kind's maps
@@ -929,6 +935,18 @@ namespace CsVerify.Verifier.Boogie
         {
             var element = KnownElement(known);
             var parameter = generic is IArrayTypeSymbol ga ? ga.ElementType : ((INamedTypeSymbol)generic).TypeArguments[0];
+            // (of a shared kind: one storage for both, nothing to hand over. What the code that knows the type says of
+            // it on the way in: each of its elements is a box of the type's value, as a collection of them holds)
+            if (BoxStored(element))
+            {
+                if (boxes)
+                {
+                    _p.Models[BoxItems] = new ModelMap { Name = BoxItems, Type = "[Ref][int]Box", Range = BoxKindName };
+                    var each = new KVar("i$r");
+                    Emit(KSpecStmt.AssumedFree(KQuant.ForAll("i$r", Eq(Sel(BoxItems, list, each), ToItem(FromItem(Sel(BoxItems, list, each), element), element))), at, argumentAt: at));
+                }
+                return;
+            }
             var listOf = (INamedTypeSymbol)KernelTypes.Compilation.GetTypeByMetadataName("System.Collections.Generic.List`1").Construct(element);
             // (the maps the object's elements may be in: an array's, a list's; behind an interface, either)
             bool array = known is IArrayTypeSymbol, list0 = !array && CollectionKind(known) == "List";
@@ -1395,9 +1413,9 @@ namespace CsVerify.Verifier.Boogie
                 }
                 var map = Elements(fa.Type);
                 var elem = ((IArrayTypeSymbol)fa.Type).ElementType;
-                var row = LinqMap("[int]" + (IsRefArray(fa.Type) ? "Ref" : TypeOf(elem)));
+                var row = LinqMap("[int]" + ElementValue(map));
                 Emit(KRow.Of(map, v[0], new KVar(row), at: call.Syntax));
-                Emit(KSpecStmt.AssumedFree(KQuant.ForAll("i$f", Eq(Sel(row, new KVar("i$f")), v[1])), call.Syntax, argumentAt: call.Syntax));
+                Emit(KSpecStmt.AssumedFree(KQuant.ForAll("i$f", Eq(Sel(row, new KVar("i$f")), ToItem(v[1], elem))), call.Syntax, argumentAt: call.Syntax));
                 return null;
             }
             if (callee.ContainingType?.ToDisplayString() == "System.Array" && !_p.MemViews && ArrayHelper(call) is var (helped, hv) && helped)

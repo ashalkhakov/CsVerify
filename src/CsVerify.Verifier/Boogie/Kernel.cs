@@ -1165,6 +1165,8 @@ namespace CsVerify.Verifier.Boogie
         // ---- its effects: by Lowering (Calls), and Heap (Modifies, AnyWrites); BoogieTranslator closes them over calls
 
         public HashSet<IMethodSymbol> Calls = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+        /// <summary>After Heap: the collections' members it calls only on collections it made (Heap.MadeHere): what they write, no caller had.</summary>
+        public HashSet<IMethodSymbol> CallsOnItsOwn = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
         /// <summary>It calls code whose contract isn't known ($havoc).</summary>
         public bool HavocsAll;
         /// <summary>It calls a delegate, which may change anything.</summary>

@@ -105,7 +105,7 @@ namespace CsVerify.Verifier.Boogie
                     {
                         fuel = new MOp("$LS", fuel);
                     }
-                    return new MOp("$bag", fuel, Sel(Elements(ms.ArrayType), a), n);
+                    return new MOp("$bag", fuel, MathTypes.FromRow(Sel(Elements(ms.ArrayType), a), ((IArrayTypeSymbol)ms.ArrayType).ElementType), n);
                 }
                 case KElem { String: true } sc: return StringChar(sc, Code(sc.Array), Code(sc.Index));
                 case KElem el:
@@ -252,10 +252,14 @@ namespace CsVerify.Verifier.Boogie
                 Assert(Implication(Code(alongside), Gt(Cell(a, i), MLit.NoPermission)),
                     At("CSV1016", el.At, $"'{el.At}' reads a cell this code has no Spec.Acc or Spec.AccRead for, and it runs alongside other code that could be writing it"));
             }
-            var ev = Sel(Elements(el.ArrayType), a, i);
+            var ev = MathTypes.FromItem(Sel(Elements(el.ArrayType), a, i), ((IArrayTypeSymbol)el.ArrayType).ElementType);
             // (an allocated array's element is an allocated object, as a field's value is; of its class's invariant)
             if (IsRefArray(el.ArrayType))
             {
+                if (MathTypes.OfElementKind(ev, ((IArrayTypeSymbol)el.ArrayType).ElementType) is MExpr kind)
+                {
+                    Assume(kind);
+                }
                 Assume(Allocated(a, ev));
                 ObjectInvariant(ev, ((IArrayTypeSymbol)el.ArrayType).ElementType);
             }

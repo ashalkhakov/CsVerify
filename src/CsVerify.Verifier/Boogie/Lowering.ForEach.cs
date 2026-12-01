@@ -403,7 +403,7 @@ namespace CsVerify.Verifier.Boogie
             return new KOp(member == "Key" ? "$kvp.Key." + k : "$kvp.Value." + v, pair);
         }
 
-        private static KExpr CurrentOf(ForEach fe) => fe.Collection != null ? Sel(ModelOf("Items", fe.Collection).Name, new KVar(fe.Array), new KVar(fe.Index)) :
+        private static KExpr CurrentOf(ForEach fe) => fe.Collection != null ? ListItem(fe.Collection, new KVar(fe.Array), new KVar(fe.Index)) :
             new KElem
             {
                 String = fe.String,
@@ -612,7 +612,7 @@ namespace CsVerify.Verifier.Boogie
                 _entryValues.Add((fe.Head, snap, new KVar(StateMap)));
                 var c = new KVar("c$fe");
                 var j = new KVar("j$fe");
-                var elem = Sel(ModelOf("Items", fe.Collection).Name, new KVar(fe.Array), j);
+                var elem = ListItem(fe.Collection, new KVar(fe.Array), j);
                 var fact = KQuant.ForAll("c$fe", "Ref", KQuant.ForAll("j$fe", "int",
                     Implies(AndAll(new KExpr[] { Le(new KVar(fe.Index), j), Lt(j, LengthOf(fe, true)), Ne(Sel(snap, c, elem), I(EfDetached)) }), Ne(State(c, elem), I(EfDetached)))));
                 if (!_p.Candidates.TryGetValue(fe.Head, out var list))

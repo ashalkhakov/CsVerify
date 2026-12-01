@@ -319,7 +319,7 @@ namespace CsVerify.Verifier.Boogie
                     {
                         fuel = new MOp("$LS", fuel);
                     }
-                    return new MOp("$bag", fuel, Sel(Elements(ms.ArrayType), a), n);
+                    return new MOp("$bag", fuel, MathTypes.FromRow(Sel(Elements(ms.ArrayType), a), ((IArrayTypeSymbol)ms.ArrayType).ElementType), n);
                 }
                 case KElem { Model: string model } le:
                 {
@@ -336,7 +336,7 @@ namespace CsVerify.Verifier.Boogie
                     var a = Spec(el.Array, wf, guard);
                     var i = Spec(el.Index, wf, guard);
                     AddWellDefinedness(el.Unchecked ? (el.NoNull ? MLit.True : NotNull(a)) : AndAlso(AndAlso(NotNull(a), Le(MLit.Zero, i)), Lt(i, new MOp(el.String ? "slen" : "len", a))), wf, guard);
-                    return el.String ? new MOp("sat", a, i) : Sel(Elements(el.ArrayType), a, i);
+                    return el.String ? new MOp("sat", a, i) : MathTypes.FromItem(Sel(Elements(el.ArrayType), a, i), ((IArrayTypeSymbol)el.ArrayType).ElementType);
                 }
                 case KDataField df:
                 {

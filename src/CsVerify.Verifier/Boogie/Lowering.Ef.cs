@@ -782,19 +782,18 @@ namespace CsVerify.Verifier.Boogie
                     {
                         _p.Models[m.Name] = m;
                     }
-                    var items = ModelOf("Items", list).Name;
                     var x2 = Atom();
                     LinqFact(All(level, x2, ListMade(Column(nav, x2))), at);
                     var j2 = Atom();
                     var x3 = Atom();
-                    LinqFact(All(level, x3, Over(KLit.Zero, Sel(SizeMap, Column(nav, x3)), j2, AndAlso(AndAlso(Ne(Sel(items, Column(nav, x3), j2), Null), Not(Sel("$Alloc", Sel(items, Column(nav, x3), j2)))),
-                        AndAlso(AndAlso(Isa(Sel(items, Column(nav, x3), j2), d), ForeignKey(cfk, Sel(items, Column(nav, x3), j2), e.Key[0], x3)), Filtered(t, d, Sel(items, Column(nav, x3), j2)))))), at);
+                    LinqFact(All(level, x3, Over(KLit.Zero, Sel(SizeMap, Column(nav, x3)), j2, AndAlso(AndAlso(Ne(ListItem(list, Column(nav, x3), j2), Null), Not(Sel("$Alloc", ListItem(list, Column(nav, x3), j2)))),
+                        AndAlso(AndAlso(Isa(ListItem(list, Column(nav, x3), j2), d), ForeignKey(cfk, ListItem(list, Column(nav, x3), j2), e.Key[0], x3)), Filtered(t, d, ListItem(list, Column(nav, x3), j2)))))), at);
                     var x = Atom();
                     var lists = ChildOf(level, KAbs.Of(x, Column(nav, x)), false, null, at);
                     made.Add(lists);
                     var l = Atom();
                     var j = Atom();
-                    child = ElementsOf(lists, KAbs.Of(l, Sel(SizeMap, l)), KAbs.Of(l, j, Sel(items, l, j)), d, at);
+                    child = ElementsOf(lists, KAbs.Of(l, Sel(SizeMap, l)), KAbs.Of(l, j, ListItem(list, l, j)), d, at);
                     made.Add(child);
                 }
                 else if (e.Collections.Contains(nav) && MadeAsSet(nav) is INamedTypeSymbol set && e.CollectionKeys.TryGetValue(nav, out var sfk) && e.Key.Count == 1 &&

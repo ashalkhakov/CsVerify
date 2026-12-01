@@ -45,14 +45,93 @@ namespace CsVerify.Verifier.Boogie
         {
             // (what Checks asserts at entry is level 3's already: its well-definedness, nothing stored or allocated)
             var entry = p.Entry.Select(s => s as IHeapStmt ?? throw new System.InvalidOperationException("a store or an allocation at entry: " + s.GetType().Name)).ToList();
-            var blocks = p.Blocks.Select(b => HBlock.Of(b, Statements(p, b))).ToList();
+            var made = MadeHere(p);
+            var blocks = p.Blocks.Select(b => HBlock.Of(b, Statements(p, b, made))).ToList();
+            // (a collection's member called only on collections made here writes no collection a caller had)
+            var calls = p.Blocks.SelectMany(b => b.Stmts).OfType<MCall>().Where(c => IsCollection(c.Callee.ContainingType) && c.Callee.MethodKind != MethodKind.Constructor).ToList();
+            foreach (var callee in calls.Select(c => c.Callee).Distinct<IMethodSymbol>(SymbolEqualityComparer.Default))
+            {
+                if (calls.Where(c => SymbolEqualityComparer.Default.Equals(c.Callee, callee)).All(c => c.Receiver is MVar on && made.Contains(on.Name)))
+                {
+                    p.Source.CallsOnItsOwn.Add(callee);
+                }
+            }
             var h = HProcedure.Of(p, entry, blocks);
             LoopFrames(p, h);
             return h;
         }
 
+        /// <summary>
+        /// The variables that hold only objects this procedure made, or null: each a local assigned only by an
+        /// allocation (a new array, a new object, a collection's constructor) or from another such variable. A write
+        /// through one is at no object a caller had, so it is not one of the procedure's writes at such objects
+        /// (KProcedure.AnyWrites): the map is as it was at every object allocated before the call.
+        /// </summary>
+        private static HashSet<string> MadeHere(MProcedure p)
+        {
+            var from = new Dictionary<string, HashSet<string>>();
+            var not = new HashSet<string>();
+            void Made(string v)
+            {
+                if (v != null && !from.ContainsKey(v))
+                {
+                    from[v] = new HashSet<string>();
+                }
+            }
+            void Other(string v)
+            {
+                if (v != null)
+                {
+                    not.Add(v);
+                }
+            }
+            foreach (var s in p.Blocks.SelectMany(b => b.Stmts))
+            {
+                switch (s)
+                {
+                    case MNew n: Made(n.Var); break;
+                    case MNewCollection c: Made(c.Var); break;
+                    case MNewObj o: Made(o.Var); break;
+                    case MAssign { Value: MVar copied } a:
+                        Made(a.Var);
+                        from[a.Var].Add(copied.Name);
+                        break;
+                    case MAssign { Value: MLit { Text: "null" } } a: Made(a.Var); break;
+                    case MAssign a: Other(a.Var); break;
+                    case MCall c:
+                        if (c.Callee.MethodKind == MethodKind.Constructor && IsCollection(c.Callee.ContainingType))
+                        {
+                            Made(c.Result);
+                        }
+                        else
+                        {
+                            Other(c.Result);
+                        }
+                        foreach (var (_, given) in c.RefOuts)
+                        {
+                            Other(given);
+                        }
+                        Other(c.ThisOut);
+                        break;
+                    case MInvoke iv: Other(iv.Result); break;
+                    case MLambda lam: Other(lam.Var); break;
+                    case MHavoc h: Other(h.Var); break;
+                    case MNewExc e: Other(e.Var); break;
+                }
+            }
+            // (a parameter, this, what a lambda captures: a caller's)
+            var locals = p.Source.Locals.Select(l => l.Name).ToHashSet();
+            not.UnionWith(p.Source.Captured.Select(c => c.input));
+            var made = from.Keys.Where(v => locals.Contains(v) && !v.StartsWith("p$") && v != "this" && !not.Contains(v)).ToHashSet();
+            for (bool shrank = true; shrank;)
+            {
+                shrank = made.RemoveWhere(v => from[v].Any(source => !made.Contains(source))) > 0;
+            }
+            return made;
+        }
+
         /// <summary>A block's statements at level 3: stores map updates, allocations made, the rest as they are.</summary>
-        private static List<IHeapStmt> Statements(MProcedure p, MBlock b)
+        private static List<IHeapStmt> Statements(MProcedure p, MBlock b, HashSet<string> made)
         {
             {
                 var stmts = new List<IHeapStmt>();
@@ -126,7 +205,10 @@ namespace CsVerify.Verifier.Boogie
                             break;
                         case MRow row:
                             p.Source.AddModifies(row.Map);
-                            p.Source.AddAnyWrite(row.Map);
+                            if (!(row.Ref is MVar ownRow && made.Contains(ownRow.Name)))
+                            {
+                                p.Source.AddAnyWrite(row.Map);
+                            }
                             stmts.Add(MMapUpdate.Of(row.Map, row.Ref, row.Value));
                             break;
                         case MFill fill:
@@ -143,10 +225,14 @@ namespace CsVerify.Verifier.Boogie
                         }
                         case MStore st:
                         {
-                            var map = Elements(st.ArrayType);
+                            var map = st.Map;
                             p.Source.AddModifies(map);
-                            p.Source.AddAnyWrite(map);
-                            stmts.Add(MMapUpdate.Of(map, st.Array, index: st.Index, value: st.Value));
+                            // (an array made here: no cell a caller had; memory's row is everyone's)
+                            if (st.Memory || !(st.Array is MVar ownArray && made.Contains(ownArray.Name)))
+                            {
+                                p.Source.AddAnyWrite(map);
+                            }
+                            stmts.Add(MMapUpdate.Of(map, st.Array, index: st.Index, value: st.Memory ? st.Value : MathTypes.ToItem(st.Value, ((IArrayTypeSymbol)st.ArrayType).ElementType)));
                             break;
                         }
                         case MNew n:
@@ -157,7 +243,7 @@ namespace CsVerify.Verifier.Boogie
                             p.Source.AddAnyWrite("$Alloc");
                             // (a negative size throws: the path ends)
                             stmts.Add(MAssume.Of(Ge(n.Size, MLit.Zero)));
-                            Allocate(stmts, n.Var, AndAlso(Eq(Length(t), n.Size), new MOp("$arr", t)));
+                            Allocate(stmts, n.Var, AndAlso(Eq(Length(t), n.Size), AndAlso(new MOp("$arr", t), MathTypes.OfElementKind(t, n.ArrayType) ?? MLit.True)));
                             // (of a type parameter's values: each cell the default of a T generic code doesn't know, a box
                             // nothing is known of; the cells an initializer gives are those)
                             if (IsBoxArray(n.ArrayType))
@@ -172,24 +258,24 @@ namespace CsVerify.Verifier.Boogie
                                 }
                                 break;
                             }
-                            var zero = ElementValue(map) switch { "bool" => "false", "Ref" => "null", _ => "0" };
                             // (a struct's array: each cell the struct's default value)
                             var element = ((IArrayTypeSymbol)n.ArrayType).ElementType;
-                            MExpr cell = IsStruct(element) ? MathTypes.StructDefault(element)
+                            var zero = element.SpecialType == SpecialType.System_Boolean ? "false" : Scalar(element) ? "0" : "null";
+                            MExpr cell = MathTypes.ToItem(IsStruct(element) ? MathTypes.StructDefault(element)
                                 : IsFloating(element) ? MathTypes.FloatLiteral(0.0, element)
-                                : new MLit(zero);
+                                : new MLit(zero), element);
                             // (the new array's cells are what it is made with: an object not allocated before has cells
                             // nothing was known of, so they are these, and no array's cells change. Cell by cell, the
                             // initializer's and then every other: a row's equality with a lambda is hard on the solver)
                             if (n.Cells != null)
                             {
-                                stmts.Add(MAssume.Of(RowIs(map, t, n.Cells)));
+                                stmts.Add(MAssume.Of(RowIs(map, t, n.Cells is MMapLambda cells ? new MMapLambda(cells.Type, MathTypes.ToItem(cells.Body, element)) : MathTypes.ToRow(n.Cells, element))));
                                 break;
                             }
                             int given = n.Elements?.Length ?? 0;
                             for (int k = 0; k < given; k++)
                             {
-                                stmts.Add(MAssume.Of(Eq(Sel(new MVar(map), t, new MLit(k.ToString())), n.Elements[k])));
+                                stmts.Add(MAssume.Of(Eq(Sel(new MVar(map), t, new MLit(k.ToString())), MathTypes.ToItem(n.Elements[k], element))));
                             }
                             var j = new MVar("j$");
                             stmts.Add(MAssume.Of(MQuant.ForAll("j$", Eq(Sel(new MVar(map), t, j), cell),
@@ -243,7 +329,7 @@ namespace CsVerify.Verifier.Boogie
                     switch (s)
                     {
                         case MStore st:
-                            frame.Stores.Add((Elements(st.ArrayType), st.Array));
+                            frame.Stores.Add((st.Map, st.Array));
                             break;
                         case MFieldStore fs:
                             frame.Stores.Add((FieldMap(fs.Field), fs.Instance));
@@ -317,7 +403,7 @@ namespace CsVerify.Verifier.Boogie
                         switch (st)
                         {
                             case MStore ks when ks.Array is MVar kv && cf.Locals.ContainsKey(kv.Name):
-                                cf.Locals[kv.Name].Add(Elements(ks.ArrayType));
+                                cf.Locals[kv.Name].Add(ks.Map);
                                 break;
                             case MFieldStore kf when kf.Instance is MVar fv && cf.Locals.ContainsKey(fv.Name):
                                 cf.Locals[fv.Name].Add(FieldMap(kf.Field));

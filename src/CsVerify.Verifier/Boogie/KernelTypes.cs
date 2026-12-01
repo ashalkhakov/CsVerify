@@ -213,10 +213,17 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>
         /// A collection generic code reads as boxes: an array, a List, a collection's interface or a sequence of a
-        /// method's type parameter.
+        /// type parameter.
         /// </summary>
         public static bool IsBoxCollection(ITypeSymbol t) =>
             IsBoxArray(t) || t is INamedTypeSymbol { TypeArguments: [var of] } n && IsBoxElement(of) && (CollectionKind(n) == "List" || IsCollectionInterface(n) || IsSequence(n));
+
+        /// <summary>
+        /// A collection of a method's type parameter: a call from code that knows the element type hands its view of
+        /// the collection over to the method and takes it back (Lowering's calls), where the kind isn't a shared one.
+        /// </summary>
+        public static bool HandedOver(ITypeSymbol t) =>
+            IsBoxCollection(t) && (t is IArrayTypeSymbol a ? a.ElementType : ((INamedTypeSymbol)t).TypeArguments[0]) is ITypeParameterSymbol { TypeParameterKind: TypeParameterKind.Method };
 
         /// <summary>
         /// Does a type hold such a collection inside another value (an array of them, a tuple's part, a delegate's
@@ -233,7 +240,7 @@ namespace CsVerify.Verifier.Boogie
                 INamedTypeSymbol n => n.TypeArguments,
                 _ => Enumerable.Empty<ITypeSymbol>(),
             };
-            return parts.Any(p => IsBoxCollection(p) || NestsBoxCollection(p));
+            return parts.Any(p => HandedOver(p) || NestsBoxCollection(p));
         }
 
         /// <summary>A type of the subset: a value's, an object's, a collection's, one of CsVerify's specifications', a library's the kernel models.</summary>
@@ -592,8 +599,14 @@ namespace CsVerify.Verifier.Boogie
         public static KExpr Box(KExpr v, ITypeSymbol def, ITypeSymbol actual) =>
             IsTypeParameter(def) && !IsTypeParameter(actual) && actual != null ? new KOp("$box." + BoxKind(actual), v) : v;
         public static KExpr Unbox(KExpr v, ITypeSymbol def, ITypeSymbol actual) =>
-            IsTypeParameter(def) && !IsTypeParameter(actual) && actual != null ? new KOp("$unbox." + BoxKind(actual), v) : v;
+            IsTypeParameter(def) && !IsTypeParameter(actual) && actual != null ? new KOp("$unbox." + UnboxKind(actual), v) : v;
         public static string BoxKind(ITypeSymbol t) => t.SpecialType == SpecialType.System_Boolean ? "bool" : Scalar(t) ? "int" : "Ref";
+
+        /// <summary>
+        /// What reads a box as a type's value: an integer type's own ($unbox.Int32), whose values are within the type's
+        /// range whatever the box (a box of the type's value holds one, and the code that reads it knows no more).
+        /// </summary>
+        public static string UnboxKind(ITypeSymbol t) => t.SpecialType == SpecialType.System_Boolean ? "bool" : Scalar(t) ? Sp(t).ToString().Substring("System_".Length) : "Ref";
 
         /// <summary>A delegate of the subset's values: a Func or an Action, or a non-generic delegate type of the program's.</summary>
         public static bool IsDelegate(ITypeSymbol t) =>
@@ -865,8 +878,8 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>
         /// An array, a sequence or a collection interface of a type parameter (a params T[], an IReadOnlyList&lt;T&gt;
-        /// field of a generic record): a reference, which generic code hands on and stores but doesn't read (its
-        /// elements are Box values, which no element map holds); where T is known, the caller's type reads it.
+        /// field of a generic record): a reference. Generic code reads its elements as boxes (IsBoxCollection); where
+        /// T is known, the caller's type reads it.
         /// </summary>
         public static bool IsGenericCollection(ITypeSymbol t) =>
             t is IArrayTypeSymbol { IsSZArray: true, ElementType: ITypeParameterSymbol } ||
@@ -955,9 +968,9 @@ namespace CsVerify.Verifier.Boogie
             {
                 return Ite(new KOp("$arr", x), Length(x), Ite(new KOp("$coll", x), Sel(SizeMap, x), new KOp("$ocount", x, new KOp("$state"))));
             }
-            var other = Ite(new KOp("$coll", x), Sel(ModelOf("Items", list).Name, x, index), new KOp("$oitem." + kind, x, index, new KOp("$state")));
+            var other = Ite(new KOp("$coll", x), FromItem(Sel(ModelOf("Items", list).Name, x, index), element), new KOp("$oitem." + kind, x, index, new KOp("$state")));
             // (an array of Guids has no element map: what it holds is the state's, as any other object's)
-            return kind == OpaqueKind ? other : Ite(new KOp("$arr", x), Sel(Elements((IArrayTypeSymbol)Compilation.CreateArrayTypeSymbol(element)), x, index), other);
+            return kind == OpaqueKind ? other : Ite(new KOp("$arr", x), FromItem(Sel(Elements((IArrayTypeSymbol)Compilation.CreateArrayTypeSymbol(element)), x, index), element), other);
         }
 
         /// <summary>The BCL collections whose contents CsVerify.Bcl's models are (their stub contracts speak of them).</summary>
@@ -1028,15 +1041,72 @@ namespace CsVerify.Verifier.Boogie
         public const string BoxKindName = "Box";
 
         /// <summary>
-        /// A type parameter of a method's, as a List's element: generic code reads and writes the list's items as boxes
-        /// (the Box kind's models). The list is one the method was given, made, or got from another generic method, each
-        /// of which keeps that view (Lowering's calls: a caller that knows the element type hands its own view over
-        /// and takes it back). A class's type parameter is not: its objects' lists are written by code that knows T.
+        /// A type parameter, as a collection's element: generic code reads and writes a list's items and an array's
+        /// cells as boxes (BoxItems). A method's collection is one it was given, made, or got from another generic
+        /// method (Lowering's calls hand the caller's view over and take it back); a class's may be one that code
+        /// which knows T holds too, so that code keeps its elements as boxes as well (SharedKinds).
         /// </summary>
-        public static bool IsBoxElement(ITypeSymbol t) =>
-            t is ITypeParameterSymbol p && IsTypeParameter(t) &&
-            // (the collection's own T too, List<T>'s: what its stubs are of, for every such list)
-            (p.TypeParameterKind == TypeParameterKind.Method || p.ContainingSymbol is INamedTypeSymbol own && CollectionKind(own) != null);
+        public static bool IsBoxElement(ITypeSymbol t) => t is ITypeParameterSymbol && IsTypeParameter(t);
+
+        /// <summary>
+        /// The kinds of element (Int32, Boolean, Ref) whose collections are kept as boxes by the code that knows the
+        /// element type too, for the run this thread is in: those a generic type that reads or writes a collection of
+        /// its own type parameter is constructed with (SharedItems). One storage for both, as Dafny has for all.
+        /// </summary>
+        [System.ThreadStatic] public static HashSet<string> SharedKinds;
+
+        /// <summary>
+        /// An element type's kind, as SharedKinds names it: an integer type's, Boolean, or Ref (a type parameter
+        /// constrained to references is one of those). Null of a type parameter whose values are boxes, and of a kind
+        /// no type parameter is given.
+        /// </summary>
+        public static string SharedKind(ITypeSymbol element) =>
+            element == null || IsBoxElement(element) || IsFloating(element) || IsOpaqueElement(element) || IsDecimal(element) ? null
+            : Scalar(element) ? Sp(element).ToString().Substring("System_".Length) : "Ref";
+
+        /// <summary>Is a collection of this element type kept as boxes: of a type parameter's values, or of a shared kind's?</summary>
+        public static bool BoxStored(ITypeSymbol element) =>
+            IsBoxElement(element) || SharedKinds != null && SharedKind(element) is string kind && SharedKinds.Contains(kind);
+
+        /// <summary>What a collection's storage holds, as its element type's value: unboxed where the code knows the type.</summary>
+        public static KExpr FromItem(KExpr stored, ITypeSymbol element) =>
+            BoxStored(element) && !IsBoxElement(element) ? new KOp("$unbox." + UnboxKind(element), stored) : stored;
+
+        /// <summary>A value of an element type as the collection's storage holds it.</summary>
+        public static KExpr ToItem(KExpr value, ITypeSymbol element) =>
+            BoxStored(element) && !IsBoxElement(element) ? new KOp("$box." + BoxKind(element), value) : value;
+
+        /// <summary>
+        /// The element kind of a collection object kept as boxes ($ek), by the type the code has it at: an array's or
+        /// a modeled collection's of an element type it knows. Every such collection is in one storage, so the
+        /// collections of two kinds are told apart as objects of two types are: by what they are. Null where the
+        /// type says no more than a collection (of a type parameter's values, behind an interface, not kept as boxes).
+        /// </summary>
+        public static int? ElementKind(ITypeSymbol t) =>
+            CollectionShape(t) is var (element, sort) && !IsBoxElement(element) && BoxStored(element) ? sort * 100 + KindNumber(element) : (int?)null;
+
+        /// <summary>An array's or a modeled collection's element type and what it is (0: an array, then List, Stack, Queue); null of any other type.</summary>
+        public static (ITypeSymbol element, int sort)? CollectionShape(ITypeSymbol t) =>
+            t is IArrayTypeSymbol { IsSZArray: true } a && IsArray(t) ? (a.ElementType, 0)
+            : t is INamedTypeSymbol { TypeArguments: [var of] } n && IsCollection(n) && System.Array.IndexOf(new[] { "List", "Stack", "Queue" }, CollectionKind(n)) is int k && k >= 0 ? (of, 1 + k)
+            : ((ITypeSymbol, int)?)null;
+
+        /// <summary>A type's kind as a number: an integer type's or bool's own, 0 of any reference.</summary>
+        public static int KindNumber(ITypeSymbol t) => Scalar(t) ? (int)Sp(t) : 0;
+
+        /// <summary>
+        /// The kind of a generic class's type argument, of an object of the class ($targ.C.k, a function of the
+        /// object): what a field declared as a collection of the class's T holds is a collection of that kind
+        /// (the field's map says so), and the code that has the object at a type (Bag&lt;int&gt;) knows the kind.
+        /// </summary>
+        public static string TypeArgumentKind(ITypeParameterSymbol p) => "$targ." + Ident(((INamedTypeSymbol)p.ContainingSymbol).OriginalDefinition.ToDisplayString()) + "." + p.Ordinal;
+
+        /// <summary>A list's item at an index, as its element type's value.</summary>
+        public static KExpr ListItem(INamedTypeSymbol list, KExpr of, KExpr index) => FromItem(Sel(ModelOf("Items", list).Name, of, index), list.TypeArguments[0]);
+
+        /// <summary>A collection's whole row as its element type's values ($unrow: each one unboxed).</summary>
+        public static KExpr FromRow(KExpr stored, ITypeSymbol element) =>
+            BoxStored(element) && !IsBoxElement(element) ? new KOp("$unrow." + UnboxKind(element), stored) : stored;
 
         public const string OpaqueKind = "Value";
 
@@ -1055,6 +1125,11 @@ namespace CsVerify.Verifier.Boogie
         public static ModelMap ModelOf(string model, INamedTypeSymbol collection)
         {
             var args = collection.TypeArguments.Select(Kind).ToArray();
+            // (items kept as boxes: of a type parameter, of a shared kind)
+            if (model == "Items" && args.Length > 0 && BoxStored(collection.TypeArguments[0]))
+            {
+                args[0] = BoxKindName;
+            }
             return model switch
             {
                 // (a builder's length: a map of its own, so that no list is thought to be one)
@@ -1474,7 +1549,7 @@ namespace CsVerify.Verifier.Boogie
         public static string ElementMap(SpecialType t) => "$E." + t.ToString().Substring("System_".Length);
 
         /// <summary>The map of an array type's elements.</summary>
-        public static string Elements(ITypeSymbol array) => IsBoxArray(array) ? BoxItems : ElementMap(IsRefArray(array) ? SpecialType.System_Object : Sp(((IArrayTypeSymbol)array).ElementType));
+        public static string Elements(ITypeSymbol array) => BoxStored(((IArrayTypeSymbol)array).ElementType) ? BoxItems : ElementMap(IsRefArray(array) ? SpecialType.System_Object : Sp(((IArrayTypeSymbol)array).ElementType));
 
         public static (BigInteger lo, BigInteger hi) Range(SpecialType t)
         {

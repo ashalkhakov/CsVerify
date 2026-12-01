@@ -722,6 +722,11 @@ namespace CsVerify.Verifier.Boogie
             return;
         }
 
+        /// <summary>A map after a library call that may write any array: anything; of the boxes' map, anything at the arrays (a list's items are in it too).</summary>
+        private static MExpr AnyArray(string map, string fresh) =>
+            map != BoxItems ? new MVar(fresh)
+            : MapLambda("o$", "Ref", Ite(new MOp("$arr", new MVar("o$")), Sel(fresh, new MVar("o$")), Sel(map, new MVar("o$"))));
+
         private void LibraryArrays(KLibraryArrays la)
         {
             if (!_p.UsesCells)
@@ -730,7 +735,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     foreach (var (map, fresh) in la.Fresh)
                     {
-                        Emit(MRow.Of(map, null, new MVar(fresh)));
+                        Emit(MRow.Of(map, null, AnyArray(map, fresh)));
                     }
                 }
                 return;
@@ -742,7 +747,7 @@ namespace CsVerify.Verifier.Boogie
                 Assert(MLit.False, At("CSV1016", la.At, $"'{la.At}' may write arrays it reaches through the objects it's handed, whose cells this method can't hold"), notAssumedAfter: true);
                 foreach (var (map, fresh) in la.Fresh)
                 {
-                    Emit(MRow.Of(map, null, new MVar(fresh)));
+                    Emit(MRow.Of(map, null, AnyArray(map, fresh)));
                 }
                 return;
             }

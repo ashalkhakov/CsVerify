@@ -510,7 +510,7 @@ struct value's integer fields, at any depth, are in their types' ranges. A prope
 
 A generic struct (`Wrap<T>`, of type parameters whose values are boxes) is one struct for all its instantiations, as a
 generic data type is: its values are of its definition's elements, a `T`'s a box, so `$tupmk.Box` for `Wrap<int>` as
-for `Wrap<T>`; a read unboxes (`$unbox.int($tup.0.Box(w))`), and making one or writing a member boxes. A box whose
+for `Wrap<T>`; a read unboxes (`$unbox.Int32($tup.0.Box(w))`), and making one or writing a member boxes. A box whose
 class of equals is an integer's or a bool's box is that box (`$eqk`), so a value that comes back through generic code
 (`Get(Of(x))`, of `EqualityComparer<T>` postconditions) is the value.
 
@@ -844,7 +844,7 @@ given objects of different classes, or one made elsewhere too, is not translated
 
 **Generic classes.** A class with type parameters (`Cell<T>`) is one class: its procedures and field maps are the
 definition's, and a field of `T` holds a `Box`, as generic data's do. Where it's used at a type (`Cell<int>`), a read
-of that field unboxes (`$unbox.int`), a write, an argument and a constructor's argument box, a result unboxes; the
+of that field unboxes (`$unbox.Int32`), a write, an argument and a constructor's argument box, a result unboxes; the
 arguments must be values that box (scalars, references, data, type parameters). A new object's field of `T` is the
 default of a `T` the class doesn't know: a box nothing is known of, so a caller learns its value only from contracts.
 
@@ -921,7 +921,11 @@ since the call began (a constructor's own object, or a new one's defaults) is un
 `free ensures (forall o: Ref :: old($Alloc[o]) ==> $F.C.f[o] == old($F.C.f[o]))`: a constructor's writes to its own
 object aren't the caller's. A method without `Spec.Modifies` that writes only arrays it
 makes (`MayWriteHeap` infers it) leaves every array allocated before as it was (a free
-postcondition), and so may be called under a caller's `Spec.Modifies`. Dafny's good heap: a reference in a field of an
+postcondition), and so may be called under a caller's `Spec.Modifies`. The same holds of any collection a method
+makes (`Heap.MadeHere`): a local that is only ever assigned an allocation (a new array, a new object, a
+collection's constructor) or another such local holds an object no caller had, so a store through it, and a
+collection's member called only on such locals (`l.Add(x)` of `var l = new List<int>()`), is none of the
+procedure's writes at objects allocated before the call: the map is as it was at every one of those. Dafny's good heap: a reference in a field of an
 allocated object is to an allocated object (`free requires`, and `free ensures` of the fields a procedure modifies), so
 a new object is none of them.
 
@@ -1153,7 +1157,7 @@ functions of it and the arguments, per signature (`Int32.Int32` for `Func<int, i
   its own; `$has.K(f)` says `f` is of signature `K`, which the type of a value says where it is handed to code that
   takes it by another (a call of a generic method). For each signature `K` and each view `G` of it (the same but for
   boxes), axioms say the view is the delegate's own of the values unboxed:
-  `$has.K(d) ==> $pre.G(d, bx) == $pre.K(d, $unbox.int(bx))`, and so for `$post`, `$preS`, `$postS`, `$readsS`,
+  `$has.K(d) ==> $pre.G(d, bx) == $pre.K(d, $unbox.Int32(bx))`, and so for `$post`, `$preS`, `$postS`, `$readsS`,
   `$frame` and `$total`. A generic method is verified once, of boxes; no axiom is needed inside it.
 - **A collection of a type parameter's values** (`List<T>`, `T[]`, a collection's interface or a sequence, `T` a
   method's) is read in generic code as boxes: one map, `$F.$M.Items.Box`, holds a list's items and an array's cells
@@ -1165,6 +1169,36 @@ functions of it and the arguments, per signature (`Int32.Int32` for `Func<int, i
   method could write it, and so is the row of a collection the method returns. One collection, two views of its
   elements, made the same at the only place both are in use: the call. A signature that nests such a collection in
   another value is refused (`NestsBoxCollection`): no call would hand its view over. Its length is one, for both.
+- **One storage where a generic type holds collections.** A generic class's code reads a collection of its own
+  type parameter as boxes too, but the collection may be one that code which knows `T` also holds (a field's list,
+  an array given to a constructor), with no call between the two to hand a view over. So for the kinds of element
+  such a type parameter is given, every list's items and every array's cells are in the boxes' map, for the code
+  that knows the type as well, as Dafny keeps every collection: that code reads
+  `$unbox.Int32($F.$M.Items.Box[xs][i])` and writes `$box.int(v)`.
+  - Which kinds (`SharedItems`, `KernelTypes.SharedKinds`): a type parameter's collections are read as boxes where
+    an expression that is one (a collection of it, or a member declared as a collection of its class's: a field
+    `T[]` of `G<T>` read as `U[]` through `G<U>`) is used for more than its reference: indexed, enumerated, given
+    to a member or to code without sources, made with elements. One that is only assigned, returned, compared,
+    asked its length, or given to a method of the program's hands the reference on, and reads no element: a
+    record that only carries an `IReadOnlyList<T>` shares nothing. Such a type parameter shares its kinds if it
+    is a type's, or is given a type's `T` (a generic method a generic class calls). The kinds are those of the
+    type arguments the program constructs the type with, and of the type parameters it is constructed with, in
+    turn (`Int32`, `Boolean`, `Ref`, ...). A program with no such type parameter is translated as before.
+    `CSVERIFY_TRACE` prints the kinds, and the first expression that reads each type parameter's collections.
+  - `$unbox.Int32(b)` is within `int`'s range whatever the box, and is `x` for `$box.int(x)` with `x` in range: what
+    is read of an `int[]` is an `int`, whoever wrote the cell. Every unboxing of an integer type's value is its own
+    (`$unbox.Byte`, `$unbox.Int64`), a field of `T` read at `Cell<int>` too.
+  - A list's stub is still its element type's (`List<int>.Add`); its `Items()` model is the row unboxed,
+    `$unrow.Int32(Items.Box[xs])`, with `$unrow.K(r)[i] == $unbox.K(r[i])` and
+    `$unrow.K(r[i := b]) == $unrow.K(r)[i := $unbox.K(b)]`. A multiset of an array (`Spec.Multiset`) is of that row.
+  - Collections of two kinds are in one map, so they are told apart as objects of two types are. `$ek(o)` is a
+    collection's element kind, stated of a reference by its type (a parameter, a local, a field's value, a new
+    array). A field declared as a collection of its class's `T` holds one of the kind the object's type argument
+    is: `$ek(Items[o]) == 100 + $targ.Bag_T_.0(o)`, and the code that has the object at `Bag<int>` knows
+    `$targ.Bag_T_.0(b)`. Two `int[]` may still be one array.
+  - A call of a generic method hands nothing over for these kinds. The caller assumes, of the collection it
+    passes, that each element is a box of its type's value (`Items.Box[xs][i] == $box.int($unbox.Int32(...))`), which
+    the method's equality and order laws read.
 - **A quantified fact of a delegate** (`Spec.Forall(0, n, i => Spec.Post(f, xs[i], r[i]))`) is triggered by its
   indexed reads (`xs[i]`, `r[i]`), each alone, not by the delegate's term, which nothing has until the fact is used:
   a caller reads `r[0]`, and the fact gives `$post` of it.
@@ -1259,9 +1293,9 @@ and a record's `==` (where its fields compare as values: integers, booleans, enu
   failing proof never saturates), and not null where its type says so (each construction checks its arguments,
   CSV1014); an integer one is in its type's range, and one of a non-nullable reference type is not null. A
   parameter, `this` and a result are of their type's cases.
-- An array or collection interface of a type parameter (a `params T[]`, an `IReadOnlyList<T>` field) is a
-  reference that generic code passes on and stores, and reads only the `Count` of (its elements' map is its type
-  argument's); where the type argument is known, it is read as that type's collection. A static method that makes a case (`Grant(params T[] xs) => new Granted(xs)`) tells its
+- An array or collection interface of a type parameter (a `params T[]`, an `IReadOnlyList<T>` field) is read in
+  generic code as boxes (above: one storage where a generic type holds collections); where the type argument is
+  known, it is read as that type's collection. A static method that makes a case (`Grant(params T[] xs) => new Granted(xs)`) tells its
   callers which case it gives only if it is `[Pure]` (its body is then its function) or says so in a postcondition.
   `Array.Empty<T>()` is `$aempty()`, an array of none: the same each time, so its contract is `[Pure]` (a call that
   reaches it runs nothing of `T`'s, and writes no field).
