@@ -62,10 +62,12 @@ namespace CsVerify.Verifier
         /// <summary>Where to write the Boogie program the engine verifies (to read the translation), if anywhere.</summary>
         public string BoogieOut;
         /// <summary>
-        /// Dafny's --disable-nonlinear-arithmetic: the solver isn't given what a product of two variables or a quotient
-        /// by one is, only its sign and bounds; a proof that needs more says it. Slower to write, steadier to run.
+        /// Let the solver reason about products of two variables and quotients by one itself. Off unless asked for:
+        /// its arithmetic is linear, as ATS's constraint solver's is (and Dafny's under --disable-nonlinear-arithmetic),
+        /// and a proof that needs a nonlinear fact states it (CsVerify.Arith's lemmas). On, such proofs need less
+        /// said and are less steady: one that fails may take a moment or all the time it is given.
         /// </summary>
-        public bool DisableNonlinearArithmetic;
+        public bool NonlinearArithmetic;
         /// <summary>The program's assembly name (the project's), so that what InternalsVisibleTo grants it is visible.</summary>
         public string AssemblyName = "CsVerifyTarget";
         public List<string> Defines = new List<string>();
@@ -999,7 +1001,7 @@ namespace CsVerify.Verifier
             Boogie.KernelTypes.FloatArrays = Boogie.KernelTypes.NamesFloatArrays(compilation);
             Boogie.KernelTypes.ScalarArrays = Boogie.KernelTypes.NamesScalarArrays(compilation, engine.UserTrees);
             Boogie.KernelTypes.SharedKinds = Boogie.SharedItems.Kinds(compilation, engine.UserTrees);
-            Boogie.KernelTypes.LinearArithmetic = engine.Options.DisableNonlinearArithmetic || Environment.GetEnvironmentVariable("CSVERIFY_LINEAR") == "1";
+            Boogie.KernelTypes.LinearArithmetic = !engine.Options.NonlinearArithmetic && Environment.GetEnvironmentVariable("CSVERIFY_NONLINEAR") != "1";
             if (Boogie.KernelTypes.SharedKinds.Count > 0)
             {
                 Trace("collections kept as boxes, of the kinds generic types are given: " + string.Join(", ", Boogie.KernelTypes.SharedKinds.OrderBy(x => x, StringComparer.Ordinal)));

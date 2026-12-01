@@ -52,6 +52,8 @@ namespace Samples
             Spec.Requires(0 <= a && a <= b && n >= 0);
             Spec.Ensures(a * n <= b * n);
             Spec.Decreases(b - a);
+            // ((a + 1) n = a n + n: the step's product, which the solver isn't given)
+            Arith.MulDistributes(n, a, 1);
             if (a < b) MulMonotone(a + 1, b, n);
         }
 
@@ -62,14 +64,14 @@ namespace Samples
             Spec.Requires(0 <= i && i < m && 0 <= j && j < n);
             Spec.Ensures(0 <= i * n + j && i * n + j < m * n);
             MulMonotone(0, i, n);
+            Arith.MulDistributes(n, i, 1);
             MulMonotone(i + 1, m, n);
         }
 
         /// <summary>
         /// <c>fun matget {m,n:nat} {i,j:nat | i &lt; m; j &lt; n} (A: arrayref(a, m*n), n: int n, i: int i, j: int j): a</c>.
         /// The subscript is nonlinear: ATS's constraint solver handles only linear arithmetic, so the bound needs the
-        /// lemma. Z3's nonlinear arithmetic happens to prove this one even without it; the call keeps the proof
-        /// explicit and independent of solver heuristics.
+        /// lemma. So does this verifier's, whose arithmetic is linear too: without the call the bound isn't shown.
         /// </summary>
         public static int MatGet(int[] a, int m, int n, int i, int j)
         {

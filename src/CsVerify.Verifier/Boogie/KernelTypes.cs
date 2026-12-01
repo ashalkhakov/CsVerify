@@ -100,8 +100,9 @@ namespace CsVerify.Verifier.Boogie
         [System.ThreadStatic] public static bool FloatArrays;
 
         /// <summary>
-        /// No nonlinear arithmetic, for the run this thread is in (VerifierOptions.DisableNonlinearArithmetic): a
-        /// quotient and a remainder by what is no constant are functions the solver knows only the sign and the bounds of.
+        /// No nonlinear arithmetic, for the run this thread is in (the default; VerifierOptions.NonlinearArithmetic
+        /// turns it on): a quotient and a remainder by what is no constant are functions the solver knows only the
+        /// sign and the bounds of.
         /// </summary>
         [System.ThreadStatic] public static bool LinearArithmetic;
 

@@ -1,0 +1,112 @@
+using System.Linq;
+using CsVerify.Verifier;
+using Xunit;
+
+namespace CsVerify.Tests
+{
+    /// <summary>
+    /// The solver's arithmetic is linear, as ATS's constraint solver's is: it isn't given what a product of two
+    /// variables or a quotient by one is. What is linear of them is known; a proof that needs more states it, with
+    /// <c>CsVerify.Arith</c>'s lemmas; a proof that fails over one is reported, not searched for until the time is up.
+    /// </summary>
+    public class LinearArithmeticTests
+    {
+        private const string Usings = "using System; using System.Collections.Generic; using System.Linq; using CsVerify;\n";
+
+        private const string Source = @"public static class T
+{
+    // (what is linear of a product: its sign; and of two ints, that it is a long)
+    public static long Square(int side) { Spec.Ensures<long>(r => r >= 0); return checked((long)side * side); }
+    // (what is linear of a quotient and a remainder: their signs and bounds)
+    public static int Bucket(int hash, int[] table)
+    {
+        Spec.Requires(table.Length > 0 && hash >= 0);
+        Spec.Ensures<int>(r => 0 <= r && r < table.Length);
+        return hash % table.Length;
+    }
+    public static int Share(int total, int parts)
+    {
+        Spec.Requires(total >= 0 && parts > 0);
+        Spec.Ensures<int>(r => 0 <= r && r <= total);
+        return total / parts;
+    }
+    // (a dividend nearer zero than the divisor)
+    public static void Small(int n, int b) { Spec.Requires(0 <= n && n < b); Spec.Assert(n % b == n && n / b == 0); }
+    // (where a proof speaks of both, they make up the dividend)
+    public static void Parts(int a, int b)
+    {
+        Spec.Requires(b != 0 && a > int.MinValue);
+        Spec.Assert(a == b * (a / b) + a % b);
+    }
+    // (by a constant, and by a variable the proof knows to be one: what C# computes)
+    public static int Half(int a) { Spec.Requires(a >= 0); Spec.Ensures<int>(r => 2 * r <= a && a < 2 * r + 2); return a / 2; }
+    public static int Known() { Spec.Ensures<int>(r => r == -3); int x = -7; int y = 2; Spec.Assert(x % y == -1); return x / y; }
+    // (a nonlinear fact, stated)
+    public static int Area(int w, int h)
+    {
+        Spec.Requires(0 <= w && w <= 1000 && 0 <= h && h <= 1000);
+        Spec.Ensures<int>(r => 0 <= r && r <= 1000000);
+        Arith.MulMonotone(w, h, 1000, 1000);
+        return w * h;
+    }
+    public static int AreaNotStated(int w, int h)
+    {
+        Spec.Requires(0 <= w && w <= 1000 && 0 <= h && h <= 1000);
+        Spec.Ensures<int>(r => 0 <= r && r <= 1000000);
+        return w * h;
+    }
+    public static void Exact(int a, int b)
+    {
+        Spec.Requires(a == 7 * b && b > 0 && b < 1000);
+        Arith.DivOfMultiple(7, b);
+        Spec.Assert(a / b == 7);
+    }
+    public static void ExactNotStated(int a, int b)
+    {
+        Spec.Requires(a == 7 * b && b > 0 && b < 1000);
+        Spec.Assert(a / b == 7);
+    }
+    // (the guard a digit's shift is written with: value * b + d fits where value <= (max - d) / b)
+    public static int Shift(int value, int b, int d)
+    {
+        Spec.Requires(2 <= b && b <= 16 && 0 <= d && d < b && 0 <= value && value <= (int.MaxValue - d) / b);
+        Spec.Ensures<int>(r => r >= 0);
+        Arith.MulMonotone(value, b, (int.MaxValue - d) / b, b);
+        Arith.DivRem(int.MaxValue - d, b);
+        Arith.MulSign(value, b);
+        return checked(value * b + d);
+    }
+    // (a proof that fails over a quotient by a variable ends)
+    public static int Unbounded(List<int> ys, int x) { Spec.Requires(x > 0); return ys.Where(y => y / x > 1).Sum(y => y > 1000 ? 0 : y); }
+}";
+
+        private static string[] Errors(VerificationResult r, string name) =>
+            r.Methods.Single(m => m.Name == name).Diagnostics.Where(d => d.IsError).Select(d => d.Id).ToArray();
+
+        [Fact]
+        public void AProductOfVariablesAndAQuotientByOne_AreWhatAProofStatesOfThem()
+        {
+            var r = Engine.VerifySources(new[] { ("Test.cs", Usings + Source) }, new VerifierOptions());
+            Assert.True(r.CompilationErrors.Count == 0, string.Join("\n", r.CompilationErrors));
+            foreach (var m in new[] { "T.Square", "T.Bucket", "T.Share", "T.Small", "T.Parts", "T.Half", "T.Known", "T.Area", "T.Exact", "T.Shift" })
+            {
+                Assert.True(Errors(r, m).Length == 0, m + ": " + string.Join(", ", Errors(r, m)));
+            }
+            Assert.Contains("CSV1002", Errors(r, "T.AreaNotStated"));
+            Assert.Equal(new[] { "CSV1004" }, Errors(r, "T.ExactNotStated"));
+            Assert.Equal(new[] { "CSV1001" }, Errors(r, "T.Unbounded"));
+        }
+
+        [Fact]
+        public void WithTheSolversNonlinearArithmetic_LessIsStated()
+        {
+            // (--nonlinear-arithmetic: the solver is given what a product and a quotient are, and reasons about them itself)
+            var r = Engine.VerifySources(new[] { ("Test.cs", Usings + Source) }, new VerifierOptions { NonlinearArithmetic = true });
+            Assert.True(r.CompilationErrors.Count == 0, string.Join("\n", r.CompilationErrors));
+            foreach (var m in new[] { "T.Bucket", "T.Share", "T.Small", "T.Parts", "T.Half", "T.Known", "T.Area", "T.AreaNotStated", "T.Exact", "T.ExactNotStated" })
+            {
+                Assert.True(Errors(r, m).Length == 0, m + ": " + string.Join(", ", Errors(r, m)));
+            }
+        }
+    }
+}

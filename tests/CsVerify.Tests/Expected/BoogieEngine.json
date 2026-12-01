@@ -716,6 +716,36 @@
       "CSV1014@28"
     ]
   },
+  "Ownership_MatchTheRecordedDiagnostics": {
+    "Acct..ctor@Test.cs:8": [],
+    "Acct.Deposit@Test.cs:9": [],
+    "Acct.Get@Test.cs:12": [],
+    "Acct.Overdraw@Test.cs:11": [
+      "CSV1015@11"
+    ],
+    "Acct.Valid@Test.cs:7": [],
+    "Acct.Withdraw@Test.cs:10": [],
+    "W.AfterConsume@Test.cs:43": [
+      "CSV1016@47"
+    ],
+    "W.BadMake@Test.cs:51": [],
+    "W.Broken@Test.cs:41": [
+      "CSV1015@41"
+    ],
+    "W.Consume@Test.cs:42": [],
+    "W.KeepsOther@Test.cs:33": [],
+    "W.Make@Test.cs:24": [],
+    "W.NonNegative@Test.cs:52": [],
+    "W.NoView@Test.cs:40": [
+      "CSV1016@40"
+    ],
+    "W.Open@Test.cs:49": [],
+    "W.Transfer@Test.cs:16": [],
+    "W.Twice@Test.cs:53": [],
+    "W.Unlinked@Test.cs:50": [
+      "CSV1016@50"
+    ]
+  },
   "OwnershipTrees_AreBoogies": {
     "AtsViewtypes.BufferDemo@AtsViewtypes.cs:315": [],
     "AtsViewtypes.Demo@AtsViewtypes.cs:340": [],
@@ -780,36 +810,6 @@
     ],
     "TreeOwnershipBugs.Stale@TreeOwnershipBugs.cs:60": [
       "CSV1004@66"
-    ]
-  },
-  "Ownership_MatchTheRecordedDiagnostics": {
-    "Acct..ctor@Test.cs:8": [],
-    "Acct.Deposit@Test.cs:9": [],
-    "Acct.Get@Test.cs:12": [],
-    "Acct.Overdraw@Test.cs:11": [
-      "CSV1015@11"
-    ],
-    "Acct.Valid@Test.cs:7": [],
-    "Acct.Withdraw@Test.cs:10": [],
-    "W.AfterConsume@Test.cs:43": [
-      "CSV1016@47"
-    ],
-    "W.BadMake@Test.cs:51": [],
-    "W.Broken@Test.cs:41": [
-      "CSV1015@41"
-    ],
-    "W.Consume@Test.cs:42": [],
-    "W.KeepsOther@Test.cs:33": [],
-    "W.Make@Test.cs:24": [],
-    "W.NonNegative@Test.cs:52": [],
-    "W.NoView@Test.cs:40": [
-      "CSV1016@40"
-    ],
-    "W.Open@Test.cs:49": [],
-    "W.Transfer@Test.cs:16": [],
-    "W.Twice@Test.cs:53": [],
-    "W.Unlinked@Test.cs:50": [
-      "CSV1016@50"
     ]
   },
   "Parameters_MatchTheRecordedDiagnostics": {
@@ -1028,10 +1028,10 @@
     "AtsPortBugs.DistinctKeys@AtsPortBugs.cs:262": [],
     "AtsPortBugs.Dl@AtsPortBugs.cs:62": [],
     "AtsPortBugs.Fs@AtsPortBugs.cs:229": [],
+    "AtsPortBugs.Grows@AtsPortBugs.cs:145": [],
     "AtsPortBugs.GrowWithoutCopy@AtsPortBugs.cs:159": [
       "CSV1002@159"
     ],
-    "AtsPortBugs.Grows@AtsPortBugs.cs:145": [],
     "AtsPortBugs.Heap@AtsPortBugs.cs:110": [],
     "AtsPortBugs.InsertAfter@AtsPortBugs.cs:99": [],
     "AtsPortBugs.InsertDropsRest@AtsPortBugs.cs:202": [
@@ -1100,8 +1100,8 @@
     "CellPredicateBugs.WriteFoldedCell@CellPredicateBugs.cs:21": [
       "CSV1016@27"
     ],
-    "Counter.Grows64@AtomicBugs.cs:12": [],
     "Counter.Grows@AtomicBugs.cs:11": [],
+    "Counter.Grows64@AtomicBugs.cs:12": [],
     "Counter.LostUpdate@AtomicBugs.cs:15": [
       "CSV1030@18"
     ],
@@ -1404,8 +1404,8 @@
     ],
     "PlainPurse..ctor@OopBugs.cs:36": [],
     "PlainPurse.Add@OopBugs.cs:39": [],
-    "PlainPurse.TrySpend@OopBugs.cs:41": [],
     "PlainPurse.get_Cash@OopBugs.cs:37": [],
+    "PlainPurse.TrySpend@OopBugs.cs:41": [],
     "PortBugs.AckermannSingleMeasure@PortBugs.cs:97": [
       "CSV1008@104"
     ],
@@ -1776,24 +1776,24 @@
     "AtsHeapArray.Push@AtsHeapArray.cs:84": [],
     "AtsHeapArray.Resize@AtsHeapArray.cs:109": [],
     "AtsHeapArray.Term@AtsHeapArray.cs:127": [],
-    "AtsIntro.Ackermann@AtsIntro.cs:172": [],
+    "AtsIntro.Ackermann@AtsIntro.cs:173": [],
     "AtsIntro.Fact@AtsIntro.cs:21": [],
     "AtsIntro.FactIter@AtsIntro.cs:30": [],
     "AtsIntro.Fib@AtsIntro.cs:48": [],
     "AtsIntro.FibIter@AtsIntro.cs:57": [],
-    "AtsIntro.Gcd@AtsIntro.cs:111": [],
-    "AtsIntro.GcdIter@AtsIntro.cs:120": [],
-    "AtsIntro.IsEven@AtsIntro.cs:186": [],
-    "AtsIntro.IsOdd@AtsIntro.cs:195": [],
-    "AtsIntro.Mul@AtsIntro.cs:80": [],
-    "AtsIntro.MulSucc@AtsIntro.cs:99": [],
-    "AtsIntro.Swap@AtsIntro.cs:143": [],
-    "AtsIntro.SwapDemo@AtsIntro.cs:154": [],
-    "AtsMatrixAndTakeOut.FillRows@AtsMatrixAndTakeOut.cs:84": [],
+    "AtsIntro.Gcd@AtsIntro.cs:112": [],
+    "AtsIntro.GcdIter@AtsIntro.cs:121": [],
+    "AtsIntro.IsEven@AtsIntro.cs:187": [],
+    "AtsIntro.IsOdd@AtsIntro.cs:196": [],
+    "AtsIntro.Mul@AtsIntro.cs:81": [],
+    "AtsIntro.MulSucc@AtsIntro.cs:101": [],
+    "AtsIntro.Swap@AtsIntro.cs:144": [],
+    "AtsIntro.SwapDemo@AtsIntro.cs:155": [],
+    "AtsMatrixAndTakeOut.FillRows@AtsMatrixAndTakeOut.cs:86": [],
     "AtsMatrixAndTakeOut.IncrementAt@AtsMatrixAndTakeOut.cs:19": [],
-    "AtsMatrixAndTakeOut.MatGet@AtsMatrixAndTakeOut.cs:74": [],
+    "AtsMatrixAndTakeOut.MatGet@AtsMatrixAndTakeOut.cs:76": [],
     "AtsMatrixAndTakeOut.MulMonotone@AtsMatrixAndTakeOut.cs:49": [],
-    "AtsMatrixAndTakeOut.RowMajorInBounds@AtsMatrixAndTakeOut.cs:59": [],
+    "AtsMatrixAndTakeOut.RowMajorInBounds@AtsMatrixAndTakeOut.cs:61": [],
     "AtsMatrixAndTakeOut.TakeOutDemo@AtsMatrixAndTakeOut.cs:32": [],
     "AtsQueue.Demo@AtsQueue.cs:92": [],
     "AtsQueue.InsertAtEnd@AtsQueue.cs:58": [],
@@ -1892,27 +1892,28 @@
     "Credential.PasswordFor@Secrets.cs:25": [],
     "Credential.ToString@Secrets.cs:33": [],
     "Ctx..ctor@Stlc.cs:20": [],
-    "DafnyClassics.DutchFlag@DafnyClassics.cs:123": [],
-    "DafnyClassics.FastPow@DafnyClassics.cs:103": [],
+    "DafnyClassics.DutchFlag@DafnyClassics.cs:133": [],
+    "DafnyClassics.FastPow@DafnyClassics.cs:112": [],
     "DafnyClassics.Find@DafnyClassics.cs:34": [],
     "DafnyClassics.FindMax@DafnyClassics.cs:16": [],
-    "DafnyClassics.FindZero@DafnyClassics.cs:192": [],
-    "DafnyClassics.McCarthy91@DafnyClassics.cs:159": [],
-    "DafnyClassics.Pow@DafnyClassics.cs:84": [],
-    "DafnyClassics.PowAdd@DafnyClassics.cs:93": [],
+    "DafnyClassics.FindZero@DafnyClassics.cs:202": [],
+    "DafnyClassics.McCarthy91@DafnyClassics.cs:169": [],
+    "DafnyClassics.Pow@DafnyClassics.cs:88": [],
+    "DafnyClassics.PowAdd@DafnyClassics.cs:97": [],
     "DafnyClassics.Reverse@DafnyClassics.cs:51": [],
-    "DafnyClassics.Skipping@DafnyClassics.cs:173": [],
-    "DafnyClassics.Sqrt@DafnyClassics.cs:68": [],
-    "DafnyMore.AdditiveFactorial@DafnyMore.cs:147": [],
-    "DafnyMore.Cubes@DafnyMore.cs:55": [],
-    "DafnyMore.Factorial@DafnyMore.cs:138": [],
-    "DafnyMore.Gauss@DafnyMore.cs:78": [],
-    "DafnyMore.GaussFormula@DafnyMore.cs:95": [],
+    "DafnyClassics.Skipping@DafnyClassics.cs:183": [],
+    "DafnyClassics.Sqrt@DafnyClassics.cs:71": [],
+    "DafnyMore.AdditiveFactorial@DafnyMore.cs:156": [],
+    "DafnyMore.CubeStep@DafnyMore.cs:55": [],
+    "DafnyMore.Cubes@DafnyMore.cs:63": [],
+    "DafnyMore.Factorial@DafnyMore.cs:147": [],
+    "DafnyMore.Gauss@DafnyMore.cs:87": [],
+    "DafnyMore.GaussFormula@DafnyMore.cs:104": [],
     "DafnyMore.MaxSegSum@DafnyMore.cs:27": [],
-    "DafnyMore.Nicomachus@DafnyMore.cs:107": [],
+    "DafnyMore.Nicomachus@DafnyMore.cs:116": [],
     "DafnyMore.Sum@DafnyMore.cs:15": [],
-    "DafnyMore.SumCubes@DafnyMore.cs:87": [],
-    "DafnyMore.SumOfCubes@DafnyMore.cs:121": [],
+    "DafnyMore.SumCubes@DafnyMore.cs:96": [],
+    "DafnyMore.SumOfCubes@DafnyMore.cs:130": [],
     "DataTypes.Append@DataTypes.cs:70": [],
     "DataTypes.AppendLength@DataTypes.cs:85": [],
     "DataTypes.Count@DataTypes.cs:136": [],
@@ -2025,9 +2026,9 @@
     "LazyTable.Get@Locks.cs:126": [],
     "LazyTable.Valid@Locks.cs:123": [],
     "Ledger.Record@LockLevels.cs:26": [],
-    "Lemmas.Power2@Lemmas.cs:40": [],
+    "Lemmas.Power2@Lemmas.cs:47": [],
     "Lemmas.Tri@Lemmas.cs:9": [],
-    "Lemmas.TriFast@Lemmas.cs:31": [],
+    "Lemmas.TriFast@Lemmas.cs:36": [],
     "Lemmas.TriFormula@Lemmas.cs:21": [],
     "LemonHash.AddAt@DafnyLemon.cs:96": [],
     "LemonHash.ArrayOf@DafnyLemon.cs:273": [],
@@ -2056,15 +2057,15 @@
     "LemonStruct.Tables@DafnyLemon.cs:309": [],
     "LemonTable..ctor@DafnyLemon.cs:27": [],
     "LemonTables..ctor@DafnyLemon.cs:295": [],
-    "LibraryContracts.Demo@LibraryContracts.cs:126": [],
-    "LibraryContracts.Histogram@LibraryContracts.cs:104": [],
-    "LibraryContracts.Max@LibraryContracts.cs:33": [],
-    "LibraryContracts.MoveLast@LibraryContracts.cs:91": [],
+    "LibraryContracts.Demo@LibraryContracts.cs:128": [],
+    "LibraryContracts.Histogram@LibraryContracts.cs:106": [],
+    "LibraryContracts.Max@LibraryContracts.cs:35": [],
+    "LibraryContracts.MoveLast@LibraryContracts.cs:93": [],
     "LibraryContracts.Squares@LibraryContracts.cs:16": [],
-    "LibraryContracts.Sum@LibraryContracts.cs:50": [],
-    "LibraryContracts.ValueOf@LibraryContracts.cs:119": [],
-    "LibraryContracts.WriteList@LibraryContracts.cs:74": [],
-    "LibraryContracts.Zeroes@LibraryContracts.cs:64": [],
+    "LibraryContracts.Sum@LibraryContracts.cs:52": [],
+    "LibraryContracts.ValueOf@LibraryContracts.cs:121": [],
+    "LibraryContracts.WriteList@LibraryContracts.cs:76": [],
+    "LibraryContracts.Zeroes@LibraryContracts.cs:66": [],
     "LinqSamples.Above.<lambda:50>@Linq.cs:50:33": [],
     "LinqSamples.Above@Linq.cs:46": [],
     "LinqSamples.Agree.<lambda:117>@Linq.cs:117:29": [],
@@ -2300,7 +2301,7 @@
     "StringConversions.DigitValue@StringConversions.cs:13": [],
     "StringConversions.IsDigit@StringConversions.cs:17": [],
     "StringConversions.OfNat@StringConversions.cs:42": [],
-    "StringConversions.RoundTrip@StringConversions.cs:91": [],
+    "StringConversions.RoundTrip@StringConversions.cs:95": [],
     "StringConversions.ToNat@StringConversions.cs:67": [],
     "StringConversions.Value@StringConversions.cs:22": [],
     "StringConversions.ValueOfSamePrefix@StringConversions.cs:31": [],

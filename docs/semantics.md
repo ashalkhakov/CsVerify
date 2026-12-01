@@ -14,25 +14,72 @@ Run-time integers are C#'s, and specifications are mathematics, as with ACSL's `
 
 ## Nonlinear arithmetic
 
-A product of two variables and a quotient or a remainder by a variable are nonlinear. By default the solver is given
-what they are (C#'s `/` truncates toward zero; `%` has the dividend's sign) and reasons about them itself. That
-proves `a == 7 * b && b > 0` gives `a / b == 7` with nothing said, but the solver's nonlinear reasoning is not
-steady: a proof that fails over `ys.Where(y => y / x > 1)` may be reported in a fraction of a second or run until
-its time is up.
+A product of two variables and a quotient or a remainder by a variable are nonlinear, and the solver's arithmetic
+is linear, as ATS's constraint solver's is (and Dafny's under `--disable-nonlinear-arithmetic`). It isn't given
+what they are; a proof that needs a fact of one states it. That is more to write and steadier to run: a proof that
+fails over `ys.Where(y => y / x > 1)` is reported in a fraction of a second, where a solver reasoning about the
+quotient itself took that or the whole time limit.
 
-`--disable-nonlinear-arithmetic` (Dafny's option of that name; `VerifierOptions.DisableNonlinearArithmetic`) turns
-that reasoning off, as it does in Dafny. A quotient and a remainder by what is no constant are then functions of
-which only this is known:
+What is known of them without a word is what is linear:
 
-- the quotient is no further from zero than the dividend and has the sign C# gives it (`0 <= total / parts <= total`
+- by a constant (`a / 2`, `i % 10`, `3 * x`) everything, as C# computes it (`/` truncates toward zero; `%` has
+  the dividend's sign); and by a variable the proof knows to be a number the program writes (`int y = 2; x / y`);
+- a product's sign is its factors', and the product of two 32-bit values is a 64-bit one (`(long)x * y` of two
+  `int`s overflows nothing);
+- a quotient is no further from zero than its dividend and has the sign C# gives it (`0 <= total / parts <= total`
   for `total >= 0`, `parts > 0`);
-- the remainder has the dividend's sign and is nearer zero than the divisor (`0 <= hash % table.Length < table.Length`
-  for `hash >= 0`);
+- a remainder has its dividend's sign and is nearer zero than the divisor (`0 <= hash % table.Length <
+  table.Length` for `hash >= 0`);
+- a dividend nearer zero than the divisor is its own remainder, and its quotient is 0;
 - where a proof speaks of both, they make up the dividend: `a == b * (a / b) + a % b`.
 
-By a constant (`a / 2`, `i % 10`) nothing changes: that is linear. A proof that needs more than this says it, as a
-Dafny proof calls a lemma of its library: `Spec.Assert(a % b == 0)` first, a `[Lemma]` of the fact, or
-`Spec.Assume`. The failing proof above is then reported in a fraction of a second.
+The rest is stated, with `CsVerify.Arith`'s lemmas, as an ATS proof calls the prelude's (`mul_gte_gte_gte`,
+`divmod_istot`). Each is erased from a normal build:
+
+| lemma | says |
+|---|---|
+| `Arith.MulSign(a, b)` | `a * b` is zero if a factor is, positive if they are of one sign, negative if not |
+| `Arith.MulMonotone(a, b, c, d)` | for `0 <= a <= c` and `0 <= b <= d`: `a * b <= c * d` |
+| `Arith.MulBounded(a, b, c, d)` | for `-c <= a <= c` and `-d <= b <= d`: `-(c * d) <= a * b <= c * d` |
+| `Arith.MulDistributes(a, b, c)` | `a * (b + c) == a * b + a * c` |
+| `Arith.MulAssociates(a, b, c)` | `(a * b) * c == a * (b * c)` |
+| `Arith.DivRem(a, b)` | for `b != 0`: `a == b * (a / b) + a % b` |
+| `Arith.DivOfMultiple(q, b)` | for `b != 0`: `(q * b) / b == q` and `(q * b) % b == 0` |
+| `Arith.DivMonotone(a, c, b)` | for `b > 0` and `a <= c`: `a / b <= c / b` |
+
+```csharp
+public static int Area(int w, int h)
+{
+    Spec.Requires(0 <= w && w <= 1000 && 0 <= h && h <= 1000);
+    Spec.Ensures<int>(r => 0 <= r && r <= 1000000);
+    Arith.MulMonotone(w, h, 1000, 1000);    // w * h <= 1000 * 1000, so it fits; that it isn't negative is known
+    return w * h;
+}
+
+// the guard a digit's shift is written with: value * b + d fits where value <= (max - d) / b
+if (value > (int.MaxValue - d) / b) return -1;
+Arith.MulMonotone(value, b, (int.MaxValue - d) / b, b);   // value * b <= ((max - d) / b) * b
+Arith.DivRem(int.MaxValue - d, b);                        // which is no more than max - d
+value = value * b + d;
+```
+
+A fact that is itself nonlinear (a closed form, `2 * Gauss(n) == n * (n - 1)`; a power law) is a lemma of the
+program's, and its proof may be the solver's own nonlinear arithmetic's: `[Nonlinear]` on a method gives the solver
+the definitions in that method's proof, and only there. The rest of the program calls the lemma and stays linear,
+as Dafny's library proves its lemmas of products with nonlinear arithmetic on and is used with it off. Such a proof
+is less steady than a linear one, so it is best a small lemma:
+
+```csharp
+[Lemma, Nonlinear, Conditional(Spec.Symbol)]
+private static void CubeStep(int n)
+{
+    Spec.Ensures((n + 1) * (n + 1) * (n + 1) == n * n * n + 3 * n * n + 3 * n + 1);
+}
+```
+
+`--nonlinear-arithmetic` (`VerifierOptions.NonlinearArithmetic`; `<CsVerifyArgs>--nonlinear-arithmetic</CsVerifyArgs>`
+in a project) gives the solver the definitions everywhere and its own nonlinear reasoning back: `Area` then needs
+no lemma, and a proof that fails may run until its time is up.
 
 ## Bits
 

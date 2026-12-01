@@ -44,9 +44,6 @@ namespace CsVerify.Verifier.Boogie
     {
         private readonly BoogiePrinter _printer = new BoogiePrinter();
 
-        /// <summary>The run's arithmetic is linear (KernelTypes.LinearArithmetic, as it was where this was made): the solver's nonlinear reasoning is off.</summary>
-        public readonly bool LinearArithmetic = KernelTypes.LinearArithmetic;
-
         /// <summary>The check each line of the program is (1-based, as Boogie reports).</summary>
         public Dictionary<int, Check> Lines => _printer.Lines;
 
@@ -231,7 +228,7 @@ namespace CsVerify.Verifier.Boogie
             // (the taint analysis's and sealed values', the analyzer's to check: an [Unseals] method's access check is its precondition)
             "SensitiveAttribute", "LogSinkAttribute", "DeclassifyAttribute", "UnsealsAttribute",
             // (a lock wrapper's: what it holds is the static checks' to follow, LockGuards; its body is code as any other)
-            "AcquiresAttribute", "ReleasesAttribute", "TrustedAttribute",
+            "AcquiresAttribute", "ReleasesAttribute", "TrustedAttribute", "NonlinearAttribute",
         };
 
         private static bool KnownAttributes(IMethodSymbol m) =>

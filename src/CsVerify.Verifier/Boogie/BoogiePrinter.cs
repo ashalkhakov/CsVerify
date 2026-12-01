@@ -61,6 +61,13 @@ namespace CsVerify.Verifier.Boogie
                 // (the kinds of generic classes' type arguments the program speaks of: declared after it, no line moved)
                 var arguments = System.Text.RegularExpressions.Regex.Matches(used, @"\$targ\.[^\s()\[\],:=]+(?=\()").Select(m => m.Value).Distinct().OrderBy(x => x, StringComparer.Ordinal).ToList();
                 lines = lines.Concat(arguments.Select(a => $"function {a}(r: Ref): int;")).ToArray();
+                // (the numbers the program writes, for a quotient by one of them: $lit of each, and of its negative)
+                if (used.Contains("cs#divU(") || used.Contains("cs#remU(") || used.Contains("cs#mulU("))
+                {
+                    var numbers = System.Text.RegularExpressions.Regex.Matches(used, @"(?<![\w$#.])\d{1,19}(?![\w.])").Select(m => m.Value.TrimStart('0')).Where(n => n.Length > 0).Append("0")
+                        .Distinct().OrderBy(n => n.Length).ThenBy(n => n, StringComparer.Ordinal).ToList();
+                    lines = lines.Concat(numbers.SelectMany(n => n == "0" ? new[] { "axiom $lit(0) == 0;" } : new[] { $"axiom $lit({n}) == {n};", $"axiom $lit(-{n}) == -{n};" })).ToArray();
+                }
                 return Ascii(string.Join("\n", lines.Select(l =>
                 {
                     if (!(l.Length > 0 && l[0] == '\u0001'))
@@ -371,8 +378,8 @@ namespace CsVerify.Verifier.Boogie
             // parent (j - 1) / 2, the function, which keeps the triggers of quantifiers over indices simple)
             Line("function {:inline} cs#divI(a: int, b: int): int { if a >= 0 then (if b > 0 then a div b else -(a div (-b))) else (if b > 0 then -((-a) div b) else (-a) div (-b)) }");
             Line("function {:inline} cs#remI(a: int, b: int): int { a - b * cs#divI(a, b) }");
-            // (without nonlinear arithmetic, Dafny's --disable-nonlinear-arithmetic: a quotient and a remainder by what is
-            // no constant aren't defined for the solver. What it has of them is linear: the quotient is no further from
+            // (linear arithmetic, the default, as ATS's constraint solver's is and Dafny's under
+            // --disable-nonlinear-arithmetic: a quotient and a remainder by what is no constant aren't defined for the solver. What it has of them is linear: the quotient is no further from
             // zero than the dividend and of the sign C# gives it; the remainder is of the dividend's sign and nearer zero
             // than the divisor. That the two make up the dividend (a == b * (a / b) + a % b) is said where the proof speaks
             // of both: said of every quotient, that product is what made a failing proof run until its time was up)
@@ -380,7 +387,26 @@ namespace CsVerify.Verifier.Boogie
             Optional("cs#divU(|cs#remU(", "function cs#remU(a: int, b: int): int;");
             Optional("cs#divU(|cs#remU(", "axiom (forall a: int, b: int :: { cs#divU(a, b) } b != 0 ==> (a >= 0 && b > 0 ==> 0 <= cs#divU(a, b) && cs#divU(a, b) <= a) && (a >= 0 && b < 0 ==> -a <= cs#divU(a, b) && cs#divU(a, b) <= 0) && (a <= 0 && b > 0 ==> a <= cs#divU(a, b) && cs#divU(a, b) <= 0) && (a <= 0 && b < 0 ==> 0 <= cs#divU(a, b) && cs#divU(a, b) <= -a));");
             Optional("cs#divU(|cs#remU(", "axiom (forall a: int, b: int :: { cs#remU(a, b) } b != 0 ==> (a >= 0 ==> 0 <= cs#remU(a, b) && cs#remU(a, b) <= a) && (a <= 0 ==> a <= cs#remU(a, b) && cs#remU(a, b) <= 0) && (b > 0 ==> -b < cs#remU(a, b) && cs#remU(a, b) < b) && (b < 0 ==> b < cs#remU(a, b) && cs#remU(a, b) < -b));");
-            Optional("cs#divU(|cs#remU(", "axiom (forall a: int, b: int :: { cs#divU(a, b), cs#remU(a, b) } b != 0 ==> a == b * cs#divU(a, b) + cs#remU(a, b));");
+            Optional("cs#divU(|cs#remU(", "axiom (forall a: int, b: int :: { cs#divU(a, b), cs#remU(a, b) } b != 0 ==> a == cs#mulU(b, cs#divU(a, b)) + cs#remU(a, b));");
+            // (a dividend nearer zero than the divisor: nothing of it is the quotient's, all of it the remainder's)
+            Optional("cs#divU(|cs#remU(", "function {:inline} cs#within(a: int, b: int): bool { (0 <= a && (a < b || a < -b)) || (a <= 0 && (b < a || -b < a)) }");
+            Optional("cs#divU(|cs#remU(", "axiom (forall a: int, b: int :: { cs#divU(a, b) } cs#within(a, b) ==> cs#divU(a, b) == 0);");
+            Optional("cs#divU(|cs#remU(", "axiom (forall a: int, b: int :: { cs#remU(a, b) } cs#within(a, b) ==> cs#remU(a, b) == a);");
+            // (by a divisor the proof knows to be a number the program writes: what C# computes, which is linear. $lit(k)
+            // is k, said of each number in the program (Text): the divisor's term is then one of a $lit, as a literal
+            // argument is Lit's in Dafny, where a function of literals unfolds)
+            Optional("cs#divU(|cs#remU(|cs#mulU(", "function $lit(k: int): int;");
+            // (a product of two that are no constants: a function of the two, whichever comes first; by a factor the
+            // proof knows to be a number the program writes, the product, which is linear)
+            Optional("cs#mulU(|cs#divU(|cs#remU(", "function cs#mulU(a: int, b: int): int;");
+            Optional("cs#mulU(|cs#divU(|cs#remU(", "axiom (forall a: int, b: int :: { cs#mulU(a, b) } cs#mulU(a, b) == cs#mulU(b, a));");
+            Optional("cs#mulU(|cs#divU(|cs#remU(", "axiom (forall a: int, b: int :: { cs#mulU(a, b), $lit(b) } cs#mulU(a, b) == a * b);");
+            // (what is linear of a product, as of a quotient: its sign is its factors'; and two 32-bit values' product
+            // is a 64-bit one, so (long)x * y of two ints overflows nothing. How large it is otherwise is stated: Arith)
+            Optional("cs#mulU(|cs#divU(|cs#remU(", "axiom (forall a: int, b: int :: { cs#mulU(a, b) } ((a == 0 || b == 0) ==> cs#mulU(a, b) == 0) && ((a > 0 && b > 0) || (a < 0 && b < 0) ==> cs#mulU(a, b) > 0) && ((a > 0 && b < 0) || (a < 0 && b > 0) ==> cs#mulU(a, b) < 0));");
+            Optional("cs#mulU(|cs#divU(|cs#remU(", "axiom (forall a: int, b: int :: { cs#mulU(a, b) } -2147483648 <= a && a <= 2147483648 && -2147483648 <= b && b <= 2147483648 ==> -4611686018427387904 <= cs#mulU(a, b) && cs#mulU(a, b) <= 4611686018427387904);");
+            Optional("cs#divU(|cs#remU(", "axiom (forall a: int, b: int :: { cs#divU(a, b), $lit(b) } b != 0 ==> cs#divU(a, b) == cs#divI(a, b));");
+            Optional("cs#divU(|cs#remU(", "axiom (forall a: int, b: int :: { cs#remU(a, b), $lit(b) } b != 0 ==> cs#remU(a, b) == cs#remI(a, b));");
             Line("// bitwise operators of two variables, and a shift count's power of two");
             foreach (var w in new[] { 32, 64 })
             {
@@ -830,7 +856,10 @@ namespace CsVerify.Verifier.Boogie
                         case "$pattern": return string.Join(", ", a);
                         case "!": return $"!({a[0]})";
                         case "ite": return $"(if {a[0]} then {a[1]} else {a[2]})";
-                        // (no nonlinear arithmetic: by what is no constant, a function of the two, its sign and bounds known)
+                        // (linear arithmetic: a product of two that are no constants is a function of the two, of which
+                        // nothing is known but what a proof states, CsVerify.Arith's lemmas)
+                        case "*" when LinearArithmetic && !(op.Args[0] is MLit) && !(op.Args[1] is MLit): return $"cs#mulU({a[0]}, {a[1]})";
+                        // (and a quotient or a remainder by what is no constant, its sign and bounds known)
                         case "div" when LinearArithmetic && !(op.Args[1] is MLit): return $"cs#divU({a[0]}, {a[1]})";
                         case "rem" when LinearArithmetic && !(op.Args[1] is MLit): return $"cs#remU({a[0]}, {a[1]})";
                         case "div": return $"cs#div{(IndexArithmetic(op.Args[0]) ? "" : "I")}({a[0]}, {a[1]})";
@@ -2172,6 +2201,14 @@ namespace CsVerify.Verifier.Boogie
             foreach (var x in ins)
             {
                 Line($"    {x} := {x}$in;");
+            }
+            // (a [Nonlinear] method's proof: a product of two variables and a quotient by one are what they are in it, and
+            // the solver reasons about them itself)
+            if (LinearArithmetic && SpecSymbols.HasAttribute(m, "NonlinearAttribute"))
+            {
+                Line("    assume (forall a: int, b: int :: { cs#mulU(a, b) } cs#mulU(a, b) == a * b);");
+                Line("    assume (forall a: int, b: int :: { cs#divU(a, b) } b != 0 ==> cs#divU(a, b) == cs#divI(a, b));");
+                Line("    assume (forall a: int, b: int :: { cs#remU(a, b) } b != 0 ==> cs#remU(a, b) == cs#remI(a, b));");
             }
             foreach (var b in p.Blocks)
             {

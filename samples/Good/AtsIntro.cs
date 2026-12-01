@@ -75,7 +75,8 @@ namespace Samples
 
         /// <summary>
         /// ATS proves imul correct against the MUL dataprop (MUL(m, n, p): p = m * n) built by repeated addition.
-        /// Here the relation is the solver's own multiplication; the invariant is MUL(i, y, r).
+        /// Here the relation is the product itself, of which the solver knows nothing until it is told: the invariant
+        /// is MUL(i, y, r), and each step is the lemma's, as in ATS.
         /// </summary>
         public static int Mul(int x, int y)
         {
@@ -87,22 +88,22 @@ namespace Samples
                 Spec.Invariant(0 <= i && i <= x);
                 Spec.Invariant(r == i * y);
                 Spec.Decreases(x - i);
+                MulSucc(i, y);
                 r = checked(r + y);
             }
             return r;
         }
 
         /// <summary>
-        /// The MUL lemma ATS proves by induction on m: (m+1) n = m n + n. Spelled out as a [Lemma] to show the shape
-        /// of an inductive proof function; Z3 knows this one, so Mul above does not need to call it.
+        /// The MUL lemma ATS proves by induction on m: (m+1) n = m n + n. The solver's arithmetic is linear, as ATS's
+        /// constraint solver's is, so Mul above calls it; here it is an instance of distributivity, n (m + 1) = n m + n 1.
         /// </summary>
         [Lemma, Conditional(Spec.Symbol)]
         public static void MulSucc(int m, int n)
         {
             Spec.Requires(m >= 0);
             Spec.Ensures((m + 1) * n == m * n + n);
-            Spec.Decreases(m);
-            if (m > 0) MulSucc(m - 1, n);
+            Arith.MulDistributes(n, m, 1);
         }
 
         // ---- greatest common divisor --------------------------------------------------------------------------

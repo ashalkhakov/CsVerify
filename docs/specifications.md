@@ -44,6 +44,7 @@ ATS separates the **statics** (types and indices, reasoned about at compile time
 | a view of an object's fields, `(pf \| p)` | `[Owned]` class; `Own.New(new C(...), out Own<C> view)`; pass `(C obj, ref Own<C> view)` with `Spec.Requires(view.Obj.Value == obj)` |
 | several results, `[r1, r2: int] (...)` (Dafny `returns (k, m)`) | a C# tuple `(int k, int m)`; `Spec.Ensures<(int k, int m)>(r => ... r.k ... r.m ...)`; callers read `t.k` or deconstruct with `var (k, m) = ...` |
 | `$UNSAFE` | `[Trusted]`: the body is not verified, its contract is taken as an axiom, linearity is not checked |
+| a constraint solver of linear arithmetic; the prelude's `mul_gte_gte_gte`, `mul_distribute`, `divmod_istot` | the solver's arithmetic is linear too: a product of two variables or a quotient by one is what a proof states of it, with `Arith.MulSign`, `MulMonotone`, `MulBounded`, `MulDistributes`, `MulAssociates`, `DivRem`, `DivOfMultiple`, `DivMonotone`, or a lemma of its own marked `[Nonlinear]` ([Nonlinear arithmetic](semantics.md#nonlinear-arithmetic)) |
 | contracts for code without sources (ATS's `extern fun` with a type; Dafny's `{:extern}` with a spec) | a `[ContractsFor(typeof(X))]` stub, with `[Model]` functions for X's state; CsVerify ships stubs for `List<T>`, `Dictionary<K, V>`, `string`, `int.Parse` and `Math` (see [Contracts for code without sources](library-contracts.md)) |
 | proof erasure | `[Conditional]` erasure: in a normal build no spec, lemma call or argument remains |
 

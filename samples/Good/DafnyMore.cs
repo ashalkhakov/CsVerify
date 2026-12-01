@@ -51,6 +51,14 @@ namespace Samples
 
         // ---- cubes by addition --------------------------------------------------------------------------------
 
+        /// <summary>The differences Cubes adds: (n + 1)³ is n³ + 3n² + 3n + 1, and the next difference is 6n + 6 more.</summary>
+        [Lemma, Nonlinear, Conditional(Spec.Symbol)]
+        private static void CubeStep(int n)
+        {
+            Spec.Ensures((n + 1) * (n + 1) * (n + 1) == n * n * n + 3 * n * n + 3 * n + 1);
+            Spec.Ensures(3 * (n + 1) * (n + 1) + 3 * (n + 1) + 1 == 3 * n * n + 3 * n + 1 + 6 * n + 6);
+        }
+
         /// <summary>Fills a[i] = i³ using additions only: finite differences of n³ are 3n² + 3n + 1, then 6n + 6, then 6.</summary>
         public static void Cubes(int[] a)
         {
@@ -62,6 +70,7 @@ namespace Samples
                 Spec.Invariant(Spec.Forall(0, n, i => a[i] == i * i * i));
                 Spec.Invariant(c == n * n * n && k == 3 * n * n + 3 * n + 1 && m == 6 * n + 6);
                 Spec.Decreases(a.Length - n);
+                CubeStep(n);
                 a[n] = c;
                 checked
                 {
@@ -92,7 +101,7 @@ namespace Samples
             return n == 0 ? 0 : SumCubes(n - 1) + (n - 1) * (n - 1) * (n - 1);
         }
 
-        [Lemma, Conditional(Spec.Symbol)]
+        [Lemma, Nonlinear, Conditional(Spec.Symbol)]
         public static void GaussFormula(int n)
         {
             Spec.Requires(n >= 0);
@@ -104,7 +113,7 @@ namespace Samples
         /// <summary>
         /// Nicomachus: Σ i³ = (Σ i)². Step: adding n³ to G² gives (G + n)² because 2 G n = n²(n - 1), by Gauss.
         /// </summary>
-        [Lemma, Conditional(Spec.Symbol)]
+        [Lemma, Nonlinear, Conditional(Spec.Symbol)]
         public static void Nicomachus(int n)
         {
             Spec.Requires(n >= 0);

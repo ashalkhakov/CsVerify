@@ -80,6 +80,10 @@ namespace Samples.Good
                 int d = '0' <= c && c <= '9' ? c - '0' : 'a' <= c && c <= 'f' ? c - 'a' + 10 : 99;
                 if (d >= b) return -1;
                 if (value > (int.MaxValue - d) / b) return -1;
+                // (value * b + d fits: value * b is no more than the quotient times b, which is no more than what was divided)
+                Arith.MulSign(value, b);
+                Arith.MulMonotone(value, b, (int.MaxValue - d) / b, b);
+                Arith.DivRem(int.MaxValue - d, b);
                 Spec.Assert(d == DigitValue(s[i]) && IsDigit(s[i], b));
                 Spec.Assert(Value(s, i + 1, b) == value * b + d);
                 value = value * b + d;

@@ -137,6 +137,16 @@ namespace CsVerify
     public sealed class LemmaAttribute : Attribute { }
 
     /// <summary>
+    /// A proof that uses the solver's own nonlinear arithmetic. Everywhere else the solver's arithmetic is linear: it
+    /// isn't given what a product of two variables or a quotient by one is. In a method with this, it is, and the
+    /// solver reasons about them itself. For the lemmas that state a nonlinear fact (2 * Gauss(n) == n * (n - 1)),
+    /// which the rest of the program then calls, as Dafny's library proves its lemmas of products with the solver's
+    /// nonlinear arithmetic and is used without it. Such a proof is less steady than a linear one; keep it small.
+    /// </summary>
+    [AttributeUsage(AttributeTargets.Method | AttributeTargets.Constructor)]
+    public sealed class NonlinearAttribute : Attribute { }
+
+    /// <summary>
     /// Trusted code (ATS <c>$UNSAFE</c>): the verifier assumes the contract without checking the body, and the
     /// analyzers skip linearity checks inside it.
     /// </summary>

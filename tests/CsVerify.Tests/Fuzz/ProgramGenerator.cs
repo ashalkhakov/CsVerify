@@ -418,7 +418,8 @@ public static class L
         Spec.Requires(0 <= n && n <= 1000);
         Spec.Ensures(2 * Tri(n) == n * (n + 1));
         Spec.Decreases(n);
-        if (n > 0) TriFormula(n - 1);
+        // (n (n + 1) = n (n - 1) + 2 n: the step's product, stated)
+        if (n > 0) { TriFormula(n - 1); Arith.MulDistributes(n, n - 1, 2); }
     }
 }
 
