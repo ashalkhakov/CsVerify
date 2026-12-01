@@ -16,6 +16,9 @@ namespace CsVerify.Verifier.Boogie
     internal sealed class BoogiePrinter
     {
         /// <summary>Arithmetic of variables (free or bound) and literals alone, as an index is (a heap's parent, (j - 1) / 2).</summary>
+        /// <summary>Where a method's body starts: the line Text makes the $lit facts of the method's numbers.</summary>
+        private const string LitMarker = "    assume true; // $lit";
+
         /// <summary>The run's arithmetic is linear (KernelTypes.LinearArithmetic, as it was where this printer was made).</summary>
         private readonly bool LinearArithmetic = KernelTypes.LinearArithmetic;
 
@@ -61,12 +64,32 @@ namespace CsVerify.Verifier.Boogie
                 // (the kinds of generic classes' type arguments the program speaks of: declared after it, no line moved)
                 var arguments = System.Text.RegularExpressions.Regex.Matches(used, @"\$targ\.[^\s()\[\],:=]+(?=\()").Select(m => m.Value).Distinct().OrderBy(x => x, StringComparer.Ordinal).ToList();
                 lines = lines.Concat(arguments.Select(a => $"function {a}(r: Ref): int;")).ToArray();
-                // (the numbers the program writes, for a quotient by one of them: $lit of each, and of its negative)
-                if (used.Contains("cs#divU(") || used.Contains("cs#remU(") || used.Contains("cs#mulU("))
+                // (the numbers a method and its contract write, and 0 and 1, for a product or a quotient by one of them:
+                // $lit of each and of its negative, said where the method's body starts (LitMarker), in a program that
+                // has such terms (a method's may come from a function's definition or a contract it calls). Said of
+                // every number of the program in every method, they cost a third of a large program's time)
+                bool opaque = used.Contains("cs#divU(") || used.Contains("cs#remU(") || used.Contains("cs#mulU(");
+                for (int k = 0; k < lines.Length; k++)
                 {
-                    var numbers = System.Text.RegularExpressions.Regex.Matches(used, @"(?<![\w$#.])\d{1,19}(?![\w.])").Select(m => m.Value.TrimStart('0')).Where(n => n.Length > 0).Append("0")
-                        .Distinct().OrderBy(n => n.Length).ThenBy(n => n, StringComparer.Ordinal).ToList();
-                    lines = lines.Concat(numbers.SelectMany(n => n == "0" ? new[] { "axiom $lit(0) == 0;" } : new[] { $"axiom $lit({n}) == {n};", $"axiom $lit(-{n}) == -{n};" })).ToArray();
+                    if (lines[k] != LitMarker)
+                    {
+                        continue;
+                    }
+                    int from = k, to = k;
+                    while (from > 0 && !lines[from].StartsWith("procedure ", StringComparison.Ordinal))
+                    {
+                        from--;
+                    }
+                    while (to < lines.Length - 1 && lines[to] != "}")
+                    {
+                        to++;
+                    }
+                    var body = string.Join("\n", lines, from, to - from + 1);
+                    var numbers = !opaque ? new List<string>()
+                        : System.Text.RegularExpressions.Regex.Matches(body, @"(?<![\w$#.])\d{1,19}(?![\w.])").Select(m => m.Value.TrimStart('0')).Where(n => n.Length > 0).Append("0").Append("1")
+                            .Distinct().OrderBy(n => n.Length).ThenBy(n => n, StringComparer.Ordinal).ToList();
+                    lines[k] = numbers.Count == 0 ? "    assume true;"
+                        : "    assume " + string.Join(" && ", numbers.SelectMany(n => n == "0" ? new[] { "$lit(0) == 0" } : new[] { $"$lit({n}) == {n}", $"$lit(-{n}) == -{n}" })) + ";";
                 }
                 return Ascii(string.Join("\n", lines.Select(l =>
                 {
@@ -392,12 +415,12 @@ namespace CsVerify.Verifier.Boogie
             Optional("cs#divU(|cs#remU(", "function {:inline} cs#within(a: int, b: int): bool { (0 <= a && (a < b || a < -b)) || (a <= 0 && (b < a || -b < a)) }");
             Optional("cs#divU(|cs#remU(", "axiom (forall a: int, b: int :: { cs#divU(a, b) } cs#within(a, b) ==> cs#divU(a, b) == 0);");
             Optional("cs#divU(|cs#remU(", "axiom (forall a: int, b: int :: { cs#remU(a, b) } cs#within(a, b) ==> cs#remU(a, b) == a);");
-            // (by a divisor the proof knows to be a number the program writes: what C# computes, which is linear. $lit(k)
-            // is k, said of each number in the program (Text): the divisor's term is then one of a $lit, as a literal
-            // argument is Lit's in Dafny, where a function of literals unfolds)
+            // (by a divisor the proof knows to be a number the method writes: what C# computes, which is linear. $lit(k)
+            // is k, said of each number in the method and its contract (Text): the divisor's term is then one of a $lit,
+            // as a literal argument is Lit's in Dafny, where a function of literals unfolds)
             Optional("cs#divU(|cs#remU(|cs#mulU(", "function $lit(k: int): int;");
             // (a product of two that are no constants: a function of the two, whichever comes first; by a factor the
-            // proof knows to be a number the program writes, the product, which is linear)
+            // proof knows to be a number the method writes, the product, which is linear)
             Optional("cs#mulU(|cs#divU(|cs#remU(", "function cs#mulU(a: int, b: int): int;");
             Optional("cs#mulU(|cs#divU(|cs#remU(", "axiom (forall a: int, b: int :: { cs#mulU(a, b) } cs#mulU(a, b) == cs#mulU(b, a));");
             Optional("cs#mulU(|cs#divU(|cs#remU(", "axiom (forall a: int, b: int :: { cs#mulU(a, b), $lit(b) } cs#mulU(a, b) == a * b);");
@@ -2201,6 +2224,10 @@ namespace CsVerify.Verifier.Boogie
             foreach (var x in ins)
             {
                 Line($"    {x} := {x}$in;");
+            }
+            if (LinearArithmetic)
+            {
+                Line(LitMarker);
             }
             // (a [Nonlinear] method's proof: a product of two variables and a quotient by one are what they are in it, and
             // the solver reasons about them itself)

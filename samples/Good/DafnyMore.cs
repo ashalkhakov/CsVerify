@@ -167,6 +167,7 @@ namespace Samples
                 {
                     Spec.Invariant(1 <= s && s <= r + 1 && u == s * Factorial(r));
                     Spec.Decreases(r + 1 - s);
+                    Arith.MulDistributes(Factorial(r), s, 1);
                     u = checked(u + v);
                 }
             }

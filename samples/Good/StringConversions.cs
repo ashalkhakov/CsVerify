@@ -55,6 +55,7 @@ namespace Samples.Good
                 Spec.Assert(Value(last, 1, b) == n);
                 return last;
             }
+            Arith.DivDecreases(n, b);
             string front = OfNat(n / b, b);
             string r = front + last;
             ValueOfSamePrefix(r, front, front.Length, b);

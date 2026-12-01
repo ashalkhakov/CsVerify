@@ -68,6 +68,14 @@ namespace CsVerify
             Spec.Ensures((q * b) / b == q && (q * b) % b == 0);
         }
 
+        /// <summary>A positive number divided by more than one is less: a / b &lt; a.</summary>
+        [Lemma, Trusted, Conditional(Spec.Symbol)]
+        public static void DivDecreases(long a, long b)
+        {
+            Spec.Requires(a > 0 && b > 1);
+            Spec.Ensures(a / b < a);
+        }
+
         /// <summary>By a positive divisor, the quotient of the smaller is no more: a &lt;= c gives a / b &lt;= c / b.</summary>
         [Lemma, Trusted, Conditional(Spec.Symbol)]
         public static void DivMonotone(long a, long c, long b)
