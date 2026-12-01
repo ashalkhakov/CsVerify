@@ -99,6 +99,12 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>The program has arrays of floats (their maps declared), for the run this thread is in.</summary>
         [System.ThreadStatic] public static bool FloatArrays;
 
+        /// <summary>
+        /// No nonlinear arithmetic, for the run this thread is in (VerifierOptions.DisableNonlinearArithmetic): a
+        /// quotient and a remainder by what is no constant are functions the solver knows only the sign and the bounds of.
+        /// </summary>
+        [System.ThreadStatic] public static bool LinearArithmetic;
+
         /// <summary>float and double: IEEE 754 binary32 and binary64, Boogie's float24e8 and float53e11.</summary>
         public static bool IsFloating(ITypeSymbol t) => t?.SpecialType is SpecialType.System_Single or SpecialType.System_Double;
         public static string FloatType(ITypeSymbol t) => t.SpecialType == SpecialType.System_Single ? "float24e8" : "float53e11";

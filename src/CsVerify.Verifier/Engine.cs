@@ -61,6 +61,11 @@ namespace CsVerify.Verifier
         public string CachePath;
         /// <summary>Where to write the Boogie program the engine verifies (to read the translation), if anywhere.</summary>
         public string BoogieOut;
+        /// <summary>
+        /// Dafny's --disable-nonlinear-arithmetic: the solver isn't given what a product of two variables or a quotient
+        /// by one is, only its sign and bounds; a proof that needs more says it. Slower to write, steadier to run.
+        /// </summary>
+        public bool DisableNonlinearArithmetic;
         /// <summary>The program's assembly name (the project's), so that what InternalsVisibleTo grants it is visible.</summary>
         public string AssemblyName = "CsVerifyTarget";
         public List<string> Defines = new List<string>();
@@ -994,6 +999,7 @@ namespace CsVerify.Verifier
             Boogie.KernelTypes.FloatArrays = Boogie.KernelTypes.NamesFloatArrays(compilation);
             Boogie.KernelTypes.ScalarArrays = Boogie.KernelTypes.NamesScalarArrays(compilation, engine.UserTrees);
             Boogie.KernelTypes.SharedKinds = Boogie.SharedItems.Kinds(compilation, engine.UserTrees);
+            Boogie.KernelTypes.LinearArithmetic = engine.Options.DisableNonlinearArithmetic || Environment.GetEnvironmentVariable("CSVERIFY_LINEAR") == "1";
             if (Boogie.KernelTypes.SharedKinds.Count > 0)
             {
                 Trace("collections kept as boxes, of the kinds generic types are given: " + string.Join(", ", Boogie.KernelTypes.SharedKinds.OrderBy(x => x, StringComparer.Ordinal)));
@@ -1812,7 +1818,7 @@ namespace CsVerify.Verifier
             return string.Join("|", typeof(Engine).Assembly.ManifestModule.ModuleVersionId, typeof(Microsoft.Boogie.ExecutionEngine).Assembly.GetName().Version,
                 SolverVersion(Z3.Find(o.Z3Path)), o.TimeoutMs, Boogie.BoogieRunner.TimeScale, o.CheckOverflow, o.Nullable,
                 o.CheckKinds == null ? "all" : string.Join(",", o.CheckKinds.OrderBy(k => k, StringComparer.Ordinal)),
-                Environment.GetEnvironmentVariable("CSVERIFY_BOOGIE_OPTIONS"));
+                Environment.GetEnvironmentVariable("CSVERIFY_BOOGIE_OPTIONS"), Boogie.KernelTypes.LinearArithmetic);
         }
 
         private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _solverVersions =

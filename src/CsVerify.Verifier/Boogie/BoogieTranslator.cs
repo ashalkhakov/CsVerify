@@ -44,6 +44,9 @@ namespace CsVerify.Verifier.Boogie
     {
         private readonly BoogiePrinter _printer = new BoogiePrinter();
 
+        /// <summary>The run's arithmetic is linear (KernelTypes.LinearArithmetic, as it was where this was made): the solver's nonlinear reasoning is off.</summary>
+        public readonly bool LinearArithmetic = KernelTypes.LinearArithmetic;
+
         /// <summary>The check each line of the program is (1-based, as Boogie reports).</summary>
         public Dictionary<int, Check> Lines => _printer.Lines;
 

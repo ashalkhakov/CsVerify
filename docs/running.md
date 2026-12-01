@@ -46,6 +46,7 @@ Arguments are `.cs` files, directories (searched recursively, skipping `bin/` an
 | `--z3 <path>` | Z3 executable |
 | `--cache <file>` | keep the methods proved in this file, and prove one again only when what its proof depends on has changed ([Faster runs](#faster-runs)) |
 | `--boogie-out <file>` | write the Boogie program it verified ([the Boogie engine](boogie.md)) |
+| `--disable-nonlinear-arithmetic` | as Dafny's option of that name: the solver isn't given what a product of two variables or a quotient by one is ([Nonlinear arithmetic](semantics.md#nonlinear-arithmetic)) |
 | `-d <SYMBOL>` / `-r <dll>` | extra preprocessor symbol / metadata reference |
 | `--assembly-name <name>` | compile the program under this assembly name, so the internals `InternalsVisibleTo` grants it are visible (the MSBuild targets pass the project's; `csverify erase` takes it too) |
 | `-a <dll>` / `--analyzer-config <file>` | run the source generators of this analyzer assembly on the program, with this `.editorconfig` or `.globalconfig` (the MSBuild targets pass the project's) |

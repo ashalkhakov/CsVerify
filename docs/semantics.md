@@ -12,6 +12,28 @@ Run-time integers are C#'s, and specifications are mathematics, as with ACSL's `
   - run-time code computes with checked arithmetic or bounds preconditions (ACSL's `AccumulateBounds`), proved to agree with them (`Count` vs `Length`, `Evaluate` vs `Eval`, `BlackHeight` vs `Bh`).
 - **Values from memory are in range:** what is read from a field, an array element, or a run-time `[Pure]` function is within its type's range.
 
+## Nonlinear arithmetic
+
+A product of two variables and a quotient or a remainder by a variable are nonlinear. By default the solver is given
+what they are (C#'s `/` truncates toward zero; `%` has the dividend's sign) and reasons about them itself. That
+proves `a == 7 * b && b > 0` gives `a / b == 7` with nothing said, but the solver's nonlinear reasoning is not
+steady: a proof that fails over `ys.Where(y => y / x > 1)` may be reported in a fraction of a second or run until
+its time is up.
+
+`--disable-nonlinear-arithmetic` (Dafny's option of that name; `VerifierOptions.DisableNonlinearArithmetic`) turns
+that reasoning off, as it does in Dafny. A quotient and a remainder by what is no constant are then functions of
+which only this is known:
+
+- the quotient is no further from zero than the dividend and has the sign C# gives it (`0 <= total / parts <= total`
+  for `total >= 0`, `parts > 0`);
+- the remainder has the dividend's sign and is nearer zero than the divisor (`0 <= hash % table.Length < table.Length`
+  for `hash >= 0`);
+- where a proof speaks of both, they make up the dividend: `a == b * (a / b) + a % b`.
+
+By a constant (`a / 2`, `i % 10`) nothing changes: that is linear. A proof that needs more than this says it, as a
+Dafny proof calls a lemma of its library: `Spec.Assert(a % b == 0)` first, a `[Lemma]` of the fact, or
+`Spec.Assume`. The failing proof above is then reported in a fraction of a second.
+
 ## Bits
 
 Shifts and bitwise operators are exact, on `int`, `uint`, `long` and `ulong`, and on smaller types as C# promotes them.

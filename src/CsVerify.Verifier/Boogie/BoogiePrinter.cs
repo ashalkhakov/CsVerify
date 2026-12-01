@@ -16,6 +16,9 @@ namespace CsVerify.Verifier.Boogie
     internal sealed class BoogiePrinter
     {
         /// <summary>Arithmetic of variables (free or bound) and literals alone, as an index is (a heap's parent, (j - 1) / 2).</summary>
+        /// <summary>The run's arithmetic is linear (KernelTypes.LinearArithmetic, as it was where this printer was made).</summary>
+        private readonly bool LinearArithmetic = KernelTypes.LinearArithmetic;
+
         private static bool IndexArithmetic(MExpr e) => e switch
         {
             MVar or MBound or MLit => true,
@@ -368,6 +371,16 @@ namespace CsVerify.Verifier.Boogie
             // parent (j - 1) / 2, the function, which keeps the triggers of quantifiers over indices simple)
             Line("function {:inline} cs#divI(a: int, b: int): int { if a >= 0 then (if b > 0 then a div b else -(a div (-b))) else (if b > 0 then -((-a) div b) else (-a) div (-b)) }");
             Line("function {:inline} cs#remI(a: int, b: int): int { a - b * cs#divI(a, b) }");
+            // (without nonlinear arithmetic, Dafny's --disable-nonlinear-arithmetic: a quotient and a remainder by what is
+            // no constant aren't defined for the solver. What it has of them is linear: the quotient is no further from
+            // zero than the dividend and of the sign C# gives it; the remainder is of the dividend's sign and nearer zero
+            // than the divisor. That the two make up the dividend (a == b * (a / b) + a % b) is said where the proof speaks
+            // of both: said of every quotient, that product is what made a failing proof run until its time was up)
+            Optional("cs#divU(|cs#remU(", "function cs#divU(a: int, b: int): int;");
+            Optional("cs#divU(|cs#remU(", "function cs#remU(a: int, b: int): int;");
+            Optional("cs#divU(|cs#remU(", "axiom (forall a: int, b: int :: { cs#divU(a, b) } b != 0 ==> (a >= 0 && b > 0 ==> 0 <= cs#divU(a, b) && cs#divU(a, b) <= a) && (a >= 0 && b < 0 ==> -a <= cs#divU(a, b) && cs#divU(a, b) <= 0) && (a <= 0 && b > 0 ==> a <= cs#divU(a, b) && cs#divU(a, b) <= 0) && (a <= 0 && b < 0 ==> 0 <= cs#divU(a, b) && cs#divU(a, b) <= -a));");
+            Optional("cs#divU(|cs#remU(", "axiom (forall a: int, b: int :: { cs#remU(a, b) } b != 0 ==> (a >= 0 ==> 0 <= cs#remU(a, b) && cs#remU(a, b) <= a) && (a <= 0 ==> a <= cs#remU(a, b) && cs#remU(a, b) <= 0) && (b > 0 ==> -b < cs#remU(a, b) && cs#remU(a, b) < b) && (b < 0 ==> b < cs#remU(a, b) && cs#remU(a, b) < -b));");
+            Optional("cs#divU(|cs#remU(", "axiom (forall a: int, b: int :: { cs#divU(a, b), cs#remU(a, b) } b != 0 ==> a == b * cs#divU(a, b) + cs#remU(a, b));");
             Line("// bitwise operators of two variables, and a shift count's power of two");
             foreach (var w in new[] { 32, 64 })
             {
@@ -817,6 +830,9 @@ namespace CsVerify.Verifier.Boogie
                         case "$pattern": return string.Join(", ", a);
                         case "!": return $"!({a[0]})";
                         case "ite": return $"(if {a[0]} then {a[1]} else {a[2]})";
+                        // (no nonlinear arithmetic: by what is no constant, a function of the two, its sign and bounds known)
+                        case "div" when LinearArithmetic && !(op.Args[1] is MLit): return $"cs#divU({a[0]}, {a[1]})";
+                        case "rem" when LinearArithmetic && !(op.Args[1] is MLit): return $"cs#remU({a[0]}, {a[1]})";
                         case "div": return $"cs#div{(IndexArithmetic(op.Args[0]) ? "" : "I")}({a[0]}, {a[1]})";
                         case "rem": return $"cs#remI({a[0]}, {a[1]})";
                         case "ediv": return $"({a[0]} div {a[1]})";

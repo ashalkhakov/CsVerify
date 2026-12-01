@@ -25,6 +25,8 @@ options:
   --cache <file>      keep the methods proved in this file, and don't prove one again while nothing its proof
                       depends on has changed (the MSBuild target keeps it in obj/)
   --boogie-out <file> write the Boogie program it verifies
+  --disable-nonlinear-arithmetic  as Dafny's: the solver isn't given what a product of two variables or a quotient
+                      by one is, only its sign and bounds (a proof that needs more says it): steadier, more to write
   --assembly-name <name>  the program's assembly name (the project's, which the MSBuild target passes), so
                       that the internals InternalsVisibleTo grants it are visible
   -d <SYMBOL>         extra preprocessor symbol (CSVERIFY_SPEC is always defined)
@@ -87,6 +89,9 @@ options:
                             break;
                         case "--timeout":
                             options.TimeoutMs = int.Parse(args[++i]);
+                            break;
+                        case "--disable-nonlinear-arithmetic":
+                            options.DisableNonlinearArithmetic = true;
                             break;
                         case "--method-budget":
                             options.MethodBudgetMs = int.Parse(args[++i]);

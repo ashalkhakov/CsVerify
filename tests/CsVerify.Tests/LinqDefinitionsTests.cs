@@ -665,5 +665,49 @@ public static class T
             }
             Assert.Equal(new[] { "CSV1004" }, r.Errors("T.Counted"));
         }
+
+        [Fact]
+        public void WithoutNonlinearArithmetic_AQuotientByAVariableIsItsSignAndItsBounds()
+        {
+            // (Dafny's --disable-nonlinear-arithmetic: the solver isn't given what a quotient by a variable is. What is
+            // linear of it is known; what needs its definition is said; a proof that fails over one is reported)
+            var r = Engine.VerifySources(new[] { ("Test.cs", Harness.Usings + @"using System.Collections.Generic;
+using System.Linq;
+public static class T
+{
+    public static int Bucket(int hash, int[] table)
+    {
+        Spec.Requires(table.Length > 0 && hash >= 0);
+        Spec.Ensures<int>(r => 0 <= r && r < table.Length);
+        return hash % table.Length;
+    }
+    public static int Share(int total, int parts)
+    {
+        Spec.Requires(total >= 0 && parts > 0);
+        Spec.Ensures<int>(r => 0 <= r && r <= total);
+        return total / parts;
+    }
+    public static void Parts(int a, int b)
+    {
+        Spec.Requires(b != 0 && a > int.MinValue);
+        Spec.Assert(a == b * (a / b) + a % b);
+    }
+    public static int Half(int a) { Spec.Requires(a >= 0); Spec.Ensures<int>(r => 2 * r <= a && a < 2 * r + 2); return a / 2; }
+    public static void NeedsTheDefinition(int a, int b)
+    {
+        Spec.Requires(a == 7 * b && b > 0 && b < 1000);
+        Spec.Assert(a / b == 7);
+    }
+    public static int Unbounded(List<int> ys, int x) { Spec.Requires(x > 0); return ys.Where(y => y / x > 1).Sum(y => y > 1000 ? 0 : y); }
+}") }, new VerifierOptions { DisableNonlinearArithmetic = true });
+            Assert.True(r.CompilationErrors.Count == 0, string.Join("\n", r.CompilationErrors));
+            string[] Errors(string name) => r.Methods.Single(m => m.Name == name).Diagnostics.Where(d => d.IsError).Select(d => d.Id).ToArray();
+            foreach (var m in new[] { "T.Bucket", "T.Share", "T.Parts", "T.Half" })
+            {
+                Assert.Empty(Errors(m));
+            }
+            Assert.Equal(new[] { "CSV1004" }, Errors("T.NeedsTheDefinition"));
+            Assert.Equal(new[] { "CSV1001" }, Errors("T.Unbounded"));
+        }
     }
 }
