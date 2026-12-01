@@ -584,7 +584,12 @@ triggers, so it is used of the elements a proof refers to. The comprehension's t
 body is read once at a bound index and carried to a filter's or a flattening's index the same way
 (`CompileShape`); nothing is read twice. Nothing is checked in a lambda's body read as a term (`TermOnly`): its
 own procedure shows what the body must, called at an arbitrary element (above), which reads the yielded group's
-or comprehension's lambdas there too (`CheckRest`).
+or comprehension's lambdas there too (`CheckRest`). What a carried comprehension reads later (a `For`'s body, read
+when it is compiled) is read under the indices it was first read under, so that a lambda in it that reads the
+outer lambda's parameter (`xs.SelectMany(x => ys.Select(y => x * y))`) makes a term of those indices, which the
+substitution then carries too. And what a definition's `Spec.Forall` says of no index (a `Q.Scan` of the whole
+source, in `Sum`'s "every partial sum is in range") is read once, before the index is bound: read under it, it
+would be one of each index.
 
 **Groups and sequences as values.** A group (`IGrouping`, Boogie's `int`) is a value with a key, a length and
 elements: `$grp.key.T(g)`, `$grp.len(g)`, `$grp.elem.T(g, i)`. One `Q.Group` makes (`GroupValue`, where its term

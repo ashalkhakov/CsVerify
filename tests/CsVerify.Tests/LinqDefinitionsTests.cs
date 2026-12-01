@@ -286,6 +286,42 @@ public sealed class Tag { public int Id { get; set; } public int W { get; set; }
         }
 
         [Fact]
+        public void ALambdaInALambda_ReadsWhatTheOuterOneWasGiven()
+        {
+            // (a comprehension made by a lambda, of each element, whose own lambda reads the outer one's parameter:
+            // the inner lambda is checked on the outer element the filters before it kept, and its value is of it)
+            var r = Harness.Verify(@"using System.Collections.Generic; using System.Linq;
+public static class N
+{
+    public static List<int> Both(List<int> xs, List<int> ys) => xs.Where(x => x != 0).SelectMany(x => ys.Where(y => y != 0).Select(y => 100 / x + 100 / y)).ToList();
+    public static List<int> Outer(List<int> xs, List<int> ys) => xs.SelectMany(x => ys.Where(y => y != 0).Select(y => 100 / x + 100 / y)).ToList();
+    public static List<int> Inner(List<int> xs, List<int> ys) => xs.Where(x => x != 0).SelectMany(x => ys.Select(y => 100 / x + 100 / y)).ToList();
+    public static void Values()
+    {
+        var xs = new List<int> { 1, 2 };
+        var ys = new List<int> { 10, 20 };
+        var r = xs.SelectMany(x => ys.Select(y => x * y)).ToList();
+        Spec.Assert(r.Count == 4);
+        Spec.Assert(r[0] == 10 && r[3] == 40);
+    }
+    public static void Wrong()
+    {
+        var xs = new List<int> { 1, 2 };
+        var ys = new List<int> { 10, 20 };
+        var r = xs.SelectMany(x => ys.Select(y => x * y)).ToList();
+        Spec.Assert(r[3] == 20);
+    }
+    public static List<int> Counts(List<int> xs, List<int> ys) => xs.Where(x => x > 0).Select(x => ys.Count(y => y / x > 1)).ToList();
+    public static List<int> CountsOfAny(List<int> xs, List<int> ys) => xs.Select(x => ys.Count(y => y / x > 1)).ToList();
+}");
+            Verifies(r, "N.Both", "N.Values", "N.Counts");
+            LambdaFails(r, "CSV1009", "N.Outer");
+            LambdaFails(r, "CSV1009", "N.Inner");
+            LambdaFails(r, "CSV1009", "N.CountsOfAny");
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("N.Wrong"));
+        }
+
+        [Fact]
         public void AnOuterJoinsLambda_IsCheckedOnThePairsItIsGiven()
         {
             // (LeftJoin's and RightJoin's definitions: each element with its matches, or with default where it has

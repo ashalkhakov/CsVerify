@@ -964,6 +964,19 @@ namespace CsVerify.Verifier.Boogie
                 Unconverted(inv.Arguments[2].Value) is IDelegateCreationOperation { Target: IAnonymousFunctionOperation { Body.Operations: [IReturnOperation { ReturnedValue: { } held }] } quantified })
             {
                 var (from, to) = (Spec(inv.Arguments[0].Value, result), Spec(inv.Arguments[1].Value, result));
+                // (what the body says of no index, a comprehension or a fold that doesn't name the index: read here, once,
+                // before the index is bound. Read under it, it would be one of each index: a running sum of every prefix)
+                var index = quantified.Symbol.Parameters[0];
+                var closed = new List<IInvocationOperation>();
+                foreach (var part in held.DescendantsAndSelf().OfType<IInvocationOperation>())
+                {
+                    if (IsQ(part.TargetMethod.ContainingType) && !closed.Any(c => part.Syntax.Span != c.Syntax.Span && c.Syntax.Span.Contains(part.Syntax.Span)) &&
+                        !part.DescendantsAndSelf().OfType<IParameterReferenceOperation>().Any(x => SymbolEqualityComparer.Default.Equals(x.Parameter, index)))
+                    {
+                        closed.Add(part);
+                        DefinitionOperation(part, result);
+                    }
+                }
                 var env = Captured();
                 var each = OverBinder(from, to, i => InDefinition(env, () =>
                 {
@@ -1714,10 +1727,11 @@ namespace CsVerify.Verifier.Boogie
                             _lift = lift;
                             var index = Atom();
                             var kept = FilterAt(new LSeq { Length = length, Elem = KAbs.Of(index, index), Type = integer }, KAbs.Of(a, condition), at);
+                            var before = length;
                             length = kept.Length;
                             var next = Atom();
                             Under(next, length);
-                            shape = QryWith(then, a, kept.Elem.At(next));
+                            shape = QryWith(then, a, kept.Elem.At(next), new List<(KVar, KExpr, KExpr)>(lift) { (a, KLit.Zero, before) });
                             _boundIndex.Pop();
                             _boundIndex.Push(a = next);
                             continue;
@@ -1754,9 +1768,11 @@ namespace CsVerify.Verifier.Boogie
                             var index = Atom();
                             var indices = new LSeq { Length = length, Elem = KAbs.Of(index, index), Type = integer };
                             var flat = Flatten(indices, a, inner, at, out var outer, out var offset, whole: !(first.Source is QSeq { OfEach: true }));
+                            var before = length;
                             length = flat.Length;
                             Under(next, length);
-                            shape = QryWith(body, new List<(KVar, KExpr)> { (within, offset.At(next)), (a, outer.At(next)) });
+                            shape = QryWith(body, new List<(KVar, KExpr)> { (within, offset.At(next)), (a, outer.At(next)) },
+                                new List<(KVar, KExpr, KExpr)>(lift) { (a, KLit.Zero, before), (within, KLit.Zero, inner.Length) });
                             _boundIndex.Pop();
                             _boundIndex.Push(a = next);
                             continue;
@@ -1781,9 +1797,10 @@ namespace CsVerify.Verifier.Boogie
         /// was compiled of it at the values (compiled of every index), and what it reads later read under the indices
         /// first. One made outside the indices doesn't depend on them: itself.
         /// </summary>
-        private Qry QryWith(Qry q, KVar index, KExpr value) => QryWith(q, new List<(KVar, KExpr)> { (index, value) });
+        private Qry QryWith(Qry q, KVar index, KExpr value, List<(KVar, KExpr, KExpr)> under = null) => QryWith(q, new List<(KVar, KExpr)> { (index, value) }, under);
 
-        private Qry QryWith(Qry q, List<(KVar index, KExpr value)> at)
+        /// <param name="under">The indices the comprehension was read under, with their ranges, where it doesn't say (it is none a term names): what it reads later is read under them.</param>
+        private Qry QryWith(Qry q, List<(KVar index, KExpr value)> at, List<(KVar, KExpr, KExpr)> under = null)
         {
             bool Given(KVar atom) => at.Any(s => s.index.Name == atom.Name);
             if (at.Count == 0 || q.Lift != null && !q.Lift.Any(b => Given(b.atom)))
@@ -1795,10 +1812,11 @@ namespace CsVerify.Verifier.Boogie
             {
                 var lift = _lift;
                 _lift = new List<(KVar, KExpr, KExpr)>(lift);
-                _lift.AddRange((q.Lift ?? lift).Where(b => !lift.Any(x => x.atom.Name == b.atom.Name)));
+                // (a lambda it applies then may read a variable bound to a value of these indices: what it makes is of them)
+                _lift.AddRange((q.Lift ?? under ?? lift).Where(b => !lift.Any(x => x.atom.Name == b.atom.Name)));
                 try
                 {
-                    return QryWith(read(), at);
+                    return QryWith(read(), at, under);
                 }
                 finally
                 {
@@ -1809,11 +1827,11 @@ namespace CsVerify.Verifier.Boogie
             {
                 // (a sequence of its own: as it is compiled of the indices it was made under, at the values)
                 QSeq s => new QSeq { Make = () => SeqWith(Compile(q, null), at), OfEach = s.OfEach },
-                QFor f => new QFor { Source = QryWith(f.Source, at), Body = e => Later(() => f.Body(e)) },
-                QIf c => new QIf { Condition = TermWith(c.Condition, at), Then = QryWith(c.Then, at) },
+                QFor f => new QFor { Source = QryWith(f.Source, at, under), Body = e => Later(() => f.Body(e)) },
+                QIf c => new QIf { Condition = TermWith(c.Condition, at), Then = QryWith(c.Then, at, under) },
                 QYield y => new QYield { Value = TermWith(y.Value, at) },
                 QEmpty _ => new QEmpty(),
-                QSort x => new QSort { Source = QryWith(x.Source, at), Keys = x.Keys },
+                QSort x => new QSort { Source = QryWith(x.Source, at, under), Keys = x.Keys },
                 _ => throw new NotTranslated("LINQ: a comprehension"),
             };
             r.ElementType = q.ElementType;

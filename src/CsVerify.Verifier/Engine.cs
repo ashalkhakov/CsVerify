@@ -1626,6 +1626,11 @@ namespace CsVerify.Verifier
                 var errors = Boogie.BoogieRunner.TypeErrors(translator.Text)
                     .Select(e => (e.message, result: translator.Spans.FirstOrDefault(s => s.from <= e.line && e.line <= s.to).result)).ToList();
                 typeCheck += typing.ElapsedMilliseconds;
+                // (CSVERIFY_TRACE_BPL: the program as it was where it didn't type check, to debug a translation)
+                if (errors.Count > 0 && Environment.GetEnvironmentVariable("CSVERIFY_TRACE_BPL") is string dump)
+                {
+                    System.IO.File.WriteAllText(dump, translator.Text);
+                }
                 if (reached != null && errors.Count > 0)
                 {
                     Trace($"--only: what the selected methods reach doesn't type check ({errors[0].message}); the whole program instead");
