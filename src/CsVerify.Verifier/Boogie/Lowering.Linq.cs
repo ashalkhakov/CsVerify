@@ -2183,6 +2183,63 @@ namespace CsVerify.Verifier.Boogie
             LinqFact(Implies(Ge(s.Length, new KLit("2")), Lt(s.Index.At(KLit.Zero), s.Index.At(KLit.One))), at);
         }
 
+        /// <summary>
+        /// A running value over a sequence (a filter's count of matches, a sum's partial sums, a fold's accumulator),
+        /// as Dafny has a recursive function: with fuel. Its value at an index is of a layer: at `from` the seed, at
+        /// j + 1 the step of its value at j and element j, said of a layer $LS(ly) by the layer ly below it, and of
+        /// every layer what it is of the one below. So the recurrence unfolds back from an index only as many steps
+        /// as the term naming it has layers, however long the sequence is: a proof that fails ends. At: at the layer
+        /// the program reads it at; Kept: at the bottom one, for what is said of every index, which unfolds nothing.
+        /// The layer is the last index (map[j][ly]), as it is a function's argument in Dafny: two layers are two
+        /// index terms, never one array, which the solver would take two equal maps to be.
+        /// </summary>
+        private (Func<KExpr, KExpr> At, Func<KExpr, KExpr> Kept) Running(string type, KExpr from, KExpr seed, KExpr n, Func<KExpr, KExpr, KExpr> step, SyntaxNode at)
+        {
+            var layers = RunningLayers(type);
+            Recurs(layers, from, seed, n, step, at);
+            return ReadsOf(layers);
+        }
+
+        /// <summary>A running value's map (Running), before its recurrence is said (Recurs).</summary>
+        private KExpr RunningLayers(string type) => LinqMapTerm("[int][LayerType]" + type);
+
+        private static (Func<KExpr, KExpr> At, Func<KExpr, KExpr> Kept) ReadsOf(KExpr layers)
+        {
+            KExpr top = new KLit("$LZ");
+            for (int k = 0; k < Fuel; k++)
+            {
+                top = new KOp("$LS", top);
+            }
+            return (i => Sel(Sel(layers, i), top), i => Sel(Sel(layers, i), new KLit("$LZ")));
+        }
+
+        private void Recurs(KExpr layers, KExpr from, KExpr seed, KExpr n, Func<KExpr, KExpr, KExpr> step, SyntaxNode at)
+        {
+            var name = "ly$" + _atoms++;
+            var ly = new KVar(name);
+            KExpr Upper(KExpr index) => Sel(Sel(layers, index), new KOp("$LS", ly));
+            KExpr Layers(KExpr body, KExpr trigger) => KQuant.Over(true, name, "LayerType", null, body, new[] { trigger });
+            ShapeFact(Layers(Eq(Sel(Sel(layers, from), ly), seed), Sel(Sel(layers, from), ly)), at);
+            var j = Atom();
+            // (of an index and a layer, one quantifier of both: one step back is one use of it)
+            KExpr Both(KVar index, KExpr body) => new KQuant(true, "int", null, Nameless.Close(Layers(body, Upper(index)), index), new KExpr[] { new KOp("$with") });
+            ShapeFact(Both(j, Eq(Upper(j), Sel(Sel(layers, j), ly))), at);
+            var j2 = Atom();
+            var before = Minus(j2, KLit.One);
+            LinqFact(Both(j2, Implies(Between(Plus(from, KLit.One), j2, Plus(n, KLit.One)), Eq(Upper(j2), step(Sel(Sel(layers, before), ly), before)))), at);
+            // (its last value is named at the layer the program reads it at wherever it is spoken of, so that it unfolds
+            // there: of each of the indices a comprehension is compiled under, where the facts of that one are used)
+            var (read, kept) = ReadsOf(layers);
+            ShapeFact(Eq(read(n), kept(n)), at);
+        }
+
+        /// <summary>
+        /// The layers a running value is read at: how far back its recurrence unfolds from an index the program names.
+        /// Dafny reads at one or two and unfolds a function of literals without end; here nothing marks a literal, so
+        /// the layers are as many as a sequence written out in a test or a table has elements. CSVERIFY_FUEL: another number.
+        /// </summary>
+        private static readonly int Fuel = int.TryParse(Environment.GetEnvironmentVariable("CSVERIFY_FUEL"), out int fuel) ? fuel : 6;
+
         /// <summary>A filter by a predicate of the elements (a term over the element).</summary>
         private LSeq Filter(LSeq src, KAbs pred, SyntaxNode at)
         {
@@ -2196,35 +2253,36 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         private LSeq FilterAt(LSeq src, KAbs keep, SyntaxNode at)
         {
-            var c = LinqMapTerm("[int]int");
             var ix = LinqMapTerm("[int]int");
             var n = src.Length;
-            ShapeFact(Eq(Sel(c, KLit.Zero), KLit.Zero), at);
-            var j2 = Atom();
-            LinqFact(Over(KLit.Zero, n, j2, Eq(Sel(c, Plus(j2, KLit.One)), Plus(Sel(c, j2), Ite(keep.At(j2), KLit.One, KLit.Zero)))), at);
+            var (count, c) = Running("int", KLit.Zero, KLit.Zero, n, (matches, at2) => Plus(matches, Ite(keep.At(at2), KLit.One, KLit.Zero)), at);
             var j3 = Atom();
-            ShapeFact(Over(KLit.Zero, Plus(n, KLit.One), j3, AndAlso(Le(KLit.Zero, Sel(c, j3)), Le(Sel(c, j3), j3))), at);
+            ShapeFact(Over(KLit.Zero, Plus(n, KLit.One), j3, AndAlso(Le(KLit.Zero, c(j3)), Le(c(j3), j3))), at);
             var j = Atom();
-            LinqFact(Over(KLit.Zero, n, j, Implies(keep.At(j), Eq(Sel(ix, Sel(c, j)), j))), at);
+            LinqFact(Over(KLit.Zero, n, j, Implies(keep.At(j), Eq(Sel(ix, c(j)), j))), at);
             var i2 = Atom();
-            LinqFact(Over(KLit.Zero, Sel(c, n), i2, AndAlso(AndAlso(Between(KLit.Zero, Sel(ix, i2), n), keep.At(Sel(ix, i2))), Eq(Sel(c, Sel(ix, i2)), i2))), at);
+            LinqFact(Over(KLit.Zero, c(n), i2, AndAlso(AndAlso(Between(KLit.Zero, Sel(ix, i2), n), keep.At(Sel(ix, i2))), Eq(c(Sel(ix, i2)), i2))), at);
             // (of a tracked query's, known only where the context tracked none: each match is one of the source's
             // elements, whatever the rows hold)
             if (_known != null)
             {
                 var i5 = Atom();
-                ShapeFact(Over(KLit.Zero, Sel(c, n), i5, Between(KLit.Zero, Sel(ix, i5), n)), at);
+                ShapeFact(Over(KLit.Zero, c(n), i5, Between(KLit.Zero, Sel(ix, i5), n)), at);
             }
+            // (two matches are at two indices, the first before the second: said of the first two, which the solver
+            // doesn't come to by itself now that the count unfolds back from its end, not on from its start. It is how
+            // at most one match is shown: two rows of one key)
+            LinqFact(Implies(Ge(count(n), new KLit("2")), Lt(Sel(ix, KLit.Zero), Sel(ix, KLit.One))), at);
             // (of two indices there are: one alone would make the next, and so on without end)
             var i3 = Atom();
             var pattern = new KOp("$pattern", Sel(ix, i3), Sel(ix, Plus(i3, KLit.One)));
-            var increasing = Over(KLit.Zero, Minus(Sel(c, n), KLit.One), i3, Lt(Sel(ix, i3), Sel(ix, Plus(i3, KLit.One))), trigger: new KExpr[] { pattern });
+            var increasing = Over(KLit.Zero, Minus(c(n), KLit.One), i3, Lt(Sel(ix, i3), Sel(ix, Plus(i3, KLit.One))), trigger: new KExpr[] { pattern });
             LinqFact(increasing, at);
             var i4 = Atom();
             var i = Atom();
             return new LSeq
             {
-                Length = Sel(c, n),
+                Length = count(n),
                 Elem = KAbs.Of(i4, src.Elem.At(Sel(ix, i4))),
                 Type = src.Type,
                 Index = KAbs.Of(i, Sel(ix, i)),
@@ -2601,14 +2659,11 @@ namespace CsVerify.Verifier.Boogie
                 {
                     var s = MappedSequence(args, call, callType);
                     // (every partial sum in range: .NET adds them checked)
-                    var acc = LinqMapTerm("[int]int");
-                    LinqFact(Eq(Sel(acc, KLit.Zero), KLit.Zero), at);
-                    var j2 = Atom();
-                    LinqFact(Over(KLit.Zero, s.Length, j2, Eq(Sel(acc, Plus(j2, KLit.One)), Plus(Sel(acc, j2), s.Elem.At(j2)))), at);
+                    var (acc, _) = Running("int", KLit.Zero, KLit.Zero, s.Length, (sum, j2) => Plus(sum, s.Elem.At(j2)), at);
                     var (lo, hi) = Range(callType.SpecialType);
                     var j = Atom();
-                    CheckPrecondition(Over(KLit.Zero, Plus(s.Length, KLit.One), j, AndAlso(Le(Number(lo), Sel(acc, j)), Le(Sel(acc, j), Number(hi)))), "every partial sum in range", at, name);
-                    return LinqValue(Sel(acc, s.Length), callType, at);
+                    CheckPrecondition(Over(KLit.Zero, Plus(s.Length, KLit.One), j, AndAlso(Le(Number(lo), acc(j)), Le(acc(j), Number(hi)))), "every partial sum in range", at, name);
+                    return LinqValue(acc(s.Length), callType, at);
                 }
                 // (decimals: added in order from 0, each sum rounded where it isn't representable, as decimal + is;
                 // what it gives is a decimal, so one past MaxValue, which throws, isn't given)
@@ -2619,11 +2674,8 @@ namespace CsVerify.Verifier.Boogie
                     {
                         throw new NotTranslated("LINQ's Sum of " + s.Type);
                     }
-                    var acc = LinqMapTerm("[int]int");
-                    LinqFact(Eq(Sel(acc, KLit.Zero), KLit.Zero), at);
-                    var j = Atom();
-                    LinqFact(Over(KLit.Zero, s.Length, j, Eq(Sel(acc, Plus(j, KLit.One)), new KOp("$dround", Plus(Sel(acc, j), s.Elem.At(j))))), at);
-                    return LinqValue(Sel(acc, s.Length), callType, at);
+                    var (acc, _) = Running("int", KLit.Zero, KLit.Zero, s.Length, (sum, j) => new KOp("$dround", Plus(sum, s.Elem.At(j))), at);
+                    return LinqValue(acc(s.Length), callType, at);
                 }
                 // (floating point: IEEE, added in order from 0.0, rounded at each step, as .NET adds them)
                 // (a fold, as its definition is: Q.Fold(Skip(source, 1), Q.At(source, 0), func) without a seed, which
@@ -2646,11 +2698,8 @@ namespace CsVerify.Verifier.Boogie
                     {
                         (seed, from) = (Expr(args[1].Value), KLit.Zero);
                     }
-                    var acc = LinqMapTerm("[int]" + TypeOf(callType));
-                    LinqFact(Eq(Sel(acc, from), seed), at);
-                    var j = Atom();
-                    LinqFact(Over(from, s.Length, j, Eq(Sel(acc, Plus(j, KLit.One)), Apply(f, Sel(acc, j), s.Elem.At(j)))), at);
-                    return LinqValue(Sel(acc, s.Length), callType, at);
+                    var (acc, _) = Running(TypeOf(callType), from, seed, s.Length, (folded, j) => Apply(f, folded, s.Elem.At(j)), at);
+                    return LinqValue(acc(s.Length), callType, at);
                 }
                 case "Sum" or "Average" when args.Count <= 2 && callType.SpecialType == SpecialType.System_Double:
                 {
@@ -2662,22 +2711,16 @@ namespace CsVerify.Verifier.Boogie
                     var count = new KOp("$fp.ofReal64", new KOp("$toreal", s.Length));
                     if (s.Type.SpecialType == SpecialType.System_Double)
                     {
-                        var acc = LinqMapTerm("[int]float53e11");
-                        LinqFact(Eq(Sel(acc, KLit.Zero), FloatLiteral(0.0, callType)), at);
-                        var j = Atom();
-                        LinqFact(Over(KLit.Zero, s.Length, j, Eq(Sel(acc, Plus(j, KLit.One)), new KOp("$fp.add64", Sel(acc, j), s.Elem.At(j)))), at);
-                        return LinqValue(name == "Sum" ? Sel(acc, s.Length) : new KOp("$fp.div64", Sel(acc, s.Length), count), callType, at);
+                        var (acc, _) = Running("float53e11", KLit.Zero, FloatLiteral(0.0, callType), s.Length, (added, j) => new KOp("$fp.add64", added, s.Elem.At(j)), at);
+                        return LinqValue(name == "Sum" ? acc(s.Length) : new KOp("$fp.div64", acc(s.Length), count), callType, at);
                     }
                     if (name == "Sum" || !IsIntegral(s.Type))
                     {
                         throw new NotTranslated("LINQ's " + name + " of " + s.Type);
                     }
                     // (an integer average: summed as long, exactly, then divided as doubles)
-                    var sum = LinqMapTerm("[int]int");
-                    LinqFact(Eq(Sel(sum, KLit.Zero), KLit.Zero), at);
-                    var j2 = Atom();
-                    LinqFact(Over(KLit.Zero, s.Length, j2, Eq(Sel(sum, Plus(j2, KLit.One)), Plus(Sel(sum, j2), s.Elem.At(j2)))), at);
-                    return LinqValue(new KOp("$fp.div64", new KOp("$fp.ofReal64", new KOp("$toreal", Sel(sum, s.Length))), count), callType, at);
+                    var (sum, _) = Running("int", KLit.Zero, KLit.Zero, s.Length, (added, j2) => Plus(added, s.Elem.At(j2)), at);
+                    return LinqValue(new KOp("$fp.div64", new KOp("$fp.ofReal64", new KOp("$toreal", sum(s.Length))), count), callType, at);
                 }
                 // (a fold over an accumulator that is no scalar, a string built up: its step runs once for each element,
                 // changes nothing and takes whatever it is given; what the fold gives isn't known, but of its type)

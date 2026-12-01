@@ -1614,9 +1614,10 @@ namespace CsVerify.Verifier
             run.Phases.Add(("translate", lap.ElapsedMilliseconds - typeCheck));
             run.Phases.Add(("type check", typeCheck));
             lap.Restart();
-            if (engine.Options.BoogieOut != null)
+            // (CSVERIFY_BOOGIE_OUT: the program of a run that has no --boogie-out, a test's)
+            if ((engine.Options.BoogieOut ?? Environment.GetEnvironmentVariable("CSVERIFY_BOOGIE_OUT")) is string programOut)
             {
-                System.IO.File.WriteAllText(engine.Options.BoogieOut, translator.Text);
+                System.IO.File.WriteAllText(programOut, translator.Text);
             }
             // (a method a callee's refusal left out: its calls weren't translated)
             foreach (var x in held.Except(included).Concat(included.Where(x => opaque.Contains(x.result))).Where(x => x.result.Name != null))

@@ -1148,18 +1148,20 @@ namespace CsVerify.Verifier.Boogie
                     {
                         throw new NotTranslated("Q." + m.Name + " by what isn't a lambda");
                     }
-                    // (acc[0] the seed, acc[j + 1] the step of acc[j] and element j)
-                    var acc = LinqMapTerm("[int]" + TypeOf(accumulator));
-                    ShapeFact(Eq(Sel(acc, KLit.Zero), seed), at);
-                    var next = OverBinder(s.Length, j => step(Sel(acc, j), s.Elem.At(j)), at);
-                    var j2 = Atom();
-                    LinqFact(Over(KLit.Zero, s.Length, j2, Eq(Sel(acc, Plus(j2, KLit.One)), next.At(j2))), at);
+                    // (acc[0] the seed, acc[j + 1] the step of acc[j] and element j: a running value, Running. The step is
+                    // read once, of an accumulator named here, which each layer's recurrence then has as the layer below;
+                    // where its lambda is checked, at an arbitrary index, it is the accumulator there)
+                    var folded = "q$acc" + _queryIds++;
+                    var layers = RunningLayers(TypeOf(accumulator));
+                    var (acc, kept) = ReadsOf(layers);
+                    var next = OverBinder(s.Length, j => step(_checking > 0 ? kept(j) : new KVar(folded), s.Elem.At(j)), at);
+                    Recurs(layers, KLit.Zero, seed, s.Length, (before, j) => KLet.Of(folded, before, next.At(j)), at);
                     if (m.Name == "Fold")
                     {
-                        return Sel(acc, s.Length);
+                        return acc(s.Length);
                     }
                     var i = Atom();
-                    var scanned = new LSeq { Length = s.Length, Elem = KAbs.Of(i, Sel(acc, Plus(i, KLit.One))), Type = accumulator };
+                    var scanned = new LSeq { Length = s.Length, Elem = KAbs.Of(i, acc(Plus(i, KLit.One))), Type = accumulator };
                     return QueryTerm(new QSeq { Make = () => scanned, ElementType = accumulator });
                 }
                 case "Unseen":

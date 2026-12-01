@@ -631,5 +631,37 @@ public static class T
             Assert.Contains("CSV1029", r.Errors("T.WithPrecondition"));
             Assert.True(r.Errors("T.Changed").Length > 0 || r.Methods.Any(m => m.Name.StartsWith("T.Changed.<lambda") && m.Diagnostics.Any(d => d.IsError)), r.Explain("T.Changed"));
         }
+
+        [Fact]
+        public void AProofOfARunningCountOrSumThatFails_Ends()
+        {
+            // (a filter's count and a sum's partial sums are running values with fuel, as Dafny's recursive functions:
+            // what can't be shown of them is reported, not searched for until the time is up)
+            var r = Harness.Verify(@"using System;
+using System.Collections.Generic;
+using System.Linq;
+public static class T
+{
+    public static int Unbounded(List<int> xs) => xs.Where(x => x > 0).Sum(x => x > 1000 ? 0 : x);
+    public static int Plain(List<int> xs) => xs.Sum();
+    public static void Counted(List<int> xs)
+    {
+        var n = xs.Where(x => x > 0).Count();
+        Spec.Assert(n == xs.Count);
+    }
+    public static int Literal(int[] a)
+    {
+        Spec.Requires(a.Length == 5 && a[0] == 1 && a[1] == 2 && a[2] == 3 && a[3] == 4 && a[4] == 5);
+        Spec.Ensures<int>(r => r == 12);
+        return a.Where(x => x > 2).Sum();
+    }
+}");
+            Verifies(r, "T.Literal");
+            foreach (var m in new[] { "T.Unbounded", "T.Plain" })
+            {
+                Assert.Equal(new[] { "CSV1001" }, r.Errors(m));
+            }
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("T.Counted"));
+        }
     }
 }

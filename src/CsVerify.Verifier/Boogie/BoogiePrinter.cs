@@ -765,6 +765,12 @@ namespace CsVerify.Verifier.Boogie
                     _binders.Add(name);
                     try
                     {
+                        // (quantified with the variable of the quantifier it is of, Lowering.Linq's Recurs: one quantifier of
+                        // both, the inner one's triggers its triggers)
+                        if (q.Forall && q.Range == null && q.Trigger is [MOp { Op: "$with" }] && E(q.Body, cx) is string inner && inner.StartsWith("(forall "))
+                        {
+                            return $"(forall {name}: {q.Type}, {inner.Substring("(forall ".Length)}";
+                        }
                         string trigger;
                         _stateElsewhere++;
                         try

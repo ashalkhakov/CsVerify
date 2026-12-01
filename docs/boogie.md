@@ -15,6 +15,8 @@ CSVERIFY_TRACE=1 dotnet csverify src/         # and why each method left out was
 CSVERIFY_TRACE=q dotnet csverify src/         # and how each LINQ call was read: by its definition, or by a case
 CSVERIFY_TRACE_BPL=bad.bpl dotnet csverify src/   # the program as it was where Boogie didn't type check it
 CSVERIFY_SHARE_ALL=1 dotnet csverify src/     # every collection's elements kept as boxes (a test of that storage)
+CSVERIFY_FUEL=2 dotnet csverify src/          # how far back a running count or sum unfolds (6, unless said)
+CSVERIFY_BOOGIE_OUT=out.bpl dotnet test ...   # the Boogie program of a run that has no --boogie-out (a test's)
 ```
 
 ## The pipeline
@@ -1686,11 +1688,41 @@ Not yet (such a method is not verified, CSV1902, with why): what the sweep's tra
 A filter (`Where`; and `Distinct`, `GroupBy`, `Union`, `Intersect`, `Except`, `DistinctBy` over each first
 occurrence) is a count, `c[j + 1] == c[j] + (keep(j) ? 1 : 0)`, and the indices of its matches, `ix`, increasing:
 that fact, `ix[i] < ix[i + 1]`, is triggered on the two indices together, as one alone would make the next and so on
-without end. A first occurrence (no element before it the same) is a map of its own: where it is one, none before is
+without end.
+
+**Fuel.** The count, a `Sum`'s partial sums and a fold's accumulator (`Aggregate`, `Q.Fold`, `Q.Scan`) are running
+values, encoded as Dafny encodes a recursive function (`Lowering.Linq`'s `Running`). The value at an index is of a
+layer, `c[j][ly]`:
+
+```boogie
+assume (forall ly: LayerType :: { c[0][ly] } c[0][ly] == 0);
+assume (forall j: int, ly: LayerType :: { c[j][$LS(ly)] } c[j][$LS(ly)] == c[j][ly]);
+assume (forall j: int, ly: LayerType :: { c[j][$LS(ly)] }
+  1 <= j && j < n + 1 ==> c[j][$LS(ly)] == c[j - 1][ly] + (if keep(j - 1) then 1 else 0));
+```
+
+The step is said of a layer `$LS(ly)` by the layer below it, so it unfolds back from an index only as many steps as
+the term naming it has layers. The program reads the value at `$LS^6($LZ)` (`CSVERIFY_FUEL`); what is said of every
+index (`0 <= c[j] <= j`, the matches' indices) is said at `$LZ`, which unfolds nothing, and
+`c[n][$LS^6($LZ)] == c[n][$LZ]` names the last value at the read layer wherever the count is spoken of. So a proof
+that fails ends: an unprovable `xs.Where(p).Sum(f)` is reported in a second, where the recurrence without layers
+(`c[j + 1]` of `c[j]`, which the solver used of each `c[j]` it made) ran until the time was up.
+- The layer is the last index, as it is a function's argument in Dafny. Layers as maps of their own, or as the
+  first index, are equal maps, which the solver takes to be one array: the bottom layer then unfolds too.
+- The two variables are one quantifier's (`forall j, ly`): nested, each step back would be two instantiations
+  deep, and the facts the solver uses late (a first occurrence's) aren't reached over a sequence of four.
+- Dafny reads at one or two layers and unfolds a function of literals without end (`Lit`). Nothing marks a literal
+  here, so the layers are as many as a sequence written out in a test or a table has elements: a count over more
+  literal elements than that isn't computed.
+- The count no longer unfolds on from its start, so the solver doesn't come to a filter's first two matches by
+  itself. They are said: `c[n] >= 2 ==> ix[0] < ix[1]`. At most one match is shown by them (two rows of one key), as
+  a database's `Single` of a join on keys is.
+- Not bounded yet: the facts of a filter's indices, each of which names a term the other is used of. Where a filter
+  is one of many over the same source (a count in a lambda, one for each outer element) and the proof fails, those
+  still run until the time is up. A first occurrence (no element before it the same) is a map of its own: where it is one, none before is
 the same; where it isn't, `seen[j]`, one before, is. Not the `exists` itself inside the count's facts: each instance
 of that made an element the solver hadn't, whose own instances made more, and a failing group query was undecided.
-(A trigger on the count, `c[j + 1]`, was tried: it doesn't match `c[len(a)]`, so a count of a known length isn't
-proved.) The group queries' failing assertions are decided whole, in seconds.
+The group queries' failing assertions are decided whole, in seconds.
 
 ## How it's checked
 
