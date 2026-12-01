@@ -178,11 +178,25 @@ namespace CsVerify.Verifier.Boogie
         /// A field declared as a collection of its class's own type parameter holds null or a collection of the kind
         /// the object's type argument is ($targ, KernelTypes.TypeArgumentKind): of the field's value at an object.
         /// </summary>
-        public static MExpr OfOwnersKind(MExpr value, MExpr owner, ISymbol field) =>
-            SharedKinds is { Count: > 0 } && CollectionShape(FieldType(field)) is var (element, sort) && IsBoxElement(element) &&
-            element is ITypeParameterSymbol { TypeParameterKind: TypeParameterKind.Type } p && SymbolEqualityComparer.Default.Equals(p.ContainingSymbol, field.ContainingType?.OriginalDefinition)
-                ? OrElse(IsNull(value), Eq(new MOp("$ek", value), Plus(new MLit((sort * 100).ToString()), new MOp(TypeArgumentKind(p), owner))))
-                : null;
+        public static MExpr OfOwnersKind(MExpr value, MExpr owner, ISymbol field)
+        {
+            if (!(SharedKinds is { Count: > 0 }) || !(CollectionShape(FieldType(field)) is var (elements, sort)) || !elements.Any(IsBoxElement))
+            {
+                return null;
+            }
+            // (the tag KernelTypes.KindTag gives the collection's type at the owner's type arguments)
+            MExpr tag = new MLit(sort.ToString());
+            foreach (var element in elements)
+            {
+                bool owned = element is ITypeParameterSymbol { TypeParameterKind: TypeParameterKind.Type } p && SymbolEqualityComparer.Default.Equals(p.ContainingSymbol, field.ContainingType?.OriginalDefinition);
+                if (IsBoxElement(element) && !owned)
+                {
+                    return null;
+                }
+                tag = Plus(new MOp("*", tag, new MLit("100")), owned ? new MOp(TypeArgumentKind((ITypeParameterSymbol)element), owner) : new MLit(KindNumber(element).ToString()));
+            }
+            return OrElse(IsNull(value), Eq(new MOp("$ek", value), tag));
+        }
 
         /// <summary>
         /// An object of a generic class at type arguments the code knows: each one's kind ($targ), where collections

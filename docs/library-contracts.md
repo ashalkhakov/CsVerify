@@ -281,6 +281,18 @@ of each element it is applied to, in any member read so: `Select`, a `Zip`'s or 
 `Select` inside a `SelectMany`'s lambda. The objects are different, none is one there was before, and each has the
 values the lambda gave it. With another lambda, or another source, the call is a library call as before.
 
+A lambda may ask a collection (`x => known.Contains(x)`, `x => names.ContainsKey(x)`: a function of the collection
+and the value) and may state a precondition (`x => { Spec.Requires(x > 0); return 10 / x; }`), which is checked
+of each element the definition applies it to (CSV1001). `Enumerable.Range`, `Repeat` and `Empty` are their
+definitions too, and `Order` and `OrderDescending` are sorts by the element itself.
+
+A query that isn't enumerated where it is made (returned, handed to a method) runs its lambdas later, on whatever
+its source then holds. So each of its lambdas is verified on its own, of any element: `return a.Select(x => 10 / x);`
+reports the division (CSV1009) whatever is known of `a` there, and a lambda that states a precondition is refused
+(CSV1029). A lambda that relies on an earlier stage of the same query still doesn't see it there; enumerate the
+query (`ToList`) where the facts hold. A query kept in a local and enumerated later in the same method is read
+where it is enumerated, of what its source holds then.
+
 `Sum`, `Min`, `Max` and `Average` of `int`, `long` or `double` elements (or of a pure selector's values of those
 types), `LongCount` and `Aggregate` (with a seed, a result selector, or neither) are exact too: a running total,
 minimum, maximum or accumulator, defined one element at a time. `Sum` of integers checks its additions, as .NET

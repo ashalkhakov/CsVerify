@@ -301,5 +301,359 @@ public static class Use
             }
             Assert.Equal(new[] { "CSV1004" }, r.Errors("Use.Wrong"));
         }
+
+        [Fact]
+        public void AGenericClasssSet_IsTheSetTheCodeThatKnowsItsTypeHolds()
+        {
+            var r = Harness.Verify(Usings + @"using CsVerify.Bcl;
+public sealed class Point { public int X; }
+public sealed class Name
+{
+    public readonly string Text;
+    public Name(string text) { Text = text; }
+    public override bool Equals(object? o) => o is Name n && n.Text == Text;
+    public override int GetHashCode() => 0;
+}
+public sealed class Seen<T>
+{
+    public readonly HashSet<T> Set = new();
+    public Seen() { Spec.Ensures(Set.Count == 0 && Set.Members() == Map.Const<T, bool>(false)); }
+    public bool Mark(T x)
+    {
+        Spec.Modifies(ObjSet.Of(Set));
+        Spec.Ensures<bool>(r => r == !Spec.Old(Set.Contains(x)));
+        Spec.Ensures(Set.Members() == Spec.Old(Set.Members()).Update(x, Ghost.Of(true)));
+        Spec.Ensures(Set.Count == Spec.Old(Set.Count) + (Spec.Old(Set.Contains(x)) ? 0 : 1));
+        return Set.Add(x);
+    }
+    public bool Has(T x)
+    {
+        Spec.Modifies(ObjSet.Empty);
+        Spec.Ensures<bool>(r => r == Set.Contains(x));
+        return Set.Contains(x);
+    }
+    public void Forget(T x)
+    {
+        Spec.Modifies(ObjSet.Of(Set));
+        Spec.Ensures(!Set.Contains(x));
+        Set.Remove(x);
+    }
+    public int Visits() { int n = 0; foreach (var x in Set) { if (n < 1000) { n++; } } return n; }
+}
+public static class Use
+{
+    public static void Ints()
+    {
+        var s = new Seen<int>();
+        var first = s.Mark(3);
+        Spec.Assert(first && s.Set.Contains(3) && !s.Set.Contains(4));
+        // (the class's set, written by the code that knows its type: the class reads what was written)
+        s.Set.Add(5);
+        var has = s.Has(5);
+        Spec.Assert(has && s.Set.Count == 2);
+        s.Forget(3);
+        Spec.Assert(!s.Set.Contains(3));
+    }
+    public static void IntsWrong()
+    {
+        var s = new Seen<int>();
+        s.Mark(3);
+        Spec.Assert(s.Set.Contains(4));
+    }
+    // (objects compared by reference: two of them are two members)
+    public static void Objects(Point p, Point q)
+    {
+        Spec.Requires(p != q);
+        var s = new Seen<Point>();
+        s.Mark(p);
+        Spec.Assert(s.Set.Contains(p) && !s.Set.Contains(q));
+    }
+    public static void Strings()
+    {
+        var s = new Seen<string>();
+        s.Mark(""a"");
+        Spec.Assert(s.Set.Contains(""a""));
+    }
+    // (a class with its own Equals: which of its objects are one member isn't known)
+    public static void OwnEquals(Name n)
+    {
+        var s = new Seen<Name>();
+        s.Mark(n);
+        Spec.Assert(s.Set.Contains(n));
+    }
+    public static void OwnEqualsWrong(Name n, Name m)
+    {
+        Spec.Requires(n != m);
+        var s = new Seen<Name>();
+        s.Mark(n);
+        Spec.Assert(!s.Set.Contains(m));
+    }
+    // (sets of two kinds are two objects)
+    public static void TwoKinds()
+    {
+        var a = new Seen<int>();
+        var b = new Seen<string>();
+        a.Mark(1);
+        b.Mark(""x"");
+        Spec.Assert(a.Set.Contains(1) && !a.Set.Contains(2) && b.Set.Contains(""x""));
+    }
+    // (the code that knows the type reads a set of a kind kept as boxes as it reads any)
+    public static void Typed(HashSet<int> set)
+    {
+        Spec.Requires(set.Contains(3));
+        var positive = set.Where(x => x > 0).ToList();
+        Spec.Assert(Spec.Forall(0, positive.Count, i => positive[i] > 0));
+        Spec.Assert(set.Members()[3].Value);
+    }
+}");
+            foreach (var m in new[] { "Seen..ctor", "Seen.Mark", "Seen.Has", "Seen.Forget", "Seen.Visits", "Use.Ints", "Use.Objects", "Use.Strings", "Use.OwnEquals", "Use.TwoKinds", "Use.Typed" })
+            {
+                Assert.True(r.Errors(m).Length == 0, r.Explain(m));
+            }
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("Use.IntsWrong"));
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("Use.OwnEqualsWrong"));
+        }
+
+        [Fact]
+        public void AGenericClasssDictionary_HasKeysAndValuesOfItsTypeParameters()
+        {
+            var r = Harness.Verify(Usings + @"using CsVerify.Bcl;
+public sealed class Point { public int X; }
+public sealed class Cache<K, V> where K : notnull
+{
+    public readonly Dictionary<K, V> Entries = new();
+    public Cache() { Spec.Ensures(Entries.Count == 0); }
+    public void Put(K k, V v)
+    {
+        Spec.Modifies(ObjSet.Of(Entries));
+        Spec.Ensures(Entries.ContainsKey(k) && Ghost.Of(Entries[k]) == Ghost.Of(v));
+        Spec.Ensures(Entries.Domain() == Spec.Old(Entries.Domain()).Update(k, Ghost.Of(true)));
+        Entries[k] = v;
+    }
+    public V Get(K k)
+    {
+        Spec.Requires(Entries.ContainsKey(k));
+        Spec.Modifies(ObjSet.Empty);
+        Spec.Ensures<V>(r => Ghost.Of(r) == Ghost.Of(Entries[k]));
+        return Entries[k];
+    }
+    public bool Find(K k, out V found)
+    {
+        Spec.Modifies(ObjSet.Empty);
+        Spec.Ensures<bool>(r => r == Entries.ContainsKey(k));
+        return Entries.TryGetValue(k, out found!);
+    }
+    public bool Drop(K k)
+    {
+        Spec.Modifies(ObjSet.Of(Entries));
+        Spec.Ensures(!Entries.ContainsKey(k));
+        return Entries.Remove(k);
+    }
+    public int Visits()
+    {
+        int n = 0;
+        foreach (var pair in Entries) { if (n < 1000) { n++; } }
+        foreach (var key in Entries.Keys) { if (n < 1000) { n++; } }
+        return n;
+    }
+}
+// (a dictionary of one type the class knows and one it doesn't)
+public sealed class Index<T>
+{
+    public readonly Dictionary<string, T> ByName = new();
+    public readonly Dictionary<T, int> Rank = new();
+    public Index() { Spec.Ensures(ByName.Count == 0 && Rank.Count == 0 && Rank.Domain() == Map.Const<T, bool>(false)); }
+    public void Name(string name, T x)
+    {
+        Spec.Modifies(ObjSet.Of(ByName));
+        Spec.Ensures(ByName.ContainsKey(name) && Ghost.Of(ByName[name]) == Ghost.Of(x));
+        ByName[name] = x;
+    }
+    public void SetRank(T x, int rank)
+    {
+        Spec.Modifies(ObjSet.Of(Rank));
+        Spec.Ensures(Rank.ContainsKey(x) && Rank[x] == rank);
+        Spec.Ensures(Rank.Domain() == Spec.Old(Rank.Domain()).Update(x, Ghost.Of(true)));
+        Rank[x] = rank;
+    }
+}
+public static class Use
+{
+    public static void Strings()
+    {
+        var c = new Cache<string, int>();
+        c.Put(""a"", 1);
+        Spec.Assert(c.Entries[""a""] == 1);
+        // (the class's dictionary, written by the code that knows its types)
+        c.Entries[""b""] = 2;
+        var b = c.Get(""b"");
+        Spec.Assert(b == 2);
+        var found = c.Find(""b"", out var value);
+        Spec.Assert(found);
+        c.Drop(""a"");
+        Spec.Assert(!c.Entries.ContainsKey(""a""));
+    }
+    public static void StringsWrong()
+    {
+        var c = new Cache<string, int>();
+        c.Put(""a"", 1);
+        Spec.Assert(c.Entries[""a""] == 2);
+    }
+    public static void Mixed(Point p, Point q)
+    {
+        Spec.Requires(p != q);
+        var ix = new Index<Point>();
+        ix.Name(""a"", p);
+        Spec.Assert(ix.ByName[""a""] == p);
+        ix.SetRank(p, 1);
+        Spec.Assert(ix.Rank[p] == 1 && !ix.Rank.ContainsKey(q));
+    }
+    public static void MixedWrong(Point p, Point q)
+    {
+        var ix = new Index<Point>();
+        ix.SetRank(p, 1);
+        Spec.Assert(ix.Rank.ContainsKey(q));
+    }
+    public static long Ints()
+    {
+        var ix = new Index<long>();
+        ix.Name(""a"", 4L);
+        ix.SetRank(4L, 9);
+        Spec.Assert(ix.ByName[""a""] == 4L && ix.Rank[4L] == 9);
+        return ix.ByName[""a""];
+    }
+}");
+            foreach (var m in new[] { "Cache..ctor", "Cache.Put", "Cache.Get", "Cache.Find", "Cache.Drop", "Cache.Visits", "Index..ctor", "Index.Name", "Index.SetRank", "Use.Strings", "Use.Mixed", "Use.Ints" })
+            {
+                Assert.True(r.Errors(m).Length == 0, r.Explain(m));
+            }
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("Use.StringsWrong"));
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("Use.MixedWrong"));
+        }
+
+        [Fact]
+        public void AGenericClasssStackAndQueue_AreTheOnesTheCodeThatKnowsItsTypeHolds()
+        {
+            var r = Harness.Verify(Usings + @"public sealed class Undo<T>
+{
+    public readonly Stack<T> Done = new();
+    public readonly Queue<T> Next = new();
+    public Undo() { Spec.Ensures(Done.Count == 0 && Next.Count == 0); }
+    public void Do(T x)
+    {
+        Spec.Modifies(ObjSet.Of(Done));
+        Spec.Ensures(Done.Count == Spec.Old(Done.Count) + 1 && Ghost.Of(Done.Peek()) == Ghost.Of(x));
+        Done.Push(x);
+    }
+    public T Back()
+    {
+        Spec.Requires(Done.Count > 0);
+        Spec.Modifies(ObjSet.Of(Done));
+        Spec.Ensures(Done.Count == Spec.Old(Done.Count) - 1);
+        Spec.Ensures<T>(r => Ghost.Of(r) == Spec.Old(Ghost.Of(Done.Peek())));
+        return Done.Pop();
+    }
+    public void Later(T x)
+    {
+        Spec.Modifies(ObjSet.Of(Next));
+        Spec.Ensures(Next.Count == Spec.Old(Next.Count) + 1);
+        Next.Enqueue(x);
+    }
+    public T First()
+    {
+        Spec.Requires(Next.Count > 0);
+        Spec.Modifies(ObjSet.Of(Next));
+        Spec.Ensures<T>(r => Ghost.Of(r) == Spec.Old(Ghost.Of(Next.Peek())));
+        return Next.Dequeue();
+    }
+}
+public static class Use
+{
+    public static void Ints()
+    {
+        var u = new Undo<int>();
+        u.Do(1);
+        u.Do(2);
+        Spec.Assert(u.Done.Peek() == 2);
+        // (the class's stack, pushed by the code that knows its type)
+        u.Done.Push(7);
+        var x = u.Back();
+        Spec.Assert(x == 7);
+        u.Next.Enqueue(4);
+        var first = u.First();
+        Spec.Assert(first == 4);
+    }
+    public static void IntsWrong()
+    {
+        var u = new Undo<int>();
+        u.Do(1);
+        var x = u.Back();
+        Spec.Assert(x == 2);
+    }
+}");
+            foreach (var m in new[] { "Undo..ctor", "Undo.Do", "Undo.Back", "Undo.Later", "Undo.First", "Use.Ints" })
+            {
+                Assert.True(r.Errors(m).Length == 0, r.Explain(m));
+            }
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("Use.IntsWrong"));
+        }
+
+        [Fact]
+        public void AGenericMethod_ReadsTheSetTheDictionaryAndTheStackItIsGiven()
+        {
+            var r = Harness.Verify(Usings + @"using CsVerify.Bcl;
+public static class G
+{
+    public static bool AddTo<T>(HashSet<T> set, T x)
+    {
+        Spec.Modifies(ObjSet.Of(set));
+        Spec.Ensures(set.Members() == Spec.Old(set.Members()).Update(x, Ghost.Of(true)));
+        return set.Add(x);
+    }
+    public static V Look<K, V>(Dictionary<K, V> d, K k) where K : notnull
+    {
+        Spec.Requires(d.ContainsKey(k));
+        Spec.Modifies(ObjSet.Empty);
+        Spec.Ensures<V>(r => Ghost.Of(r) == Ghost.Of(d[k]));
+        return d[k];
+    }
+    public static T Top<T>(Stack<T> s)
+    {
+        Spec.Requires(s.Count > 0);
+        Spec.Modifies(ObjSet.Empty);
+        Spec.Ensures<T>(r => Ghost.Of(r) == Ghost.Of(s.Peek()));
+        return s.Peek();
+    }
+}
+public static class Use
+{
+    public static void All()
+    {
+        var set = new HashSet<int>();
+        set.Add(1);
+        G.AddTo(set, 2);
+        Spec.Assert(set.Contains(1) && set.Contains(2) && !set.Contains(3));
+        var d = new Dictionary<string, long>();
+        d[""k""] = 7L;
+        var v = G.Look(d, ""k"");
+        Spec.Assert(v == 7L);
+        var stack = new Stack<bool>();
+        stack.Push(true);
+        var top = G.Top(stack);
+        Spec.Assert(top);
+    }
+    public static void Wrong()
+    {
+        var set = new HashSet<int>();
+        G.AddTo(set, 2);
+        Spec.Assert(set.Contains(3));
+    }
+}");
+            foreach (var m in new[] { "G.AddTo", "G.Look", "G.Top", "Use.All" })
+            {
+                Assert.True(r.Errors(m).Length == 0, r.Explain(m));
+            }
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("Use.Wrong"));
+        }
     }
 }

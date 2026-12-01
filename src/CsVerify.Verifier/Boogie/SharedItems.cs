@@ -85,12 +85,17 @@ namespace CsVerify.Verifier.Boogie
                 }
             }
 
-            // (a collection of a type parameter of the program's whose values are boxes: the parameter)
-            ITypeParameterSymbol Element(ITypeSymbol t) =>
-                (t is IArrayTypeSymbol { IsSZArray: true } a ? a.ElementType
-                 : t is INamedTypeSymbol { TypeArguments: [var of] } n && (CollectionKind(n) == "List" || n.ContainingNamespace?.ToDisplayString() == "System.Collections.Generic" &&
-                     n.Name is "IList" or "IReadOnlyList" or "ICollection" or "IReadOnlyCollection" or "IEnumerable") ? of : null)
-                is ITypeParameterSymbol p && IsTypeParameter(p) && p.DeclaringSyntaxReferences.Length > 0 ? (ITypeParameterSymbol)p.OriginalDefinition : null;
+            // (a collection of type parameters of the program's whose values are boxes: the parameters; a
+            // dictionary's are its keys' and its values')
+            IEnumerable<ITypeParameterSymbol> Elements(ITypeSymbol t) =>
+                (t is IArrayTypeSymbol { IsSZArray: true } a ? new[] { a.ElementType }
+                 : t is INamedTypeSymbol n && (CollectionKind(n) is "List" or "Stack" or "Queue" or "HashSet" or "Dictionary" || n.ContainingNamespace?.ToDisplayString() == "System.Collections.Generic" &&
+                     n.Name is "IList" or "IReadOnlyList" or "ICollection" or "IReadOnlyCollection" or "IEnumerable" && n.TypeArguments.Length == 1) ? n.TypeArguments : Enumerable.Empty<ITypeSymbol>())
+                .OfType<ITypeParameterSymbol>().Where(p => IsTypeParameter(p) && p.DeclaringSyntaxReferences.Length > 0).Select(p => (ITypeParameterSymbol)p.OriginalDefinition);
+
+            // (a stack, a queue, a set or a dictionary: handed over by no call, a method's as a type's)
+            bool Kept(ITypeSymbol t) => t is INamedTypeSymbol n && CollectionKind(n) is "Stack" or "Queue" or "HashSet" or "Dictionary";
+            var kept = new HashSet<ITypeParameterSymbol>(SymbolEqualityComparer.Default);
 
             foreach (var tree in trees)
             {
@@ -129,7 +134,7 @@ namespace CsVerify.Verifier.Boogie
                         case ArgumentSyntax argument:
                             return model.GetOperation(argument) is IArgumentOperation { ArgumentKind: ArgumentKind.Explicit, Parameter: { } taken } &&
                                    taken.ContainingSymbol is IMethodSymbol { MethodKind: not MethodKind.DelegateInvoke } callee && callee.OriginalDefinition.DeclaringSyntaxReferences.Length > 0 &&
-                                   Element(taken.OriginalDefinition.Type) != null;
+                                   Elements(taken.OriginalDefinition.Type).Any();
                         default:
                             return false;
                     }
@@ -158,7 +163,7 @@ namespace CsVerify.Verifier.Boogie
                             continue;
                         }
                         // (an array made for a params parameter of a type parameter's values: made with elements, as boxes)
-                        if (symbol is IMethodSymbol { Parameters: [.., { IsParams: true } rest] } && Element(rest.Type) is ITypeParameterSymbol spread &&
+                        if (symbol is IMethodSymbol { Parameters: [.., { IsParams: true } rest] } && Elements(rest.Type).FirstOrDefault() is ITypeParameterSymbol spread &&
                             (model.GetOperation(node) switch { IInvocationOperation call => call.Arguments, IObjectCreationOperation made => made.Arguments, _ => default }) is { IsDefault: false } arguments &&
                             arguments.Any(x => x.ArgumentKind != ArgumentKind.Explicit && x.Value is IArrayCreationOperation { Initializer.ElementValues.Length: > 0 }))
                         {
@@ -168,19 +173,23 @@ namespace CsVerify.Verifier.Boogie
                                      node is CollectionExpressionSyntax { Elements.Count: > 0 } || node is BaseObjectCreationExpressionSyntax { Initializer: not null };
                         foreach (var type in new[] { info.Type, info.ConvertedType })
                         {
-                            if (!(Element(type) is ITypeParameterSymbol of) || !makes && HandedOn(value))
+                            if (!Elements(type).Any() || !makes && HandedOn(value))
                             {
                                 continue;
                             }
-                            if (reads.Add(of) && System.Environment.GetEnvironmentVariable("CSVERIFY_TRACE") != null)
-                            {
-                                var at = node.GetLocation().GetLineSpan();
-                                System.Console.Error.WriteLine($"a collection of {of.ContainingSymbol.Name}'s {of.Name} is read as boxes: '{node}' ({System.IO.Path.GetFileName(at.Path)}:{at.StartLinePosition.Line + 1})");
-                            }
                             // (and as its member is declared: a field T[] of G<T> read as U[] through G<U>)
-                            if (Element(symbol?.OriginalDefinition switch { IFieldSymbol f => f.Type, IPropertySymbol p => p.Type, IMethodSymbol r => r.ReturnType, IParameterSymbol x => x.Type, _ => null }) is ITypeParameterSymbol declared)
+                            var declared = symbol?.OriginalDefinition switch { IFieldSymbol f => f.Type, IPropertySymbol p => p.Type, IMethodSymbol r => r.ReturnType, IParameterSymbol x => x.Type, _ => null };
+                            foreach (var of in Elements(type).Concat(Elements(declared)).ToList())
                             {
-                                reads.Add(declared);
+                                if (reads.Add(of) && System.Environment.GetEnvironmentVariable("CSVERIFY_TRACE") != null)
+                                {
+                                    var at = node.GetLocation().GetLineSpan();
+                                    System.Console.Error.WriteLine($"a collection of {of.ContainingSymbol.Name}'s {of.Name} is read as boxes: '{node}' ({System.IO.Path.GetFileName(at.Path)}:{at.StartLinePosition.Line + 1})");
+                                }
+                                if (Kept(type) || Kept(declared))
+                                {
+                                    kept.Add(of);
+                                }
                             }
                         }
                     }
@@ -218,7 +227,7 @@ namespace CsVerify.Verifier.Boogie
                 }
             }
             // (a type's own parameter, or one a type's is given to: no call of a method hands its collections over)
-            var ofTypes = new HashSet<ITypeParameterSymbol>(flows.Keys.Concat(reads).Where(p => p.TypeParameterKind == TypeParameterKind.Type), SymbolEqualityComparer.Default);
+            var ofTypes = new HashSet<ITypeParameterSymbol>(flows.Keys.Concat(reads).Where(p => p.TypeParameterKind == TypeParameterKind.Type).Concat(kept), SymbolEqualityComparer.Default);
             for (var next = ofTypes.ToList(); next.Count > 0;)
             {
                 next = next.SelectMany(p => flows.TryGetValue(p, out var to) ? to : Enumerable.Empty<ITypeParameterSymbol>()).Where(ofTypes.Add).ToList();

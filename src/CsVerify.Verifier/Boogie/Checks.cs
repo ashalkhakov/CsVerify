@@ -509,7 +509,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 Expr = r.Math,
                 At = r.Source.At,
-                Check = At(BoogieTranslator.Aux, r.Source.At, $"precondition '{r.Source.At}' of '{m.Name}'", "CSV1001"),
+                Check = At(BoogieTranslator.Aux, r.Source.At, $"precondition '{r.Source.At}' of {(m.MethodKind == MethodKind.AnonymousFunction ? "the lambda" : $"'{m.Name}'")}", "CSV1001"),
             }).ToList();
             // (a postcondition that holds is well-defined, which each return checks, with those before it holding
             // (CSV1012): promised with it, so that a caller's specification may read what it does)

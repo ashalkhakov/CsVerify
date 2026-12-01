@@ -245,7 +245,7 @@ namespace CsVerify.Verifier.Boogie
                             break;
                         }
                         ok &= up is IArgumentOperation { Parent: IInvocationOperation { TargetMethod: var fm } } use && IsQ(fm.ContainingType) &&
-                              (fm.Name is "For" or "Group" && use.Parameter.Ordinal == 1 || fm.Name is "Fold" or "Scan" && use.Parameter.Ordinal == 2) &&
+                              (fm.Name is "For" or "Group" or "Sort" or "ThenSort" && use.Parameter.Ordinal == 1 || fm.Name is "Fold" or "Scan" && use.Parameter.Ordinal == 2) &&
                               fn.Body.Operations is [IReturnOperation { ReturnedValue: not null }];
                         break;
                     }
@@ -297,7 +297,7 @@ namespace CsVerify.Verifier.Boogie
             _quietCalls++;
             try
             {
-                return PureLambda(arg);
+                return PureLambda(arg, contract: true);
             }
             finally
             {
@@ -1088,9 +1088,25 @@ namespace CsVerify.Verifier.Boogie
                 case "ThenSort":
                 {
                     var source = S(0);
-                    if (!(A(1) is KVar name && _lambdaTerms.TryGetValue(name.Name, out var key)) || Op(2).ConstantValue is not { HasValue: true, Value: bool down })
+                    (IOperation, IParameterSymbol, IParameterSymbol) key;
+                    // (a key of the definition's own, a function of the element alone: x => x)
+                    if (Unconverted(Op(1)) is IDelegateCreationOperation { Target: IAnonymousFunctionOperation { Body.Operations: [IReturnOperation { ReturnedValue: { } keyed }], Symbol.Parameters: [var of] } } &&
+                        keyed.DescendantsAndSelf().All(o => o is not (IParameterReferenceOperation or ILocalReferenceOperation or IInstanceReferenceOperation) ||
+                                                           o is IParameterReferenceOperation r && SymbolEqualityComparer.Default.Equals(r.Parameter, of)))
                     {
-                        throw new NotTranslated("Q." + m.Name + " by what isn't a lambda the call gave");
+                        key = (keyed, of, null);
+                    }
+                    else if (A(1) is KVar name && _lambdaTerms.TryGetValue(name.Name, out var given))
+                    {
+                        key = given;
+                    }
+                    else
+                    {
+                        throw new NotTranslated("Q." + m.Name + " by what isn't a lambda the call gave, or a function of the element alone");
+                    }
+                    if (Op(2).ConstantValue is not { HasValue: true, Value: bool down })
+                    {
+                        throw new NotTranslated("Q." + m.Name + " in an order that isn't a constant");
                     }
                     var entry = (key, Resolve(m.TypeArguments[1]), down);
                     var keys = new List<((IOperation, IParameterSymbol, IParameterSymbol), ITypeSymbol, bool)>();

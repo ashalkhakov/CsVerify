@@ -1218,6 +1218,24 @@ functions of it and the arguments, per signature (`Int32.Int32` for `Func<int, i
   - A call of a generic method hands nothing over for these kinds. The caller assumes, of the collection it
     passes, that each element is a box of its type's value (`Items.Box[xs][i] == $box.int($unbox.Int32(...))`), which
     the method's equality and order laws read.
+  - Sets and dictionaries, as Dafny's (`Set` is of `Box`, `Map#Elements` is `[Box]Box`): a model's map is boxed at
+    each type argument that is a type parameter or of a shared kind. `HashSet<int>`'s is
+    `$F.$M.Members.Box: [Ref][Box]bool`; a `Dictionary<string, T>`'s entries are `$F.$M.Entries.Ref.Box` where
+    references aren't shared and `$F.$M.Entries.Box.Box` where they are. The code that knows the type boxes the key
+    at each index and unboxes the value: `Members.Box[s][$box.int(x)]`,
+    `$unbox.Int32(Entries.Box.Box[d][$box.Ref(k)])`. A model in a contract (`Members()`, `Domain()`, `Entries()`,
+    at `Spec.Old`, with `Update`, compared with `Map.Const`) is the storage's map itself, so what a stub says of
+    a set is said of every box: a new `HashSet<int>` has no member, of any kind.
+  - A key is its class of equals. Generic code indexes by `$eqk(b)`, what the type parameter's `Equals` compares.
+    `$eqk($box.int(x)) == $box.int(x)`, and `$eqk($box.Ref(r)) == $box.Ref($eqc(r))`, with `$eqc` a class's own
+    `Equals` (not known). The code that knows the key's type says what the type says: `$refkey(o)` of an object
+    compared by reference and `$keyed(s)` of a string are the reference itself and its own class
+    (`$eqc(o) == o`), so `$eqk` of its box is the box.
+  - A stack, a queue, a set or a dictionary is handed over by no call, so a method's type parameter shares its
+    kinds for them as a type's does. Their tags: `$ek` is `sort * 100 + kind` of one element type (List 1,
+    Stack 2, Queue 3, HashSet 4) and `(5 * 100 + key's) * 100 + value's` of a dictionary.
+  - A variable given by `ref` or `out` through a type parameter is a box at the call: boxed before it (`ref`),
+    unboxed into the variable after it.
 - **A quantified fact of a delegate** (`Spec.Forall(0, n, i => Spec.Post(f, xs[i], r[i]))`) is triggered by its
   indexed reads (`xs[i]`, `r[i]`), each alone, not by the delegate's term, which nothing has until the fact is used:
   a caller reads `r[0]`, and the fact gives `$post` of it.

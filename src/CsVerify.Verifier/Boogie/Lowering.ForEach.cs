@@ -364,7 +364,7 @@ namespace CsVerify.Verifier.Boogie
             if (fe.View == "Keys")
             {
                 // (a key it has: never null)
-                Emit(KAssume.Of(Sel(ModelOf("Domain", fe.Collection).Name, new KVar(fe.Array), Keyed(new KVar(v), fe.Element))));
+                Emit(KAssume.Of(Sel(ModelOf("Domain", fe.Collection).Name, new KVar(fe.Array), Key(new KVar(v), fe.Element))));
                 if (fe.Element.IsReferenceType)
                 {
                     Emit(KAssume.Of(NotNull(new KVar(v))));
@@ -380,16 +380,16 @@ namespace CsVerify.Verifier.Boogie
             }
             else if (CollectionKind(fe.Collection) == "Dictionary")
             {
-                var key = Pair(new KVar(v), fe.Element, "Key");
+                var key = Key(Pair(new KVar(v), fe.Element, "Key"), fe.Collection.TypeArguments[0]);
                 var value = Pair(new KVar(v), fe.Element, "Value");
                 Emit(KAssume.Of(
                 AndAlso(Sel(ModelOf("Domain", fe.Collection).Name, new KVar(fe.Array), key),
-                             Eq(Sel(ModelOf("Entries", fe.Collection).Name, new KVar(fe.Array), key), value))));
+                             Eq(FromItem(Sel(ModelOf("Entries", fe.Collection).Name, new KVar(fe.Array), key), fe.Collection.TypeArguments[1]), value))));
             }
             // (a set's: one of its members, as the version at the start has them, in some order)
             else if (CollectionKind(fe.Collection) == "HashSet")
             {
-                Emit(KAssume.Of(Sel(ModelOf("Members", fe.Collection).Name, new KVar(fe.Array), Keyed(new KVar(v), fe.Element))));
+                Emit(KAssume.Of(Sel(ModelOf("Members", fe.Collection).Name, new KVar(fe.Array), Key(new KVar(v), fe.Element))));
             }
             return new KVar(v);
         }

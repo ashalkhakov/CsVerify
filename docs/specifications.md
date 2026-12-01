@@ -191,7 +191,31 @@ Spec.Assert(r.Count == 2 && r[0] == 4 && r[1] == 8);
 
   `Ghost.Of(a) == Ghost.Of(b)` says two values of `T` are the same value, which `==` can't for a type parameter.
   Nothing is handed over at a call, so such a collection may sit inside other values.
-- A dictionary, a set, a stack or a queue of a type parameter is not read in generic code yet.
+- A `Stack<T>`, a `Queue<T>`, a `HashSet<T>` and a `Dictionary<K, V>` of type parameters (a class's or a
+  method's, one or both of a dictionary's) are read and written in generic code too, and are the ones the code that
+  knows the types holds. A set's member and a dictionary's key are compared as the type parameter's `Equals`
+  compares them: an integer by its value, a string by its content, an object by reference, and an object of a class
+  with its own `Equals` by that, of which nothing is known but that it is an equivalence.
+
+  ```csharp
+  public sealed class Seen<T>
+  {
+      public readonly HashSet<T> Set = new();
+      public bool Mark(T x)
+      {
+          Spec.Modifies(ObjSet.Of(Set));
+          Spec.Ensures(Set.Members() == Spec.Old(Set.Members()).Update(x, Ghost.Of(true)));
+          return Set.Add(x);
+      }
+  }
+
+  var s = new Seen<int>();
+  s.Mark(3);
+  s.Set.Add(5);            // written by the code that knows T is int
+  Spec.Assert(s.Set.Contains(3) && s.Set.Contains(5));
+  ```
+- A variable given by `ref` or `out` to a parameter of a type parameter's type (`bool Find(K key, out V found)`
+  called with an `int` variable) is given as its box and read back.
 
 ## Enabling `CSVERIFY_SPEC`
 

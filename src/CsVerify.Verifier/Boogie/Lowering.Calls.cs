@@ -806,6 +806,16 @@ namespace CsVerify.Verifier.Boogie
         /// A collection's member with a [Pure] stub, of a value (List.IndexOf, Stack.Peek), as the collection's type is
         /// here (in a stub's own contract, its type parameters as this collection's): a function of the collection's models.
         /// </summary>
+        /// <summary>
+        /// An argument of a collection's stub, as the collection compares it: a dictionary's or a set's key by its
+        /// class of equals (a type parameter's value's: $eqk of its box), a string by its content; any other value as it is.
+        /// </summary>
+        private static KExpr Compared(KExpr value, IParameterSymbol taken)
+        {
+            bool key = CollectionKind(taken.ContainingType) is "Dictionary" or "HashSet" && taken.OriginalDefinition.Type is ITypeParameterSymbol { Ordinal: 0 };
+            return IsBoxElement(taken.Type) ? (key ? new KOp("$eqk", value) : value) : CustomEquality(taken.Type) && !key ? value : Keyed(value, taken.Type);
+        }
+
         private IMethodSymbol CollectionFunction(IMethodSymbol m)
         {
             if (m.ReturnsVoid || m.IsStatic || m.IsGenericMethod || !(m.ContainingType is INamedTypeSymbol t))
@@ -814,8 +824,11 @@ namespace CsVerify.Verifier.Boogie
             }
             if (t.TypeArguments.Any(a => a is ITypeParameterSymbol))
             {
-                var args = t.TypeArguments.Select(Actual).ToArray();
-                if (args.Any(a => a is ITypeParameterSymbol))
+                // (of a type parameter's values: the collection's own parameter stands for it, one function for them all;
+                // a list's, a stack's and a queue's elements no stub compares)
+                var args = t.TypeArguments.Select(Actual).Select((a, k) => IsBoxElement(a) ? t.OriginalDefinition.TypeParameters[k] : a).ToArray();
+                if (args.Any(a => a is ITypeParameterSymbol && !IsBoxElement(a)) ||
+                    args.Any(IsBoxElement) && !(CollectionKind(t) is "Dictionary" or "HashSet") && m.Name is "Contains" or "IndexOf" or "LastIndexOf" or "BinarySearch")
                 {
                     return null;
                 }
@@ -1469,10 +1482,12 @@ namespace CsVerify.Verifier.Boogie
             var constructed = callee;
             // (a list's member: the procedure of its stub, as it is for this list's kind)
             bool list = IsCollection(callee.ContainingType);
-            // (a list of a type parameter's values: one stub for them all, the list's own, of boxes)
-            if (list && ((INamedTypeSymbol)callee.ContainingType).TypeArguments.Any(IsBoxElement))
+            // (a collection of a type parameter's values: one stub for them all, of boxes where the collection's own
+            // type parameter stands for it)
+            if (list && callee.ContainingType is INamedTypeSymbol { TypeArguments: var typeArguments } of && typeArguments.Any(IsBoxElement))
             {
-                callee = callee.OriginalDefinition;
+                var own = of.OriginalDefinition.Construct(typeArguments.Select((a, k) => IsBoxElement(a) ? of.OriginalDefinition.TypeParameters[k] : a).ToArray());
+                callee = own.GetMembers(callee.Name).OfType<IMethodSymbol>().First(m => SymbolEqualityComparer.Default.Equals(m.OriginalDefinition, callee.OriginalDefinition));
             }
             bool listCtor = list && callee.MethodKind == MethodKind.Constructor || callee.MethodKind == MethodKind.Constructor && IsStruct(callee.ContainingType);
             if (list)
@@ -1487,7 +1502,9 @@ namespace CsVerify.Verifier.Boogie
                 }
                 // (a list of data values: its stubs compare elements as references, which data values aren't; nor are
                 // structs, but those whose equality is their value's, a typed id)
-                if (((INamedTypeSymbol)callee.ContainingType).TypeArguments.Any(a => IsData(a) || IsStruct(a) && !IsComparedStruct(a) || IsBoxElement(a)) &&
+                // (a type parameter's values in a list are compared by no stub; a set's and a dictionary's keys are, as the parameter's Equals does)
+                if (((INamedTypeSymbol)callee.ContainingType).TypeArguments.Any(a => IsData(a) || IsStruct(a) && !IsComparedStruct(a) ||
+                                                                                   IsBoxElement(a) && !(CollectionKind(callee.ContainingType) is "Dictionary" or "HashSet")) &&
                     callee.Name is "Contains" or "IndexOf" or "LastIndexOf" or "Remove" or "BinarySearch")
                 {
                     throw new NotTranslated("a list of data values' " + callee.Name);
@@ -1575,6 +1592,24 @@ namespace CsVerify.Verifier.Boogie
                     }
                 }
             }
+            // (a variable given by reference to a parameter of a type parameter's: the callee has a box, the variable's
+            // value boxed going in and what the callee left unboxed coming back)
+            var boxed = new List<(string variable, string box, ITypeSymbol taken, ITypeSymbol given)>();
+            for (int i = 0; i < refOuts.Count && !list; i++)
+            {
+                var (ordinal, variable) = refOuts[i];
+                var (taken, given) = (callee.OriginalDefinition.Parameters[ordinal].Type, constructed.Parameters[ordinal].Type);
+                if (IsTypeParameter(taken) && !IsTypeParameter(given))
+                {
+                    var box = Declare("t$" + _temps++, taken);
+                    if (callee.Parameters[ordinal].RefKind == RefKind.Ref)
+                    {
+                        Emit(KAssign.Of(box, Box(new KVar(variable), taken, given)));
+                    }
+                    boxed.Add((variable, box, taken, given));
+                    refOuts[i] = (ordinal, box);
+                }
+            }
             var ins = ordered.Where(a => a.Parameter.RefKind != RefKind.Out).ToList();
             // (an in argument of a value: its value; of a cell the callee may write, not translated)
             // (a local, a parameter, or an array's cell the callee doesn't touch arrays besides; a
@@ -1631,9 +1666,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 var ordinal = ins[k].Parameter.Ordinal;
                 // (a collection's key, of a dictionary or a set: as it compares them; a list's elements are what they are)
-                args[ordinal] = list ? (CustomEquality(ins[k].Parameter.Type) && !(CollectionKind(callee.ContainingType) is "Dictionary" or "HashSet" &&
-                                                                                   callee.OriginalDefinition.Parameters[ordinal].Type is ITypeParameterSymbol { Ordinal: 0 })
-                                        ? inValues[k] : Keyed(inValues[k], ins[k].Parameter.Type)) : Box(inValues[k], callee.OriginalDefinition.Parameters[ordinal].Type, ins[k].Parameter.Type);
+                args[ordinal] = list ? Compared(inValues[k], callee.Parameters[ordinal]) : Box(inValues[k], callee.OriginalDefinition.Parameters[ordinal].Type, ins[k].Parameter.Type);
             }
             if (value != null)
             {
@@ -1746,6 +1779,10 @@ namespace CsVerify.Verifier.Boogie
                 At = call.Syntax,
                 RefOuts = refOuts,
             });
+            foreach (var (variable, box, taken, given) in boxed)
+            {
+                Emit(KAssign.Of(variable, Unbox(new KVar(box), taken, given)));
+            }
             // (and back: the items of each list it was handed are here what that code left of them)
             foreach (var (given, known, generic) in handed)
             {

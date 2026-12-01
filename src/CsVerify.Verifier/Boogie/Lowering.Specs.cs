@@ -351,6 +351,12 @@ namespace CsVerify.Verifier.Boogie
                 case IPropertyReferenceOperation sk when IsPair(sk.Instance?.Type) && sk.Property.Name is "Key" or "Value":
                     return Pair(Spec(sk.Instance, result), sk.Instance.Type, sk.Property.Name);
                 // (a ghost map: a Boogie map; a ghost value's Value: the value)
+                // (a collection's model: its storage's map, at the key and of the value as the storage has them)
+                case IPropertyReferenceOperation mi when mi.Property.IsIndexer && SpecSymbols.IsCsVerifyType(mi.Instance?.Type, "Map`2") && mi.Arguments.Length == 1 && ModelMap(mi.Instance) is var (ixOf, ixModel):
+                {
+                    var stored = Sel(StoredMap(mi.Instance, result, ixOf, ixModel), ModelKey(Spec(mi.Arguments[0].Value, result), ixOf.TypeArguments[0]));
+                    return ixModel == "Entries" ? FromItem(stored, ixOf.TypeArguments[1]) : stored;
+                }
                 case IPropertyReferenceOperation mi when mi.Property.IsIndexer && SpecSymbols.IsCsVerifyType(mi.Instance?.Type, "Map`2") && mi.Arguments.Length == 1:
                     return Sel(Spec(mi.Instance, result), Spec(mi.Arguments[0].Value, result));
                 case IPropertyReferenceOperation gv when gv.Property.Name == "Value" && SpecSymbols.IsCsVerifyType(gv.Instance?.Type, "Ghost`1"):
@@ -487,6 +493,11 @@ namespace CsVerify.Verifier.Boogie
                                              (sb.OperatorMethod == null || IsString(sb.OperatorMethod.ContainingType)) &&
                                              sb.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals or BinaryOperatorKind.Add:
                     return RelationalStrings(sb, StringBinary(sb.OperatorKind, Spec(sb.LeftOperand, result), Spec(sb.RightOperand, result)), Spec(sb.LeftOperand, result), Spec(sb.RightOperand, result));
+                // (two maps of one collection's model, or one and a constant map: as the storage has them)
+                case IBinaryOperation mb when mb.OperatorMethod != null && mb.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals &&
+                                              SpecSymbols.IsCsVerifyType(mb.OperatorMethod.ContainingType, "Map`2") && (ModelMap(mb.LeftOperand) ?? ModelMap(mb.RightOperand)) is var (eqOf, eqModel) &&
+                                              new[] { mb.LeftOperand, mb.RightOperand }.All(x => ModelMap(x) != null || ConstMap(x) != null):
+                    return new KOp(mb.OperatorKind == BinaryOperatorKind.Equals ? "==" : "!=", StoredMap(mb.LeftOperand, result, eqOf, eqModel), StoredMap(mb.RightOperand, result, eqOf, eqModel));
                 case IBinaryOperation gb when gb.OperatorMethod != null && gb.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals &&
                                               (SpecSymbols.IsCsVerifyType(gb.OperatorMethod.ContainingType, "Seq`1") || SpecSymbols.IsCsVerifyType(gb.OperatorMethod.ContainingType, "Ghost`1") || IsObjSet(gb.OperatorMethod.ContainingType) ||
                                                SpecSymbols.IsCsVerifyType(gb.OperatorMethod.ContainingType, "Map`2")):
@@ -548,7 +559,8 @@ namespace CsVerify.Verifier.Boogie
                 // (a list's model: its size, its version, its elements; Count and the indexer as their contracts say)
                 case IInvocationOperation mo when SpecSymbols.IsModel(mo.TargetMethod.OriginalDefinition) && mo.Arguments.Length == 1 &&
                                                   CollectionOf(Unconverted(mo.Arguments[0].Value).Type) is INamedTypeSymbol mc && ModelOf(mo.TargetMethod.Name, mc) != null:
-                    return Model(mo.TargetMethod.Name, mc, Spec(Unconverted(mo.Arguments[0].Value), result));
+                    return ModelMap(mo) != null ? MapOfValues(StoredMap(mo, result, mc, mo.TargetMethod.Name), mc, mo.TargetMethod.Name, mo.Syntax)
+                        : Model(mo.TargetMethod.Name, mc, Spec(Unconverted(mo.Arguments[0].Value), result));
                 // (a model a stub declares of its own, [Model] Len(b), At(b, i): a map of the objects, and of its other arguments)
                 case IInvocationOperation um when SpecSymbols.IsModel(um.TargetMethod.OriginalDefinition) && um.TargetMethod.IsStatic && um.Arguments.Length >= 1 &&
                                                   um.TargetMethod.Parameters.Skip(1).All(x => Scalar(x.Type)) && InSubset(um.TargetMethod.ReturnType) && !um.TargetMethod.IsGenericMethod:
@@ -561,6 +573,8 @@ namespace CsVerify.Verifier.Boogie
                 case IInvocationOperation lcon when lcon.Instance != null && CollectionOf(lcon.Instance.Type) is INamedTypeSymbol lcl && CollectionKind(lcl) == "List" &&
                                                     lcon.TargetMethod.Name == "Contains" && lcon.Arguments.Length == 1:
                     return SpecListContains(lcon, lcl, result);
+                case IInvocationOperation mu when SpecSymbols.IsCsVerifyType(mu.TargetMethod.ContainingType, "Map`2") && mu.TargetMethod.Name == "Update" && mu.Instance != null && ModelMap(mu) is var (upOf, upModel):
+                    return MapOfValues(StoredMap(mu, result, upOf, upModel), upOf, upModel, mu.Syntax);
                 case IInvocationOperation mu when SpecSymbols.IsCsVerifyType(mu.TargetMethod.ContainingType, "Map`2") && mu.TargetMethod.Name == "Update" && mu.Instance != null:
                     return Store(Spec(mu.Instance, result), Spec(mu.Arguments[0].Value, result), Spec(mu.Arguments[1].Value, result));
                 case IInvocationOperation mk when SpecSymbols.IsCsVerifyType(mk.TargetMethod.ContainingType, "Map") && mk.TargetMethod.Name == "Const" && mk.Arguments.Length == 1:
@@ -775,7 +789,7 @@ namespace CsVerify.Verifier.Boogie
             }
             _p.AddStub(fm);
             var ordered = cm.Arguments.OrderBy(a => a.Parameter.Ordinal).ToList();
-            var args = ordered.Select(a => (KExpr)(CustomEquality(fm.Parameters[a.Parameter.Ordinal].Type) ? Spec(a.Value, result) : Keyed(Spec(a.Value, result), fm.Parameters[a.Parameter.Ordinal].Type))).ToArray();
+            var args = ordered.Select(a => Compared(Spec(a.Value, result), fm.Parameters[a.Parameter.Ordinal])).ToArray();
             return new KFnCall
             {
                 Callee = fm,
@@ -842,12 +856,93 @@ namespace CsVerify.Verifier.Boogie
                 range: AndAlso(Le(KLit.Zero, new KVar(v)), Lt(new KVar(v), Sel(SizeMap, of)))));
         }
 
+        /// <summary>
+        /// The collection a ghost map is a model of, and the model (Members, Domain, Entries): the model itself, at an
+        /// earlier state, updated, one of two. Null of any other map. Such a map is the collection's storage's: its
+        /// keys and values are boxes where the storage keeps them so, as the elements of Dafny's sets and maps are.
+        /// </summary>
+        private (INamedTypeSymbol collection, string model)? ModelMap(IOperation e) => e switch
+        {
+            IConversionOperation c => ModelMap(c.Operand),
+            IParenthesizedOperation p => ModelMap(p.Operand),
+            IConditionalOperation q => ModelMap(q.WhenTrue) ?? ModelMap(q.WhenFalse),
+            IInvocationOperation { TargetMethod.Name: "Old", Arguments.Length: 1 } old when SpecSymbols.IsSpecClass(old.TargetMethod.ContainingType) => ModelMap(old.Arguments[0].Value),
+            IInvocationOperation { TargetMethod.Name: "Update", Instance: { } updated } mu when SpecSymbols.IsCsVerifyType(mu.TargetMethod.ContainingType, "Map`2") => ModelMap(updated),
+            IInvocationOperation { TargetMethod.Name: "Members" or "Domain" or "Entries", Arguments.Length: 1 } mo when SpecSymbols.IsModel(mo.TargetMethod.OriginalDefinition) &&
+                CollectionOf(Unconverted(mo.Arguments[0].Value).Type) is INamedTypeSymbol mc && ModelOf(mo.TargetMethod.Name, mc) != null => (mc, mo.TargetMethod.Name),
+            _ => null,
+        };
+
+        /// <summary>Map.Const's value; null of any other expression.</summary>
+        private static IOperation ConstMap(IOperation e) => e switch
+        {
+            IConversionOperation c => ConstMap(c.Operand),
+            IParenthesizedOperation p => ConstMap(p.Operand),
+            IInvocationOperation { TargetMethod.Name: "Const", Arguments.Length: 1 } mk when SpecSymbols.IsCsVerifyType(mk.TargetMethod.ContainingType, "Map") => mk.Arguments[0].Value,
+            _ => null,
+        };
+
+        /// <summary>A map of a collection's model (ModelMap), or a constant one compared with it, as the storage has it.</summary>
+        private KExpr StoredMap(IOperation e, IParameterSymbol result, INamedTypeSymbol of, string model)
+        {
+            var (key, value) = (of.TypeArguments[0], model == "Entries" ? of.TypeArguments[1] : null);
+            switch (e)
+            {
+                case IConversionOperation c: return StoredMap(c.Operand, result, of, model);
+                case IParenthesizedOperation p: return StoredMap(p.Operand, result, of, model);
+                case IConditionalOperation q: return Ite(Spec(q.Condition, result), StoredMap(q.WhenTrue, result, of, model), StoredMap(q.WhenFalse, result, of, model));
+                case IInvocationOperation { TargetMethod.Name: "Old" } old when SpecSymbols.IsSpecClass(old.TargetMethod.ContainingType):
+                    _inOld++;
+                    try
+                    {
+                        return Old(StoredMap(old.Arguments[0].Value, result, of, model));
+                    }
+                    finally
+                    {
+                        _inOld--;
+                    }
+                case IInvocationOperation { TargetMethod.Name: "Update", Instance: { } updated } mu when SpecSymbols.IsCsVerifyType(mu.TargetMethod.ContainingType, "Map`2"):
+                {
+                    var to = Spec(mu.Arguments[1].Value, result);
+                    return Store(StoredMap(updated, result, of, model), ModelKey(Spec(mu.Arguments[0].Value, result), key), value == null ? to : ToItem(to, value));
+                }
+                case var _ when ConstMap(e) is IOperation constant:
+                {
+                    var to = Spec(constant, result);
+                    return new KOp("map.const." + StoredType(key), value == null ? to : ToItem(to, value));
+                }
+                case IInvocationOperation mo: return Model(model, of, Spec(Unconverted(mo.Arguments[0].Value), result));
+                default: throw new NotTranslated("a map of a collection's model: " + e.Syntax);
+            }
+        }
+
+        /// <summary>
+        /// A key of a model's map as the storage has it. A collection's stub is given its keys as they are compared
+        /// (Call), so only the box is left to make there.
+        /// </summary>
+        private KExpr ModelKey(KExpr k, ITypeSymbol type) =>
+            _contract.IsStub && IsCollection(_m.ContainingType) ? (IsBoxElement(type) ? k : ToItem(k, type)) : Key(k, type);
+
+        /// <summary>
+        /// A model's map where the program takes a ghost map of the collection's values (not indexed, updated or
+        /// compared where it is): the storage's own, where that has the values as they are.
+        /// </summary>
+        private KExpr MapOfValues(KExpr stored, INamedTypeSymbol of, string model, SyntaxNode at)
+        {
+            var kept = model == "Entries" ? of.TypeArguments : of.TypeArguments.Take(1);
+            if (kept.Any(t => BoxStored(t) && !IsBoxElement(t)))
+            {
+                throw new NotTranslated("a collection's model as a map of its values, which its storage keeps as boxes: " + at);
+            }
+            return stored;
+        }
+
         private KExpr SpecContainsKey(IInvocationOperation ck, INamedTypeSymbol cd, IParameterSymbol result)
         {
             var model = ModelOf(CollectionKind(cd) == "Dictionary" ? "Domain" : "Members", cd);
             _p.Models[model.Name] = model;
             var of = Spec(ck.Instance, result);
-            return AndAlso(NotNull(of), Sel(model.Name, of, Keyed(Spec(ck.Arguments[0].Value, result), ck.Arguments[0].Value.Type)));
+            return AndAlso(NotNull(of), Sel(model.Name, of, Key(Spec(ck.Arguments[0].Value, result), cd.TypeArguments[0])));
         }
 
         private KExpr SpecCollectionIndexer(IPropertyReferenceOperation li, INamedTypeSymbol ic, IParameterSymbol result)
@@ -862,12 +957,12 @@ namespace CsVerify.Verifier.Boogie
                 Model = items.Name,
                 Domain = dict ? bound.Name : null,
                 Array = Spec(li.Instance, result),
-                Index = dict ? Keyed(Spec(li.Arguments[0].Value, result), li.Arguments[0].Value.Type) : Spec(li.Arguments[0].Value, result),
+                Index = dict ? Key(Spec(li.Arguments[0].Value, result), ic.TypeArguments[0]) : Spec(li.Arguments[0].Value, result),
                 InSpec = true,
                 At = li.Syntax,
                 ArrayAt = li.Instance.Syntax,
             };
-            return dict ? read : FromItem(read, ic.TypeArguments[0]);
+            return FromItem(read, ic.TypeArguments[dict ? 1 : 0]);
         }
 
         private KExpr SpecImpureProperty(IPropertyReferenceOperation npr)

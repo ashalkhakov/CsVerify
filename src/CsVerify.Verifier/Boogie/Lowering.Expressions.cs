@@ -1558,8 +1558,8 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                 _p.Models[m.Name] = m;
             }
             var otherwise = args.Count == 3 ? values[2] : Default(valueType) ?? throw new NotTranslated("a default of " + valueType);
-            var key = Keyed(values[1], keyType);
-            return Ite(Sel(ModelOf("Domain", dictionary).Name, values[0], key), Sel(ModelOf("Entries", dictionary).Name, values[0], key), otherwise);
+            var key = Key(values[1], keyType);
+            return Ite(Sel(ModelOf("Domain", dictionary).Name, values[0], key), FromItem(Sel(ModelOf("Entries", dictionary).Name, values[0], key), valueType), otherwise);
         }
 
         /// <summary>

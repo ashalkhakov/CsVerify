@@ -387,19 +387,28 @@ namespace CsVerify.Verifier.Boogie
             Line("const $LZ: LayerType;");
             Line("function $LS(ly: LayerType): LayerType;");
             Optional("$canBeCanceled(", "function $canBeCanceled(t: Ref): bool; // a cancellation token's, which never changes");
-            Optional("$eqc(", "function $eqc(o: Ref): Ref; // a class's own Equals: its class of equals, not known");
+            Optional("$eqc(|$eqk(|$refkey(", "function $eqc(o: Ref): Ref; // a class's own Equals: its class of equals, not known");
             Optional("$refEq(", "function $refEq(a: Ref, b: Ref): bool; // anonymous objects' references compared: not known");
             Optional("$strOf(", "function $strOf(o: Ref): Ref; // a string as an object: its contents");
             Optional("$sfRef(","function $sfRef(k: int): Ref; // a static readonly field's value, which never changes");
             Optional("$sfInt(", "function $sfInt(k: int): int;");
             Optional("$sfBool(", "function $sfBool(k: int): bool;");
-            Optional("$eqc(", "axiom (forall o: Ref :: { $eqc(o) } o != null ==> $eqc(o) != null);");
+            Optional("$eqc(|$eqk(|$refkey(", "axiom (forall o: Ref :: { $eqc(o) } o != null ==> $eqc(o) != null);");
+            Optional("$eqc(|$eqk(|$refkey(", "axiom $eqc(null) == null;");
+            Optional("$eqc(|$eqk(|$refkey(", "axiom (forall o: Ref :: { $eqc($eqc(o)) } $eqc($eqc(o)) == $eqc(o));");
+            // (a reference a dictionary or a set compares as it is, which its type says where it is the key: its own class)
+            Optional("$refkey(", "function $refkey(o: Ref): Ref;");
+            Optional("$refkey(", "axiom (forall o: Ref :: { $refkey(o) } $refkey(o) == o && $eqc(o) == o);");
             // (a type parameter's Equals, GetHashCode and CompareTo: what every implementation keeps to; an integer's and a
             // bool's are of their values)
             Optional("$eqk(", "function $eqk(b: Box): Box; // a type parameter's Equals: its class of equals, not known");
             Optional("$eqk(", "axiom (forall b: Box :: { $eqk(b) } $eqk(b) == $eqk($box.Ref(null)) ==> b == $box.Ref(null));");
             Optional("$eqk(", "axiom (forall x: int :: { $eqk($box.int(x)) } $eqk($box.int(x)) == $box.int(x));");
             Optional("$eqk(", "axiom (forall x: bool :: { $eqk($box.bool(x)) } $eqk($box.bool(x)) == $box.bool(x));");
+            // (a reference's class is its box's: what a class's own Equals says of it, a string its own)
+            Optional("$eqk(", "axiom (forall r: Ref :: { $eqk($box.Ref(r)) } $eqk($box.Ref(r)) == $box.Ref($eqc(r)));");
+            Optional("$eqk(", "axiom (forall b: Box :: { $eqk($eqk(b)) } $eqk($eqk(b)) == $eqk(b));");
+            Optional("$eqk(", "axiom (forall s: Ref :: { $keyed(s) } $eqc(s) == s);");
             // (and only an integer's box is of an integer's class: a reference's class is never one)
             Optional("$eqk(", "axiom (forall b: Box :: { $eqk(b) } $eqk(b) == $box.int($unbox.int($eqk(b))) ==> b == $eqk(b));");
             Optional("$eqk(", "axiom (forall b: Box :: { $eqk(b) } $eqk(b) == $box.bool($unbox.bool($eqk(b))) ==> b == $eqk(b));");
@@ -570,8 +579,8 @@ namespace CsVerify.Verifier.Boogie
             Line("axiom (forall a: Ref, b: Ref, i: int :: { sat(scat(a, b), i) } 0 <= i && i < sl(a) + sl(b) ==> sat(scat(a, b), i) == (if i < sl(a) then sat(a, i) else sat(b, i - sl(a))));");
             Line("function sdiff(a: Ref, b: Ref): int;");
             Optional("$keyed(", "// a collection's string key: the string itself, marked; two marked keys of one content are one key (a string is its characters)");
-            Optional("$keyed(", "function $key(s: Ref): bool;");
-            Optional("$keyed(", "function $keyed(s: Ref): Ref;");
+            Optional("$keyed(|$eqk(", "function $key(s: Ref): bool;");
+            Optional("$keyed(|$eqk(", "function $keyed(s: Ref): Ref;");
             Optional("$keyed(", "axiom (forall s: Ref :: { $keyed(s) } $keyed(s) == s && $key(s));");
             Optional("$keyed(", "axiom (forall a: Ref, b: Ref :: { $key(a), $key(b) } a != null && b != null && a != b && slen(a) == slen(b) ==> 0 <= sdiff(a, b) && sdiff(a, b) < slen(a) && sat(a, sdiff(a, b)) != sat(b, sdiff(a, b)));");
             Line("// what is read from memory is in its type's range");

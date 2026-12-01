@@ -516,5 +516,120 @@ public static class T
             Assert.Contains(r["T.NotDistinct"].Diagnostics, d => d.Id == "CSV1001" && d.Message.Contains("Q.Unseen(Select(source, keySelector), i)"));
             LambdaFails(r, "CSV1009", "T.AnyElement");
         }
+
+        [Fact]
+        public void ASequenceMadeOfNoSource_IsItsDefinitionToo()
+        {
+            // (Range, Repeat and Empty have no source; Order's key is its definition's own lambda, x => x)
+            var r = Harness.Verify(@"using System;
+using System.Collections.Generic;
+using System.Linq;
+public static class T
+{
+    public static void Made(int n)
+    {
+        Spec.Requires(0 <= n && n < 100);
+        var range = Enumerable.Range(5, n).ToList();
+        Spec.Assert(range.Count == n && Spec.Forall(0, n, i => range[i] == 5 + i));
+        var same = Enumerable.Repeat(7, n).ToList();
+        Spec.Assert(Spec.Forall(0, same.Count, i => same[i] == 7));
+        var none = Enumerable.Empty<int>().ToList();
+        Spec.Assert(none.Count == 0);
+        var even = Enumerable.Range(0, n).Select(i => i * 2).Where(x => x > 3).ToList();
+        Spec.Assert(Spec.Forall(0, even.Count, i => even[i] > 3));
+    }
+    public static List<int> AnyCount(int n) => Enumerable.Range(0, n).ToList();
+    public static void Ordered(List<int> xs)
+    {
+        var up = xs.Order().ToList();
+        Spec.Assert(up.Count == xs.Count && Spec.Forall(0, up.Count - 1, i => up[i] <= up[i + 1]));
+        var down = xs.OrderDescending().ToList();
+        Spec.Assert(Spec.Forall(0, down.Count - 1, i => down[i] >= down[i + 1]));
+    }
+    public static void OrderedWrong(List<int> xs)
+    {
+        var up = xs.Order().ToList();
+        Spec.Assert(Spec.Forall(0, up.Count - 1, i => up[i] < up[i + 1]));
+    }
+}");
+            Verifies(r, "T.Made", "T.Ordered");
+            Assert.Contains(r["T.AnyCount"].Diagnostics, d => d.Id == "CSV1001" && d.Message.Contains("count >= 0"));
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("T.OrderedWrong"));
+        }
+
+        [Fact]
+        public void ALambdaThatAsksACollection_OrHasAPrecondition_IsAFunctionOfItsArguments()
+        {
+            // (a set's Contains is a function of the set and the value; a lambda's Spec.Requires is checked of each
+            // element the definition applies it to)
+            var r = Harness.Verify(@"using System;
+using System.Collections.Generic;
+using System.Linq;
+public static class T
+{
+    public static void Known(List<int> xs, HashSet<int> known, Dictionary<int, string> names)
+    {
+        var kept = xs.Where(x => known.Contains(x)).ToList();
+        Spec.Assert(Spec.Forall(0, kept.Count, i => known.Contains(kept[i])));
+        var named = xs.Where(x => names.ContainsKey(x)).ToList();
+        Spec.Assert(Spec.Forall(0, named.Count, i => names.ContainsKey(named[i])));
+    }
+    public static void KnownWrong(List<int> xs, HashSet<int> known)
+    {
+        var kept = xs.Where(x => known.Contains(x)).ToList();
+        Spec.Assert(Spec.Forall(0, kept.Count, i => !known.Contains(kept[i])));
+    }
+    public static List<int> Positive(List<int> xs)
+    {
+        Spec.Requires(Spec.Forall(0, xs.Count, i => xs[i] > 0));
+        return xs.Select(x => { Spec.Requires(x > 0); return 10 / x; }).ToList();
+    }
+    public static List<int> Filtered(List<int> xs) => xs.Where(x => x > 0).Select(x => { Spec.Requires(x > 0); return 10 / x; }).ToList();
+    public static List<int> Any(List<int> xs) => xs.Select(x => { Spec.Requires(x > 0); return 10 / x; }).ToList();
+}");
+            Verifies(r, "T.Known", "T.Positive", "T.Filtered");
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("T.KnownWrong"));
+            Assert.Contains(r["T.Any"].Diagnostics, d => d.Id == "CSV1001" && d.Message.Contains("precondition 'x > 0' of the lambda"));
+        }
+
+        [Fact]
+        public void AQueryKeptAsAValue_RunsItsLambdasLater_OnAnyElement()
+        {
+            // (a query returned is enumerated by its caller, when the array may hold anything: its lambda is verified on
+            // its own, and one enumerated here after the array changed is given what the array holds then)
+            var r = Harness.Verify(@"using System;
+using System.Collections.Generic;
+using System.Linq;
+public static class T
+{
+    public static IEnumerable<int> Kept(int[] a)
+    {
+        Spec.Requires(Spec.Forall(0, a.Length, i => a[i] != 0));
+        return a.Select(x => 10 / x);
+    }
+    public static IEnumerable<int> Total(int[] a) => a.Select(x => x == 0 ? 0 : 10 / x);
+    public static IEnumerable<int> WithPrecondition(int[] a)
+    {
+        Spec.Requires(Spec.Forall(0, a.Length, i => a[i] != 0));
+        return a.Select(x => { Spec.Requires(x != 0); return 10 / x; });
+    }
+    public static List<int> Here(int[] a)
+    {
+        Spec.Requires(Spec.Forall(0, a.Length, i => a[i] != 0));
+        return a.Select(x => 10 / x).ToList();
+    }
+    public static List<int> Changed(int[] a)
+    {
+        Spec.Requires(a.Length > 0 && Spec.Forall(0, a.Length, i => a[i] != 0));
+        var q = a.Select(x => 10 / x);
+        a[0] = 0;
+        return q.ToList();
+    }
+}");
+            Verifies(r, "T.Total", "T.Here");
+            LambdaFails(r, "CSV1009", "T.Kept");
+            Assert.Contains("CSV1029", r.Errors("T.WithPrecondition"));
+            Assert.True(r.Errors("T.Changed").Length > 0 || r.Methods.Any(m => m.Name.StartsWith("T.Changed.<lambda") && m.Diagnostics.Any(d => d.IsError)), r.Explain("T.Changed"));
+        }
     }
 }

@@ -994,10 +994,24 @@ namespace CsVerify.Verifier.Boogie
             CollectionKind(t) is string kind && ((INamedTypeSymbol)t).TypeArguments.Select((a, i) => FuncValue(a) || IsOpaqueElement(a) || IsComparedStruct(a) ||
                 // (a dictionary's values may be data, which it never compares; a list's elements too, where it doesn't
                 // compare them: Lowering refuses Contains, IndexOf and Remove of them)
-                kind == "Dictionary" && i == 1 && (IsData(a) || IsStruct(a)) || kind == "List" && (IsData(a) || IsTuple(a) || IsStruct(a) || IsBoxElement(a))).All(x => x);
+                // (a type parameter's values: boxes, a key's compared as the parameter's Equals compares them)
+                IsBoxElement(a) || kind == "Dictionary" && i == 1 && (IsData(a) || IsStruct(a)) || kind == "List" && (IsData(a) || IsTuple(a) || IsStruct(a))).All(x => x);
 
         /// <summary>A collection's key (a dictionary's key, a set's member) as its models index it: a string marked as a key ($keyed), so that two of one content are one.</summary>
-        public static KExpr Keyed(KExpr k, ITypeSymbol t) => IsString(t) ? new KOp("$keyed", k) : CustomEquality(t) ? new KOp("$eqc", k) : k;
+        public static KExpr Keyed(KExpr k, ITypeSymbol t) =>
+            IsString(t) ? new KOp("$keyed", k) : CustomEquality(t) ? new KOp("$eqc", k)
+            // (a reference kept as a box: compared as it is, which the type says of it here; generic code compares its box)
+            : BoxStored(t) && SharedKind(t) == "Ref" ? new KOp("$refkey", k) : k;
+
+        /// <summary>
+        /// A key as a dictionary's or a set's storage has it: a type parameter's value is its class of equals ($eqk, what
+        /// the parameter's Equals compares); a value of a kind kept as boxes is its box, as Dafny's sets and maps have
+        /// their elements, and the box of an integer, of a string or of an object compared by reference is its own class.
+        /// </summary>
+        public static KExpr Key(KExpr k, ITypeSymbol t) => IsBoxElement(t) ? new KOp("$eqk", k) : ToItem(Keyed(k, t), t);
+
+        /// <summary>The Boogie type a collection's storage has a key or a value of this type at.</summary>
+        public static string StoredType(ITypeSymbol t) => BoxStored(t) ? "Box" : BoogieOf(Kind(t));
 
         /// <summary>
         /// A class of the program's with an Equals of its own: which of its objects that says are equal isn't known, but it
@@ -1030,7 +1044,7 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>A dictionary's pair (a foreach's): a value whose Key and Value are functions of it.</summary>
         public static bool IsPair(ITypeSymbol t) =>
             t is INamedTypeSymbol { Arity: 2 } n && n.OriginalDefinition.ToDisplayString() == "System.Collections.Generic.KeyValuePair<TKey, TValue>" &&
-            n.TypeArguments.All(FuncValue);
+            n.TypeArguments.All(a => FuncValue(a) || IsBoxElement(a));
 
         /// <summary>
         /// A value's kind, as Boogie keeps it: an integer type's name, Boolean, Value (a Guid's or a DateTime's integer),
@@ -1083,13 +1097,19 @@ namespace CsVerify.Verifier.Boogie
         /// type says no more than a collection (of a type parameter's values, behind an interface, not kept as boxes).
         /// </summary>
         public static int? ElementKind(ITypeSymbol t) =>
-            CollectionShape(t) is var (element, sort) && !IsBoxElement(element) && BoxStored(element) ? sort * 100 + KindNumber(element) : (int?)null;
+            CollectionShape(t) is var (elements, sort) && !elements.Any(IsBoxElement) && elements.Any(BoxStored) ? KindTag(sort, elements.Select(KindNumber)) : (int?)null;
 
-        /// <summary>An array's or a modeled collection's element type and what it is (0: an array, then List, Stack, Queue); null of any other type.</summary>
-        public static (ITypeSymbol element, int sort)? CollectionShape(ITypeSymbol t) =>
-            t is IArrayTypeSymbol { IsSZArray: true } a && IsArray(t) ? (a.ElementType, 0)
-            : t is INamedTypeSymbol { TypeArguments: [var of] } n && IsCollection(n) && System.Array.IndexOf(new[] { "List", "Stack", "Queue" }, CollectionKind(n)) is int k && k >= 0 ? (of, 1 + k)
-            : ((ITypeSymbol, int)?)null;
+        /// <summary>
+        /// An array's or a modeled collection's element types (a dictionary's key and value) and what it is (0: an
+        /// array, then List, Stack, Queue, HashSet, Dictionary); null of any other type.
+        /// </summary>
+        public static (ITypeSymbol[] elements, int sort)? CollectionShape(ITypeSymbol t) =>
+            t is IArrayTypeSymbol { IsSZArray: true } a && IsArray(t) ? (new[] { a.ElementType }, 0)
+            : t is INamedTypeSymbol n && IsCollection(n) && System.Array.IndexOf(new[] { "List", "Stack", "Queue", "HashSet", "Dictionary" }, CollectionKind(n)) is int k && k >= 0 ? (n.TypeArguments.ToArray(), 1 + k)
+            : ((ITypeSymbol[], int)?)null;
+
+        /// <summary>A collection's tag: what it is, then each element type's kind (two digits each).</summary>
+        public static int KindTag(int sort, IEnumerable<int> kinds) => kinds.Aggregate(sort, (tag, kind) => tag * 100 + kind);
 
         /// <summary>A type's kind as a number: an integer type's or bool's own, 0 of any reference.</summary>
         public static int KindNumber(ITypeSymbol t) => Scalar(t) ? (int)Sp(t) : 0;
@@ -1124,12 +1144,8 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>A collection's model by name (Size, Version, Items, Members, Domain, Entries), for its type's kinds.</summary>
         public static ModelMap ModelOf(string model, INamedTypeSymbol collection)
         {
-            var args = collection.TypeArguments.Select(Kind).ToArray();
-            // (items kept as boxes: of a type parameter, of a shared kind)
-            if (model == "Items" && args.Length > 0 && BoxStored(collection.TypeArguments[0]))
-            {
-                args[0] = BoxKindName;
-            }
+            // (elements, keys and values kept as boxes: of a type parameter, of a shared kind)
+            var args = collection.TypeArguments.Select(a => BoxStored(a) ? BoxKindName : Kind(a)).ToArray();
             return model switch
             {
                 // (a builder's length: a map of its own, so that no list is thought to be one)

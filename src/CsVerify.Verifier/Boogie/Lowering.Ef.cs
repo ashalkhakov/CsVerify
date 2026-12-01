@@ -566,7 +566,7 @@ namespace CsVerify.Verifier.Boogie
                             LinqFact(All(top, x4, Eq(Sel(SizeMap, Column(nav, x4)), Zero)), at);
                             var x5 = Atom();
                             var z = Atom();
-                            LinqFact(All(top, x5, Objects(z, Not(Sel(members, Column(nav, x5), z)))), at);
+                            LinqFact(All(top, x5, Objects(z, Not(Sel(members, Column(nav, x5), Key(z, set.TypeArguments[0]))))), at);
                             var x = Atom();
                             made.Add(ChildOf(top, KAbs.Of(x, Column(nav, x)), false, null, at));
                             break;
@@ -811,13 +811,13 @@ namespace CsVerify.Verifier.Boogie
                     var z = Atom();
                     var fresh = AndAlso(Ne(z, Null), Not(Sel("$Alloc", z)));
                     var row = AndAlso(AndAlso(Isa(z, sd), ForeignKey(sfk, z, e.Key[0], x3)), Filtered(t, sd, z));
-                    LinqFact(All(level, x3, Objects(z, Implies(Sel(members, Column(nav, x3), z), AndAlso(fresh, row)))), at);
+                    LinqFact(All(level, x3, Objects(z, Implies(Sel(members, Column(nav, x3), Key(z, set.TypeArguments[0])), AndAlso(fresh, row)))), at);
                     var x = Atom();
                     var sets = ChildOf(level, KAbs.Of(x, Column(nav, x)), false, null, at);
                     made.Add(sets);
                     var s = Atom();
                     var member = Atom();
-                    child = MembersOf(sets, KAbs.Of(s, member, Sel(members, s, member)), sd, at);
+                    child = MembersOf(sets, KAbs.Of(s, member, Sel(members, s, Key(member, set.TypeArguments[0]))), sd, at);
                     made.Add(child);
                 }
                 else
