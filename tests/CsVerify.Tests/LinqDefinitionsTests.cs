@@ -631,6 +631,54 @@ public static class T
         }
 
         [Fact]
+        public void ALambdaVerifiedOnItsOwn_KnowsItsIndex_AndAFoldsStepItsElement()
+        {
+            // (the index an operator gives is from 0 and below int.MaxValue; a filter of the element and its index held
+            // of the element at some index; a fold's step is given an element of its source, its accumulator anything)
+            var r = Harness.Verify(@"
+using System.Collections.Generic;
+using System.Linq;
+public static class T
+{
+    public static IEnumerable<int> Counted(int[] a) => a.Select((x, i) => 10 / (i + 1));
+    public static IEnumerable<int> Indexed(int[] a) => a.Where((x, i) => x != 0 && i > 0).Select(x => 10 / x);
+    public static IEnumerable<int> Applied(int[] a) => a.Where(x => x != 0).Select((x, i) => 10 / x);
+    public static Func<int> Fold(int[] a) => () => a.Where(x => x != 0).Aggregate(100, (acc, x) => acc / x);
+    public static IEnumerable<int> ByIndex(int[] a) => a.Select((x, i) => 10 / i);
+    public static IEnumerable<int> OtherIndex(int[] a) => a.Where((x, i) => x != i).Select(x => 10 / x);
+    public static Func<int> Accumulator(int[] a) => () => a.Where(x => x != 0).Aggregate(100, (acc, x) => x / acc);
+}");
+            Verifies(r, "T.Counted", "T.Indexed", "T.Applied", "T.Fold");
+            LambdaFails(r, "CSV1009", "T.ByIndex", "T.OtherIndex");
+            Assert.Contains(r.Methods, m => m.Name.StartsWith("T.Accumulator.<lambda") && m.Diagnostics.Any(d => d.IsError && d.Id == "CSV1009"));
+        }
+
+        [Fact]
+        public void ASequenceAnotherMethodGave_IsSomeElements()
+        {
+            // (a sequence that is a value, not a query read here: a call's result, a field's, a property's. Of its
+            // type's elements, how many and which not known)
+            var r = Harness.Verify(@"
+using System.Collections.Generic;
+using System.Linq;
+public sealed class Box { public IEnumerable<int> Items = new List<int>(); public IEnumerable<int> Kept { get; set; } = new int[0]; }
+public static class T
+{
+    public static IEnumerable<int> Sorted(int[] a) => a.OrderBy(x => x);
+    public static int Count(int[] a) { Spec.Ensures<int>(r => r >= 0); return Sorted(a).Count(); }
+    public static int Small(int[] a) => Sorted(a).Where(x => x > 0 && x < 10).Select(x => x + 1).Count();
+    public static bool Any(Box b) => b.Items.Any(x => x > 3) || b.Kept.Any();
+    public static int Each(int[] a) { int n = 0; foreach (var x in Sorted(a)) { if (n < 100) n++; } return n; }
+    public static List<int> Listed(int[] a) => Sorted(a).ToList();
+    public static int First(int[] a) => Sorted(a).First();
+    public static int All(int[] a) { Spec.Ensures<int>(r => r == a.Length); return Sorted(a).Count(); }
+}");
+            Verifies(r, "T.Sorted", "T.Count", "T.Small", "T.Any", "T.Each", "T.Listed");
+            Assert.Equal(new[] { "CSV1001" }, r.Errors("T.First"));
+            Assert.Equal(new[] { "CSV1002" }, r.Errors("T.All"));
+        }
+
+        [Fact]
         public void ASortKeptAsAValue_IsASequence()
         {
             // (a sort's IOrderedEnumerable is an IEnumerable: returned as either, its key's lambda verified on its own)

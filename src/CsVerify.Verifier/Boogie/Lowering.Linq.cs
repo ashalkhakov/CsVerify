@@ -391,8 +391,14 @@ namespace CsVerify.Verifier.Boogie
         /// applies to its source's elements: the filters, maps and operators that pass elements on before the operator
         /// it is given to, as far as the first that is none of those. Each with its lambda (null where it has none).
         /// </summary>
-        private List<(IInvocationOperation stage, IOperation lambda)> StagesBefore()
+        private List<(IInvocationOperation stage, IOperation lambda)> StagesBefore() => StagesBefore(out _, out _);
+
+        /// <param name="element">The lambda's parameter that is the source's element; null where none is.</param>
+        /// <param name="index">Its parameter that is that element's index (the operator counts from 0); null where none is.</param>
+        private List<(IInvocationOperation stage, IOperation lambda)> StagesBefore(out IParameterSymbol element, out IParameterSymbol index)
         {
+            element = null;
+            index = null;
             var stages = new List<(IInvocationOperation, IOperation)>();
             var decl = _decl ?? _m.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax();
             var model = _model ?? (decl == null ? null : KernelTypes.Compilation?.ModelOf(decl.SyntaxTree));
@@ -402,15 +408,25 @@ namespace CsVerify.Verifier.Boogie
             {
                 return stages;
             }
-            // (its first parameter is an element of the source: the delegate's first type argument is the source's
-            // element type, and no other of its parameters is, as a fold's accumulator would be)
+            // (which of its parameters is an element of the source: the one of the source's element type; a fold's
+            // step has two where its accumulator is of that type, and its element is the second)
             var given = call.Arguments.FirstOrDefault(x => x.Value.Syntax == decl)?.Parameter?.OriginalDefinition.Type as INamedTypeSymbol;
             var from = call.TargetMethod.OriginalDefinition.Parameters[0].Type as INamedTypeSymbol;
-            if (given?.DelegateInvokeMethod is not { Parameters.Length: >= 1 } invoke || from is not { TypeArguments.Length: 1 } ||
-                !SymbolEqualityComparer.Default.Equals(invoke.Parameters[0].Type, from.TypeArguments[0]) ||
-                invoke.Parameters.Skip(1).Any(x => SymbolEqualityComparer.Default.Equals(x.Type, from.TypeArguments[0])))
+            if (given?.DelegateInvokeMethod is not { Parameters.Length: >= 1 } invoke || from is not { TypeArguments.Length: 1 })
             {
                 return stages;
+            }
+            var typed = invoke.Parameters.Where(x => SymbolEqualityComparer.Default.Equals(x.Type, from.TypeArguments[0])).ToList();
+            int which = typed.Count == 1 ? typed[0].Ordinal : typed.Count == 2 && call.TargetMethod.Name == "Aggregate" ? typed[1].Ordinal : -1;
+            if (which < 0 || which >= _m.Parameters.Length)
+            {
+                return stages;
+            }
+            element = _m.Parameters[which];
+            // (an operator's lambda of an element and an int: the int is the element's index)
+            if (which == 0 && invoke.Parameters.Length == 2 && invoke.Parameters[1].Type.SpecialType == SpecialType.System_Int32 && _m.Parameters.Length == 2)
+            {
+                index = _m.Parameters[1];
             }
             IOperation source = Unconverted(call.Arguments.OrderBy(x => x.Parameter.Ordinal).First().Value);
             while (source is IInvocationOperation stage && IsEnumerableCall(stage.TargetMethod) && stage.Arguments.Length >= 1)
@@ -434,16 +450,22 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>
         /// A lambda LINQ to Objects applies is verified on its own, of any element; but its element is one its source
-        /// gives. Past a filter, it met the predicate: the stages run one after another for each element, and a
+        /// gives, and its index, where it takes one, is one the operator counts. Past a filter, it met the predicate: the stages run one after another for each element, and a
         /// predicate that is pure changed nothing, so it holds here. Past a map, it is what the selector gave of some
         /// element of the map's source. Past a stage that reads its whole source first (a sort), the program may have
         /// run between the predicate and here: only what is of the element alone is still so.
         /// </summary>
         private void SourceFacts()
         {
-            KExpr element = _m.Parameters.Length == 0 ? null : new KVar(Local(_m.Parameters[0]));
+            var stages = StagesBefore(out var given, out var counted);
+            KExpr element = given == null ? null : new KVar(Local(given));
+            // (its index is one of a sequence: from 0, and below the most elements there can be)
+            if (counted != null)
+            {
+                Emit(KAssume.Of(AndAlso(Le(KLit.Zero, new KVar(Local(counted))), Lt(new KVar(Local(counted)), new KLit(int.MaxValue.ToString())))));
+            }
             bool atOnce = true;
-            foreach (var (stage, lambda) in StagesBefore())
+            foreach (var (stage, lambda) in stages)
             {
                 if (lambda == null)
                 {
@@ -453,7 +475,7 @@ namespace CsVerify.Verifier.Boogie
                 bool map = stage.TargetMethod.Name == "Select";
                 try
                 {
-                    if (PureLambda(lambda) is not { p2: null } f)
+                    if (PureLambda(lambda) is not { } f)
                     {
                         if (map)
                         {
@@ -471,18 +493,27 @@ namespace CsVerify.Verifier.Boogie
                     {
                         _applying--;
                     }
-                    bool kept = atOnce || OfAlone(read, "q$" + f.p1.Name);
-                    if (!map)
+                    bool kept = atOnce || OfAlone(read, "q$" + f.p1.Name, f.p2 == null ? null : "q$" + f.p2.Name);
+                    if (!kept && map)
                     {
-                        if (kept)
-                        {
-                            LinqFact(KLet.Of("q$" + f.p1.Name, element, read), lambda.Syntax);
-                        }
-                        continue;
+                        return;
                     }
                     if (!kept)
                     {
-                        return;
+                        continue;
+                    }
+                    // (a lambda of the element and its index: of the element at some index)
+                    if (f.p2 != null)
+                    {
+                        var index = new KVar(Declare("t$" + _temps++, f.p2.Type));
+                        Emit(KHavoc.Of(index.Name));
+                        Emit(KAssume.Of(AndAlso(Le(KLit.Zero, index), Lt(index, new KLit(int.MaxValue.ToString())))));
+                        read = KLet.Of("q$" + f.p2.Name, index, read);
+                    }
+                    if (!map)
+                    {
+                        LinqFact(KLet.Of("q$" + f.p1.Name, element, read), lambda.Syntax);
+                        continue;
                     }
                     var before = new KVar(Declare("t$" + _temps++, f.p1.Type));
                     Emit(KHavoc.Of(before.Name));
@@ -496,15 +527,15 @@ namespace CsVerify.Verifier.Boogie
             }
         }
 
-        /// <summary>Is a term of one variable alone: no memory read, no other variable (a captured one may change)?</summary>
-        private static bool OfAlone(KExpr e, string name) => e switch
+        /// <summary>Is a term of an element (and its index) alone: no memory read, no other variable (a captured one may change)?</summary>
+        private static bool OfAlone(KExpr e, string name, string index = null) => e switch
         {
             KLit or KBound => true,
-            KVar v => v.Name == name,
-            KOp op => op.Args.All(x => OfAlone(x, name)),
-            KArith a => OfAlone(a.Left, name) && OfAlone(a.Right, name),
-            KConv c => OfAlone(c.Value, name),
-            KLet l => OfAlone(l.Value, name) && OfAlone(l.Body, name),
+            KVar v => v.Name == name || v.Name == index,
+            KOp op => op.Args.All(x => OfAlone(x, name, index)),
+            KArith a => OfAlone(a.Left, name, index) && OfAlone(a.Right, name, index),
+            KConv c => OfAlone(c.Value, name, index),
+            KLet l => OfAlone(l.Value, name, index) && OfAlone(l.Body, name, index),
             _ => false,
         };
 
@@ -1303,15 +1334,12 @@ namespace CsVerify.Verifier.Boogie
                     Type = elem,
                 };
             }
-            // (a sequence one is given, a lambda's group of a GroupJoin say: some elements, not known)
-            // (and a query passed in, #126: rows of which only what the caller's specification says is known)
-            // (and one of two, a ?? b, c ? a : b, as the flow graph keeps it: whichever it is)
-            if (elem != null && InSubset(elem) && (IsSequence(type) || IsLinqGroup(type) || IsQueryHandle(type) && src is IParameterReferenceOperation) &&
-                (src is IParameterReferenceOperation or ILocalReferenceOperation || src is IFlowCaptureReferenceOperation { Id: var either } && _branched.Contains(either) && IsSequence(type) ||
-                 // (a tuple's or an anonymous object's part: a value it was made with)
-                 src is IMemberReferenceOperation { Instance: { } madeOf } && IsTuple(madeOf.Type) && IsSequence(type) ||
-                 // (the keys or the values of a dictionary behind its interface: what it maps isn't modeled)
-                 src is IPropertyReferenceOperation { Property.Name: "Keys" or "Values", Instance: { } behind } && IsReadOnlyDictionary(behind.Type) && IsSequence(type)))
+            // (a sequence that is some value, not a query read here: one this method is given, one another method
+            // returned, a field's, one of two as the flow graph keeps it. Some elements, not known)
+            // (a lambda's group of a GroupJoin; a query passed in, #126: rows of which only what the caller's
+            // specification says is known)
+            if (elem != null && InSubset(elem) && (IsSequence(type) || (IsLinqGroup(type) || IsQueryHandle(type) && src is IParameterReferenceOperation) &&
+                                                                       src is IParameterReferenceOperation or ILocalReferenceOperation))
             {
                 // (a dictionary's keys or values: the dictionary read, which mustn't be null; the view itself never is)
                 KExpr given = null;

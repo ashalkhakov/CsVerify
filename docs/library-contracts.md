@@ -294,9 +294,12 @@ another for each element, and a pure predicate changes nothing in between), and 
 gave of some element. So `Where(t => t.Owner != null).Select(t => t.Owner.Name)` verifies, returned. Past a stage
 that reads its whole source first (`OrderBy`, `Reverse`, `Distinct`, `ToList`) the program may have run between the
 predicate and the lambda, so only what is of the element alone is still known (`x != 0`), not what reads an object
-or a captured variable. A sort kept as a value is such a query, as `IEnumerable<T>` or as the `IOrderedEnumerable<T>`
+or a captured variable. An index a lambda takes (`Select((x, i) => ...)`) is from 0 and below `int.MaxValue`; a
+filter of the element and its index held of the element at some index; and a fold's step is given an element of its
+source, its accumulator anything. A sort kept as a value is such a query, as `IEnumerable<T>` or as the `IOrderedEnumerable<T>`
 it is (`return a.OrderBy(x => x);`). A query kept in a local and enumerated later in the same method is read where
-it is enumerated, of what its source holds then.
+it is enumerated, of what its source holds then. A sequence that is some other value (a call's result, a field's,
+a property's: `Sorted(a).Count()`) is some elements of its type, how many and which not known.
 
 `Sum`, `Min`, `Max` and `Average` of `int`, `long` or `double` elements (or of a pure selector's values of those
 types), `LongCount` and `Aggregate` (with a seed, a result selector, or neither) are exact too: a running total,
