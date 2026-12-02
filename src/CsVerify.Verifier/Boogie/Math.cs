@@ -34,6 +34,9 @@ namespace CsVerify.Verifier.Boogie
     internal sealed class MLit : MExpr
     {
         public string Text;
+
+        /// <summary>A number the program writes (KLit.Written).</summary>
+        public bool Written;
         public MLit(string text)
         {
             Text = text;

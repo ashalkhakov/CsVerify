@@ -80,6 +80,31 @@ namespace CsVerify.Tests
     public static int Unbounded(List<int> ys, int x) { Spec.Requires(x > 0); return ys.Where(y => y / x > 1).Sum(y => y > 1000 ? 0 : y); }
 }";
 
+        // (a number the program writes is a literal, as Dafny's: by what the proof knows to be one, a product and a
+        // quotient are linear, wherever the number is written)
+        private const string Literals = @"public sealed class Sq
+{
+    public readonly int Side;
+    public Sq(int side) { Spec.Ensures(Side == side); Side = side; }
+    public long Area() { Spec.Ensures<long>(r => r == (long)Side * Side); return (long)Side * Side; }
+}
+public static class L
+{
+    [GhostFunction]
+    public static int Pow(int b, int e) { Spec.Requires(e >= 0); Spec.Decreases(e); return e == 0 ? 1 : b * Pow(b, e - 1); }
+    public static int Step() { Spec.Ensures<int>(r => r == 4); return 4; }
+    // (passed to what is called)
+    public static void Passed() { var s = new Sq(3); long a = s.Area(); Spec.Assert(a == 9); }
+    // (in the contract of what is called)
+    public static void Returned(int x) { Spec.Requires(0 <= x && x <= 1000); int y = Step(); Spec.Assert(x / y <= 250); }
+    // (one of two)
+    public static void Either(int x, bool c) { Spec.Requires(0 <= x && x <= 1000); int y = c ? 2 : 4; Spec.Assert(2 * (x / y) <= x); }
+    // (in a function's definition: b^0 is 1, and b * 1 is b)
+    public static void Defined(int b) { Spec.Requires(-100 <= b && b <= 100); Spec.Assert(b * Pow(b, 0) == b); }
+    // (no number: one of a range)
+    public static void Ranged(int x, int y) { Spec.Requires(0 <= x && x <= 1000 && 2 < y && y < 5); Spec.Assert(2 * (x / y) <= x); }
+}";
+
         private static string[] Errors(VerificationResult r, string name) =>
             r.Methods.Single(m => m.Name == name).Diagnostics.Where(d => d.IsError).Select(d => d.Id).ToArray();
 
@@ -95,6 +120,18 @@ namespace CsVerify.Tests
             Assert.Contains("CSV1002", Errors(r, "T.AreaNotStated"));
             Assert.Equal(new[] { "CSV1004" }, Errors(r, "T.ExactNotStated"));
             Assert.Equal(new[] { "CSV1001" }, Errors(r, "T.Unbounded"));
+        }
+
+        [Fact]
+        public void ByANumberTheProgramWrites_AProductAndAQuotientAreLinear()
+        {
+            var r = Engine.VerifySources(new[] { ("Test.cs", Usings + Literals) }, new VerifierOptions());
+            Assert.True(r.CompilationErrors.Count == 0, string.Join("\n", r.CompilationErrors));
+            foreach (var m in new[] { "Sq.Area", "L.Passed", "L.Returned", "L.Either", "L.Defined" })
+            {
+                Assert.True(Errors(r, m).Length == 0, m + ": " + string.Join(", ", Errors(r, m)));
+            }
+            Assert.Equal(new[] { "CSV1004" }, Errors(r, "L.Ranged"));
         }
 
         [Fact]

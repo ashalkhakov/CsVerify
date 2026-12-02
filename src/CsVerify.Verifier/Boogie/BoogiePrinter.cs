@@ -16,8 +16,6 @@ namespace CsVerify.Verifier.Boogie
     internal sealed class BoogiePrinter
     {
         /// <summary>Arithmetic of variables (free or bound) and literals alone, as an index is (a heap's parent, (j - 1) / 2).</summary>
-        /// <summary>Where a method's body starts: the line Text makes the $lit facts of the method's numbers.</summary>
-        private const string LitMarker = "    assume true; // $lit";
 
         /// <summary>The run's arithmetic is linear (KernelTypes.LinearArithmetic, as it was where this printer was made).</summary>
         private readonly bool LinearArithmetic = KernelTypes.LinearArithmetic;
@@ -35,6 +33,19 @@ namespace CsVerify.Verifier.Boogie
 
         private readonly StringBuilder _text = new StringBuilder();
         private int _line = 1;
+
+        /// <summary>
+        /// The numbers the procedure being printed writes (its contract's, then its body's): Dafny's literals, of which
+        /// $lit is said where a body starts (LiteralsOf), the number itself staying where it is written, which the solver
+        /// simplifies with. Null in an axiom, where each is marked where it stands.
+        /// </summary>
+        private HashSet<string> _literals;
+        /// <summary>The procedures the one being printed calls: their contracts' literals are its proof's too.</summary>
+        private HashSet<string> _calls;
+        private readonly Dictionary<string, (HashSet<string> contract, HashSet<string> body, HashSet<string> calls)> _literalsOf =
+            new Dictionary<string, (HashSet<string>, HashSet<string>, HashSet<string>)>(StringComparer.Ordinal);
+        /// <summary>Where a procedure's body starts: the line Text makes the $lit facts of its literals.</summary>
+        private const string LiteralsOf = "    assume true; // literals of ";
 
         /// <summary>The line the next one printed will be.</summary>
         public int NextLine => _line;
@@ -60,37 +71,22 @@ namespace CsVerify.Verifier.Boogie
                     }
                 }
                 OfMapsRead(lines);
+                // (a procedure's literals: its own and those of the contracts it calls)
+                for (int k = 0; k < lines.Length; k++)
+                {
+                    if (!lines[k].StartsWith(LiteralsOf, StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+                    var (contract, body, calls) = _literalsOf[lines[k].Substring(LiteralsOf.Length)];
+                    var numbers = contract.Concat(body).Concat(calls.Where(_literalsOf.ContainsKey).SelectMany(c => _literalsOf[c].contract))
+                        .Distinct().OrderBy(n => n.Length).ThenBy(n => n, StringComparer.Ordinal).ToList();
+                    lines[k] = numbers.Count == 0 ? "    assume true;" : "    assume " + string.Join(" && ", numbers.Select(n => $"$lit({n}) == {n}")) + ";";
+                }
                 var used = string.Join("\n", lines.Where(l => !(l.Length > 0 && l[0] == '\u0001')));
                 // (the kinds of generic classes' type arguments the program speaks of: declared after it, no line moved)
                 var arguments = System.Text.RegularExpressions.Regex.Matches(used, @"\$targ\.[^\s()\[\],:=]+(?=\()").Select(m => m.Value).Distinct().OrderBy(x => x, StringComparer.Ordinal).ToList();
                 lines = lines.Concat(arguments.Select(a => $"function {a}(r: Ref): int;")).ToArray();
-                // (the numbers a method and its contract write, and 0 and 1, for a product or a quotient by one of them:
-                // $lit of each and of its negative, said where the method's body starts (LitMarker), in a program that
-                // has such terms (a method's may come from a function's definition or a contract it calls). Said of
-                // every number of the program in every method, they cost a third of a large program's time)
-                bool opaque = used.Contains("cs#divU(") || used.Contains("cs#remU(") || used.Contains("cs#mulU(");
-                for (int k = 0; k < lines.Length; k++)
-                {
-                    if (lines[k] != LitMarker)
-                    {
-                        continue;
-                    }
-                    int from = k, to = k;
-                    while (from > 0 && !lines[from].StartsWith("procedure ", StringComparison.Ordinal))
-                    {
-                        from--;
-                    }
-                    while (to < lines.Length - 1 && lines[to] != "}")
-                    {
-                        to++;
-                    }
-                    var body = string.Join("\n", lines, from, to - from + 1);
-                    var numbers = !opaque ? new List<string>()
-                        : System.Text.RegularExpressions.Regex.Matches(body, @"(?<![\w$#.])\d{1,19}(?![\w.])").Select(m => m.Value.TrimStart('0')).Where(n => n.Length > 0).Append("0").Append("1")
-                            .Distinct().OrderBy(n => n.Length).ThenBy(n => n, StringComparer.Ordinal).ToList();
-                    lines[k] = numbers.Count == 0 ? "    assume true;"
-                        : "    assume " + string.Join(" && ", numbers.SelectMany(n => n == "0" ? new[] { "$lit(0) == 0" } : new[] { $"$lit({n}) == {n}", $"$lit(-{n}) == -{n}" })) + ";";
-                }
                 return Ascii(string.Join("\n", lines.Select(l =>
                 {
                     if (!(l.Length > 0 && l[0] == '\u0001'))
@@ -415,10 +411,11 @@ namespace CsVerify.Verifier.Boogie
             Optional("cs#divU(|cs#remU(", "function {:inline} cs#within(a: int, b: int): bool { (0 <= a && (a < b || a < -b)) || (a <= 0 && (b < a || -b < a)) }");
             Optional("cs#divU(|cs#remU(", "axiom (forall a: int, b: int :: { cs#divU(a, b) } cs#within(a, b) ==> cs#divU(a, b) == 0);");
             Optional("cs#divU(|cs#remU(", "axiom (forall a: int, b: int :: { cs#remU(a, b) } cs#within(a, b) ==> cs#remU(a, b) == a);");
-            // (by a divisor the proof knows to be a number the method writes: what C# computes, which is linear. $lit(k)
-            // is k, said of each number in the method and its contract (Text): the divisor's term is then one of a $lit,
-            // as a literal argument is Lit's in Dafny, where a function of literals unfolds)
-            Optional("cs#divU(|cs#remU(|cs#mulU(", "function $lit(k: int): int;");
+            // (a number the program writes is a literal, Dafny's LitInt: $lit(k) is k (Literal). By a divisor the proof
+            // knows to be one, a quotient is what C# computes, which is linear: the divisor's term is then one of a
+            // $lit, as a literal argument is Lit's in Dafny, where a function of literals unfolds)
+            Optional("$lit(|cs#divU(|cs#remU(|cs#mulU(", "function {:identity} $lit(k: int): int;");
+            Optional("$lit(|cs#divU(|cs#remU(|cs#mulU(", "axiom (forall k: int :: { $lit(k) } $lit(k) == k);");
             // (a product of two that are no constants: a function of the two, whichever comes first; by a factor the
             // proof knows to be a number the method writes, the product, which is linear)
             Optional("cs#mulU(|cs#divU(|cs#remU(", "function cs#mulU(a: int, b: int): int;");
@@ -736,7 +733,7 @@ namespace CsVerify.Verifier.Boogie
         private const string StateNow = "$stNow";
 
         /// <summary>How deep E is in the expression it prints; how many old(...) and triggers are around; the state's reads so far.</summary>
-        private int _depth, _stateElsewhere, _stateReads;
+        private int _depth, _stateElsewhere, _stateReads, _inTrigger;
 
         private string E(MExpr e, Context cx)
         {
@@ -765,11 +762,24 @@ namespace CsVerify.Verifier.Boogie
             }
         }
 
+        /// <summary>A literal: in a procedure the number, noted for the facts its body starts with; in an axiom, marked.</summary>
+        private string Literal(string number)
+        {
+            if (_literals == null)
+            {
+                return $"$lit({number})";
+            }
+            _literals.Add(number);
+            return number;
+        }
+
         private string Term(MExpr e, Context cx)
         {
             switch (e)
             {
-                case MLit l: return l.Text;
+                // (a number the program writes: a literal, as Dafny's LitInt, but in a trigger, which is to match the
+                // number however it came about)
+                case MLit l: return l.Written && _inTrigger == 0 ? Literal(l.Text) : l.Text;
                 case MVar v when cx.AtEntry && cx.Ins.Contains(v.Name): return v.Name + "$in";
                 case MVar v: return v.Name == "result" ? cx.Result : Map(v.Name, cx);
                 case MOp { Op: "old" } old when cx.Ins.Count > 0 && !cx.AtEntry:
@@ -835,6 +845,7 @@ namespace CsVerify.Verifier.Boogie
                         }
                         string trigger;
                         _stateElsewhere++;
+                        _inTrigger++;
                         try
                         {
                             // (a weight among them, Lowering.Linq's Weight: the quantifier's, for the solver, not a trigger)
@@ -844,6 +855,7 @@ namespace CsVerify.Verifier.Boogie
                         finally
                         {
                             _stateElsewhere--;
+                            _inTrigger--;
                         }
                         if (q.Range == null)
                         {
@@ -861,14 +873,23 @@ namespace CsVerify.Verifier.Boogie
                 case MOp op:
                 {
                     string[] a;
+                    // (Dafny's rule for a literal operand: arithmetic, < and > take the number, and arithmetic of literals
+                    // alone is a literal; ==, !=, <=, >= and a function's argument keep the mark. A conditional's branches
+                    // keep it too, where Dafny's lose it: what is one number or another divides as either does)
+                    bool arithmetic = op.Op is "+" or "-" or "*" or "div" or "rem" or "ediv" or "emod" or "wrap";
+                    bool bare = arithmetic || op.Op is "<" or ">";
                     _stateElsewhere += op.Op == "old" ? 1 : 0;
                     try
                     {
-                        a = op.Args.Select(x => E(x, cx)).ToArray();
+                        a = op.Args.Select(x => bare && x is MLit number ? number.Text : E(x, cx)).ToArray();
                     }
                     finally
                     {
                         _stateElsewhere -= op.Op == "old" ? 1 : 0;
+                    }
+                    if (arithmetic && _inTrigger == 0 && op.Args.All(x => x is MLit { Written: true }))
+                    {
+                        return Literal(Term(new MOp(op.Op, op.Args.Select(x => (MExpr)new MLit(((MLit)x).Text)).ToArray()), cx));
                     }
                     if (_tags != null && op.Args.Length == 1 && _tags.TryGetValue(op.Op, out var tag))
                     {
@@ -1970,6 +1991,22 @@ namespace CsVerify.Verifier.Boogie
 
         public void Procedure(HProcedure p, ISet<string> modifies, ISet<string> anyWrites, List<string> functionFields)
         {
+            var contract = _literals = new HashSet<string>(StringComparer.Ordinal);
+            _calls = new HashSet<string>(StringComparer.Ordinal);
+            _literalsOf[p.Source.Name] = (contract, new HashSet<string>(StringComparer.Ordinal), _calls);
+            try
+            {
+                Print(p, modifies, anyWrites, functionFields);
+            }
+            finally
+            {
+                _literals = null;
+                _calls = null;
+            }
+        }
+
+        private void Print(HProcedure p, ISet<string> modifies, ISet<string> anyWrites, List<string> functionFields)
+        {
             var m = p.Source.Method;
             _ofDelegates = p.Source.DelegateKeys.Count > 0;
             _references = (m.IsStatic || TypeOf(m.ContainingType) != "Ref" ? new string[0] : new[] { "this" })
@@ -2189,6 +2226,7 @@ namespace CsVerify.Verifier.Boogie
                 return;
             }
             Line("{");
+            _literals = _literalsOf[p.Source.Name].body;
             if (p.Source.UsesPerm)
             {
                 Line("  var perm: [Ref]bool;");
@@ -2225,10 +2263,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 Line($"    {x} := {x}$in;");
             }
-            if (LinearArithmetic)
-            {
-                Line(LitMarker);
-            }
+            Line(LiteralsOf + p.Source.Name);
             // (a [Nonlinear] method's proof: a product of two variables and a quotient by one are what they are in it, and
             // the solver reasons about them itself)
             if (LinearArithmetic && SpecSymbols.HasAttribute(m, "NonlinearAttribute"))
@@ -2268,6 +2303,8 @@ namespace CsVerify.Verifier.Boogie
             // well-formedness checks are), each under those before it
             if (p.Entry.Any(s => s is MAssert))
             {
+                _literals = new HashSet<string>(StringComparer.Ordinal);
+                _literalsOf[p.Source.Name + "$wf"] = (_literals, _literals, _calls = new HashSet<string>(StringComparer.Ordinal));
                 Line($"procedure {p.Source.Name}$wf({ps})", Undecided(p));
                 Given(p, atEntry);
                 Line("{");
@@ -2275,6 +2312,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     Line("  var psnap: [Inst]int;");
                 }
+                Line(LiteralsOf + p.Source.Name + "$wf");
                 foreach (var s in p.Entry)
                 {
                     Statement(s, atEntry);
@@ -2661,6 +2699,7 @@ namespace CsVerify.Verifier.Boogie
                     if (fork.Call != null)
                     {
                         var given = fork.Call.Args.Where((a, k) => k >= fork.Call.Callee.Parameters.Length || fork.Call.Callee.Parameters[k].RefKind != RefKind.Out);
+                        _calls?.Add(Name(fork.Call.Callee));
                         Line($"    call ex$ := {Name(fork.Call.Callee)}$throws({string.Join(", ", (fork.Call.Receiver == null ? given : new[] { fork.Call.Receiver }.Concat(given)).Select(a => E(a, cx)))});");
                         Throwing.Add(fork.Call.Callee);
                     }
@@ -2841,6 +2880,7 @@ namespace CsVerify.Verifier.Boogie
                     {
                         Started.Add(c.Callee);
                     }
+                    _calls?.Add(Name(c.Callee));
                     Line($"    call {(targets.Count == 0 ? "" : string.Join(", ", targets) + " := ")}{Name(c.Callee)}{(c.Phase == 2 ? "$started" : "")}({string.Join(", ", (c.Receiver == null ? given : new[] { c.Receiver }.Concat(given)).Select(a => E(a, cx)))});", c.Check);
                     if (_ofDelegates)
                     {

@@ -35,6 +35,9 @@ namespace CsVerify.Verifier.Boogie
     internal sealed class KLit : KExpr
     {
         public string Text;
+
+        /// <summary>A number the program writes (a C# constant): Dafny's Lit, which the printer marks it with ($lit).</summary>
+        public bool Written;
         public KLit(string text)
         {
             Text = text;

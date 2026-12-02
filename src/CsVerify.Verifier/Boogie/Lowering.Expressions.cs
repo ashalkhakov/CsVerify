@@ -1826,7 +1826,8 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                         break;
                 default: throw new NotTranslated("a constant " + v);
             }
-            return Number(n);
+            // (a number the program writes: a literal, as Dafny's LitInt)
+            return new KLit(((KLit)Number(n)).Text) { Written = true };
         }
 
         private KExpr Binary(IBinaryOperation b)

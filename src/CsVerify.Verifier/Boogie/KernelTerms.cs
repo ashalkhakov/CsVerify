@@ -97,7 +97,7 @@ namespace CsVerify.Verifier.Boogie
         public static KExpr Of(MExpr e) => e switch
         {
             null => null,
-            MLit l => new KLit(l.Text),
+            MLit l => new KLit(l.Text) { Written = l.Written },
             MVar v => new KVar(v.Name),
             MOp op => new KOp(op.Op, op.Args.Select(Of).ToArray()),
             // (what comes back to the kernel is literals and defaults: no quantifier)

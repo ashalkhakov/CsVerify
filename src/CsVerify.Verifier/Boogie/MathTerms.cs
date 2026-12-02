@@ -134,7 +134,7 @@ namespace CsVerify.Verifier.Boogie
         {
             switch (e)
             {
-                case KLit l: return new MLit(l.Text);
+                case KLit l: return new MLit(l.Text) { Written = l.Written };
                 case KVar v: return new MVar(v.Name);
                 case KBound b: return new MBound(b.Index);
                 case KOp op: return AllToMath(op.Args) is MExpr[] operands ? new MOp(op.Op, operands) : null;

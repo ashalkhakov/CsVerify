@@ -23,7 +23,7 @@ quotient itself took that or the whole time limit.
 What is known of them without a word is what is linear:
 
 - by a constant (`a / 2`, `i % 10`, `3 * x`) everything, as C# computes it (`/` truncates toward zero; `%` has
-  the dividend's sign); and by a variable the proof knows to be a number the method or its contract writes (`int y = 2; x / y`);
+  the dividend's sign); and by a variable the proof knows to be a number the program writes there (`int y = 2; x / y`; `new Square(3).Area()`; `c ? 2 : 3`);
 - a product's sign is its factors', and the product of two 32-bit values is a 64-bit one (`(long)x * y` of two
   `int`s overflows nothing);
 - a quotient is no further from zero than its dividend and has the sign C# gives it (`0 <= total / parts <= total`
