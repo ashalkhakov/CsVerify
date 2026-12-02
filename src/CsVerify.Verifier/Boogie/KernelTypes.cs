@@ -896,9 +896,12 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>
         /// An IEnumerable&lt;T&gt; of the subset's values: a reference, nothing known of what it gives where it isn't a LINQ
         /// query read where it's made (Lowering.Linq), so that what a lambda gives a SelectMany, or a group, can be one.
+        /// A sort's IOrderedEnumerable&lt;T&gt; is one: an IEnumerable&lt;T&gt; that a ThenBy can sort on.
         /// </summary>
         public static bool IsSequence(ITypeSymbol t) =>
-            t is INamedTypeSymbol { TypeKind: TypeKind.Interface, Arity: 1, Name: "IEnumerable" } n && n.ContainingNamespace?.ToDisplayString() == "System.Collections.Generic" &&
+            t is INamedTypeSymbol { TypeKind: TypeKind.Interface, Arity: 1 } n &&
+            (n.Name == "IEnumerable" && n.ContainingNamespace?.ToDisplayString() == "System.Collections.Generic" ||
+             n.Name == "IOrderedEnumerable" && n.ContainingNamespace?.ToDisplayString() == "System.Linq") &&
             // (a reference, of whatever values of the subset: nothing is read of them but by a query, which reads each as its type's)
             (FuncValue(n.TypeArguments[0]) || IsData(n.TypeArguments[0]) || IsOpaqueElement(n.TypeArguments[0]) || IsDecimal(n.TypeArguments[0]) || IsStruct(n.TypeArguments[0]) || IsTuple(n.TypeArguments[0]) ||
              IsBoxElement(n.TypeArguments[0]));

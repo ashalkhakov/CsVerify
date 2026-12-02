@@ -631,6 +631,25 @@ public static class T
         }
 
         [Fact]
+        public void ASortKeptAsAValue_IsASequence()
+        {
+            // (a sort's IOrderedEnumerable is an IEnumerable: returned as either, its key's lambda verified on its own)
+            var r = Harness.Verify(@"
+using System.Collections.Generic;
+using System.Linq;
+public static class T
+{
+    public static IEnumerable<int> Sorted(int[] a) => a.OrderBy(x => x);
+    public static IOrderedEnumerable<int> Typed(int[] a) => a.OrderByDescending(x => x);
+    public static IEnumerable<int> Twice(int[] a) => a.OrderBy(x => x % 2).ThenBy(x => x);
+    public static IEnumerable<int> Keys(int[] a) => a.Where(x => x != 0).OrderBy(x => 10 / x);
+    public static IEnumerable<int> Bad(int[] a) => a.OrderBy(x => 10 / x);
+}");
+            Verifies(r, "T.Sorted", "T.Typed", "T.Twice", "T.Keys");
+            LambdaFails(r, "CSV1009", "T.Bad");
+        }
+
+        [Fact]
         public void AQueryKeptAsAValue_RunsItsLambdasLater_OnAnyElement()
         {
             // (a query returned is enumerated by its caller, when the array may hold anything: its lambda is verified on
