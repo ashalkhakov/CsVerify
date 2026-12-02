@@ -633,6 +633,46 @@ public static class T
         }
 
         [Fact]
+        public void OverASequenceWrittenOut_AQueryIsComputed()
+        {
+            // (Dafny's literals: a function applied to a sequence display unfolds without fuel. A running value is a
+            // function of the index, and unfolds whole up to an index that is a literal: the length of an array's or
+            // a collection's initializer, of a string, of a sequence a contract gives the length of)
+            var r = Harness.Verify(@"using System;
+using System.Collections.Generic;
+using System.Linq;
+public static class T
+{
+    public static int Array() { Spec.Ensures<int>(r => r == 78); var a = new[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 }; return a.Sum(); }
+    public static int List() { Spec.Ensures<int>(r => r == 4); var xs = new List<int> { 1, 2, 3, 4, 5, 6, 7, 8 }; return xs.Count(x => x > 4); }
+    public static int Filtered() { Spec.Ensures<int>(r => r == 26); var xs = new List<int> { 1, 2, 3, 4, 5, 6, 7, 8 }; return xs.Where(x => x > 4).Sum(); }
+    public static int Folded() { Spec.Ensures<int>(r => r == 8); var a = new[] { 1, 2, 3, 4, 5, 6, 7, 8 }; return a.Aggregate(0, (p, x) => p > x ? p : x); }
+    public static int Mapped() { Spec.Ensures<int>(r => r == 72); var a = new[] { 1, 2, 3, 4, 5, 6, 7, 8 }; return a.Select(x => x * 2).Sum(); }
+    public static int Prefix() { Spec.Ensures<int>(r => r == 15); var a = new[] { 1, 2, 3, 4, 5, 6, 7, 8 }; return a.Take(5).Sum(); }
+    public static int Text() { Spec.Ensures<int>(r => r == 2); return ""hello"".Count(c => c == 'l'); }
+    public static int Each() { Spec.Ensures<int>(r => r == 4); var a = new[] { 1, 2, 3, 4 }; var b = new[] { 2, 3, 4, 5 }; return a.Select(x => b.Count(y => y > x)).Count(c => c >= 1); }
+    public static int Pairs() { Spec.Ensures<int>(r => r == 3); var a = new[] { 1, 2, 3 }; var b = new[] { 2, 2, 3, 5 }; return a.Join(b, x => x, y => y, (x, y) => x).Count(); }
+    public static int Given(int[] a)
+    {
+        Spec.Requires(a.Length == 7 && Spec.Forall(0, 7, i => a[i] == i));
+        Spec.Ensures<int>(r => r == 21);
+        return a.Sum();
+    }
+    public static int Wrong() { Spec.Ensures<int>(r => r == 77); var a = new[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 }; return a.Sum(); }
+    // (no length known: as far as its layers go, two steps)
+    public static int Unknown(int[] a)
+    {
+        Spec.Requires(a.Length >= 7 && Spec.Forall(0, a.Length, i => a[i] == 1));
+        Spec.Ensures<int>(r => r >= 7);
+        return a.Sum();
+    }
+}");
+            Verifies(r, "T.Array", "T.List", "T.Filtered", "T.Folded", "T.Mapped", "T.Prefix", "T.Text", "T.Each", "T.Pairs", "T.Given");
+            Assert.Equal(new[] { "CSV1002" }, r.Errors("T.Wrong"));
+            Assert.Contains("CSV1002", r.Errors("T.Unknown"));
+        }
+
+        [Fact]
         public void AProofOfARunningCountOrSumThatFails_Ends()
         {
             // (a filter's count and a sum's partial sums are running values with fuel, as Dafny's recursive functions:

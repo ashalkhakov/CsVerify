@@ -1102,7 +1102,6 @@ namespace CsVerify.Verifier.Boogie
                 Count = Spec(count, result),
                 ArrayType = arr.Type,
                 At = ms.Syntax,
-                Levels = count.ConstantValue.Value is int k && k >= 0 && k <= 32 ? Math.Max(k, 1) : 1,
             };
         }
 

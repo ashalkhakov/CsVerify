@@ -2145,6 +2145,28 @@ namespace CsVerify.Verifier.Boogie
             var a = Atom();
             var b = Atom();
             ShapeFact(Over(KLit.Zero, Plus(n, KLit.One), a, Over(a, Plus(n, KLit.One), b, Le(Sel(o, a), Sel(o, b)))), at);
+            // (Dafny's literals, of the offsets: a function's call on literals is one. An offset is a literal where its
+            // index is and the lengths before it are, so the whole's length is where the outer sequence's and each inner
+            // one's are: at a literal index the one before is one too, down to the first, and from the first offset up
+            // each next one is, by a literal length)
+            var ln = LinqMapTerm("[int]int");
+            var k = Atom();
+            var named = Over(KLit.Zero, n, k, Eq(Sel(ln, k), inner.With(outerIndex, k).Length), trigger: new KExpr[] { Sel(o, k) });
+            if (whole)
+            {
+                ShapeFact(named, at);
+            } else
+            {
+                LinqFact(named, at);
+            }
+            ShapeFact(Eq(Literal(Sel(o, KLit.Zero)), Sel(o, KLit.Zero)), at);
+            var d = Atom();
+            var before = Minus(d, KLit.One);
+            ShapeFact(Over(KLit.One, Plus(n, KLit.One), d, AndAlso(Eq(Literal(before), before), Le(Sel(o, before), Sel(o, d))),
+                trigger: new KExpr[] { new KOp("$pattern", Sel(o, d), Literal(d)) }), at);
+            var u = Atom();
+            ShapeFact(Over(KLit.Zero, n, u, Eq(Literal(Sel(o, Plus(u, KLit.One))), Sel(o, Plus(u, KLit.One))),
+                trigger: new KExpr[] { new KOp("$pattern", Literal(Sel(o, u)), Literal(u), Literal(Sel(ln, u))) }), at);
             var i2 = Atom();
             ShapeFact(Over(KLit.Zero, Sel(o, n), i2, AndAlso(Between(KLit.Zero, Sel(ov, i2), n), AndAlso(Le(Sel(o, Sel(ov, i2)), i2), Lt(i2, Sel(o, Plus(Sel(ov, i2), KLit.One)))))), at);
             var i = Atom();
@@ -2258,10 +2280,10 @@ namespace CsVerify.Verifier.Boogie
         /// The layer is the last index (map[j][ly]), as it is a function's argument in Dafny: two layers are two
         /// index terms, never one array, which the solver would take two equal maps to be.
         /// </summary>
-        private (Func<KExpr, KExpr> At, Func<KExpr, KExpr> Kept) Running(string type, KExpr from, KExpr seed, KExpr n, Func<KExpr, KExpr, KExpr> step, SyntaxNode at)
+        private (Func<KExpr, KExpr> At, Func<KExpr, KExpr> Kept) Running(string type, KExpr from, KExpr seed, KExpr n, Func<KExpr, KExpr, KExpr> step, SyntaxNode at, bool length = false)
         {
             var layers = RunningLayers(type);
-            Recurs(layers, from, seed, n, step, at);
+            Recurs(layers, from, seed, n, step, at, length);
             return ReadsOf(layers);
         }
 
@@ -2292,20 +2314,35 @@ namespace CsVerify.Verifier.Boogie
             return (i => At(layers, i, top), i => At(layers, i, new KLit("$LZ")));
         }
 
-        private void Recurs(KExpr layers, KExpr from, KExpr seed, KExpr n, Func<KExpr, KExpr, KExpr> step, SyntaxNode at)
+        /// <summary>
+        /// A running value's recurrence (Running): a recursive function of the index. And Dafny's literal axiom of
+        /// one, which unfolds a function applied to literals without spending fuel: at an index that is a literal
+        /// ($lit), the step back is at the same layer, and the index before is a literal too (a literal less one).
+        /// So over a sequence whose length the program writes (an array's or a collection's initializer, a string,
+        /// a.Length == 3) the value unfolds whole, and over any other as far as its layers go. length: the value
+        /// is itself a length (a filter's count), a literal where its index is, as a function's call on literals.
+        /// </summary>
+        private void Recurs(KExpr layers, KExpr from, KExpr seed, KExpr n, Func<KExpr, KExpr, KExpr> step, SyntaxNode at, bool length = false)
         {
             var name = "ly$" + _atoms++;
             var ly = new KVar(name);
             KExpr Upper(KExpr index) => At(layers, index, new KOp("$LS", ly));
-            KExpr Layers(KExpr body, KExpr trigger) => KQuant.Over(true, name, "LayerType", null, body, new[] { trigger });
+            KExpr Layers(KExpr body, params KExpr[] triggers) => KQuant.Over(true, name, "LayerType", null, body, triggers);
             ShapeFact(Layers(Eq(At(layers, from, ly), seed), At(layers, from, ly)), at);
             var j = Atom();
             // (of an index and a layer, one quantifier of both: one step back is one use of it)
-            KExpr Both(KVar index, KExpr body) => new KQuant(true, "int", null, Nameless.Close(Layers(body, Upper(index)), index), new KExpr[] { new KOp("$with") });
+            KExpr Both(KVar index, KExpr body, params KExpr[] triggers) =>
+                new KQuant(true, "int", null, Nameless.Close(Layers(body, triggers.Length == 0 ? new[] { Upper(index) } : triggers), index), new KExpr[] { new KOp("$with") });
             ShapeFact(Both(j, Eq(Upper(j), At(layers, j, ly))), at);
             var j2 = Atom();
             var before = Minus(j2, KLit.One);
-            LinqFact(Both(j2, Implies(Between(Plus(from, KLit.One), j2, Plus(n, KLit.One)), Eq(Upper(j2), new InAStep().Visit(step(At(layers, before, ly), before))))), at);
+            // (the step, made once: of the value before, whichever layer that is read at)
+            var prior = Atom();
+            var stepped = KAbs.Of(prior, new InAStep().Visit(step(prior, before)));
+            var within = Between(Plus(from, KLit.One), j2, Plus(n, KLit.One));
+            LinqFact(Both(j2, Implies(within, Eq(Upper(j2), stepped.At(At(layers, before, ly))))), at);
+            var unfolded = AndAlso(Eq(Upper(j2), stepped.At(Upper(before))), Eq(Literal(before), before));
+            LinqFact(Both(j2, Implies(within, length ? AndAlso(unfolded, Eq(Literal(Upper(j2)), Upper(j2))) : unfolded), new KOp("$pattern", Upper(j2), Literal(j2))), at);
             // (its last value is named at the layer the program reads it at wherever it is spoken of, so that it unfolds
             // there: of each of the indices a comprehension is compiled under, where the facts of that one are used)
             var (read, kept) = ReadsOf(layers);
@@ -2314,10 +2351,10 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>
         /// The layers a running value is read at: how far back its recurrence unfolds from an index the program names.
-        /// Dafny reads at one or two and unfolds a function of literals without end; here nothing marks a literal, so
-        /// the layers are as many as a sequence written out in a test or a table has elements. CSVERIFY_FUEL: another number.
+        /// Two, as Dafny reads a function where it is asserted of; up to an index that is a literal it unfolds whole
+        /// (Recurs), as a function of literals does there. CSVERIFY_FUEL: another number.
         /// </summary>
-        private static readonly int Fuel = int.TryParse(Environment.GetEnvironmentVariable("CSVERIFY_FUEL"), out int fuel) ? fuel : 6;
+        private static readonly int Fuel = int.TryParse(Environment.GetEnvironmentVariable("CSVERIFY_FUEL"), out int fuel) ? fuel : 2;
 
         /// <summary>A filter by a predicate of the elements (a term over the element).</summary>
         private LSeq Filter(LSeq src, KAbs pred, SyntaxNode at)
@@ -2334,7 +2371,7 @@ namespace CsVerify.Verifier.Boogie
         {
             var ix = LinqMapTerm("[int]int");
             var n = src.Length;
-            var (count, c) = Running("int", KLit.Zero, KLit.Zero, n, (matches, at2) => Plus(matches, Ite(keep.At(at2), KLit.One, KLit.Zero)), at);
+            var (count, c) = Running("int", KLit.Zero, KLit.Zero, n, (matches, at2) => Plus(matches, Ite(keep.At(at2), KLit.One, KLit.Zero)), at, length: true);
             var j3 = Atom();
             ShapeFact(Over(KLit.Zero, Plus(n, KLit.One), j3, AndAlso(Le(KLit.Zero, c(j3)), Le(c(j3), j3))), at);
             var j = Atom();

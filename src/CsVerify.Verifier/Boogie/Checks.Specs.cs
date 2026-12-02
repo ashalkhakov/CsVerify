@@ -314,11 +314,7 @@ namespace CsVerify.Verifier.Boogie
                     var a = Spec(ms.Array, wf, guard);
                     var n = Spec(ms.Count, wf, guard);
                     AddWellDefinedness(AndAlso(AndAlso(NotNull(a), Le(MLit.Zero, n)), Le(n, Length(a))), wf, guard);
-                    MExpr fuel = new MLit("$LZ");
-                    for (int k = 0; k < ms.Levels; k++)
-                    {
-                        fuel = new MOp("$LS", fuel);
-                    }
+                    MExpr fuel = new MOp("$LS", new MLit("$LZ"));
                     return new MOp("$bag", fuel, MathTypes.FromRow(Sel(Elements(ms.ArrayType), a), ((IArrayTypeSymbol)ms.ArrayType).ElementType), n);
                 }
                 case KElem { Model: string model } le:

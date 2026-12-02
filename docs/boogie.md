@@ -15,7 +15,7 @@ CSVERIFY_TRACE=1 dotnet csverify src/         # and why each method left out was
 CSVERIFY_TRACE=q dotnet csverify src/         # and how each LINQ call was read: by its definition, or by a case
 CSVERIFY_TRACE_BPL=bad.bpl dotnet csverify src/   # the program as it was where Boogie didn't type check it
 CSVERIFY_SHARE_ALL=1 dotnet csverify src/     # every collection's elements kept as boxes (a test of that storage)
-CSVERIFY_FUEL=2 dotnet csverify src/          # how far back a running count or sum unfolds (6, unless said)
+CSVERIFY_FUEL=4 dotnet csverify src/          # how far back a running count or sum unfolds (2, unless said)
 CSVERIFY_BOOGIE_OUT=out.bpl dotnet test ...   # the Boogie program of a run that has no --boogie-out (a test's)
 ```
 
@@ -195,7 +195,7 @@ procedure Example.Max$int__(p$a: Ref) returns (result: int)
 | Declaration | What it is |
 |---|---|
 | `cs#div`, `cs#divI`, `cs#remI` | C#'s `/` and `%`, which truncate toward zero (Boogie's `div` and `mod` are Euclidean): a quotient of index arithmetic (variables and literals: a heap's parent `(j - 1) / 2`) the function `cs#div` (declared where it's used), which keeps the triggers of quantifiers over indices simple; other quotients and every remainder `cs#divI`, `cs#remI`, inlined, so the solver reasons on `div` and `mod` themselves (`i % 4 == o % 4` gives `(i - o) % 4 == 0`) |
-| `cs#mulU`, `cs#divU`, `cs#remU`, `$lit` | linear arithmetic (the default): a product of two that are no constants, and a quotient and a remainder by what is no constant, are functions the solver isn't given the definitions of. Axioms give what is linear of them: a product's sign, that two 32-bit factors make a 64-bit product, `cs#mulU(a, b) == cs#mulU(b, a)`; a quotient's and a remainder's signs and bounds; a dividend nearer zero than the divisor; and `a == cs#mulU(b, cs#divU(a, b)) + cs#remU(a, b)`, triggered on the quotient and the remainder together (on every quotient, it made a failing proof run until its time was up). A number the program writes is a literal, as Dafny's `LitInt`, by Dafny's rule: kept as one where it is assigned, passed, stored, returned or compared with `==`, `!=`, `<=`, `>=`, not where it is an operand of arithmetic, `<` or `>` (arithmetic of literals alone is a literal), and never in a trigger; a conditional's branches keep it too, where Dafny's lose it. In an axiom (a function's definition, a library contract) it is marked where it stands, `$lit(k)`, with `axiom (forall k: int :: { $lit(k) } $lit(k) == k)`. In a procedure the number stays as written, which the solver simplifies with, and `$lit(k) == k` is assumed where the body starts, of the literals of the body, of its contract and of the contracts it calls (marked in place there, the same program took a quarter to a half longer to solve). So `{ cs#divU(a, b), $lit(b) }` gives the definition where the divisor's term is such a number (`int y = 2; x / y`), as Dafny unfolds a function of `Lit` arguments; likewise a product. A `[Nonlinear]` method's body starts with the three definitions assumed, so the solver's own nonlinear reasoning proves it. With `--nonlinear-arithmetic` none of this is printed: `*`, `cs#divI`, `cs#remI` |
+| `cs#mulU`, `cs#divU`, `cs#remU`, `$lit` | linear arithmetic (the default): a product of two that are no constants, and a quotient and a remainder by what is no constant, are functions the solver isn't given the definitions of. Axioms give what is linear of them: a product's sign, that two 32-bit factors make a 64-bit product, `cs#mulU(a, b) == cs#mulU(b, a)`; a quotient's and a remainder's signs and bounds; a dividend nearer zero than the divisor; and `a == cs#mulU(b, cs#divU(a, b)) + cs#remU(a, b)`, triggered on the quotient and the remainder together (on every quotient, it made a failing proof run until its time was up). A number the program writes is a literal, as Dafny's `LitInt`, by Dafny's rule: kept as one where it is assigned, passed, stored, returned or compared with `==`, `!=`, `<=`, `>=`, not where it is an operand of arithmetic, `<` or `>` (arithmetic of literals alone is a literal), and never in a trigger; a conditional's branches keep it too, where Dafny's lose it. In an axiom (a function's definition, a library contract) it is marked where it stands, `$lit(k)`, with `axiom (forall k: int :: { $lit(k) } $lit(k) == k)`. In a procedure the number stays as written, which the solver simplifies with, and `$lit(k) == k` is assumed where the body starts, of the literals of the body, of its contract and of the contracts it calls (marked in place there, the same program took a quarter to a half longer to solve). They are assumed only where something in the procedure can ask for a literal: a product or a quotient not by a number, a running value, or a term an axiom elsewhere defines (a function's application, a map made for a comprehension). In a method of floats alone each was one more integer term for the solver to tell from the others, and a cast's proof that took 2 s no longer ended. So `{ cs#divU(a, b), $lit(b) }` gives the definition where the divisor's term is such a number (`int y = 2; x / y`), as Dafny unfolds a function of `Lit` arguments; likewise a product. A `[Nonlinear]` method's body starts with the three definitions assumed, so the solver's own nonlinear reasoning proves it. With `--nonlinear-arithmetic` none of this is printed: `*`, `cs#divI`, `cs#remI` |
 | `$bit.and32`, `$bit.or64`, …, `$pow32`, `$pow64` | bitwise operators of two variables; a shift count's power of two |
 | `LayerType`, `$LZ`, `$LS` | fuel, as Dafny's: how many times a function's definition may unfold |
 | `Ref`, `null`, `$Alloc` | references, and the allocated ones |
@@ -1152,8 +1152,9 @@ calls: values not known.
 integer array is `$bag(ly, $E.T[a], n)`, well-defined where `a` isn't null and `0 <= n <= a.Length` (CSV1012; in ghost
 code CSV1013 and CSV1003), with axioms: the empty prefix is the empty bag, and a write inside the
 prefix trades the old element for the new one, outside it changes nothing. Each is triggered only by the multiset of
-a written array. A use unfolds one element (`$LS($LZ)`, Dafny's fuel), and every element where `n` is a small
-constant (a concrete array). So a swap keeps the multiset with no lemma, and the sorts prove they permute.
+a written array. A use unfolds one element (`$LS($LZ)`, Dafny's fuel), and every element where `n` is a literal
+(a concrete array), by Dafny's literal axiom: `{ $bag($LS(ly), r, $lit(n)) }` unfolds on the same layer, to
+`$lit(n - 1)`. So a swap keeps the multiset with no lemma, and the sorts prove they permute.
 
 A `Seq<T>` is an `[int]` map:
 `s[i]`, `s.Update(i, v)` (a store), `s.Drop(k)` and `s.Concat(k, t)` (lambdas), `Seq.Const(v)`, `==`; `Ghost.Of(x)`
@@ -1503,7 +1504,20 @@ another array leaves its value as it was. Its definition is an
 axiom: where its precondition holds, its value on layer `$LS(ly)` is its body, whose calls are on layer `ly`. Another
 axiom makes every layer's value the same. A specification calls it on `$LS($LZ)`, so each use unfolds the definition
 once; only a call back into its recursion group is on the layer below (Dafny's rule), any
-other has a specification's fuel. Under a quantifier, of its variable, an application's definition is unfolded once
+other has a specification's fuel. A recursive function that reads no memory (or only its own array parameters)
+has Dafny's literal axioms too: applied to literals it unfolds on the layer it is on, spending no fuel, and its
+parameters are literals in the body, so what it is applied to there is literals again (`e - 1` of a literal `e`):
+
+```boogie
+axiom (forall ly: LayerType, b: int, e: int :: { Pow($LS(ly), $lit(b), $lit(e)) }
+  $lit(e) >= $lit(0) ==> Pow($LS(ly), b, e) == (if $lit(e) == $lit(0) then $lit(1) else cs#mulU(b, Pow($LS(ly), $lit(b), $lit(e - 1)))));
+```
+
+One axiom is of the parameters its `Spec.Decreases` names (`Sum(a, 5)` of any `a`), one of them all; of integers,
+which are what `$lit` marks. An application to literals alone is itself a literal (`Fib(Fib(5))`). So
+`Pow(2, 10) == 1024` and `Fib(10) == 55` are computed, with no lemma. How far is the solver's: each instance costs
+one more than the term it is of, and it stops near twenty steps (Dafny sets the same limit at 44 and gives these
+axioms weight 3: about fourteen). Under a quantifier, of its variable, an application's definition is unfolded once
 for every value in the quantifier's range (an assumption where the specification is read, and at a call for the
 callee's preconditions); that equation applies again to the applications in its
 body, so recursion over a range unfolds as far as it needs to. Its postcondition is an axiom of every value where its precondition holds, and a
@@ -1707,9 +1721,10 @@ assume (forall j: int, ly: LayerType :: { c[j, $LS(ly)] }
 ```
 
 The step is said of a layer `$LS(ly)` by the layer below it, so it unfolds back from an index only as many steps as
-the term naming it has layers. The program reads the value at `$LS^6($LZ)` (`CSVERIFY_FUEL`); what is said of every
+the term naming it has layers. The program reads the value at `$LS($LS($LZ))`, as Dafny reads a function where it
+is asserted of (`CSVERIFY_FUEL`: another number); what is said of every
 index (`0 <= c[j] <= j`, the matches' indices) is said at `$LZ`, which unfolds nothing, and
-`c[n, $LS^6($LZ)] == c[n, $LZ]` names the last value at the read layer wherever the count is spoken of. So a proof
+`c[n, $LS($LS($LZ))] == c[n, $LZ]` names the last value at the read layer wherever the count is spoken of. So a proof
 that fails ends: an unprovable `xs.Where(p).Sum(f)` is reported in a second, where the recurrence without layers
 (`c[j + 1]` of `c[j]`, which the solver used of each `c[j]` it made) ran until the time was up.
 - One map of the two indices, one quantifier of the two variables, as a function of two arguments in Dafny. A
@@ -1718,9 +1733,23 @@ that fails ends: an unprovable `xs.Where(p).Sum(f)` is reported in a second, whe
   layer unfolds too.
 - A running value read in the step of another (a count in a sum's selector) is read at one layer there, as a
   function called in another's body has fuel 1 in Dafny.
-- Dafny reads at one or two layers and unfolds a function of literals without end (`Lit`). Nothing marks a literal
-  here, so the layers are as many as a sequence written out in a test or a table has elements: a count over more
-  literal elements than that isn't computed.
+- Over a sequence written out the value is computed, as a function of a sequence display is in Dafny (`Lit`). The
+  running value is a function of the index, and it has Dafny's literal axiom: at an index that is a literal the step
+  is on the same layer, and the index before is a literal too.
+
+  ```boogie
+  assume (forall j: int, ly: LayerType :: { c[j, $LS(ly)], $lit(j) }
+    1 <= j && j < n + 1 ==> c[j, $LS(ly)] == c[j - 1, $LS(ly)] + (if keep(j - 1) then 1 else 0) && $lit(j - 1) == j - 1);
+  ```
+
+  A sequence is a length and its elements' function here, so what makes it a display is its length being a
+  literal: an array's or a collection's initializer (`$lit(8) == 8` is assumed where it is made), a string the
+  program writes, and a length a contract gives (`a.Length == 3`, a literal under `==`). A length made from
+  literal ones is one, as a function's application to literals is: a filter's count at a literal index, and a
+  flattening's offsets (a `SelectMany`'s, a join's pairs) where the outer index and each inner length are. A length
+  that is arithmetic of others (a concatenation's) is a literal where the program writes that number, as `Fib(n + 1)`
+  is in Dafny. It stops near twenty steps, as a function's does (**Functions**): a sum over thirty elements written
+  out isn't computed.
 - The count no longer unfolds on from its start, so the solver doesn't come to a filter's first two matches by
   itself. They are said: `c[n] >= 2 ==> ix[0] < ix[1]`. At most one match is shown by them (two rows of one key), as
   a database's `Single` of a join on keys is.

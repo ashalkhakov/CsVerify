@@ -335,12 +335,11 @@ namespace CsVerify.Verifier.Boogie
         public KExpr BodyAt(string var) => Nameless.Open(Body, new KExpr[] { new KVar(var) });
     }
 
-    /// <summary>Spec.Multiset(a, n): the multiset of an integer array's a[0..n), unfolded Levels elements where it's used.</summary>
+    /// <summary>Spec.Multiset(a, n): the multiset of an integer array's a[0..n), unfolded one element where it's used (and whole where n is a literal).</summary>
     internal sealed class KMultiset : KExpr
     {
         public KExpr Array, Count;
         public ITypeSymbol ArrayType;
-        public int Levels;
         public SyntaxNode At;
     }
 

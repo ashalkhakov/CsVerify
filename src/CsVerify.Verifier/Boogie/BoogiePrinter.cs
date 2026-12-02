@@ -420,8 +420,8 @@ namespace CsVerify.Verifier.Boogie
             // (a number the program writes is a literal, Dafny's LitInt: $lit(k) is k (Literal). By a divisor the proof
             // knows to be one, a quotient is what C# computes, which is linear: the divisor's term is then one of a
             // $lit, as a literal argument is Lit's in Dafny, where a function of literals unfolds)
-            Optional("$lit(|cs#divU(|cs#remU(|cs#mulU(", "function {:identity} $lit(k: int): int;");
-            Optional("$lit(|cs#divU(|cs#remU(|cs#mulU(", "axiom (forall k: int :: { $lit(k) } $lit(k) == k);");
+            Optional("$lit(|cs#divU(|cs#remU(|cs#mulU(|$bag", "function {:identity} $lit(k: int): int;");
+            Optional("$lit(|cs#divU(|cs#remU(|cs#mulU(|$bag", "axiom (forall k: int :: { $lit(k) } $lit(k) == k);");
             // (a product of two that are no constants: a function of the two, whichever comes first; by a factor the
             // proof knows to be a number the method writes, the product, which is linear)
             Optional("cs#mulU(|cs#divU(|cs#remU(", "function cs#mulU(a: int, b: int): int;");
@@ -497,7 +497,7 @@ namespace CsVerify.Verifier.Boogie
             Optional("$dim(", "function $dim(a: Ref, d: int): int;");
             Optional("$dim(", "axiom (forall a: Ref, d: int :: { $dim(a, d) } 0 <= $dim(a, d) && $dim(a, d) <= 2147483647);");
             Optional("$bag", "// multisets (Bag): maps from value to count. $bag(ly, r, n) is the multiset of");
-            Optional("$bag", "// r[0..n), unfolded once per $LS; writing r[i] inside the prefix trades the old element for the new one, outside");
+            Optional("$bag", "// r[0..n), unfolded once per $LS, and whole where n is a literal (Dafny's literal axiom); writing r[i] inside the prefix trades the old element for the new one, outside");
             Optional("$bag", "// it changes nothing. The write axioms are triggered only by the multiset of a written array, so they can't loop.");
             Optional("$bag", "const $bag.empty: [int]int;");
             Optional("$bag", "axiom (forall v: int :: $bag.empty[v] == 0);");
@@ -509,6 +509,7 @@ namespace CsVerify.Verifier.Boogie
             Optional("$bag", "axiom (forall ly: LayerType, r: [int]int, n: int :: { $bag($LS(ly), r, n) } $bag($LS(ly), r, n) == $bag(ly, r, n));");
             Optional("$bag", "axiom (forall ly: LayerType, r: [int]int :: { $bag(ly, r, 0) } $bag(ly, r, 0) == $bag.empty);");
             Optional("$bag", "axiom (forall ly: LayerType, r: [int]int, n: int :: { $bag($LS(ly), r, n) } 0 < n ==> $bag($LS(ly), r, n) == $badd($bag(ly, r, n - 1), r[n - 1]));");
+            Optional("$bag", "axiom (forall ly: LayerType, r: [int]int, n: int :: { $bag($LS(ly), r, $lit(n)) } 0 < n ==> $bag($LS(ly), r, n) == $badd($bag($LS(ly), r, $lit(n - 1)), r[n - 1]));");
             Optional("$bag", "axiom (forall ly: LayerType, r: [int]int, i: int, v: int, n: int :: { $bag(ly, r[i := v], n) } 0 <= i && i < n ==> $bag(ly, r[i := v], n) == $badd($bremove($bag(ly, r, n), r[i]), v));");
             Optional("$bag", "axiom (forall ly: LayerType, r: [int]int, i: int, v: int, n: int :: { $bag(ly, r[i := v], n) } (i < 0 || n <= i) ==> $bag(ly, r[i := v], n) == $bag(ly, r, n));");
             Optional("$dround(|$dq(", "// decimals: an int each, its value in units of 10^-28. $drep: representable, m / 10^e with |m| < 2^96, 0 <= e <= 28;");
@@ -740,6 +741,47 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>How deep E is in the expression it prints; how many old(...) and triggers are around; the state's reads so far.</summary>
         private int _depth, _stateElsewhere, _stateReads, _inTrigger;
+        /// <summary>In a function's literal axiom (Function): the parameters that are literals there.</summary>
+        private HashSet<string> _literalFormals;
+        /// <summary>Inside a term that is marked a literal as a whole: its parts aren't marked again.</summary>
+        private int _unmarked;
+
+        /// <summary>
+        /// A literal by Dafny's rule: a number the program writes, a parameter a function's literal axiom is of,
+        /// arithmetic of literals.
+        /// </summary>
+        private bool IsLiteral(MExpr e) => e switch
+        {
+            MLit l => l.Written,
+            MVar v => _literalFormals != null && _literalFormals.Contains(v.Name),
+            MOp { Op: "+" or "-" or "*" or "div" or "rem" or "ediv" or "emod" } op => op.Args.All(IsLiteral),
+            _ => false,
+        };
+
+        /// <summary>The variables a kernel term names.</summary>
+        private sealed class VariablesOf : KRewriter
+        {
+            public readonly HashSet<string> Found = new HashSet<string>(StringComparer.Ordinal);
+
+            protected override KExpr VisitVar(KVar v)
+            {
+                Found.Add(v.Name);
+                return v;
+            }
+        }
+
+        private string Unmarked(MExpr e, Context cx)
+        {
+            _unmarked++;
+            try
+            {
+                return E(e, cx);
+            }
+            finally
+            {
+                _unmarked--;
+            }
+        }
 
         private string E(MExpr e, Context cx)
         {
@@ -792,7 +834,8 @@ namespace CsVerify.Verifier.Boogie
             {
                 // (a number the program writes: a literal, as Dafny's LitInt, but in a trigger, which is to match the
                 // number however it came about)
-                case MLit l: return l.Written && _inTrigger == 0 ? Literal(l.Text) : l.Text;
+                case MLit l: return l.Written && _inTrigger == 0 && _unmarked == 0 ? Literal(l.Text) : l.Text;
+                case MVar v when _unmarked == 0 && _inTrigger == 0 && IsLiteral(v): return $"$lit({Map(v.Name, cx)})";
                 case MVar v when cx.AtEntry && cx.Ins.Contains(v.Name): return v.Name + "$in";
                 case MVar v: return v.Name == "result" ? cx.Result : Map(v.Name, cx);
                 case MOp { Op: "old" } old when cx.Ins.Count > 0 && !cx.AtEntry:
@@ -830,7 +873,11 @@ namespace CsVerify.Verifier.Boogie
                     // (one that reads the boxes' map only at its own arrays takes their rows, above, not the map)
                     parts.AddRange(f.Fields.Where(map => map != BoxItems || own == null).Select(map => MapAt(map, f, cx)));
                     parts.AddRange(f.Args.Select(a => E(a, cx)));
-                    return $"{f.Function}({string.Join(", ", parts)})";
+                    var applied = $"{f.Function}({string.Join(", ", parts)})";
+                    // (Dafny's: a function's application to literals alone is a literal, so one applied to it unfolds too)
+                    bool literal = _inTrigger == 0 && _unmarked == 0 && f.Callee is { IsStatic: true } callee && TypeOf(callee.ReturnType) == "int" &&
+                                   f.Args.Any() && f.Args.All(IsLiteral);
+                    return literal ? $"$lit({applied})" : applied;
                 }
                 case MBound b: return _binders[_binders.Count - 1 - b.Index];
                 case MMapLambda l:
@@ -897,15 +944,15 @@ namespace CsVerify.Verifier.Boogie
                     _stateElsewhere += op.Op == "old" ? 1 : 0;
                     try
                     {
-                        a = op.Args.Select(x => bare && x is MLit number ? number.Text : E(x, cx)).ToArray();
+                        a = op.Args.Select(x => bare && IsLiteral(x) ? Unmarked(x, cx) : E(x, cx)).ToArray();
                     }
                     finally
                     {
                         _stateElsewhere -= op.Op == "old" ? 1 : 0;
                     }
-                    if (arithmetic && _inTrigger == 0 && op.Args.All(x => x is MLit { Written: true }))
+                    if (arithmetic && _inTrigger == 0 && _unmarked == 0 && op.Args.All(IsLiteral))
                     {
-                        return Literal(Term(new MOp(op.Op, op.Args.Select(x => (MExpr)new MLit(((MLit)x).Text)).ToArray()), cx));
+                        return Literal(Unmarked(op, cx));
                     }
                     if (_tags != null && op.Args.Length == 1 && _tags.TryGetValue(op.Op, out var tag))
                     {
@@ -1944,6 +1991,49 @@ namespace CsVerify.Verifier.Boogie
             if (p.FunctionBody != null)
             {
                 Line($"axiom (forall {bound} :: {{ {FunctionAt("$LS(ly)", name, memoryArgs, args)} }} {guard} ==> {FunctionAt("$LS(ly)", name, memoryArgs, args)} == {E(p.FunctionBody, cx)});");
+            }
+            // (Dafny's literal axioms, of a recursive function that reads no memory: applied to literals it unfolds at
+            // the layer it is at, spending no fuel, and what it is applied to there is literals again (a literal less
+            // one), so it is computed. One axiom of the parameters its measure is of, one of them all; integers, which
+            // are what is marked. How far is the solver's: each step costs more than the one before)
+            if (p.FunctionBody != null && m.IsStatic && (reads == null || own != null) && p.Source.Decreases != null)
+            {
+                var integers = m.Parameters.Where(x => TypeOf(x.Type) == "int").Select(x => Local(x)).ToList();
+                var named = new VariablesOf();
+                p.Source.Decreases.ForEach(d => named.Visit(d));
+                var measured = m.Parameters.Select(x => Local(x)).Where(named.Found.Contains).ToList();
+                var every = m.Parameters.Select(x => Local(x)).ToList();
+                var both = new List<List<string>>();
+                if (measured.Count > 0 && measured.Count < every.Count && measured.All(integers.Contains))
+                {
+                    both.Add(measured);
+                }
+                if (every.Count > 0 && every.All(integers.Contains))
+                {
+                    both.Add(every);
+                }
+                foreach (var literals in both)
+                {
+                    var marked = string.Join("", fields.Select(x => ", h" + x)) + string.Join("", m.Parameters.Select(x => ", " + (literals.Contains(Local(x)) ? $"$lit({Local(x)})" : Local(x))));
+                    _literalFormals = new HashSet<string>(literals, StringComparer.Ordinal);
+                    try
+                    {
+                        var at = new Context
+                        {
+                            InFunction = true,
+                            Layer = "$LS(ly)",
+                            Result = FunctionAt("$LS(ly)", name, memoryArgs, args),
+                            Elems = cx.Elems,
+                            Group = cx.Group,
+                        };
+                        var given = p.Requires.Count == 0 ? "true" : string.Join(" && ", p.Requires.Select(r => E(r.Expr, at)));
+                        Line($"axiom (forall {bound} :: {{ {FunctionAt("$LS(ly)", name, memoryArgs, marked)} }} {given} ==> {FunctionAt("$LS(ly)", name, memoryArgs, args)} == {E(p.FunctionBody, at)});");
+                    }
+                    finally
+                    {
+                        _literalFormals = null;
+                    }
+                }
             }
             // (one whose precondition holds predicate instances, over several or of other than its parameters: its guard
             // here has no meaning of them, so facts that hold by them (its postconditions, its range) aren't axioms of

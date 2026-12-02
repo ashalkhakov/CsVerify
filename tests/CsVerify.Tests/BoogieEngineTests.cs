@@ -56,7 +56,7 @@ public static class A
     [Pure] public static int Max(int a, int b) => a > b ? a : b;
     [GhostFunction] public static int Fact(int n) { Spec.Requires(n >= 0); Spec.Decreases(n); return n == 0 ? 1 : n * Fact(n - 1); }
     public static int UseMax(int x) { Spec.Ensures<int>(r => r == Max(x, 0)); return x > 0 ? x : 0; }
-    public static void UnfoldsOnce() { Spec.Assert(Fact(3) == 6); }
+    public static void UnfoldsOnce(int n) { Spec.Requires(n >= 3); Spec.Assert(Fact(n) >= 6); } public static void Computes() { Spec.Assert(Fact(3) == 6); }
     public static void OutsideTheDomain() { Spec.Assert(Fact(-1) == 1); }
     [GhostFunction] public static int Up(int n) { Spec.Decreases(n); return n <= 0 ? 0 : Up(n + 1); }
     [Pure] public static int NoMeasure(int n) => n <= 0 ? 0 : NoMeasure(n - 1);
@@ -802,7 +802,7 @@ public static class Pw
                                         "Low", "TwiceU", "Neg", "UnfoldsOnce", "OutsideTheDomain", "Up", "NoMeasure", "Stuck" })
                 Assert.False(b["A." + bug].Verified, bug);
             foreach (var good in new[] { "Abs", "Sum", "Wide", "Twice", "UseAbsSafely", "Between", "Checked", "Truncates", "Remainder", "Fill", "First", "Wraps", "Read", "Make", "Has",
-                                         "Digit", "LowChecked", "LowWraps", "Max", "Fact", "UseMax", "CountDown" })
+                                         "Digit", "LowChecked", "LowWraps", "Max", "Fact", "UseMax", "CountDown", "Computes" })
                 Assert.True(b["A." + good].Verified, good);
         }
 

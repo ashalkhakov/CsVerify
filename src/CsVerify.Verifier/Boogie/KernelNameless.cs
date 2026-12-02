@@ -144,7 +144,6 @@ namespace CsVerify.Verifier.Boogie
                 Array = Visit(ms.Array),
                 Count = Visit(ms.Count),
                 ArrayType = ms.ArrayType,
-                Levels = ms.Levels,
                 At = ms.At,
             },
             KElem el => new KElem

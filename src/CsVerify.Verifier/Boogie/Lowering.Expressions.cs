@@ -410,6 +410,11 @@ namespace CsVerify.Verifier.Boogie
             // (a constant: its value; no form below is a constant of these types)
             if (e.ConstantValue is { HasValue: true } cv && (Scalar(e.Type) || IsFloating(e.Type) || IsNullable(e.Type)))
             {
+                // (a string the program writes is a sequence written out, of its characters)
+                if (cv.Value is string text)
+                {
+                    WrittenOut(text.Length);
+                }
                 return Constant(cv.Value, e.Type);
             }
             switch (e)
@@ -887,6 +892,11 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                                                       !(_contractOf?.Invoke(cc.Constructor.OriginalDefinition) is Contract { IsStub: true }) && Copied(cc.Arguments[0].Value) != null:
                     return CollectionCopy(cc);
                 case IObjectCreationOperation lo when IsCollection(lo.Type) && lo.Initializer == null && lo.Constructor != null:
+                    // (with an initializer, the elements it writes out: added one by one after this)
+                    if (lo.Syntax is BaseObjectCreationExpressionSyntax { Initializer: { } written } && written.IsKind(SyntaxKind.CollectionInitializerExpression))
+                    {
+                        WrittenOut(written.Expressions.Count);
+                    }
                     return Invoke(lo.Constructor, null, lo.Arguments, lo.Syntax, null);
                 // (a struct's constructor: the value it gives)
                 case IObjectCreationOperation sc when IsStruct(sc.Type) && sc.Initializer == null && sc.Constructor != null && !sc.Constructor.IsImplicitlyDeclared:
@@ -1275,6 +1285,16 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             return new KVar(t);
         }
 
+        /// <summary>
+        /// The program writes out a sequence of so many elements (a display, in Dafny a literal): its length is a
+        /// literal, though no number in the text, and a running value over that many elements unfolds without fuel
+        /// (Lowering.Linq's Recurs).
+        /// </summary>
+        private void WrittenOut(int elements) => Emit(KAssume.Of(Eq(Literal(Number(elements)), Number(elements))));
+
+        /// <summary>A term marked a literal, Dafny's LitInt: the term itself, for the triggers that ask for one.</summary>
+        private static KExpr Literal(KExpr term) => new KOp("$lit", term);
+
         private KExpr NewArray(IArrayCreationOperation ac)
         {
             var v = Operands(new[] { ac.DimensionSizes[0] }.Concat(ac.Initializer?.ElementValues ?? Enumerable.Empty<IOperation>()).ToArray());
@@ -1282,6 +1302,10 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             var elements = ac.Initializer == null ? null : v.Skip(1).ToArray();
             var t = Declare("t$" + _temps++, ac.Type);
             Emit(KNew.Of(t, ac.Type, size, elements: elements));
+            if (elements != null)
+            {
+                WrittenOut(elements.Length);
+            }
             return new KVar(t);
         }
 

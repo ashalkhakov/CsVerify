@@ -100,11 +100,7 @@ namespace CsVerify.Verifier.Boogie
                     var n = Code(ms.Count);
                     Assert(NotNull(a), At("CSV1013", ms.At, $"'{ms.At}' might dereference null"));
                     Assert(AndAlso(Le(MLit.Zero, n), Le(n, Length(a))), At("CSV1003", ms.At, $"'{ms.At}' might not be within the array"));
-                    MExpr fuel = new MLit("$LZ");
-                    for (int k = 0; k < ms.Levels; k++)
-                    {
-                        fuel = new MOp("$LS", fuel);
-                    }
+                    MExpr fuel = new MOp("$LS", new MLit("$LZ"));
                     return new MOp("$bag", fuel, MathTypes.FromRow(Sel(Elements(ms.ArrayType), a), ((IArrayTypeSymbol)ms.ArrayType).ElementType), n);
                 }
                 case KElem { String: true } sc: return StringChar(sc, Code(sc.Array), Code(sc.Index));

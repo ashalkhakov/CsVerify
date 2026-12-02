@@ -2697,7 +2697,14 @@ public sealed class Store(Db db)
             .OrderByDescending(c => c.Collected)
             .Select(c => c.Collected)
             .FirstOrDefaultAsync();
-    public async Task<long> OrderedThenDistinct(long account) =>
+    public async Task<DateTime?> OrderedThenDistinct(long account) =>
+        await db.Set<Charge>().AsNoTracking()
+            .Where(c => c.AccountId == account)
+            .OrderByDescending(c => c.Id)
+            .Select(c => c.Collected)
+            .Distinct()
+            .FirstOrDefaultAsync();
+    public async Task<long> DistinctOfOneValue(long account) =>
         await db.Set<Charge>().AsNoTracking()
             .Where(c => c.AccountId == account)
             .OrderByDescending(c => c.Id)
@@ -2706,7 +2713,8 @@ public sealed class Store(Db db)
             .FirstOrDefaultAsync();
 }");
             // (an order by a projection's member is by the column it is)
-            foreach (var ok in new[] { "LastCollected", "LastCollectedMember", "OrderedAfter" })
+            // (and the distinct values of rows that all have one are at most that one: its first is no choice)
+            foreach (var ok in new[] { "LastCollected", "LastCollectedMember", "OrderedAfter", "DistinctOfOneValue" })
             {
                 Assert.True(r.Errors("Store." + ok).Length == 0, ok + ": " + r.Explain("Store." + ok));
             }

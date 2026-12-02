@@ -135,6 +135,39 @@ public static class L
         }
 
         [Fact]
+        public void AFunctionOfLiterals_IsComputed()
+        {
+            // (Dafny's literal axioms: a recursive function applied to literals unfolds without fuel, and what it is
+            // applied to in its body is literals again. Of the parameters its measure is of, or of them all)
+            var r = Harness.Verify(@"public static class F
+{
+    [GhostFunction] public static int Pow(int b, int e) { Spec.Requires(e >= 0); Spec.Decreases(e); return e == 0 ? 1 : b * Pow(b, e - 1); }
+    [GhostFunction] public static int Fib(int n) { Spec.Requires(n >= 0); Spec.Decreases(n); return n < 2 ? n : Fib(n - 1) + Fib(n - 2); }
+    [GhostFunction] public static int Ack(int m, int n)
+    {
+        Spec.Requires(m >= 0 && n >= 0);
+        Spec.Ensures<int>(r => r >= 0);
+        Spec.Decreases(m, n);
+        return m == 0 ? n + 1 : n == 0 ? Ack(m - 1, 1) : Ack(m - 1, Ack(m, n - 1));
+    }
+    [GhostFunction] public static int Sum(int[] a, int n) { Spec.Requires(0 <= n && n <= a.Length); Spec.Decreases(n); return n == 0 ? 0 : Sum(a, n - 1) + a[n - 1]; }
+    public static void Powers(int b) { Spec.Assert(Pow(2, 10) == 1024); Spec.Assert(Pow(b, 3) == b * b * b); }
+    public static void Fibs() { Spec.Assert(Fib(10) == 55); }
+    public static void Nested() { Spec.Assert(Fib(Fib(5)) == 5); }
+    public static void Acks() { Spec.Assert(Ack(2, 1) == 5); }
+    public static void Sums(int[] a) { Spec.Requires(a.Length == 5 && Spec.Forall(0, 5, i => a[i] == i)); Spec.Assert(Sum(a, 5) == 10); }
+    public static void Wrong() { Spec.Assert(Pow(2, 10) == 1000); }
+    public static void Unknown(int n) { Spec.Requires(n >= 5); Spec.Assert(Fib(n) >= 5); }
+}");
+            foreach (var m in new[] { "F.Powers", "F.Fibs", "F.Nested", "F.Acks", "F.Sums" })
+            {
+                Assert.True(r.Errors(m).Length == 0, r.Explain(m));
+            }
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("F.Wrong"));
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("F.Unknown"));
+        }
+
+        [Fact]
         public void TheLemmasOfProductsAndQuotients_AreProved()
         {
             // (CsVerify.Arith's lemmas are trusted where a proof calls them, and proved here, as Dafny's library is
