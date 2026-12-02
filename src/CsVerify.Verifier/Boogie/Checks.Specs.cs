@@ -216,7 +216,7 @@ namespace CsVerify.Verifier.Boogie
                     var v = Spec(old.Args[0], inner, new List<MExpr>());
                     foreach (var c in inner)
                     {
-                        AddWellDefinedness(Old(c), wf, guard);
+                        AddWellDefinedness(Old(c), wf, guard, _askedBy.TryGetValue(c, out var by) ? Old(by) : null);
                     }
                     return Old(v);
                 }
@@ -322,17 +322,19 @@ namespace CsVerify.Verifier.Boogie
                     // (a collection's element, of its model: where its indexer's precondition holds)
                     var a = Spec(le.Array, wf, guard);
                     var i = Spec(le.Index, wf, guard);
+                    var read = Sel(model, a, i);
                     AddWellDefinedness(le.Domain != null
                         ? AndAlso(NotNull(a), Sel(le.Domain, a, i))
-                        : AndAlso(AndAlso(NotNull(a), Le(MLit.Zero, i)), Lt(i, Sel(SizeMap, a))), wf, guard);
-                    return Sel(model, a, i);
+                        : AndAlso(AndAlso(NotNull(a), Le(MLit.Zero, i)), Lt(i, Sel(SizeMap, a))), wf, guard, read);
+                    return read;
                 }
                 case KElem el:
                 {
                     var a = Spec(el.Array, wf, guard);
                     var i = Spec(el.Index, wf, guard);
-                    AddWellDefinedness(el.Unchecked ? (el.NoNull ? MLit.True : NotNull(a)) : AndAlso(AndAlso(NotNull(a), Le(MLit.Zero, i)), Lt(i, new MOp(el.String ? "slen" : "len", a))), wf, guard);
-                    return el.String ? new MOp("sat", a, i) : MathTypes.FromItem(Sel(Elements(el.ArrayType), a, i), ((IArrayTypeSymbol)el.ArrayType).ElementType);
+                    var read = el.String ? new MOp("sat", a, i) : Sel(Elements(el.ArrayType), a, i);
+                    AddWellDefinedness(el.Unchecked ? (el.NoNull ? MLit.True : NotNull(a)) : AndAlso(AndAlso(NotNull(a), Le(MLit.Zero, i)), Lt(i, new MOp(el.String ? "slen" : "len", a))), wf, guard, read);
+                    return el.String ? read : MathTypes.FromItem(read, ((IArrayTypeSymbol)el.ArrayType).ElementType);
                 }
                 case KDataField df:
                 {
@@ -494,7 +496,10 @@ namespace CsVerify.Verifier.Boogie
                     }
                     foreach (var c in inner)
                     {
-                        AddWellDefinedness(MQuant.ForAll(name, c), wf, guard);
+                        // (asked where the read it is of is made: that read is its trigger. With none, the solver takes
+                        // an index's arithmetic for one (4 * k), which every such product in the proof matches)
+                        var by = _askedBy.TryGetValue(c, out var read) && read.Mentions(its) && MayTrigger(read) ? new[] { read.CloseOver(name) } : null;
+                        AddWellDefinedness(by == null ? MQuant.ForAll(name, c) : new MQuant(true, "int", null, c.CloseOver(name), by), wf, guard);
                     }
                     if (!range.Mentions(_bound))
                     {
@@ -533,7 +538,23 @@ namespace CsVerify.Verifier.Boogie
             }
         }
 
-        private void AddWellDefinedness(MExpr cond, List<MExpr> wf, List<MExpr> guard) => wf.Add(guard.Count == 0 ? cond : Implies(And(guard), cond));
+        /// <summary>The read a condition makes well-defined (an element at an index), where it was asked by one.</summary>
+        private readonly System.Runtime.CompilerServices.ConditionalWeakTable<MExpr, MExpr> _askedBy = new System.Runtime.CompilerServices.ConditionalWeakTable<MExpr, MExpr>();
+
+        /// <summary>A read a trigger may be: of variables, sums and products.</summary>
+        private static bool MayTrigger(MExpr read) => read.Subterms().All(x => x is MLit or MVar or MOp { Op: "old" or "sel" or "sat" or "+" or "-" or "*" });
+
+        /// <summary>A condition of being well-defined, under the guards it is read under; <paramref name="by"/>: the read that asks it.</summary>
+        private void AddWellDefinedness(MExpr cond, List<MExpr> wf, List<MExpr> guard, MExpr by = null)
+        {
+            var asked = guard.Count == 0 ? cond : Implies(And(guard), cond);
+            if (by != null && !(asked is MLit))
+            {
+                _askedBy.AddOrUpdate(asked, by);
+            }
+            wf.Add(asked);
+        }
+
 
         /// <summary>Where a function's domain is being read ("$domain" of its body): what it has found so far, each under its guards.</summary>
         private List<MExpr> _domain;

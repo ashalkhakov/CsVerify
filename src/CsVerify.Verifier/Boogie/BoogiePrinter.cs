@@ -1433,11 +1433,11 @@ namespace CsVerify.Verifier.Boogie
             // (the cells it holds: of each element type's map, and of the boxes' where arrays are kept so)
             foreach (var t in ElementTypes.Select(ElementMap).Append(BoxItems).Where(modifies.Contains))
             {
-                yield return $"  free ensures (forall a: Ref, i: int :: c[a][i] > 0.0 ==> {t}[a][i] == old({t}[a][i]));";
+                yield return $"  free ensures (forall a: Ref, i: int :: {{ {t}[a][i] }} c[a][i] > 0.0 ==> {t}[a][i] == old({t}[a][i]));";
             }
             foreach (var m in modifies.Where(OwnedMaps.Contains).OrderBy(x => x, System.StringComparer.Ordinal))
             {
-                yield return $"  free ensures (forall o: Ref :: p[o] ==> {m}[o] == old({m}[o]));";
+                yield return $"  free ensures (forall o: Ref :: {{ {m}[o] }} p[o] ==> {m}[o] == old({m}[o]));";
             }
         }
 
@@ -1468,7 +1468,7 @@ namespace CsVerify.Verifier.Boogie
                 Line($"  free ensures {InRangeOfMemory};");
                 foreach (var m in _stateMaps.Where(m => modifies.Contains(m.name)))
                 {
-                    Line($"  free ensures (forall o: Ref :: k[o] ==> {m.name}[o] == old({m.name}[o]));");
+                    Line($"  free ensures (forall o: Ref :: {{ {m.name}[o] }} k[o] ==> {m.name}[o] == old({m.name}[o]));");
                 }
                 if (when)
                 {
@@ -1515,6 +1515,13 @@ namespace CsVerify.Verifier.Boogie
         /// tree, so unrelated ones have no instance in common, nor have a sealed type and one not above it; a sealed
         /// type's instances are of it exactly.
         /// </summary>
+        /// <remarks>
+        /// No axiom here has a trigger that the named types alone match in threes: which of them derive from which is
+        /// said of each pair, and a type below one is below what that one derives from (one axiom for each such pair, not
+        /// transitivity, which every three of them would instantiate). Two unrelated classes have no type below both by
+        /// the class each is under at their nearest common ancestor ($under, Boogie's own way with its partial orders):
+        /// one axiom a class, not one a pair.
+        /// </remarks>
         public void ExceptionTypes(IEnumerable<ITypeSymbol> types, ITypeSymbol exception, IEnumerable<ITypeSymbol> classes)
         {
             var classList = classes.ToList();
@@ -1524,7 +1531,6 @@ namespace CsVerify.Verifier.Boogie
             Line("function dtype(r: Ref): Ty;");
             Line("function sub(a: Ty, b: Ty): bool;");
             Line("axiom (forall a: Ty :: sub(a, a));");
-            Line("axiom (forall a: Ty, b: Ty, c: Ty :: { sub(a, b), sub(b, c) } sub(a, b) && sub(b, c) ==> sub(a, c));");
             foreach (var t in all)
             {
                 Line($"const unique {TypeConst(t)}: Ty;");
@@ -1537,32 +1543,34 @@ namespace CsVerify.Verifier.Boogie
             {
                 foreach (var b in all.Where(b => !SymbolEqualityComparer.Default.Equals(a, b)))
                 {
-                    Line($"axiom {(DerivesFromOrImplements(a, b) ? "" : "!")}sub({TypeConst(a)}, {TypeConst(b)});");
+                    bool derives = DerivesFromOrImplements(a, b);
+                    Line($"axiom {(derives ? "" : "!")}sub({TypeConst(a)}, {TypeConst(b)});");
+                    if (derives)
+                    {
+                        Line($"axiom (forall t: Ty :: {{ sub(t, {TypeConst(a)}) }} sub(t, {TypeConst(a)}) ==> sub(t, {TypeConst(b)}));");
+                    }
                 }
             }
             if (classList.Count == 0)
             {
                 return;
             }
-            for (int i = 0; i < all.Count; i++)
+            // (a type below a sealed one is it: so it is below nothing that one isn't, as the pairs above say)
+            foreach (var a in all.Where(a => a.IsSealed))
             {
-                var a = all[i];
-                if (a.IsSealed)
+                Line($"axiom (forall t: Ty :: {{ sub(t, {TypeConst(a)}) }} sub(t, {TypeConst(a)}) ==> t == {TypeConst(a)});");
+            }
+            // (a type below a class is under it at the nearest class named above it, or at the top: under one class there)
+            Line("const unique T$top: Ty;");
+            Line("function $under(above: Ty, t: Ty): Ty;");
+            foreach (var a in all.Where(a => a.TypeKind == TypeKind.Class))
+            {
+                ITypeSymbol above = null;
+                for (var c = (a as INamedTypeSymbol)?.BaseType; c != null && above == null; c = c.BaseType)
                 {
-                    Line($"axiom (forall t: Ty :: {{ sub(t, {TypeConst(a)}) }} sub(t, {TypeConst(a)}) ==> t == {TypeConst(a)});");
+                    above = all.FirstOrDefault(x => SymbolEqualityComparer.Default.Equals(x, c.OriginalDefinition));
                 }
-                for (int j = i + 1; j < all.Count; j++)
-                {
-                    var b = all[j];
-                    if (DerivesFromOrImplements(a, b) || DerivesFromOrImplements(b, a))
-                    {
-                        continue;
-                    }
-                    if (a.TypeKind == TypeKind.Class && b.TypeKind == TypeKind.Class || a.IsSealed || b.IsSealed)
-                    {
-                        Line($"axiom (forall t: Ty :: {{ sub(t, {TypeConst(a)}), sub(t, {TypeConst(b)}) }} !(sub(t, {TypeConst(a)}) && sub(t, {TypeConst(b)})));");
-                    }
-                }
+                Line($"axiom (forall t: Ty :: {{ sub(t, {TypeConst(a)}) }} sub(t, {TypeConst(a)}) ==> $under({(above == null ? "T$top" : TypeConst(above))}, t) == {TypeConst(a)});");
             }
         }
 
@@ -1778,7 +1786,7 @@ namespace CsVerify.Verifier.Boogie
         {
             foreach (var map in maps.Where(AtomicSteps.ContainsKey).OrderBy(x => x, System.StringComparer.Ordinal))
             {
-                yield return $"{(free ? "free ensures" : "assume")} (forall o: Ref :: old($Alloc[o]) ==> {StepsKeptAt("o", map)});";
+                yield return $"{(free ? "free ensures" : "assume")} (forall o: Ref :: {{ {map}[o] }} old($Alloc[o]) ==> {StepsKeptAt("o", map)});";
                 yield return $"{(free ? "free ensures" : "assume")} {StepsKeptAt("null", map)};";
             }
         }
@@ -2177,13 +2185,13 @@ namespace CsVerify.Verifier.Boogie
             {
                 foreach (var map in modifies.Where(x => x.StartsWith("$E.")).OrderBy(x => x, System.StringComparer.Ordinal))
                 {
-                    Line($"  free ensures (forall o: Ref :: old($Alloc[o]) ==> {map}[o] == old({map}[o]));");
+                    Line($"  free ensures (forall o: Ref :: {{ {map}[o] }} old($Alloc[o]) ==> {map}[o] == old({map}[o]));");
                 }
             }
             // (a field written only at this object, in its constructor, or at objects allocated since: the same at every other)
             foreach (var map in modifies.Where(x => x.StartsWith("$F.") && !anyWrites.Contains(x) && !OwnedMaps.Contains(x)).OrderBy(x => x, System.StringComparer.Ordinal))
             {
-                Line($"  free ensures (forall o: Ref :: {(p.Source.IsCtor ? "o != this && " : "")}old($Alloc[o]) ==> {map}[o] == old({map}[o]));");
+                Line($"  free ensures (forall o: Ref :: {{ {map}[o] }} {(p.Source.IsCtor ? "o != this && " : "")}old($Alloc[o]) ==> {map}[o] == old({map}[o]));");
             }
             // (an [Owned] object's field: written only where its view is, which the procedure holds only for this, the
             // views it gets, and the objects it makes)
@@ -2194,11 +2202,11 @@ namespace CsVerify.Verifier.Boogie
                     .SelectMany(x => PackageViews(x.Type).Select(f => $"{FieldFunction(f)}({Local(x)}{(x.RefKind == RefKind.Ref ? "$in" : "")})"))).ToList();
             foreach (var map in modifies.Where(OwnedMaps.Contains).OrderBy(x => x, System.StringComparer.Ordinal))
             {
-                Line($"  free ensures (forall o: Ref :: old($Alloc[o]){OutsideViews("o", views, p)} ==> {map}[o] == old({map}[o]));");
+                Line($"  free ensures (forall o: Ref :: {{ {map}[o] }} old($Alloc[o]){OutsideViews("o", views, p)} ==> {map}[o] == old({map}[o]));");
             }
             if (KernelTypes.Trees && modifies.Contains("$root"))
             {
-                Line($"  free ensures (forall o: Ref :: old($Alloc[o]){OutsideViews("o", views, p)} ==> $root[o] == old($root[o]));");
+                Line($"  free ensures (forall o: Ref :: {{ $root[o] }} old($Alloc[o]){OutsideViews("o", views, p)} ==> $root[o] == old($root[o]));");
             }
             // (Spec.Modifies: every field and cell of an object allocated before, and not in the frame then, is as it was)
             if (p.Frame != null)
@@ -2206,11 +2214,11 @@ namespace CsVerify.Verifier.Boogie
                 var w = E(Old(p.Frame), cx);
                 foreach (var map in modifies.Where(x => x.StartsWith("$F.") && !OwnedMaps.Contains(x)).OrderBy(x => x, System.StringComparer.Ordinal))
                 {
-                    Line($"  free ensures (forall o: Ref :: old($Alloc[o]) && !{w}[o] ==> {map}[o] == old({map}[o]));");
+                    Line($"  free ensures (forall o: Ref :: {{ {map}[o] }} old($Alloc[o]) && !{w}[o] ==> {map}[o] == old({map}[o]));");
                 }
                 foreach (var map in modifies.Where(x => x.StartsWith("$E.")).OrderBy(x => x, System.StringComparer.Ordinal))
                 {
-                    Line($"  free ensures (forall a: Ref, i: int :: old($Alloc[a]) && !{w}[a] ==> {map}[a][i] == old({map}[a][i]));");
+                    Line($"  free ensures (forall a: Ref, i: int :: {{ {map}[a][i] }} old($Alloc[a]) && !{w}[a] ==> {map}[a][i] == old({map}[a][i]));");
                 }
             }
             Line($"  free ensures {InRangeOfMemory};");
@@ -2702,7 +2710,7 @@ namespace CsVerify.Verifier.Boogie
                     // (since the loop's entry: of its snapshot)
                     foreach (var map in st.Maps.Where(AtomicSteps.ContainsKey).OrderBy(x => x, System.StringComparer.Ordinal))
                     {
-                        Line($"    assume (forall o: Ref :: as{st.Head}$Alloc[o] ==> {StatementAt("o", map, st)});");
+                        Line($"    assume (forall o: Ref :: {{ {map}[o] }} as{st.Head}$Alloc[o] ==> {StatementAt("o", map, st)});");
                         Line($"    assume {StatementAt("null", map, st)};");
                     }
                     return;

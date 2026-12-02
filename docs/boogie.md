@@ -898,7 +898,13 @@ or a delegate) have the exceptions' `dtype` and `sub`: `o is C` is `o != null &&
 sub(dtype(o), T#C)`; `new C(...)` is exactly a C (`dtype(o) == T#C`); in code, a value of a static type is an instance
 of it where it's tested (a fact assumed there; in a specification none is needed). `sub` is C#'s derivation, base
 types and interfaces; unrelated classes have no instance in common, nor have a sealed type and one not above it, and a
-sealed type's instances are of it exactly. Type tests (`is C`, `is C x`, `is not C`, `switch` on them), `as` (`o`
+sealed type's instances are of it exactly. Which named types derive from which is said of each pair
+(`sub(T#D, T#B)`, `!sub(T#B, T#D)`), and a type below one is below what that one derives from, one axiom for each
+such pair (`sub(t, T#D) ==> sub(t, T#B)`, asked at `sub(t, T#D)`). There is no transitivity axiom: with every pair
+stated, the solver would instantiate it for every three types named, in every procedure of the program. Unrelated
+classes are apart by the class a type is under at their nearest common ancestor, Boogie's own encoding of its partial
+orders: `sub(t, T#C) ==> $under(T#B, t) == T#C` for each class `C`, with `B` the nearest class named above it (or
+`T$top`); one axiom a class, where one for each pair would again be instantiated for every third. Type tests (`is C`, `is C x`, `is not C`, `switch` on them), `as` (`o`
 where it's an instance, else null; a data value where it's of the case, by its tag, else null) and casts (`(C)o`: in code it throws unless `o` is null or an instance;
 an upcast written as a cast, `(object)o`, is `o`). A `[Pure]` virtual or abstract member
 called on another object is its function, which each `[Pure]` override defines for objects of exactly its class
@@ -944,8 +950,11 @@ writes (an element map, a field map, or `$Alloc` when it allocates), and those o
 what the callee modifies is unknown. Allocation
 only grows: `free ensures (forall r: Ref :: old($Alloc[r]) ==> $Alloc[r])`. A field written only at objects allocated
 since the call began (a constructor's own object, or a new one's defaults) is unchanged at every other:
-`free ensures (forall o: Ref :: old($Alloc[o]) ==> $F.C.f[o] == old($F.C.f[o]))`: a constructor's writes to its own
-object aren't the caller's. A method without `Spec.Modifies` that writes only arrays it
+`free ensures (forall o: Ref :: { $F.C.f[o] } old($Alloc[o]) ==> $F.C.f[o] == old($F.C.f[o]))`: a constructor's writes to its own
+object aren't the caller's. Every such fact (this one, an `[Owned]` field's, `Spec.Modifies`'s, an atomic field's
+steps) has the map's read after the call as its trigger, as Dafny's frame axiom has `read($Heap, o, f)`: it is asked
+where the caller reads the field. Left to the solver, `$Alloc[o]` is a trigger too, and then every object known
+allocated has every field read, each read gives an object known allocated (the good heap below), and so on. A method without `Spec.Modifies` that writes only arrays it
 makes (`MayWriteHeap` infers it) leaves every array allocated before as it was (a free
 postcondition), and so may be called under a caller's `Spec.Modifies`. The same holds of any collection a method
 makes (`Heap.MadeHere`): a local that is only ever assigned an allocation (a new array, a new object, a
@@ -1027,7 +1036,7 @@ are what's reported. (Houdini's `/contractInfer` does the same, but which failur
 **Exceptions.** A method is verified for partial correctness on its exceptional paths too: they are checked only
 where something sees them, a `catch` or a `Spec.EnsuresOnThrow`. Exceptions are references, of a type given by
 `dtype(r): Ty`; each exception type named is a `const unique T#…: Ty`, `sub` is C#'s derivation between them (axioms
-from Roslyn's base types, reflexive and transitive), and every type derives from `System.Exception` (every
+from Roslyn's base types: reflexive, each pair's, and what is below a type is below its bases), and every type derives from `System.Exception` (every
 exception type, where classes have dynamic types too: see "Dynamic types").
 - `throw e` checks `e` isn't null (CSV1013), puts it in `ex$`, and jumps to the innermost handler; `new E(...)` of an
   exception type is a fresh reference with `dtype` `T#E` (its arguments evaluated, nothing else of it known).
@@ -1496,7 +1505,11 @@ assumes at entry), each under those before it; at each return for the postcondit
 invariant, where an assertion is. Well-defined means an array read is in bounds and of an array that isn't null, a
 divisor isn't zero, and a function's precondition holds where it's called; each under what `&&`, `||` and `?:` make
 hold there, and over a quantifier's range. The check is `assert {:subsumption 0}`: not assumed after it, so what an
-ill-defined specification says stays unknown.
+ill-defined specification says stays unknown. Over a quantifier's range the condition is a quantifier too
+(`forall k :: 0 <= k < n ==> 0 <= 4 * k + 1 < len(r)` for a body that reads `r[4 * k + 1]`), and where it is assumed
+(a callee's postcondition, promised well-defined; an invariant, in the loop) its trigger is the read it is the
+condition of (`{ $E.Char[r][4 * k + 1] }`). It names no other term of `k`, so the solver's own choice would be
+the index's arithmetic, which every product by 4 in the proof matches.
 
 **Quantifiers.** `Spec.Forall(lo, hi, k => P)` is `(forall q$k: int :: lo <= q$k && q$k < hi ==> P)`, and
 `Spec.Exists` is the `exists` of `lo <= q$k && q$k < hi && P`.

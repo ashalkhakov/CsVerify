@@ -1,3 +1,5 @@
+using System.Linq;
+using CsVerify.Verifier;
 using Xunit;
 
 namespace CsVerify.Tests
@@ -265,5 +267,74 @@ public static class C
             Assert.Equal(new[] { "CSV1004" }, Harness.Verify(Classes + @"
 public interface IAction { void Run(); }
 public static class C { static void M(Counter a, IAction act) { int old = a.Count; act.Run(); Spec.Assert(a.Count == old); } }").Errors("M"));
+        /// <summary>The Boogie program of sources that all verify.</summary>
+        private static string Boogie(string source)
+        {
+            var file = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "csverify-heap-" + System.Guid.NewGuid().ToString("N") + ".bpl");
+            try
+            {
+                var r = Engine.VerifySources(new[] { ("Test.cs", Harness.Usings + source) }, new VerifierOptions { BoogieOut = file });
+                Assert.True(r.CompilationErrors.Count == 0, string.Join("\n", r.CompilationErrors));
+                Assert.True(r.Methods.All(m => m.Verified), string.Join(", ", r.Methods.Where(m => !m.Verified).Select(m => m.Name)));
+                return System.IO.File.ReadAllText(file);
+            }
+            finally
+            {
+                System.IO.File.Delete(file);
+            }
+        }
+
+        [Fact]
+        public void WhatACallLeavesAsItWas_IsAskedWhereItIsRead()
+        {
+            // (a frame's fact has the read of its map for its trigger. One the solver chooses has $Alloc[o] too: then every
+            // object known allocated has every field read, each read gives another object known allocated, and so on)
+            var text = Boogie(@"
+public sealed class Node { public Node? Next; public int V; public Node(int v) { Spec.Ensures(V == v); V = v; } }
+public static class T
+{
+    public static void Set(Node a, int v) { Spec.Modifies(ObjSet.Of(a)); Spec.Ensures(a.V == v); a.V = v; }
+    public static int[] Made(int n) { Spec.Requires(n >= 0); var xs = new int[n]; for (int i = 0; i < n; i++) { Spec.Invariant(0 <= i && i <= n); xs[i] = i; } return xs; }
+    public static void Use(Node a, Node b)
+    {
+        Spec.Requires(a != b);
+        int was = b.V;
+        var n = new Node(1);
+        Set(a, 2);
+        var xs = Made(3);
+        Spec.Assert(b.V == was && n.V == 1 && a.V == 2);
+    }
+}");
+            Assert.Contains("free ensures (forall o: Ref :: { $F.Node.V[o] } ", text);
+            // (no quantifier of a frame's without a trigger: its variables, then what it says, with no { .. } between)
+            Assert.DoesNotMatch(@"free ensures \(forall \w+: Ref(, \w+: int)? :: [^{][^\n]*old\(\$Alloc\[\w+\]\)[^\n]*==> [^\n]*== old\(", text);
+        }
+
+        [Fact]
+        public void WhatMakesAQuantifierWellDefined_IsAskedWhereItsBodyReads()
+        {
+            // (a postcondition is promised well-defined: over its quantifier's range, 0 <= 2 * k + 1 < r.Length. The read
+            // that asks it is its trigger; it has no other term of k but the index's arithmetic)
+            var text = Boogie(@"
+public static class T
+{
+    public static int[] Odds(int n)
+    {
+        Spec.Requires(0 <= n && n <= 1000);
+        Spec.Ensures<int[]>(r => r.Length == 2 * n);
+        Spec.Ensures<int[]>(r => Spec.Forall(0, n, k => r[2 * k + 1] == k));
+        var r = new int[2 * n];
+        for (int k = 0; k < n; k++)
+        {
+            Spec.Invariant(0 <= k && k <= n);
+            Spec.Invariant(Spec.Forall(0, k, j => r[2 * j + 1] == j));
+            r[2 * k + 1] = k;
+        }
+        return r;
+    }
+    public static int Use(int n, int i) { Spec.Requires(0 <= i && i < n && n <= 1000); Spec.Ensures<int>(x => x == i); return Odds(n)[2 * i + 1]; }
+}");
+            Assert.Contains("(forall bv$0: int :: { $E.Int32[result][((2 * bv$0) + 1)] } ", text);
+        }
     }
 }
