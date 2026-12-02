@@ -109,6 +109,100 @@ public sealed class Other { public int X; public void Bump() { X++; } }
                 return c.Count; }"));
 
         [Fact]
+        public void ALoop_WritingObjectsItMade_KeepsThoseThatWereThere()
+        {
+            // (a store through a variable the loop assigns: where the variable holds, whatever the path, an object
+            // made since the loop was entered, the store writes none that was there then; Dafny's fresh)
+            var r = Harness.Verify(@"
+using System.Collections.Generic;
+public sealed class Node { public int Size; public Node Next; public void Grow() { Spec.Modifies(ObjSet.Of(this)); Size = Size < 100 ? Size + 1 : Size; } }
+public static class T
+{
+    public static void Made(Node old, int n)
+    {
+        Spec.Requires(old.Size == 7 && n >= 0);
+        for (int i = 0; i < n; i++) { Spec.Invariant(0 <= i); var made = new Node(); made.Size = i; var same = made; same.Size = i; made.Grow(); }
+        Spec.Assert(old.Size == 7);
+    }
+    public static void EitherBranch(Node old, int n)
+    {
+        Spec.Requires(old.Size == 7 && n >= 0);
+        for (int i = 0; i < n; i++)
+        {
+            Spec.Invariant(0 <= i);
+            Node x;
+            if (i % 2 == 0) { x = new Node(); } else { x = new Node(); x.Next = old; }
+            x.Size = i;
+        }
+        Spec.Assert(old.Size == 7);
+    }
+    public static void Arrays(int[] old, int n)
+    {
+        Spec.Requires(old.Length == 1 && old[0] == 7 && n >= 0);
+        for (int i = 0; i < n; i++) { Spec.Invariant(0 <= i); var made = new int[2]; made[0] = i; }
+        Spec.Assert(old[0] == 7);
+    }
+    public static void Collections(List<int> old, Dictionary<int, int> map, int n)
+    {
+        Spec.Requires(old.Count == 1 && old[0] == 7 && map.Count == 0 && n >= 0);
+        for (int i = 0; i < n; i++)
+        {
+            Spec.Invariant(0 <= i);
+            var list = new List<int>(); list.Add(i);
+            var made = new Dictionary<int, int>(); made[i] = i;
+        }
+        Spec.Assert(old.Count == 1 && old[0] == 7 && map.Count == 0);
+    }
+    // (made in the outer loop, written in the inner: there when the inner was entered, where it is its own frame)
+    public static void Nested(Node old, int n)
+    {
+        Spec.Requires(old.Size == 7 && n >= 0);
+        for (int i = 0; i < n; i++)
+        {
+            Spec.Invariant(0 <= i);
+            var made = new Node();
+            for (int j = 0; j < 3; j++) { Spec.Invariant(0 <= j); made.Size = j; }
+        }
+        Spec.Assert(old.Size == 7);
+    }
+    // (the variable holds the old object at the first store)
+    public static void First(Node old, int n)
+    {
+        Spec.Requires(old.Size == 7 && n >= 0);
+        var cur = old;
+        for (int i = 0; i < n; i++) { Spec.Invariant(0 <= i && cur != null); cur.Size = i; cur = new Node(); }
+        Spec.Assert(old.Size == 7);
+    }
+    public static void OnOnePath(Node old, int n)
+    {
+        Spec.Requires(old.Size == 7 && n >= 0);
+        for (int i = 0; i < n; i++) { Spec.Invariant(0 <= i); var x = i % 2 == 0 ? new Node() : old; x.Size = i; }
+        Spec.Assert(old.Size == 7);
+    }
+    public static void Through(Node old, int n)
+    {
+        Spec.Requires(old.Size == 7 && n >= 0);
+        for (int i = 0; i < n; i++) { Spec.Invariant(0 <= i); var x = new Node(); x.Next = old; x.Next.Size = i; }
+        Spec.Assert(old.Size == 7);
+    }
+    public static void OldList(List<int> old, int n)
+    {
+        Spec.Requires(old.Count == 1 && n >= 0);
+        for (int i = 0; i < n; i++) { Spec.Invariant(0 <= i); var x = i == 0 ? old : new List<int>(); x.Add(i); }
+        Spec.Assert(old.Count == 1);
+    }
+}");
+            foreach (var m in new[] { "T.Made", "T.EitherBranch", "T.Arrays", "T.Collections", "T.Nested" })
+            {
+                Assert.True(r.Errors(m).Length == 0, r.Explain(m));
+            }
+            foreach (var m in new[] { "T.First", "T.OnOnePath", "T.Through", "T.OldList" })
+            {
+                Assert.Equal(new[] { "CSV1004" }, r.Errors(m));
+            }
+        }
+
+        [Fact]
         public void FieldsAreMaybeNull_AndDereferencesAreChecked()
         {
             const string node = "public sealed class Node { public Node? Next; public int V; } public static class C { BODY }";

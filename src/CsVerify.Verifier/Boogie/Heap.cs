@@ -310,6 +310,89 @@ namespace CsVerify.Verifier.Boogie
         }
 
         /// <summary>
+        /// After a statement: the variables that hold an object made since the loop was entered. One assigned a new
+        /// object, or such a variable, is one; one assigned anything else no longer is.
+        /// </summary>
+        private static void Made(HashSet<string> fresh, MStmt s)
+        {
+            switch (s)
+            {
+                case MNewObj o: fresh.Add(o.Var); break;
+                case MNew n: fresh.Add(n.Var); break;
+                case MNewCollection c: fresh.Add(c.Var); break;
+                case MAssign { Value: MVar from } a when fresh.Contains(from.Name): fresh.Add(a.Var); break;
+                case MAssign a: fresh.Remove(a.Var); break;
+                case MHavoc h: fresh.Remove(h.Var); break;
+                case MLambda lam: fresh.Remove(lam.Var); break;
+                case MInvoke iv when iv.Result != null: fresh.Remove(iv.Result); break;
+                case MNewExc e: fresh.Remove(e.Var); break;
+                case MCall c:
+                    foreach (var x in c.RefOuts.Select(x => x.var).Append(c.ThisOut).Append(c.Result).Where(x => x != null))
+                    {
+                        fresh.Remove(x);
+                    }
+                    // (a constructor called for its object, a collection's: the object it makes)
+                    if (c.Result != null && c.Callee.MethodKind == MethodKind.Constructor)
+                    {
+                        fresh.Add(c.Result);
+                    }
+                    break;
+            }
+        }
+
+        /// <summary>
+        /// On the way into each of a loop's blocks: the variables that hold an object made since the loop was entered,
+        /// whatever the path from its head (none at the head: the first time, none was made).
+        /// </summary>
+        private static Dictionary<MBlock, HashSet<string>> MadeSinceEntry(List<MBlock> body, int head)
+        {
+            var byLabel = body.GroupBy(b => b.Label).ToDictionary(g => g.Key, g => g.First());
+            var from = body.ToDictionary(b => b, _ => new List<MBlock>());
+            foreach (var b in body)
+            {
+                foreach (var target in b.Jump is KGoto g ? g.Targets : new List<string>())
+                {
+                    if (byLabel.TryGetValue(target, out var to))
+                    {
+                        from[to].Add(b);
+                    }
+                }
+            }
+            // (null: not reached yet, every variable; the head, and a block nothing in the loop jumps to, none)
+            var into = body.ToDictionary(b => b, b => b.Label == $"b{head}" || from[b].Count == 0 ? new HashSet<string>() : null);
+            for (bool changed = true; changed;)
+            {
+                changed = false;
+                foreach (var b in body.Where(b => b.Label != $"b{head}" && from[b].Count > 0))
+                {
+                    HashSet<string> met = null;
+                    foreach (var pred in from[b].Where(x => into[x] != null))
+                    {
+                        var after = new HashSet<string>(into[pred]);
+                        foreach (var s in pred.Stmts)
+                        {
+                            Made(after, s);
+                        }
+                        if (met == null)
+                        {
+                            met = after;
+                        }
+                        else
+                        {
+                            met.IntersectWith(after);
+                        }
+                    }
+                    if (met != null && (into[b] == null || !into[b].SetEquals(met)))
+                    {
+                        into[b] = met;
+                        changed = true;
+                    }
+                }
+            }
+            return body.ToDictionary(b => b, b => into[b] ?? new HashSet<string>());
+        }
+
+        /// <summary>
         /// Each loop's frame at its head, and a snapshot on each way in (HLoopFrame). What a loop writes is read from
         /// level 2's blocks (its stores, allocations, calls); the frames go into level 3's, first in its head and last in
         /// each block into it.
@@ -324,58 +407,68 @@ namespace CsVerify.Verifier.Boogie
                     MAssign a => a.Var, MCall c => c.Result, MInvoke iv => iv.Result, MLambda lam => lam.Var, MNew n => n.Var, MNewCollection c => c.Var, MNewObj o => o.Var, MHavoc h => h.Var, _ => null,
                 }).Where(x => x != null));
                 var frame = new HLoopFrame { Head = head };
-                foreach (var s in body.SelectMany(b => b.Stmts))
+                var made = MadeSinceEntry(body, head);
+                foreach (var block in body)
                 {
-                    switch (s)
+                    var fresh = new HashSet<string>(made[block]);
+                    // (an object made since the loop was entered wasn't there then: a store to it writes none that was,
+                    // as a new object's own fields below; Dafny's fresh)
+                    MExpr There(MExpr at) => at is MVar v && fresh.Contains(v.Name) ? MLit.Null : at;
+                    foreach (var s in block.Stmts)
                     {
-                        case MStore st:
-                            frame.Stores.Add((st.Map, st.Array));
-                            break;
-                        case MFieldStore fs:
-                            frame.Stores.Add((FieldMap(fs.Field), fs.Instance));
-                            break;
-                        case MRow row:
-                            frame.Stores.Add((row.Map, row.Ref));
-                            break;
-                        case MFill fill:
-                            frame.Stores.Add((fill.Map, null));
-                            break;
-                        // (a map assigned whole)
-                        case MAssign { Var: var whole } when whole.StartsWith("$"):
-                            frame.Stores.Add((whole, null));
-                            break;
-                        case MHavoc { Var: var forgotten } when forgotten.StartsWith("$"):
-                            frame.Stores.Add((forgotten, null));
-                            break;
-                        // (a new object's fields: of an object that wasn't there when the loop was entered)
-                        case MNewObj o:
-                            frame.Allocates = true;
-                            foreach (var field in InstanceFields(o.Type))
-                            {
-                                frame.Stores.Add((FieldMap(field), MLit.Null));
-                            }
-                            if (o.Ctor != null)
-                            {
-                                frame.Calls.Add((o.Ctor, MLit.Null, o.Args, true));
-                            }
-                            break;
-                        case MCall c:
-                            frame.Calls.Add((c.Callee, c.Receiver, c.Args, c.Phase != 2));
-                            break;
-                        // (the way a call throws: its own procedure, which says less)
-                        case MFork { Call: { } thrown }:
-                            frame.Calls.Add((thrown.Callee, thrown.Receiver, thrown.Args, false));
-                            break;
-                        case MInvoke iv:
-                            frame.Invokes.Add((iv.Delegate, iv.Key));
-                            frame.Allocates = true;
-                            break;
-                        case MNew _: case MNewCollection _: case MLambda _:
-                            frame.Allocates = true;
-                            break;
-                        case MHavocAll _: case MAwait _:
-                            frame.Anything = true;
-                            break;
+                        switch (s)
+                        {
+                            case MStore st:
+                                frame.Stores.Add((st.Map, There(st.Array)));
+                                break;
+                            case MFieldStore fs:
+                                frame.Stores.Add((FieldMap(fs.Field), There(fs.Instance)));
+                                break;
+                            case MRow row:
+                                frame.Stores.Add((row.Map, There(row.Ref)));
+                                break;
+                            case MFill fill:
+                                frame.Stores.Add((fill.Map, null));
+                                break;
+                            // (a map assigned whole)
+                            case MAssign { Var: var whole } when whole.StartsWith("$"):
+                                frame.Stores.Add((whole, null));
+                                break;
+                            case MHavoc { Var: var forgotten } when forgotten.StartsWith("$"):
+                                frame.Stores.Add((forgotten, null));
+                                break;
+                            // (a new object's fields: of an object that wasn't there when the loop was entered)
+                            case MNewObj o:
+                                frame.Allocates = true;
+                                foreach (var field in InstanceFields(o.Type))
+                                {
+                                    frame.Stores.Add((FieldMap(field), MLit.Null));
+                                }
+                                if (o.Ctor != null)
+                                {
+                                    frame.Calls.Add((o.Ctor, MLit.Null, o.Args, true));
+                                }
+                                break;
+                            case MCall c:
+                                // (a constructor called for its object: on the object it makes, as a new object's is)
+                                frame.Calls.Add((c.Callee, c.Result != null && c.Callee.MethodKind == MethodKind.Constructor ? MLit.Null : There(c.Receiver), c.Args, c.Phase != 2));
+                                break;
+                            // (the way a call throws: its own procedure, which says less)
+                            case MFork { Call: { } thrown }:
+                                frame.Calls.Add((thrown.Callee, thrown.Receiver, thrown.Args, false));
+                                break;
+                            case MInvoke iv:
+                                frame.Invokes.Add((iv.Delegate, iv.Key));
+                                frame.Allocates = true;
+                                break;
+                            case MNew _: case MNewCollection _: case MLambda _:
+                                frame.Allocates = true;
+                                break;
+                            case MHavocAll _: case MAwait _:
+                                frame.Anything = true;
+                                break;
+                        }
+                        Made(fresh, s);
                     }
                 }
                 frame.Assigned.UnionWith(assigned);

@@ -1002,8 +1002,13 @@ rows, `assume $F.C.f == s$3$F.C.f[l$x := $F.C.f[l$x]];`. The solver then has not
 inferred loop fact that doesn't hold.
 
 A frame counts only where it is the same at every iteration: said of variables the loop doesn't assign, and reading
-no state. Where a statement's isn't (a store through a variable the loop changes, a callee without a frame, a delegate
-held in a variable the loop assigns, an await), the map is kept nowhere, as before. What was allocated when the loop
+no state. A store through a variable the loop assigns counts where the variable holds, whatever the path from the
+head, an object made since the loop was entered (it was assigned a new object, a collection's constructor's, or such
+a variable): that object wasn't there then, so the store writes none that was, as a new object's own fields
+(Dafny's `fresh`; `Heap.MadeSinceEntry`, a forward analysis of the loop's blocks, nothing made at its head). So is
+a call on such an object. Where a statement's frame isn't the same (a store through a variable that may hold an
+object from before, a callee without a frame, a delegate held in a variable the loop assigns, an await), the map is
+kept nowhere, as before. What was allocated when the loop
 was entered still is: said of the objects the procedure's variables hold (`assume s$3$Alloc[l$ys] ==> $Alloc[l$ys];`),
 each an instance of it, not of every object, which the solver would carry through every later state and every
 frame. And a map's frame is said only where the procedure reads the map, itself or in the contract of what it
