@@ -676,6 +676,27 @@ public static class T
         }
 
         [Fact]
+        public void ACallTheVerifierHasTheMeaningOf_KeepsItInALambda()
+        {
+            // (Math's Min, Max and Abs, a string's Equals and the floats' members have no contract: they are built in,
+            // and a lambda's library call with no contract is a value not known; these are not that)
+            var r = Harness.Verify(@"
+using System.Linq;
+public static class T
+{
+    public static int Largest() { Spec.Ensures<int>(r => r == 7); var a = new[] { 3, 7, 5 }; return a.Aggregate(0, (p, x) => Math.Max(p, x)); }
+    public static int Smallest() { Spec.Ensures<int>(r => r == 3); var a = new[] { 3, 7, 5 }; return a.Aggregate(9, (p, x) => Math.Min(p, x)); }
+    public static int Magnitude() { Spec.Ensures<int>(r => r == 3); var a = new[] { -3, 7 }; return a.Select(x => Math.Abs(x)).First(); }
+    public static int Large() { Spec.Ensures<int>(r => r == 1); var a = new[] { -3, 7 }; return a.Count(x => Math.Abs(x) > 5); }
+    public static bool Same() { Spec.Ensures<bool>(r => r); var a = new[] { ""a"", ""b"" }; return a.Select(s => string.Equals(s, ""a"")).First(); }
+    public static double Positive() { Spec.Ensures<double>(r => r == 3.0); var a = new[] { -3.0, 7.0 }; return a.Select(x => Math.Abs(x)).First(); }
+    public static int Wrong() { Spec.Ensures<int>(r => r == 8); var a = new[] { 3, 7, 5 }; return a.Aggregate(0, (p, x) => Math.Max(p, x)); }
+}");
+            Verifies(r, "T.Largest", "T.Smallest", "T.Magnitude", "T.Large", "T.Same", "T.Positive");
+            Assert.Equal(new[] { "CSV1002" }, r.Errors("T.Wrong"));
+        }
+
+        [Fact]
         public void AProofOfARunningCountOrSumThatFails_Ends()
         {
             // (a filter's count and a sum's partial sums are running values with fuel, as Dafny's recursive functions:

@@ -338,7 +338,8 @@ hasn't, or a value set through an entry, isn't translated.
 In LINQ to Objects' `Select`, a method of the program the lambda (or a method group) calls, static or of this object,
 whose body declares locals and returns a value or a new object, is read as that body; and a library's method given
 only values and strings (`Guid.Parse`) is a value of each element, not known, which may throw: it reaches none of the
-program's objects, so the lambda is still a function of its element. The rows a database query gives differ in each
+program's objects, so the lambda is still a function of its element. (One the verifier has the meaning of with no
+contract, `Math`'s `Min`, `Max` and `Abs`, a string's `Equals`, the floats' members, keeps that meaning.) The rows a database query gives differ in each
 key of one column their elements have, a projection's member or one reached through one-to-one navigations too, so
 `ToDictionary` by such a key meets its precondition.
 

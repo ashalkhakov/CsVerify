@@ -432,7 +432,7 @@ namespace CsVerify.Verifier.Boogie
                                                       locals.All(l => Pure(l.value, null, depth + 1)) && Pure(result, null, depth + 1):
                         break;
                     case IInvocationOperation inv when !(_isFunction(inv.TargetMethod.OriginalDefinition) || inv.TargetMethod.ContainingType?.ToDisplayString() == "System.Math" ||
-                                                        AsciiTest(inv.TargetMethod) ||
+                                                        BuiltIn(inv) ||
                                                         SpecSymbols.IsSpecClass(inv.TargetMethod.ContainingType) ||
                                                         // (a string's [Pure] member with a stub, a list's Contains: as a specification reads them)
                                                         IsStub(inv.TargetMethod.OriginalDefinition) || StringEquals(inv) != null || DatabaseFunction(inv) || EfProperty(inv) != null ||
@@ -469,15 +469,23 @@ namespace CsVerify.Verifier.Boogie
         private KExpr _applyIndex;
 
         /// <summary>
-        /// A library's method the program has no contract of, static or of a value or a string, given only values,
-        /// strings and the library's own objects (a TimeZoneInfo): it reaches none of the program's objects, so it
-        /// changes nothing the program reads. What it gives isn't known, nor that it gives the same again; it may throw.
+        /// A library's method the verifier has the meaning of with no contract: Math's Min, Max and Abs, a string's
+        /// Equals, char's ASCII tests, the floats' members. A specification reads it by that meaning, in a lambda too.
+        /// </summary>
+        private bool BuiltIn(IInvocationOperation inv) =>
+            IntegerMath(inv) || StringEquals(inv) != null || AsciiTest(inv.TargetMethod) && inv.Arguments.Length == 1 || FloatMember(inv.TargetMethod) != null;
+
+        /// <summary>
+        /// A library's method the program has no contract of and the verifier no meaning (BuiltIn), static or of a
+        /// value or a string, given only values, strings and the library's own objects (a TimeZoneInfo): it reaches
+        /// none of the program's objects, so it changes nothing the program reads. What it gives isn't known, nor that
+        /// it gives the same again; it may throw.
         /// </summary>
         private bool QuietLibraryCall(IInvocationOperation inv)
         {
             var m = inv.TargetMethod;
             return m.DeclaringSyntaxReferences.Length == 0 && m.MethodKind == MethodKind.Ordinary && !m.ReturnsVoid && InSubset(m.ReturnType) &&
-                   (m.ReturnType.IsValueType || IsString(m.ReturnType)) &&
+                   (m.ReturnType.IsValueType || IsString(m.ReturnType)) && !BuiltIn(inv) &&
                    !_isFunction(m.OriginalDefinition) && !IsStub(m.OriginalDefinition) && !SpecSymbols.IsSpecClass(m.ContainingType) &&
                    !IsEnumerableCall(m) && !IsQueryableMethod(m) && !(KernelTypes.Ef != null && IsEfMethod(m)) &&
                    (inv.Instance == null || inv.Instance.Type is { IsValueType: true } || IsString(inv.Instance.Type)) &&
