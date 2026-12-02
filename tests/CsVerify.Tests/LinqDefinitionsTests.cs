@@ -593,6 +593,44 @@ public static class T
         }
 
         [Fact]
+        public void ALambdaOfAQueryKeptAsAValue_IsGivenWhatTheStagesBeforeItKept()
+        {
+            // (verified on its own, but its element is one its source gives: it met the filters before it, just before
+            // and in this state, and is what a map before it gave. Past a sort the program may have run in between:
+            // only what is of the element alone is still known, not what reads memory or a captured variable)
+            var r = Harness.Verify(@"
+#nullable enable
+using System.Collections.Generic;
+using System.Linq;
+public sealed class Owner { public string Name = """"; }
+public sealed class Thing { public Owner? Owner; public int Size; }
+public static class T
+{
+    public static IEnumerable<string> Names(List<Thing> things)
+    {
+        Spec.Requires(Spec.Forall(0, things.Count, i => things[i] != null));
+        return things.Where(t => t.Owner != null).Select(t => t.Owner.Name);
+    }
+    public static IEnumerable<int> Ratios(int[] a) => a.Where(x => x != 0).Select(x => 10 / x);
+    public static IEnumerable<int> Skipped(int[] a) => a.Where(x => x != 0).Skip(1).Select(x => 10 / x);
+    public static IEnumerable<int> Mapped(Thing[] a) => a.Where(t => t != null).Select(t => t.Size).Where(s => s != 0).Select(s => 10 / s);
+    public static IEnumerable<int> Captured(int[] a, int k) => a.Where(x => x > k).Select(x => 10 / (x > k ? 1 : 0));
+    public static IEnumerable<int> Sorted(int[] a) => a.Where(x => x != 0).OrderBy(x => x).Select(x => 10 / x);
+    public static IEnumerable<string> SortedNames(List<Thing> things)
+    {
+        Spec.Requires(Spec.Forall(0, things.Count, i => things[i] != null));
+        return things.Where(t => t.Owner != null).OrderBy(t => t.Size).Select(t => t.Owner.Name);
+    }
+    public static IEnumerable<int> CapturedSorted(int[] a, int k) => a.Where(x => x > k).OrderBy(x => x).Select(x => 10 / (x > k ? 1 : 0));
+    public static IEnumerable<int> Other(int[] a) => a.Where(x => x != 1).Select(x => 10 / x);
+    public static IEnumerable<int> After(int[] a) => a.Select(x => 10 / x).Where(y => y != 0);
+}");
+            Verifies(r, "T.Names", "T.Ratios", "T.Skipped", "T.Mapped", "T.Captured", "T.Sorted");
+            LambdaFails(r, "CSV1013", "T.SortedNames");
+            LambdaFails(r, "CSV1009", "T.CapturedSorted", "T.Other", "T.After");
+        }
+
+        [Fact]
         public void AQueryKeptAsAValue_RunsItsLambdasLater_OnAnyElement()
         {
             // (a query returned is enumerated by its caller, when the array may hold anything: its lambda is verified on

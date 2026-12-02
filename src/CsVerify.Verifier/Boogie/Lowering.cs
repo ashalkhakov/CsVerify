@@ -145,7 +145,9 @@ namespace CsVerify.Verifier.Boogie
             var model = _model ?? (decl == null ? null : KernelTypes.Compilation?.ModelOf(decl.SyntaxTree));
             var ops = cfg.Blocks.SelectMany(b => b.Operations.Concat(b.BranchValue == null ? new IOperation[0] : new[] { b.BranchValue })).SelectMany(o => o.DescendantsAndSelf()).ToList();
             // (and what its contract names)
-            var named = _contract.Requires.Concat(_contract.Ensures.Select(e => e.Expr)).Concat(new[] { _contract.Reads, _contract.Modifies }).Where(x => x != null).SelectMany(x => x.DescendantsAndSelf());
+            var named = _contract.Requires.Concat(_contract.Ensures.Select(e => e.Expr)).Concat(new[] { _contract.Reads, _contract.Modifies })
+                // (and the lambdas of the stages before it, which say what its element is: SourceFacts)
+                .Concat(StagesBefore().Select(x => x.lambda)).Where(x => x != null).SelectMany(x => x.DescendantsAndSelf());
             var syms = ops.Concat(named).Select(o => o is IParameterReferenceOperation pr ? (ISymbol)pr.Parameter : o is ILocalReferenceOperation lr ? lr.Local : null)
                 .Where(x => x != null && Encloses(x.ContainingSymbol)).Distinct(SymbolEqualityComparer.Default).ToList();
             foreach (var sym in syms)
@@ -440,6 +442,7 @@ namespace CsVerify.Verifier.Boogie
                     TrackerEntry();
                     TrackedListEntry();
                     MemLiveEntry();
+                    SourceFacts();
                     // (a struct's constructor: its value begins as the default)
                     if (_p.StructThis && !_p.StructRefThis)
                     {

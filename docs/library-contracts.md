@@ -289,9 +289,13 @@ definitions too, and `Order` and `OrderDescending` are sorts by the element itse
 A query that isn't enumerated where it is made (returned, handed to a method) runs its lambdas later, on whatever
 its source then holds. So each of its lambdas is verified on its own, of any element: `return a.Select(x => 10 / x);`
 reports the division (CSV1009) whatever is known of `a` there, and a lambda that states a precondition is refused
-(CSV1029). A lambda that relies on an earlier stage of the same query still doesn't see it there; enumerate the
-query (`ToList`) where the facts hold. A query kept in a local and enumerated later in the same method is read
-where it is enumerated, of what its source holds then.
+(CSV1029). Its element is still one its source gives: past a filter it met the predicate (the stages run one after
+another for each element, and a pure predicate changes nothing in between), and past a map it is what the selector
+gave of some element. So `Where(t => t.Owner != null).Select(t => t.Owner.Name)` verifies, returned. Past a stage
+that reads its whole source first (`OrderBy`, `Reverse`, `Distinct`, `ToList`) the program may have run between the
+predicate and the lambda, so only what is of the element alone is still known (`x != 0`), not what reads an object
+or a captured variable. A query kept in a local and enumerated later in the same method is read where it is
+enumerated, of what its source holds then.
 
 `Sum`, `Min`, `Max` and `Average` of `int`, `long` or `double` elements (or of a pure selector's values of those
 types), `LongCount` and `Aggregate` (with a seed, a result selector, or neither) are exact too: a running total,

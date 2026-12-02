@@ -387,6 +387,128 @@ namespace CsVerify.Verifier.Boogie
         }
 
         /// <summary>
+        /// The stages a lambda's element came through, the nearest first, where this method is a lambda LINQ to Objects
+        /// applies to its source's elements: the filters, maps and operators that pass elements on before the operator
+        /// it is given to, as far as the first that is none of those. Each with its lambda (null where it has none).
+        /// </summary>
+        private List<(IInvocationOperation stage, IOperation lambda)> StagesBefore()
+        {
+            var stages = new List<(IInvocationOperation, IOperation)>();
+            var decl = _decl ?? _m.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax();
+            var model = _model ?? (decl == null ? null : KernelTypes.Compilation?.ModelOf(decl.SyntaxTree));
+            if (_m.MethodKind != MethodKind.AnonymousFunction || _m.Parameters.Length == 0 || model == null ||
+                !(decl?.Parent is Microsoft.CodeAnalysis.CSharp.Syntax.ArgumentSyntax { Parent: Microsoft.CodeAnalysis.CSharp.Syntax.ArgumentListSyntax { Parent: Microsoft.CodeAnalysis.CSharp.Syntax.InvocationExpressionSyntax applied } }) ||
+                !(model.GetOperation(applied) is IInvocationOperation call) || !IsEnumerableCall(call.TargetMethod) || call.Arguments.Length < 2)
+            {
+                return stages;
+            }
+            // (its first parameter is an element of the source: the delegate's first type argument is the source's
+            // element type, and no other of its parameters is, as a fold's accumulator would be)
+            var given = call.Arguments.FirstOrDefault(x => x.Value.Syntax == decl)?.Parameter?.OriginalDefinition.Type as INamedTypeSymbol;
+            var from = call.TargetMethod.OriginalDefinition.Parameters[0].Type as INamedTypeSymbol;
+            if (given?.DelegateInvokeMethod is not { Parameters.Length: >= 1 } invoke || from is not { TypeArguments.Length: 1 } ||
+                !SymbolEqualityComparer.Default.Equals(invoke.Parameters[0].Type, from.TypeArguments[0]) ||
+                invoke.Parameters.Skip(1).Any(x => SymbolEqualityComparer.Default.Equals(x.Type, from.TypeArguments[0])))
+            {
+                return stages;
+            }
+            IOperation source = Unconverted(call.Arguments.OrderBy(x => x.Parameter.Ordinal).First().Value);
+            while (source is IInvocationOperation stage && IsEnumerableCall(stage.TargetMethod) && stage.Arguments.Length >= 1)
+            {
+                var ordered = stage.Arguments.OrderBy(x => x.Parameter.Ordinal).ToList();
+                switch (stage.TargetMethod.Name)
+                {
+                    case "Where" or "TakeWhile" or "Select" when ordered.Count == 2:
+                        stages.Add((stage, ordered[1].Value));
+                        break;
+                    case "Skip" or "Take" or "SkipWhile" or "AsEnumerable" or "OrderBy" or "OrderByDescending" or "ThenBy" or "ThenByDescending" or "Reverse" or "Distinct" or "ToList" or "ToArray":
+                        stages.Add((stage, null));
+                        break;
+                    default:
+                        return stages;
+                }
+                source = Unconverted(ordered[0].Value);
+            }
+            return stages;
+        }
+
+        /// <summary>
+        /// A lambda LINQ to Objects applies is verified on its own, of any element; but its element is one its source
+        /// gives. Past a filter, it met the predicate: the stages run one after another for each element, and a
+        /// predicate that is pure changed nothing, so it holds here. Past a map, it is what the selector gave of some
+        /// element of the map's source. Past a stage that reads its whole source first (a sort), the program may have
+        /// run between the predicate and here: only what is of the element alone is still so.
+        /// </summary>
+        private void SourceFacts()
+        {
+            KExpr element = _m.Parameters.Length == 0 ? null : new KVar(Local(_m.Parameters[0]));
+            bool atOnce = true;
+            foreach (var (stage, lambda) in StagesBefore())
+            {
+                if (lambda == null)
+                {
+                    atOnce &= stage.TargetMethod.Name is "Skip" or "Take" or "SkipWhile" or "AsEnumerable";
+                    continue;
+                }
+                bool map = stage.TargetMethod.Name == "Select";
+                try
+                {
+                    if (PureLambda(lambda) is not { p2: null } f)
+                    {
+                        if (map)
+                        {
+                            return;
+                        }
+                        continue;
+                    }
+                    _applying++;
+                    KExpr read;
+                    try
+                    {
+                        read = Spec(f.body, null);
+                    }
+                    finally
+                    {
+                        _applying--;
+                    }
+                    bool kept = atOnce || OfAlone(read, "q$" + f.p1.Name);
+                    if (!map)
+                    {
+                        if (kept)
+                        {
+                            LinqFact(KLet.Of("q$" + f.p1.Name, element, read), lambda.Syntax);
+                        }
+                        continue;
+                    }
+                    if (!kept)
+                    {
+                        return;
+                    }
+                    var before = new KVar(Declare("t$" + _temps++, f.p1.Type));
+                    Emit(KHavoc.Of(before.Name));
+                    LinqFact(Eq(element, KLet.Of("q$" + f.p1.Name, before, read)), lambda.Syntax);
+                    element = before;
+                }
+                catch (NotTranslated)
+                {
+                    return;
+                }
+            }
+        }
+
+        /// <summary>Is a term of one variable alone: no memory read, no other variable (a captured one may change)?</summary>
+        private static bool OfAlone(KExpr e, string name) => e switch
+        {
+            KLit or KBound => true,
+            KVar v => v.Name == name,
+            KOp op => op.Args.All(x => OfAlone(x, name)),
+            KArith a => OfAlone(a.Left, name) && OfAlone(a.Right, name),
+            KConv c => OfAlone(c.Value, name),
+            KLet l => OfAlone(l.Value, name) && OfAlone(l.Body, name),
+            _ => false,
+        };
+
+        /// <summary>
         /// Does an expression write nothing and call only functions: of a lambda's body (fn), or of a method of the
         /// program read where a lambda calls it (fn null; InlinedBody), depth calls deep.
         /// </summary>
