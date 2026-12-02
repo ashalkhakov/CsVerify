@@ -6,9 +6,11 @@ namespace CsVerify
     /// Facts of products and quotients, for a proof to state. The solver reasons about linear arithmetic only: it
     /// isn't given what a product of two variables or a quotient by one is (as ATS's constraint solver isn't), so
     /// a proof that needs a fact of one says which, by calling its lemma here, as ATS's proofs call the prelude's
-    /// (<c>mul_gte_gte_gte</c>, <c>divmod_istot</c>). Each is trusted: it holds of the integers (a contract's
-    /// arithmetic is mathematical), with C#'s quotient, which truncates toward zero, and its remainder, of the
-    /// dividend's sign. Each is erased from a normal build, as every lemma is. A product or a quotient by a
+    /// (<c>mul_gte_gte_gte</c>, <c>divmod_istot</c>). Each is trusted where it is called and proved once, by the
+    /// solver's own nonlinear arithmetic (the verifier's tests, as Dafny's library is verified with it on and used
+    /// with it off): it holds of the integers (a contract's arithmetic is mathematical), with C#'s quotient, which
+    /// truncates toward zero, and its remainder, of the dividend's sign. Each is erased from a normal build, as
+    /// every lemma is. A product or a quotient by a
     /// constant is linear, and needs none of them.
     /// </summary>
     public static class Arith

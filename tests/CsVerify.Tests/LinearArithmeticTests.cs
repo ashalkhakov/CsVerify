@@ -135,6 +135,26 @@ public static class L
         }
 
         [Fact]
+        public void TheLemmasOfProductsAndQuotients_AreProved()
+        {
+            // (CsVerify.Arith's lemmas are trusted where a proof calls them, and proved here, as Dafny's library is
+            // verified once with nonlinear arithmetic on and used with it off: the file as shipped, each lemma
+            // [Nonlinear] in place of [Trusted])
+            var shipped = System.IO.File.ReadAllText(System.IO.Path.Combine(Harness.RepoRoot(), "src", "CsVerify.Spec", "Arith.cs"));
+            Assert.Contains("[Lemma, Trusted, Conditional(Spec.Symbol)]", shipped);
+            var proved = "using CsVerify;\n" + shipped.Replace("[Lemma, Trusted, Conditional(Spec.Symbol)]", "[Lemma, Nonlinear, Conditional(Spec.Symbol)]")
+                .Replace("namespace CsVerify", "namespace CsVerify.Proved");
+            var r = Engine.VerifySources(new[] { ("Arith.cs", proved) }, new VerifierOptions());
+            Assert.True(r.CompilationErrors.Count == 0, string.Join("\n", r.CompilationErrors));
+            var lemmas = r.Methods.Where(m => m.Name.StartsWith("Arith.") || m.Name.Contains(".Arith.")).ToList();
+            Assert.Equal(System.Text.RegularExpressions.Regex.Matches(shipped, @"\[Lemma, Trusted,").Count, lemmas.Count);
+            foreach (var m in lemmas)
+            {
+                Assert.True(!m.Diagnostics.Any(d => d.IsError), m.Name + ": " + string.Join(", ", m.Diagnostics.Where(d => d.IsError).Select(d => d.Id)));
+            }
+        }
+
+        [Fact]
         public void WithTheSolversNonlinearArithmetic_LessIsStated()
         {
             // (--nonlinear-arithmetic: the solver is given what a product and a quotient are, and reasons about them itself)

@@ -34,7 +34,8 @@ What is known of them without a word is what is linear:
 - where a proof speaks of both, they make up the dividend: `a == b * (a / b) + a % b`.
 
 The rest is stated, with `CsVerify.Arith`'s lemmas, as an ATS proof calls the prelude's (`mul_gte_gte_gte`,
-`divmod_istot`). Each is erased from a normal build:
+`divmod_istot`). Each is trusted where it is called and proved once, by the solver's nonlinear arithmetic, in the
+verifier's own tests (as Dafny's library is verified with it on and used with it off), and erased from a normal build:
 
 | lemma | says |
 |---|---|
