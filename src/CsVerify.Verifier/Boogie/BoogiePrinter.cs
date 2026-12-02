@@ -46,6 +46,12 @@ namespace CsVerify.Verifier.Boogie
             new Dictionary<string, (HashSet<string>, HashSet<string>, HashSet<string>)>(StringComparer.Ordinal);
         /// <summary>Where a procedure's body starts: the line Text makes the $lit facts of its literals.</summary>
         private const string LiteralsOf = "    assume true; // literals of ";
+        /// <summary>
+        /// Among a procedure's literals: something in it asks whether a term is one (AsksForLiterals). Of a procedure
+        /// where nothing does, no $lit fact is stated: each would be a term the solver has to tell from every other
+        /// integer, and of floats that is a search.
+        /// </summary>
+        private const string Asked = "";
 
         /// <summary>The line the next one printed will be.</summary>
         public int NextLine => _line;
@@ -81,7 +87,7 @@ namespace CsVerify.Verifier.Boogie
                     var (contract, body, calls) = _literalsOf[lines[k].Substring(LiteralsOf.Length)];
                     var numbers = contract.Concat(body).Concat(calls.Where(_literalsOf.ContainsKey).SelectMany(c => _literalsOf[c].contract))
                         .Distinct().OrderBy(n => n.Length).ThenBy(n => n, StringComparer.Ordinal).ToList();
-                    lines[k] = numbers.Count == 0 ? "    assume true;" : "    assume " + string.Join(" && ", numbers.Select(n => $"$lit({n}) == {n}")) + ";";
+                    lines[k] = !numbers.Remove(Asked) || numbers.Count == 0 ? "    assume true;" : "    assume " + string.Join(" && ", numbers.Select(n => $"$lit({n}) == {n}")) + ";";
                 }
                 var used = string.Join("\n", lines.Where(l => !(l.Length > 0 && l[0] == '\u0001')));
                 // (the kinds of generic classes' type arguments the program speaks of: declared after it, no line moved)
@@ -762,6 +768,13 @@ namespace CsVerify.Verifier.Boogie
             }
         }
 
+        /// <summary>
+        /// The term being printed has an axiom that asks whether a term is a literal, or one that may speak of such a
+        /// term: a product or a quotient not by a number, a running value, and what an axiom elsewhere defines (a
+        /// function's application, a map made for a comprehension).
+        /// </summary>
+        private void AsksForLiterals() => _literals?.Add(Asked);
+
         /// <summary>A literal: in a procedure the number, noted for the facts its body starts with; in an axiom, marked.</summary>
         private string Literal(string number)
         {
@@ -793,11 +806,14 @@ namespace CsVerify.Verifier.Boogie
                         _stateElsewhere--;
                     }
                 case MFnApp f when f.Plain:
+                    AsksForLiterals();
                     return $"{f.Function}({string.Join(", ", f.Args.Select(a => E(a, cx)))})";
                 case MFnApp f when f.Snap != null:
+                    AsksForLiterals();
                     return $"{f.Function}({string.Join(", ", new[] { f.Snap }.Concat(f.Args).Select(a => E(a, cx)))})";
                 case MFnApp f:
                 {
+                    AsksForLiterals();
                     var own = OwnArrays(f.Callee);
                     // (in a function's axioms, only a call back into its recursion group is on the layer below: Dafny's rule;
                     // any other has the fuel a specification's call has)
@@ -902,10 +918,19 @@ namespace CsVerify.Verifier.Boogie
                         case "ite": return $"(if {a[0]} then {a[1]} else {a[2]})";
                         // (linear arithmetic: a product of two that are no constants is a function of the two, of which
                         // nothing is known but what a proof states, CsVerify.Arith's lemmas)
-                        case "*" when LinearArithmetic && !(op.Args[0] is MLit) && !(op.Args[1] is MLit): return $"cs#mulU({a[0]}, {a[1]})";
+                        case "*" when LinearArithmetic && !(op.Args[0] is MLit) && !(op.Args[1] is MLit):
+                            AsksForLiterals();
+                            return $"cs#mulU({a[0]}, {a[1]})";
                         // (and a quotient or a remainder by what is no constant, its sign and bounds known)
-                        case "div" when LinearArithmetic && !(op.Args[1] is MLit): return $"cs#divU({a[0]}, {a[1]})";
-                        case "rem" when LinearArithmetic && !(op.Args[1] is MLit): return $"cs#remU({a[0]}, {a[1]})";
+                        case "div" when LinearArithmetic && !(op.Args[1] is MLit):
+                            AsksForLiterals();
+                            return $"cs#divU({a[0]}, {a[1]})";
+                        case "rem" when LinearArithmetic && !(op.Args[1] is MLit):
+                            AsksForLiterals();
+                            return $"cs#remU({a[0]}, {a[1]})";
+                        case "$LS" or "$lit":
+                            AsksForLiterals();
+                            return $"{op.Op}({string.Join(", ", a)})";
                         case "div": return $"cs#div{(IndexArithmetic(op.Args[0]) ? "" : "I")}({a[0]}, {a[1]})";
                         case "rem": return $"cs#remI({a[0]}, {a[1]})";
                         case "ediv": return $"({a[0]} div {a[1]})";
@@ -917,11 +942,14 @@ namespace CsVerify.Verifier.Boogie
                         // indices and of its own, read at them all at once; its own index not given, the map of it)
                         case "sel" or "sel2" when op.Args[0] is MOp { Op: var made } part && (made == "part" || made.StartsWith("part.")):
                         {
+                            AsksForLiterals();
                             int own = made == "part" ? 0 : made.Split('.').Length - 1;
                             var at = part.Args.Skip(1).Select(x => E(x, cx)).Concat(a.Skip(1).Take(own)).ToList();
                             return $"{E(part.Args[0], cx)}[{string.Join(", ", at)}]" + string.Concat(a.Skip(1 + own).Select(x => $"[{x}]"));
                         }
-                        case "part": return $"{a[0]}[{string.Join(", ", a.Skip(1))}]";
+                        case "part":
+                            AsksForLiterals();
+                            return $"{a[0]}[{string.Join(", ", a.Skip(1))}]";
                         case var rows when rows.StartsWith("part."):
                         {
                             var own = rows.Split('.').Skip(1).Select((type, k) => (name: $"pr${_binders.Count}${k}", type)).ToList();
