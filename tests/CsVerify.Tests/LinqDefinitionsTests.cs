@@ -652,6 +652,7 @@ public static class T
     public static int Text() { Spec.Ensures<int>(r => r == 2); return ""hello"".Count(c => c == 'l'); }
     public static int Each() { Spec.Ensures<int>(r => r == 4); var a = new[] { 1, 2, 3, 4 }; var b = new[] { 2, 3, 4, 5 }; return a.Select(x => b.Count(y => y > x)).Count(c => c >= 1); }
     public static int Pairs() { Spec.Ensures<int>(r => r == 3); var a = new[] { 1, 2, 3 }; var b = new[] { 2, 2, 3, 5 }; return a.Join(b, x => x, y => y, (x, y) => x).Count(); }
+    public static int Different() { Spec.Ensures<int>(r => r == 4); var a = new[] { 1, 2, 2, 3, 3, 3, 4, 1, 2, 4 }; return a.Distinct().Count(); }
     public static int Given(int[] a)
     {
         Spec.Requires(a.Length == 7 && Spec.Forall(0, 7, i => a[i] == i));
@@ -659,6 +660,7 @@ public static class T
         return a.Sum();
     }
     public static int Wrong() { Spec.Ensures<int>(r => r == 77); var a = new[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 }; return a.Sum(); }
+    public static int WrongDifferent() { Spec.Ensures<int>(r => r == 5); var a = new[] { 1, 2, 2, 3, 3, 3, 4, 1, 2, 4 }; return a.Distinct().Count(); }
     // (no length known: as far as its layers go, two steps)
     public static int Unknown(int[] a)
     {
@@ -667,8 +669,9 @@ public static class T
         return a.Sum();
     }
 }");
-            Verifies(r, "T.Array", "T.List", "T.Filtered", "T.Folded", "T.Mapped", "T.Prefix", "T.Text", "T.Each", "T.Pairs", "T.Given");
+            Verifies(r, "T.Array", "T.List", "T.Filtered", "T.Folded", "T.Mapped", "T.Prefix", "T.Text", "T.Each", "T.Pairs", "T.Different", "T.Given");
             Assert.Equal(new[] { "CSV1002" }, r.Errors("T.Wrong"));
+            Assert.Equal(new[] { "CSV1002" }, r.Errors("T.WrongDifferent"));
             Assert.Contains("CSV1002", r.Errors("T.Unknown"));
         }
 

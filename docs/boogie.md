@@ -1746,7 +1746,9 @@ that fails ends: an unprovable `xs.Where(p).Sum(f)` is reported in a second, whe
   literal: an array's or a collection's initializer (`$lit(8) == 8` is assumed where it is made), a string the
   program writes, and a length a contract gives (`a.Length == 3`, a literal under `==`). A length made from
   literal ones is one, as a function's application to literals is: a filter's count at a literal index, and a
-  flattening's offsets (a `SelectMany`'s, a join's pairs) where the outer index and each inner length are. A length
+  flattening's offsets (a `SelectMany`'s, a join's pairs) where the outer index and each inner length are. A
+  first occurrence's fact (`Distinct`, a group's key: where an element is none, one before it is the same) is used
+  at once at a literal index of a sequence of literal length, where otherwise it is used late. A length
   that is arithmetic of others (a concatenation's) is a literal where the program writes that number, as `Fib(n + 1)`
   is in Dafny. It stops near twenty steps, as a function's does (**Functions**): a sum over thirty elements written
   out isn't computed.

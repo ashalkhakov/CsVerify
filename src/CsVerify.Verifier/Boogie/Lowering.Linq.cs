@@ -2247,6 +2247,14 @@ namespace CsVerify.Verifier.Boogie
             // (each use of this names an element the solver hadn't, seen[j], of which every fact of the source's elements
             // is then an instance, this one too: used of the elements the program names and of few made from them, Late)
             LinqFact(Over(KLit.Zero, n, j3, Implies(Not(Sel(first, j3)), AndAlso(Between(KLit.Zero, Sel(seen, j3), j3), same.At(Sel(seen, j3), j3))), trigger: Late), at);
+            // (at a literal index of a sequence of literal length it is used at once: the one it names is before it, so
+            // over a sequence written out the first occurrences are computed, as far as its length; the length named,
+            // for the trigger)
+            var length = LinqMapTerm("int");
+            LinqFact(Eq(length, n), at);
+            var j4 = Atom();
+            LinqFact(Over(KLit.Zero, n, j4, Implies(Not(Sel(first, j4)), AndAlso(Between(KLit.Zero, Sel(seen, j4), j4), same.At(Sel(seen, j4), j4))),
+                trigger: new KExpr[] { new KOp("$pattern", Sel(first, j4), Literal(j4), Literal(length)) }), at);
             var j = Atom();
             return KAbs.Of(j, Sel(first, j));
         }
