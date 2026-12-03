@@ -176,7 +176,7 @@ namespace CsVerify.Verifier.Boogie
                 }
                 else if (fact is KQuant { Forall: true } of && UsedOf(of, atom.Name))
                 {
-                    fact = new KQuant(true, "int", null, Nameless.Close(Within(of, Between(lo, atom, hi)), atom), new KExpr[] { new KOp("$with") });
+                    fact = KQuant.BlockWith(atom.Name, "int", Within(of, Between(lo, atom, hi)));
                 }
                 else
                 {
@@ -191,22 +191,22 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>Is a quantifier used of terms that name this bound index (its triggers do, or the solver chooses them)?</summary>
         private bool UsedOf(KQuant q, string index)
         {
-            if (q.Trigger is [KOp { Op: "$with" }])
+            if (q.Block)
             {
                 return q.OpenedAt("u$" + _atoms++).body is KQuant inner && UsedOf(inner, index);
             }
-            return q.Trigger == null || q.Trigger.All(t => t is KOp { Op: "$weight" } || new Names(index).In(t));
+            return q.Trigger == null || q.Trigger.All(t => new Names(index).In(t));
         }
 
-        /// <summary>A quantifier (of one variable, or of several: $with) with this said to hold of its body: range ==> body.</summary>
+        /// <summary>A quantifier (of one variable, or a block of several) with this said to hold of its body: range ==> body.</summary>
         private KQuant Within(KQuant q, KExpr range)
         {
-            if (q.Trigger is [KOp { Op: "$with" }])
+            if (q.Block)
             {
                 var name = "u$" + _atoms++;
-                return new KQuant(true, q.Type, null, Nameless.CloseName(Within((KQuant)q.OpenedAt(name).body, range), name), q.Trigger);
+                return KQuant.BlockWith(name, q.Type, Within((KQuant)q.OpenedAt(name).body, range));
             }
-            return new KQuant(true, q.Type, q.Range, Implies(range, q.Body), q.Trigger);
+            return q.WithParts(q.Range, Implies(range, q.Body), q.Trigger);
         }
 
         /// <summary>Does a term name this variable?</summary>
@@ -233,11 +233,8 @@ namespace CsVerify.Verifier.Boogie
             }
         }
 
-        /// <summary>The maps made under bound indices (LinqMapTerm), by name.</summary>
-        private readonly HashSet<string> _liftedMaps = new HashSet<string>();
-
-        /// <summary>Is a term a map made under bound indices at those indices (LinqMapTerm's), its own index not yet given?</summary>
-        private static bool IsPart(KExpr e) => e is KOp { Op: var op } && (op == "part" || op.StartsWith("part."));
+        /// <summary>The maps made under bound indices (LinqMapTerm), by name: how many indices of its own each has.</summary>
+        private readonly Dictionary<string, int> _liftedMaps = new Dictionary<string, int>();
 
         /// <summary>
         /// The applications a fact makes, outside its quantifiers, of the maps made under the first bound indices, at
@@ -254,13 +251,14 @@ namespace CsVerify.Verifier.Boogie
                 (_lowering, _indices) = (lowering, indices);
             }
 
-            private bool AtTheIndices(KExpr part) =>
-                part is KOp { Args: var at } && at.Length == _indices + 1 && at[0] is KVar map && _lowering._liftedMaps.Contains(map.Name) &&
-                Enumerable.Range(0, _indices).All(k => at[k + 1] is KVar index && index.Name == _lowering._lift[k].atom.Name);
+            /// <summary>Is a term a map made under bound indices, at the first of them (whole: one with no index of its own)?</summary>
+            private bool AtTheIndices(KExpr part, bool whole) =>
+                part is KOp { Op: "part", Args: var at } && at.Length == _indices + 1 && at[0] is KVar map && _lowering._liftedMaps.TryGetValue(map.Name, out int own) &&
+                (!whole || own == 0) && Enumerable.Range(0, _indices).All(k => at[k + 1] is KVar index && index.Name == _lowering._lift[k].atom.Name);
 
             protected override KExpr Rebuild(KExpr e)
             {
-                if (Depth == 0 && (e is KOp { Op: "sel" or "sel2" } read && IsPart(read.Args[0]) && AtTheIndices(read.Args[0]) || e is KOp { Op: "part" } && AtTheIndices(e)))
+                if (Depth == 0 && (e is KOp { Op: "sel" or "sel2" } read && AtTheIndices(read.Args[0], false) || AtTheIndices(e, true)))
                 {
                     Found.Add(e);
                 }
@@ -269,31 +267,33 @@ namespace CsVerify.Verifier.Boogie
         }
 
         /// <summary>
-        /// A map of the kernel's for a query, as a term. Made under bound indices (one for each element of another
-        /// comprehension), it is one map of those indices and of its own (the first bracket of its type) together,
-        /// m[r, j], and the term is the map at the bound indices, its own index to come (Sel of it, At of it).
+        /// A map of the kernel's for a query, as a term: of these values, by the indices of its own (none: one value).
+        /// Made under bound indices (one for each element of another comprehension), it is one map of those indices
+        /// and of its own together, m[r, j], and the term is the map at the bound indices ("part"), its own index to
+        /// come (Sel of it, At of it); the map's declaration has the types of them all (KLocal.Indices).
         /// </summary>
-        private KExpr LinqMapTerm(string type)
+        private KExpr LinqMapTerm(string value, params string[] own)
         {
             if (_lift.Count == 0)
             {
-                return new KVar(LinqMap(type));
+                return new KVar(LinqMap(own.Length == 0 ? value : $"[{string.Join(",", own)}]{value}"));
             }
-            var (own, value) = type.StartsWith("[") ? (type.Substring(1, type.IndexOf(']') - 1), type.Substring(type.IndexOf(']') + 1)) : ("", type);
-            var indices = Enumerable.Repeat("int", _lift.Count).Concat(own.Length == 0 ? new string[0] : own.Split(',')).ToList();
-            var map = LinqMap($"[{string.Join(",", indices)}]{value}", lifted: true);
-            _liftedMaps.Add(map);
-            return new KOp(own.Length == 0 ? "part" : "part." + own.Replace(",", "."), _lift.Select(l => (KExpr)l.atom).Prepend(new KVar(map)).ToArray());
+            var indices = Enumerable.Repeat("int", _lift.Count).Concat(own).ToArray();
+            var map = LinqMap($"[{string.Join(",", indices)}]{value}", lifted: true, indices: indices);
+            _liftedMaps.Add(map, own.Length);
+            return new KOp("part", _lift.Select(l => (KExpr)l.atom).Prepend(new KVar(map)).ToArray());
         }
 
-        private string LinqMap(string type, bool lifted = false)
+        private string LinqMap(string type, bool lifted = false, string[] indices = null)
         {
             if (_lift.Count > 0 && !lifted)
             {
                 throw new NotTranslated("LINQ: this, of each element of a comprehension");
             }
             var name = "lq$" + _linq++;
-            _p.AddLocal(KLocal.Of(name, type));
+            var local = KLocal.Of(name, type);
+            local.Indices = indices;
+            _p.AddLocal(local);
             Emit(KHavoc.Of(name));
             return name;
         }
@@ -356,8 +356,8 @@ namespace CsVerify.Verifier.Boogie
         private KVar Atom() => new KVar(Nameless.AtomPrefix + _atoms++);
 
         /// <summary>forall (or exists) i in [lo, hi): body, i an atom in it (and in the triggers').</summary>
-        private static KQuant Over(KExpr lo, KExpr hi, KVar i, KExpr body, bool forall = true, KExpr[] trigger = null) =>
-            new KQuant(forall, "int", Nameless.Close(Between(lo, i, hi), i), Nameless.Close(body, i), trigger?.Select(t => Nameless.Close(t, i)).ToArray());
+        private static KQuant Over(KExpr lo, KExpr hi, KVar i, KExpr body, bool forall = true, KExpr[] trigger = null, int weight = 0) =>
+            new KQuant(forall, "int", Nameless.Close(Between(lo, i, hi), i), Nameless.Close(body, i), trigger?.Select(t => Nameless.Close(t, i)).ToArray()) { Weight = weight };
 
         /// <summary>A term as it leaves the lowering of queries: no index dangling, no atom free in it.</summary>
         private static KExpr Named(KExpr e) => Nameless.Leaving(e);
@@ -674,7 +674,7 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         private KExpr QuietValue(IInvocationOperation inv, IParameterSymbol result)
         {
-            KExpr value = Sel(LinqMapTerm("[int]" + TypeOf(inv.Type)), _applyIndex);
+            KExpr value = Sel(LinqMapTerm(TypeOf(inv.Type), "int"), _applyIndex);
             foreach (var read in new[] { inv.Instance }.Concat(inv.Arguments.Select(a => a.Value)).Where(x => x != null))
             {
                 value = KLet.Of("q$u" + _temps++, Spec(read, result), value);
@@ -961,8 +961,8 @@ namespace CsVerify.Verifier.Boogie
             {
                 MayThrow();
             }
-            var objs = LinqMapTerm("[int]Ref");
-            var index = LinqMapTerm("[Ref]int");
+            var objs = LinqMapTerm("Ref", "int");
+            var index = LinqMapTerm("int", "Ref");
             var n = src.Length;
             var i = Atom();
             ShapeFact(Over(KLit.Zero, n, i, AndAlso(AndAlso(NotNull(Sel(objs, i)), Not(Sel("$Alloc", Sel(objs, i)))), Eq(Sel(index, Sel(objs, i)), i))), at);
@@ -991,7 +991,7 @@ namespace CsVerify.Verifier.Boogie
             _p.AddModifies("$Alloc");
             _p.AddAnyWrite("$Alloc");
             var r = new KVar("r$");
-            var after = LinqMapTerm("[Ref]bool");
+            var after = LinqMapTerm("bool", "Ref");
             ShapeFact(KQuant.ForAll("r$", "Ref", Eq(Sel(after, r), OrElse(Sel("$Alloc", r), AndAlso(AndAlso(Ne(r, KLit.Null), Between(KLit.Zero, Sel(index, r), n)), Eq(Sel(objs, Sel(index, r)), r))))), at);
             Emit(KRow.Of("$Alloc", null, after));
             var e = Atom();
@@ -1257,7 +1257,7 @@ namespace CsVerify.Verifier.Boogie
                     _p.Models[m.Name] = m;
                 }
                 var count = Sel(SizeMap, new KVar(d));
-                var keys = LinqMapTerm("[int]" + TypeOf(kv[0]));
+                var keys = LinqMapTerm(TypeOf(kv[0]), "int");
                 OfItsType(keys, count, kv[0], src.Syntax);
                 var k1 = Atom();
                 ShapeFact(Over(KLit.Zero, count, k1, Sel(ModelOf("Domain", dictionary).Name, new KVar(d), Key(Sel(keys, k1), kv[0]))), src.Syntax);
@@ -1273,7 +1273,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     return new LSeq { Length = count, Elem = KAbs.Of(at, Sel(keys, at)), Type = kv[0] };
                 }
-                var values = LinqMapTerm("[int]" + TypeOf(kv[1]));
+                var values = LinqMapTerm(TypeOf(kv[1]), "int");
                 OfItsType(values, count, kv[1], src.Syntax);
                 var v1 = Atom();
                 ShapeFact(Over(KLit.Zero, count, v1, Eq(FromItem(Sel(ModelOf("Entries", dictionary).Name, new KVar(d), Key(Sel(keys, v1), kv[0])), kv[1]), Sel(values, v1))), src.Syntax);
@@ -1291,7 +1291,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 var given = Expr(Unconverted(maybe));
                 var none = Sequence(otherwise);
-                var items = LinqMapTerm("[int]" + TypeOf(of));
+                var items = LinqMapTerm(TypeOf(of), "int");
                 var n = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Int32));
                 Emit(KHavoc.Of(n));
                 ShapeFact(Le(KLit.Zero, new KVar(n)), src.Syntax);
@@ -1319,7 +1319,7 @@ namespace CsVerify.Verifier.Boogie
                     _p.Models[m.Name] = m;
                 }
                 var n = Sel(SizeMap, new KVar(hs));
-                var order = LinqMapTerm("[int]" + TypeOf(elem));
+                var order = LinqMapTerm(TypeOf(elem), "int");
                 OfItsType(order, n, elem, src.Syntax);
                 var i2 = Atom();
                 ShapeFact(Over(KLit.Zero, n, i2, Sel(ModelOf("Members", (INamedTypeSymbol)type).Name, new KVar(hs), Key(Sel(order, i2), elem))), src.Syntax);
@@ -1355,7 +1355,7 @@ namespace CsVerify.Verifier.Boogie
                         Emit(KCheck.Of(NotNull(given), "CSV1013", src.Syntax, $"'{src.Syntax}' might be null: LINQ would throw ArgumentNullException"));
                     }
                 }
-                var items = LinqMapTerm("[int]" + TypeOf(elem));
+                var items = LinqMapTerm(TypeOf(elem), "int");
                 var n = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Int32));
                 Emit(KHavoc.Of(n));
                 ShapeFact(Le(KLit.Zero, new KVar(n)), src.Syntax);
@@ -1533,7 +1533,7 @@ namespace CsVerify.Verifier.Boogie
                     {
                         throw new NotTranslated("a database query's result of " + q.Type);
                     }
-                    var items = LinqMapTerm("[int]" + TypeOf(elem));
+                    var items = LinqMapTerm(TypeOf(elem), "int");
                     var n = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Int32));
                     Emit(KHavoc.Of(n));
                     ShapeFact(Le(KLit.Zero, new KVar(n)), q.Syntax);
@@ -1569,7 +1569,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     throw new NotTranslated("a database query's result of " + q.Type);
                 }
-                var items = LinqMapTerm("[int]" + TypeOf(resultElem));
+                var items = LinqMapTerm(TypeOf(resultElem), "int");
                 var n = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Int32));
                 Emit(KHavoc.Of(n));
                 ShapeFact(Le(KLit.Zero, new KVar(n)), q.Syntax);
@@ -1618,7 +1618,7 @@ namespace CsVerify.Verifier.Boogie
                     Emit(new KHavocAll { Unless = new KOp("$nochange", d) });
                 }
                 ForgetCaptured();
-                var items = LinqMapTerm("[int]" + TypeOf(resultElem));
+                var items = LinqMapTerm(TypeOf(resultElem), "int");
                 var n = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Int32));
                 Emit(KHavoc.Of(n));
                 ShapeFact(Le(KLit.Zero, new KVar(n)), q.Syntax);
@@ -1949,7 +1949,7 @@ namespace CsVerify.Verifier.Boogie
                 case "SelectMany" when args.Count == 2 && _inDatabase > 0 && NavigatedTable(q) is DbTable held:
                 {
                     Sequence(args[0].Value);
-                    var keep = LinqMapTerm("[int]bool");
+                    var keep = LinqMapTerm("bool", "int");
                     var j = Atom();
                     return FilterAt(ReadTable(held), KAbs.Of(j, Sel(keep, j)), q.Syntax);
                 }
@@ -2032,7 +2032,7 @@ namespace CsVerify.Verifier.Boogie
                     var sameKey = KAbs.Of(earlier, later, SameValue(Apply(key, src.Elem.At(earlier)), Apply(key, src.Elem.At(later)), key.body.Type));
                     var firsts = FilterAt(src, Unseen(src.Length, sameKey, q.Syntax), q.Syntax);
                     // (how many of the source have its key: at least the one, at most all)
-                    var count = LinqMapTerm("[int]int");
+                    var count = LinqMapTerm("int", "int");
                     var j2 = Atom();
                     ShapeFact(Over(KLit.Zero, src.Length, j2, AndAlso(Le(KLit.One, Sel(count, j2)), Le(Sel(count, j2), src.Length))), q.Syntax);
                     _groupsOf[q] = (src, key, count);
@@ -2053,7 +2053,7 @@ namespace CsVerify.Verifier.Boogie
                     var o = Sequence(args[0].Value);
                     var inner = Sequence(args[1].Value);
                     var sel = LambdaArg(q, 4);
-                    var count = LinqMapTerm("[int]int");
+                    var count = LinqMapTerm("int", "int");
                     var j = Atom();
                     ShapeFact(Over(KLit.Zero, o.Length, j, AndAlso(Le(KLit.Zero, Sel(count, j)), Le(Sel(count, j), inner.Length))), q.Syntax);
                     _groupParams[sel.p2] = (inner, null, count);
@@ -2285,8 +2285,8 @@ namespace CsVerify.Verifier.Boogie
         /// <param name="whole">each inner sequence the same, whatever the element (a join's): its offsets are what the result is</param>
         private LSeq Flatten(LSeq src, KVar outerIndex, LSeq inner, SyntaxNode at, out KAbs outer, out KAbs within, bool whole = false)
         {
-            var o = LinqMapTerm("[int]int");
-            var ov = LinqMapTerm("[int]int");
+            var o = LinqMapTerm("int", "int");
+            var ov = LinqMapTerm("int", "int");
             var n = src.Length;
             ShapeFact(Eq(Sel(o, KLit.Zero), KLit.Zero), at);
             var j = Atom();
@@ -2307,7 +2307,7 @@ namespace CsVerify.Verifier.Boogie
             // index is and the lengths before it are, so the whole's length is where the outer sequence's and each inner
             // one's are: at a literal index the one before is one too, down to the first, and from the first offset up
             // each next one is, by a literal length)
-            var ln = LinqMapTerm("[int]int");
+            var ln = LinqMapTerm("int", "int");
             var k = Atom();
             var named = Over(KLit.Zero, n, k, Eq(Sel(ln, k), inner.With(outerIndex, k).Length), trigger: new KExpr[] { Sel(o, k) });
             if (whole)
@@ -2396,15 +2396,15 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         private KAbs Unseen(KExpr n, KAbs same, SyntaxNode at)
         {
-            var first = LinqMapTerm("[int]bool");
-            var seen = LinqMapTerm("[int]int");
+            var first = LinqMapTerm("bool", "int");
+            var seen = LinqMapTerm("int", "int");
             var j2 = Atom();
             var k = Atom();
             LinqFact(Over(KLit.Zero, n, j2, Implies(Sel(first, j2), Over(KLit.Zero, j2, k, Not(same.At(k, j2))))), at);
             var j3 = Atom();
             // (each use of this names an element the solver hadn't, seen[j], of which every fact of the source's elements
             // is then an instance, this one too: used of the elements the program names and of few made from them, Late)
-            LinqFact(Over(KLit.Zero, n, j3, Implies(Not(Sel(first, j3)), AndAlso(Between(KLit.Zero, Sel(seen, j3), j3), same.At(Sel(seen, j3), j3))), trigger: Late), at);
+            LinqFact(Over(KLit.Zero, n, j3, Implies(Not(Sel(first, j3)), AndAlso(Between(KLit.Zero, Sel(seen, j3), j3), same.At(Sel(seen, j3), j3))), weight: Late), at);
             // (at a literal index of a sequence of literal length it is used at once: the one it names is before it, so
             // over a sequence written out the first occurrences are computed, as far as its length; the length named,
             // for the trigger)
@@ -2421,7 +2421,7 @@ namespace CsVerify.Verifier.Boogie
         /// For a fact that makes a new element of each one it is used of: the solver uses it late and not deep (a
         /// quantifier's weight, which adds to the cost of each instance: only of terms made in few steps).
         /// </summary>
-        private static readonly KExpr[] Late = { new KOp("$weight", new KLit("16")) };
+        private const int Late = 16;
 
         /// <summary>
         /// Of a filter, where at most one element matching is to be shown: two matches are at two indices, the first
@@ -2465,7 +2465,7 @@ namespace CsVerify.Verifier.Boogie
         }
 
         /// <summary>A running value's map (Running), before its recurrence is said (Recurs).</summary>
-        private KExpr RunningLayers(string type) => LinqMapTerm("[int,LayerType]" + type);
+        private KExpr RunningLayers(string type) => LinqMapTerm(type, "int", "LayerType");
 
         /// <summary>A running value at an index and a layer: one read of both.</summary>
         private static KExpr At(KExpr layers, KExpr index, KExpr layer) => new KOp("sel2", layers, index, layer);
@@ -2493,12 +2493,12 @@ namespace CsVerify.Verifier.Boogie
             var name = "ly$" + _atoms++;
             var ly = new KVar(name);
             KExpr Upper(KExpr index) => At(layers, index, new KOp("$LS", ly));
-            KExpr Layers(KExpr body, params KExpr[] triggers) => KQuant.Over(true, name, "LayerType", null, body, triggers);
+            KQuant Layers(KExpr body, params KExpr[] triggers) => KQuant.Over(true, name, "LayerType", null, body, triggers);
             ShapeFact(Layers(Eq(At(layers, from, ly), seed), At(layers, from, ly)), at);
             var j = Atom();
             // (of an index and a layer, one quantifier of both: one step back is one use of it)
             KExpr Both(KVar index, KExpr body, params KExpr[] triggers) =>
-                new KQuant(true, "int", null, Nameless.Close(Layers(body, triggers.Length == 0 ? new[] { Upper(index) } : triggers), index), new KExpr[] { new KOp("$with") });
+                KQuant.BlockWith(index.Name, "int", Layers(body, triggers.Length == 0 ? new[] { Upper(index) } : triggers));
             ShapeFact(Both(j, Eq(Upper(j), At(layers, j, ly))), at);
             var j2 = Atom();
             var before = Minus(j2, KLit.One);
@@ -2535,7 +2535,7 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         private LSeq FilterAt(LSeq src, KAbs keep, SyntaxNode at)
         {
-            var ix = LinqMapTerm("[int]int");
+            var ix = LinqMapTerm("int", "int");
             var n = src.Length;
             var (count, c) = Running("int", KLit.Zero, KLit.Zero, n, (matches, at2) => Plus(matches, Ite(keep.At(at2), KLit.One, KLit.Zero)), at, length: true);
             var j3 = Atom();
@@ -2578,8 +2578,8 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         private LSeq Sort(LSeq src, List<((IOperation, IParameterSymbol, IParameterSymbol) key, ITypeSymbol type, bool down)> keys, SyntaxNode at)
         {
-            var p = LinqMapTerm("[int]int");
-            var qv = LinqMapTerm("[int]int");
+            var p = LinqMapTerm("int", "int");
+            var qv = LinqMapTerm("int", "int");
             var n = src.Length;
             var i2 = Atom();
             ShapeFact(Over(KLit.Zero, n, i2, AndAlso(Between(KLit.Zero, Sel(p, i2), n), Eq(Sel(qv, Sel(p, i2)), i2))), at);

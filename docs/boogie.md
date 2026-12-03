@@ -586,7 +586,11 @@ list (`r => r.Parts.Count(p => p > 5)`, read by the member's definition where th
 list (`_lift`), each map made for it is one map of those indices and of its own together (`LinqMapTerm`:
 `ix[r, i]`, not `ix[r][i]`), and each fact said of it is one quantifier of the bound indices and of its own
 variable (`Lifted`: `forall r, i :: ...`), used of the applications of the map a proof names. That is Dafny's
-shape, a function of several arguments and a quantifier of them all. A map of rows makes each row an array of
+shape, a function of several arguments and a quantifier of them all. In the terms, the quantifier of `r` is
+marked one block with the one of `i` (`KQuant.Block`), whose triggers are the block's; the map at the bound
+indices is `part(ix, r)`, and the types of the indices it has yet to be given are those its declaration has past
+the bound ones (`KLocal.Indices`): read at one, it is `ix[r, i]`, and where it is a value, the map
+`(lambda i: int :: ix[r, i])`. A map of rows makes each row an array of
 its own: the solver compares two rows as arrays, reads both where they differ (`array-ext(ix[r1], ix[r2])` in
 its trace), and those reads are elements no proof named, of which every fact of the comprehension is then an
 instance. A failing proof over a count for each outer element ran until its time was up that way. The comprehension's term carries the indices
@@ -628,8 +632,7 @@ as it was before definitions were (`_declinable`, what was written for it taken 
 **Quantifier weights.** A fact that names a new element of each element it is used of (`Unseen`'s witness: where
 an element isn't the first of its value, `seen[j]` is an earlier one that is) is an instance generator: each
 element it names is one every fact of the source's elements is then used of, this one too. It carries a weight
-(`{:weight 16}`, `Late`; written as a `$weight` entry among the triggers, which the printer prints as the
-attribute), so the solver uses it late and only of terms made in few steps: a failing proof over a loop of groups
+(`{:weight 16}`, `Late`: the quantifier's `Weight`), so the solver uses it late and only of terms made in few steps: a failing proof over a loop of groups
 then ends in under a second, not in the time limit.
 
 A member of one expression that makes a list (`public IReadOnlyList<Guid> Items => lines.Select(l => l.Item).ToList();`)

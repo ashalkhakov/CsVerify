@@ -149,6 +149,10 @@ namespace CsVerify.Verifier.Boogie
         public MExpr Range, Body;
         /// <summary>Its triggers, each one on its own (null: the solver's choice).</summary>
         public MExpr[] Trigger;
+        /// <summary>One quantifier block with the universal quantifier that is its body (KQuant.Block).</summary>
+        public bool Block;
+        /// <summary>Its weight for the solver (KQuant.Weight).</summary>
+        public int Weight;
 
         /// <summary>A quantifier of these parts, each already of its variable as index 0.</summary>
         public MQuant(bool forall, string type, MExpr range, MExpr body, MExpr[] trigger = null)
@@ -178,10 +182,10 @@ namespace CsVerify.Verifier.Boogie
         private static MQuant Quant(bool forall, string var, string type, MExpr body, MExpr range) => new MQuant(forall, type, Close(range, var), Close(body, var));
 
         /// <summary>Of the same kind and type as this, of these parts (each already of the variable as index 0).</summary>
-        public MQuant WithParts(MExpr range, MExpr body, MExpr[] trigger = null) => new MQuant(Forall, Type, range, body, trigger);
+        public MQuant WithParts(MExpr range, MExpr body, MExpr[] trigger = null) => new MQuant(Forall, Type, range, body, trigger) { Block = Block, Weight = Weight };
 
         /// <summary>A kernel quantifier at level 2, of these parts (each already of its variable as index 0).</summary>
-        public static MQuant Of(KQuant binder, MExpr range, MExpr body, MExpr[] trigger = null) => new MQuant(binder.Forall, binder.Type, range, body, trigger);
+        public static MQuant Of(KQuant binder, MExpr range, MExpr body, MExpr[] trigger = null) => new MQuant(binder.Forall, binder.Type, range, body, trigger) { Block = binder.Block, Weight = binder.Weight };
 
         /// <summary>A kernel quantifier at level 2, of these parts of its variable as this name (it opened at it): closed over it.</summary>
         public static MQuant Of(KQuant binder, string var, MExpr range, MExpr body, MExpr[] trigger = null) =>

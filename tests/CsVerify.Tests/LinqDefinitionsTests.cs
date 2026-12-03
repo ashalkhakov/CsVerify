@@ -286,6 +286,36 @@ public sealed class Tag { public int Id { get; set; } public int W { get; set; }
         }
 
         [Fact]
+        public void AComprehensionForEachElement_IsOneMapOfBothIndices_AndItsFactsOneQuantifierOfBoth()
+        {
+            // (a count for each row: its running value is one map of the row, the index and the layer, declared so;
+            // its recurrence is one quantifier of the three, the triggers the innermost one's)
+            var file = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "csverify-linq-" + System.Guid.NewGuid().ToString("N") + ".bpl");
+            string text;
+            try
+            {
+                var r = Engine.VerifySources(new[] { ("Test.cs", Harness.Usings + Rows + @"public static class L
+{
+    public static List<int> Counts(List<Row> rows)
+    {
+        Spec.Requires(Spec.Forall(0, rows.Count, i => rows[i] != null));
+        return rows.Select(r => r.Parts.Count(p => p > 5)).ToList();
+    }
+}") }, new VerifierOptions { BoogieOut = file });
+                Assert.True(r.CompilationErrors.Count == 0, string.Join("\n", r.CompilationErrors));
+                Verifies(r, "L.Counts");
+                text = System.IO.File.ReadAllText(file);
+            }
+            finally
+            {
+                System.IO.File.Delete(file);
+            }
+            var map = System.Text.RegularExpressions.Regex.Match(text, @"var (lq\$\d+): \[int,int,LayerType\]int;");
+            Assert.True(map.Success, "no map of the row, the index and the layer");
+            Assert.Contains($"(forall bv$0: int, bv$1: int, bv$2: LayerType :: {{ {map.Groups[1].Value}[bv$0, bv$1, $LS(bv$2)] }} ", text);
+        }
+
+        [Fact]
         public void ALambdaInALambda_ReadsWhatTheOuterOneWasGiven()
         {
             // (a comprehension made by a lambda, of each element, whose own lambda reads the outer one's parameter:

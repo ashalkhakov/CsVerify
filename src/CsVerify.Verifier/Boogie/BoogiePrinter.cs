@@ -20,6 +20,20 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>The run's arithmetic is linear (KernelTypes.LinearArithmetic, as it was where this printer was made).</summary>
         private readonly bool LinearArithmetic = KernelTypes.LinearArithmetic;
 
+        /// <summary>The variables of the quantifier block being written (MQuant.Block), before its last one's.</summary>
+        private readonly List<string> _block = new List<string>();
+
+        /// <summary>The index types of the maps the procedure being written declares by them (KLocal.Indices).</summary>
+        private Dictionary<string, string[]> _mapIndices = new Dictionary<string, string[]>();
+
+        /// <summary>
+        /// The types of the indices of its own that a map at bound indices has yet to be given (Lowering.Linq's
+        /// LinqMapTerm, "part": the map, then the bound indices): those its declaration has past the bound ones.
+        /// </summary>
+        private string[] OwnIndices(MOp part) =>
+            part.Args[0] is MVar map && _mapIndices.TryGetValue(map.Name, out var all) ? all.Skip(part.Args.Length - 1).ToArray() :
+            throw new System.InvalidOperationException("a map at bound indices that the procedure doesn't declare");
+
         private static bool IndexArithmetic(MExpr e) => e switch
         {
             MVar or MBound or MLit => true,
@@ -900,20 +914,21 @@ namespace CsVerify.Verifier.Boogie
                     _binders.Add(name);
                     try
                     {
-                        // (quantified with the variable of the quantifier it is of, Lowering.Linq's Recurs: one quantifier of
-                        // both, the inner one's triggers its triggers)
-                        if (q.Forall && q.Range == null && q.Trigger is [MOp { Op: "$with" }] && E(q.Body, cx) is string inner && inner.StartsWith("(forall "))
+                        // (a block, MQuant.Block: its variable is written with those of the quantifier that is its body)
+                        if (q.Block && q.Body is MQuant { Forall: true })
                         {
-                            return $"(forall {name}: {q.Type}, {inner.Substring("(forall ".Length)}";
+                            _block.Add($"{name}: {q.Type}, ");
+                            return E(q.Body, cx);
                         }
+                        var vars = string.Concat(_block) + $"{name}: {q.Type}";
+                        _block.Clear();
                         string trigger;
                         _stateElsewhere++;
                         _inTrigger++;
                         try
                         {
-                            // (a weight among them, Lowering.Linq's Weight: the quantifier's, for the solver, not a trigger)
-                            trigger = string.Concat((q.Trigger ?? StateFreeTriggers(q)).Select(t =>
-                                t is MOp { Op: "$weight", Args: [MLit weight] } ? $"{{:weight {weight.Text}}} " : $"{{ {E(t, cx)} }} ").Distinct());
+                            trigger = (q.Weight > 0 ? $"{{:weight {q.Weight}}} " : "") +
+                                string.Concat((q.Trigger ?? StateFreeTriggers(q)).Select(t => $"{{ {E(t, cx)} }} ").Distinct());
                         }
                         finally
                         {
@@ -922,11 +937,11 @@ namespace CsVerify.Verifier.Boogie
                         }
                         if (q.Range == null)
                         {
-                            return $"({(q.Forall ? "forall" : "exists")} {name}: {q.Type} :: {trigger}{E(q.Body, cx)})";
+                            return $"({(q.Forall ? "forall" : "exists")} {vars} :: {trigger}{E(q.Body, cx)})";
                         }
                         var range = E(q.Range, cx);
                         var body = E(q.Body, cx);
-                        return q.Forall ? $"(forall {name}: {q.Type} :: {trigger}{range} ==> {body})" : $"(exists {name}: {q.Type} :: {trigger}{range} && {body})";
+                        return q.Forall ? $"(forall {vars} :: {trigger}{range} ==> {body})" : $"(exists {vars} :: {trigger}{range} && {body})";
                     }
                     finally
                     {
@@ -987,21 +1002,21 @@ namespace CsVerify.Verifier.Boogie
                         case "wrap": return $"((({a[0]}) - ({a[1]})) mod {a[2]} + ({a[1]}))";
                         // (a map made for each element of a comprehension, Lowering.Linq's LinqMapTerm: one map of the bound
                         // indices and of its own, read at them all at once; its own index not given, the map of it)
-                        case "sel" or "sel2" when op.Args[0] is MOp { Op: var made } part && (made == "part" || made.StartsWith("part.")):
+                        case "sel" or "sel2" when op.Args[0] is MOp { Op: "part" } part:
                         {
                             AsksForLiterals();
-                            int own = made == "part" ? 0 : made.Split('.').Length - 1;
+                            int own = OwnIndices(part).Length;
                             var at = part.Args.Skip(1).Select(x => E(x, cx)).Concat(a.Skip(1).Take(own)).ToList();
                             return $"{E(part.Args[0], cx)}[{string.Join(", ", at)}]" + string.Concat(a.Skip(1 + own).Select(x => $"[{x}]"));
+                        }
+                        case "part" when OwnIndices(op) is { Length: > 0 } types:
+                        {
+                            var own = types.Select((type, k) => (name: $"pr${_binders.Count}${k}", type)).ToList();
+                            return $"(lambda {string.Join(", ", own.Select(x => $"{x.name}: {x.type}"))} :: {a[0]}[{string.Join(", ", a.Skip(1).Concat(own.Select(x => x.name)))}])";
                         }
                         case "part":
                             AsksForLiterals();
                             return $"{a[0]}[{string.Join(", ", a.Skip(1))}]";
-                        case var rows when rows.StartsWith("part."):
-                        {
-                            var own = rows.Split('.').Skip(1).Select((type, k) => (name: $"pr${_binders.Count}${k}", type)).ToList();
-                            return $"(lambda {string.Join(", ", own.Select(x => $"{x.name}: {x.type}"))} :: {a[0]}[{string.Join(", ", a.Skip(1).Concat(own.Select(x => x.name)))}])";
-                        }
                         case "sel" when a.Length == 3 && op.Args[1] is MVar arr && cx.Elems != null && cx.Elems.TryGetValue(arr.Name, out var elems):
                             return $"{elems}[{a[2]}]";
                         case "sel": return a.Length == 2 ? $"{a[0]}[{a[1]}]" : $"{a[0]}[{a[1]}][{a[2]}]";
@@ -2377,6 +2392,7 @@ namespace CsVerify.Verifier.Boogie
             // havocs it, at a loop head, too. A variable of
             // the program's of a non-nullable reference type is never null: each write to it is checked, and it's read only
             // once written; one of data type holds a value of its type)
+            _mapIndices = p.Source.Locals.Where(l => l.Indices != null).ToDictionary(l => l.Name, l => l.Indices);
             foreach (var l in p.Source.Locals)
             {
                 Line(l.Raw != null ? $"  var {l.Name}: {l.Raw};" :

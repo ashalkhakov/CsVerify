@@ -171,6 +171,13 @@ namespace CsVerify.Verifier.Boogie
         public KExpr Range, Body;
         /// <summary>Its triggers, each one on its own (null: the solver's choice).</summary>
         public KExpr[] Trigger;
+        /// <summary>
+        /// One quantifier block with the universal quantifier that is its body (forall x, y :: ...): of both
+        /// variables at once, the triggers the inner one's. It has no range and no triggers of its own.
+        /// </summary>
+        public bool Block;
+        /// <summary>Its weight for the solver, which adds to the cost of each instance (0: the solver's own).</summary>
+        public int Weight;
 
         /// <summary>A quantifier of these parts, each already of its variable as index 0.</summary>
         public KQuant(bool forall, string type, KExpr range, KExpr body, KExpr[] trigger = null)
@@ -201,7 +208,10 @@ namespace CsVerify.Verifier.Boogie
         private static KQuant Quant(bool forall, string var, string type, KExpr body, KExpr range) => Over(forall, var, type, range, body);
 
         /// <summary>Of the same kind and type as this, of these parts (each already of the variable as index 0).</summary>
-        public KQuant WithParts(KExpr range, KExpr body, KExpr[] trigger = null) => new KQuant(Forall, Type, range, body, trigger);
+        public KQuant WithParts(KExpr range, KExpr body, KExpr[] trigger = null) => new KQuant(Forall, Type, range, body, trigger) { Block = Block, Weight = Weight };
+
+        /// <summary>forall var: type and the variables of this universal quantifier, in one block (Block).</summary>
+        public static KQuant BlockWith(string var, string type, KQuant inner) => new KQuant(true, type, null, Nameless.CloseName(inner, var)) { Block = true };
 
         /// <summary>Its parts of its variable as this name (opened at it): range (or null), body, triggers (or null).</summary>
         public (KExpr range, KExpr body, KExpr[] trigger) OpenedAt(string var)
@@ -999,6 +1009,8 @@ namespace CsVerify.Verifier.Boogie
         public ITypeSymbol Type;
         /// <summary>A Boogie type of its own (a snapshot of a map), in place of Type's.</summary>
         public string Raw;
+        /// <summary>A map's index types, where it is declared by them (Raw is [Indices]value).</summary>
+        public string[] Indices;
 
         public static KLocal Of(string name, string raw, ITypeSymbol type = null) => new KLocal
         {

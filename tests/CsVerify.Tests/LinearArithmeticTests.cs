@@ -177,6 +177,7 @@ public static class L
             Assert.Contains("[Lemma, Trusted, Conditional(Spec.Symbol)]", shipped);
             var proved = "using CsVerify;\n" + shipped.Replace("[Lemma, Trusted, Conditional(Spec.Symbol)]", "[Lemma, Nonlinear, Conditional(Spec.Symbol)]")
                 .Replace("namespace CsVerify", "namespace CsVerify.Proved");
+            Assert.DoesNotContain("Trusted", proved);
             var r = Engine.VerifySources(new[] { ("Arith.cs", proved) }, new VerifierOptions());
             Assert.True(r.CompilationErrors.Count == 0, string.Join("\n", r.CompilationErrors));
             var lemmas = r.Methods.Where(m => m.Name.StartsWith("Arith.") || m.Name.Contains(".Arith.")).ToList();
