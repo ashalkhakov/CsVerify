@@ -726,7 +726,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                     Emit(KCheck.Of(NotNull(d), "CSV1013", whole.Syntax, $"'{whole.Syntax}' might be null in '{part.Syntax}'"));
                     var of = "$dview." + part.Property.Name;
                     _p.AddFunction($"function {of}(d: Ref): Ref;");
-                    _p.AddFunction($"axiom (forall d: Ref :: {{ {of}(d) }} {of}(d) != null && !$arr({of}(d)) && !$coll({of}(d)));");
+                    _p.AddFunction($"axiom (forall d: Ref :: {{ {of}(d) }} {of}(d) != null && !$arr({of}(d)) && !$coll({of}(d)));", "$arr", "$coll");
                     var view = Declare("t$" + _temps++, vc.Type);
                     Emit(KHavoc.Of(view));
                     Emit(KAssume.Of(Eq(new KVar(view), new KOp(of, d))));

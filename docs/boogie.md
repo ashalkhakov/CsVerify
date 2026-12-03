@@ -203,6 +203,12 @@ procedure Example.Max$int__(p$a: Ref) returns (result: int)
 | `$E.Int32`, `$E.Char`, `$E.Boolean`, … | the elements of the arrays of each element type: `[Ref][int]int` (or `bool`) |
 | `$InRange(…)` | every element of each map is in its type's range |
 
+A section of the prelude that not every program needs (multisets, what a collection behind an interface is, string
+keys, floats, manual memory) is written only in a program that applies one of its functions. The printer notes each
+such function where it writes an application of it (`BoogiePrinter.Apply`), a declaration the lowering wrote says
+which it applies (`KProgram.AddFunction`), and once the program is printed each of the section's lines is its text or
+a blank line (`BoogiePrinter.Optional`): the lines' numbers, which the checks are found by, are the same either way.
+
 ## The translation, construct by construct
 
 **Methods.** Each is a procedure. Its parameters are in-parameters (`p$x`; one the body assigns is a local of the body,

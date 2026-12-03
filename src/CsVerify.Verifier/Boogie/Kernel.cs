@@ -1225,6 +1225,8 @@ namespace CsVerify.Verifier.Boogie
         public HashSet<string> DelegateKeys = new HashSet<string>();
         /// <summary>Uninterpreted functions it names: their declarations.</summary>
         public HashSet<string> Functions = new HashSet<string>();
+        /// <summary>The prelude's functions those declarations apply (the printer declares them).</summary>
+        public HashSet<string> Applied = new HashSet<string>();
         /// <summary>The primary constructor parameters it reads (each a function of this), or, a primary constructor, sets.</summary>
         public HashSet<IParameterSymbol> PrimaryParameters = new HashSet<IParameterSymbol>(SymbolEqualityComparer.Default);
 
@@ -1270,7 +1272,12 @@ namespace CsVerify.Verifier.Boogie
 
         public bool AddField(ISymbol field) => Fields.Add(field);
 
-        public bool AddFunction(string function) => Functions.Add(function);
+        /// <summary>A declaration of the program's, and the prelude's functions it applies.</summary>
+        public bool AddFunction(string function, params string[] applies)
+        {
+            Applied.UnionWith(applies);
+            return Functions.Add(function);
+        }
 
         public void AddLentRoot(KExpr lentRoot) => LentRoots.Add(lentRoot);
 

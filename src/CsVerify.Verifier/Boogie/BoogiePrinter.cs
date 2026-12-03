@@ -75,7 +75,7 @@ namespace CsVerify.Verifier.Boogie
         private bool _namedState;
 
         /// <summary>The lines said only where their procedure reads a map (WhereRead), and the lines of the procedures' literals.</summary>
-        private readonly List<(int line, Uses of, string key, string text)> _whereRead = new List<(int, Uses, string, string)>();
+        private readonly List<(int line, Uses of, string key, string text, string[] applied)> _whereRead = new List<(int, Uses, string, string, string[])>();
         private readonly List<(int line, string procedure)> _literalLines = new List<(int, string)>();
 
         /// <summary>
@@ -102,7 +102,7 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>
         /// The program. A prelude's optional part (multisets, a collection's kinds behind its interfaces, string keys) is
-        /// tagged with what it declares, and kept only where the rest of the program uses it: else a blank line (the
+        /// kept only where the lines written apply one of its functions (Apply notes each): else a blank line (the
         /// lines' numbers, which Lines maps to checks, stay), so a program that doesn't is the same as before them.
         /// </summary>
         public string Text
@@ -111,15 +111,28 @@ namespace CsVerify.Verifier.Boogie
             {
                 // (the last line ends too)
                 var lines = _lines.Append("").ToArray();
+                // (the functions the lines kept apply)
+                var applied = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var (line, functions) in _appliedAt)
+                {
+                    if (!Disabled.Contains(line))
+                    {
+                        applied.UnionWith(functions);
+                    }
+                }
                 // (a line said where its procedure reads a map)
                 var read = new Dictionary<Uses, HashSet<string>>();
-                foreach (var (line, of, key, text) in _whereRead)
+                foreach (var (line, of, key, text, functions) in _whereRead)
                 {
                     if (!read.TryGetValue(of, out var maps))
                     {
                         read[of] = maps = Read(of);
                     }
                     lines[line - 1] = maps.Contains(key) ? text : "";
+                    if (maps.Contains(key) && !Disabled.Contains(line))
+                    {
+                        applied.UnionWith(functions);
+                    }
                 }
                 // (a procedure's literals: its own and those of the contracts it calls)
                 foreach (var (line, procedure) in _literalLines)
@@ -128,6 +141,15 @@ namespace CsVerify.Verifier.Boogie
                     var numbers = contract.Concat(body).Concat(calls.Where(_literalsOf.ContainsKey).SelectMany(c => _literalsOf[c].contract))
                         .Distinct().OrderBy(n => n.Length).ThenBy(n => n, StringComparer.Ordinal).ToList();
                     lines[line - 1] = !numbers.Remove(Asked) || numbers.Count == 0 ? "    assume true;" : "    assume " + string.Join(" && ", numbers.Select(n => $"$lit({n}) == {n}")) + ";";
+                    if (lines[line - 1].Length > "    assume true;".Length)
+                    {
+                        applied.Add("$lit");
+                    }
+                }
+                // (the prelude's sections: kept for the functions applied)
+                foreach (var (line, functions, text) in _optional)
+                {
+                    lines[line - 1] = functions.Any(applied.Contains) ? text : "";
                 }
                 // (a loop's inferred fact that didn't hold: left out, its line kept)
                 foreach (var d in Disabled)
@@ -137,19 +159,9 @@ namespace CsVerify.Verifier.Boogie
                         lines[d - 1] = "    assert true;";
                     }
                 }
-                var used = string.Join("\n", lines.Where(l => !(l.Length > 0 && l[0] == '\u0001')));
                 // (the kinds of generic classes' type arguments the program speaks of: declared after it, no line moved)
                 lines = lines.Concat(_typeArguments.OrderBy(x => x, StringComparer.Ordinal).Select(a => $"function {a}(r: Ref): int;")).ToArray();
-                return Ascii(string.Join("\n", lines.Select(l =>
-                {
-                    if (!(l.Length > 0 && l[0] == '\u0001'))
-                    {
-                        return l;
-                    }
-                    int end = l.IndexOf('\u0002');
-                    var key = l.Substring(Tagged.Length, end - Tagged.Length);
-                    return key.Split('|').Any(used.Contains) ? l.Substring(end + 1) : "";
-                })));
+                return Ascii(string.Join("\n", lines));
             }
         }
 
@@ -200,8 +212,6 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>The lines (1-based) of loop facts left out: they didn't hold on entry or at a back edge.</summary>
         public readonly HashSet<int> Disabled = new HashSet<int>();
 
-        private const string Tagged = "\u0001";
-
         /// <summary>
         /// What a line said only where the procedure speaks of a delegate in a state is said of (WhereRead's key, as a
         /// map's name is): the state's name, what the memory holds. Such a line gives the solver the state's maps as a
@@ -227,7 +237,7 @@ namespace CsVerify.Verifier.Boogie
         {
             foreach (var k in (KernelTypes.StaticReadonlyNonNull ?? new HashSet<int>()).OrderBy(x => x).Where(_staticFacts.Add))
             {
-                Line($"axiom $sfRef({k}) != null;");
+                Line($"axiom {Apply("$sfRef", k.ToString())} != null;");
             }
             foreach (var (k, type) in (KernelTypes.StaticReadonlyTypes ?? new Dictionary<int, ITypeSymbol>()).OrderBy(x => x.Key).Where(x => _staticTyped.Add(x.Key)).Select(x => (x.Key, x.Value)))
             {
@@ -284,8 +294,50 @@ namespace CsVerify.Verifier.Boogie
             }
         }
 
-        /// <summary>A prelude line kept only where the program names this (or one of the names a | separates).</summary>
-        private void Optional(string key, string text) => Line(Tagged + key + "\u0002" + text);
+        /// <summary>
+        /// A prelude line kept only where the program applies one of these functions (a section's lines share them:
+        /// the functions it declares, or those whose facts it has); elsewhere a blank line.
+        /// </summary>
+        private void Optional(ICollection<string> functions, string text)
+        {
+            _optional.Add((_line, functions, text));
+            _applied.Clear();
+            Line("");
+        }
+
+        private void Optional(string function, string text) => Optional(new[] { function }, text);
+
+        /// <summary>A function applied: written, and noted for the prelude's sections kept for it.</summary>
+        private string Apply(string function, params string[] arguments)
+        {
+            _applied.Add(function);
+            return $"{function}({string.Join(", ", arguments)})";
+        }
+
+        private readonly List<(int line, ICollection<string> functions, string text)> _optional = new List<(int, ICollection<string>, string)>();
+
+        /// <summary>The functions the line being written applies, and those of each line written (the lines that apply any).</summary>
+        private readonly HashSet<string> _applied = new HashSet<string>(StringComparer.Ordinal);
+        private readonly List<(int line, string[] functions)> _appliedAt = new List<(int, string[])>();
+
+        /// <summary>The sections kept for any of the functions they declare: floats', manual memory's, sealed values', EF's entity types'.</summary>
+        private readonly HashSet<string> _floats = new HashSet<string>(StringComparer.Ordinal), _memory = new HashSet<string>(StringComparer.Ordinal),
+            _sealed = new HashSet<string>(StringComparer.Ordinal), _isa = new HashSet<string>(StringComparer.Ordinal);
+        private static readonly string[] Bags = { "$bag", "$bag.empty" };
+        /// <summary>What speaks of literals: $lit itself, and the functions whose axioms ask whether an operand is one.</summary>
+        private static readonly string[] OfLiterals = { "$lit", "cs#divU", "cs#remU", "cs#mulU", "$bag", "$bag.empty" };
+
+        private void Float(string name, string text)
+        {
+            _floats.Add("$fp." + name);
+            Optional(_floats, text);
+        }
+
+        private void Memory(string name, string text)
+        {
+            _memory.Add("$mem." + name);
+            Optional(_memory, text);
+        }
 
         private void Line(string text, Check check = null)
         {
@@ -299,6 +351,11 @@ namespace CsVerify.Verifier.Boogie
             }
             _named.Clear();
             _namedState = false;
+            if (_applied.Count > 0)
+            {
+                _appliedAt.Add((_line, _applied.ToArray()));
+                _applied.Clear();
+            }
             _lines.Add(text);
             _line++;
         }
@@ -328,7 +385,8 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         private void WhereRead(string map, string text)
         {
-            _whereRead.Add((_line, _uses, map, text));
+            _whereRead.Add((_line, _uses, map, text, _applied.ToArray()));
+            _applied.Clear();
             Framing("");
         }
 
@@ -396,26 +454,26 @@ namespace CsVerify.Verifier.Boogie
             {
                 var name = NameOf(t);
                 var (lo, hi) = Range(t);
-                Optional($"$unbox.{name}(|$unrow.{name}(", $"function $unbox.{name}(b: Box): int;");
-                Optional($"$unbox.{name}(|$unrow.{name}(", $"axiom (forall b: Box :: {{ $unbox.{name}(b) }} {lo} <= $unbox.{name}(b) && $unbox.{name}(b) <= {hi});");
-                Optional($"$unbox.{name}(|$unrow.{name}(", $"axiom (forall x: int :: {{ $box.int(x) }} {lo} <= x && x <= {hi} ==> $unbox.{name}($box.int(x)) == x);");
+                Optional(new[] { $"$unbox.{name}", $"$unrow.{name}" }, $"function $unbox.{name}(b: Box): int;");
+                Optional(new[] { $"$unbox.{name}", $"$unrow.{name}" }, $"axiom (forall b: Box :: {{ $unbox.{name}(b) }} {lo} <= $unbox.{name}(b) && $unbox.{name}(b) <= {hi});");
+                Optional(new[] { $"$unbox.{name}", $"$unrow.{name}" }, $"axiom (forall x: int :: {{ $box.int(x) }} {lo} <= x && x <= {hi} ==> $unbox.{name}($box.int(x)) == x);");
             }
             // (a collection's row of boxes as its element type's values, and a row of those as boxes: at each index)
             foreach (var (name, of, unbox) in Widths.Keys.Select(NameOf).Select(n => (n, "int", "$unbox." + n))
                          .Append(("bool", "bool", "$unbox.bool")).Append(("Ref", "Ref", "$unbox.Ref")))
             {
-                Optional($"$unrow.{name}(", $"function $unrow.{name}(r: [int]Box): [int]{of};");
-                Optional($"$unrow.{name}(", $"axiom (forall r: [int]Box, i: int :: {{ $unrow.{name}(r)[i] }} {{ {unbox}(r[i]) }} $unrow.{name}(r)[i] == {unbox}(r[i]));");
-                Optional($"$unrow.{name}(", $"axiom (forall r: [int]Box, i: int, b: Box :: {{ $unrow.{name}(r[i := b]) }} $unrow.{name}(r[i := b]) == $unrow.{name}(r)[i := {unbox}(b)]);");
+                Optional($"$unrow.{name}", $"function $unrow.{name}(r: [int]Box): [int]{of};");
+                Optional($"$unrow.{name}", $"axiom (forall r: [int]Box, i: int :: {{ $unrow.{name}(r)[i] }} {{ {unbox}(r[i]) }} $unrow.{name}(r)[i] == {unbox}(r[i]));");
+                Optional($"$unrow.{name}", $"axiom (forall r: [int]Box, i: int, b: Box :: {{ $unrow.{name}(r[i := b]) }} $unrow.{name}(r[i := b]) == $unrow.{name}(r)[i := {unbox}(b)]);");
             }
             foreach (var of in new[] { "int", "bool", "Ref" })
             {
-                Optional($"$row.{of}(", $"function $row.{of}(r: [int]{of}): [int]Box;");
-                Optional($"$row.{of}(", $"axiom (forall r: [int]{of}, i: int :: {{ $row.{of}(r)[i] }} $row.{of}(r)[i] == $box.{of}(r[i]));");
+                Optional($"$row.{of}", $"function $row.{of}(r: [int]{of}): [int]Box;");
+                Optional($"$row.{of}", $"axiom (forall r: [int]{of}, i: int :: {{ $row.{of}(r)[i] }} $row.{of}(r)[i] == $box.{of}(r[i]));");
             }
 
             Line("// C#'s / and % truncate toward zero; Boogie's div and mod are Euclidean");
-            Optional("cs#div(", "function cs#div(a: int, b: int): int { if a >= 0 then (if b > 0 then a div b else -(a div (-b))) else (if b > 0 then -((-a) div b) else (-a) div (-b)) }");
+            Optional("cs#div", "function cs#div(a: int, b: int): int { if a >= 0 then (if b > 0 then a div b else -(a div (-b))) else (if b > 0 then -((-a) div b) else (-a) div (-b)) }");
             // (what they are, which the solver reasons on, as a key's remainder; but a quotient of index arithmetic, a heap's
             // parent (j - 1) / 2, the function, which keeps the triggers of quantifiers over indices simple)
             Line("function {:inline} cs#divI(a: int, b: int): int { if a >= 0 then (if b > 0 then a div b else -(a div (-b))) else (if b > 0 then -((-a) div b) else (-a) div (-b)) }");
@@ -425,31 +483,31 @@ namespace CsVerify.Verifier.Boogie
             // zero than the dividend and of the sign C# gives it; the remainder is of the dividend's sign and nearer zero
             // than the divisor. That the two make up the dividend (a == b * (a / b) + a % b) is said where the proof speaks
             // of both: said of every quotient, that product is what made a failing proof run until its time was up)
-            Optional("cs#divU(|cs#remU(", "function cs#divU(a: int, b: int): int;");
-            Optional("cs#divU(|cs#remU(", "function cs#remU(a: int, b: int): int;");
-            Optional("cs#divU(|cs#remU(", "axiom (forall a: int, b: int :: { cs#divU(a, b) } b != 0 ==> (a >= 0 && b > 0 ==> 0 <= cs#divU(a, b) && cs#divU(a, b) <= a) && (a >= 0 && b < 0 ==> -a <= cs#divU(a, b) && cs#divU(a, b) <= 0) && (a <= 0 && b > 0 ==> a <= cs#divU(a, b) && cs#divU(a, b) <= 0) && (a <= 0 && b < 0 ==> 0 <= cs#divU(a, b) && cs#divU(a, b) <= -a));");
-            Optional("cs#divU(|cs#remU(", "axiom (forall a: int, b: int :: { cs#remU(a, b) } b != 0 ==> (a >= 0 ==> 0 <= cs#remU(a, b) && cs#remU(a, b) <= a) && (a <= 0 ==> a <= cs#remU(a, b) && cs#remU(a, b) <= 0) && (b > 0 ==> -b < cs#remU(a, b) && cs#remU(a, b) < b) && (b < 0 ==> b < cs#remU(a, b) && cs#remU(a, b) < -b));");
-            Optional("cs#divU(|cs#remU(", "axiom (forall a: int, b: int :: { cs#divU(a, b), cs#remU(a, b) } b != 0 ==> a == cs#mulU(b, cs#divU(a, b)) + cs#remU(a, b));");
+            Optional(new[] { "cs#divU", "cs#remU" }, "function cs#divU(a: int, b: int): int;");
+            Optional(new[] { "cs#divU", "cs#remU" }, "function cs#remU(a: int, b: int): int;");
+            Optional(new[] { "cs#divU", "cs#remU" }, "axiom (forall a: int, b: int :: { cs#divU(a, b) } b != 0 ==> (a >= 0 && b > 0 ==> 0 <= cs#divU(a, b) && cs#divU(a, b) <= a) && (a >= 0 && b < 0 ==> -a <= cs#divU(a, b) && cs#divU(a, b) <= 0) && (a <= 0 && b > 0 ==> a <= cs#divU(a, b) && cs#divU(a, b) <= 0) && (a <= 0 && b < 0 ==> 0 <= cs#divU(a, b) && cs#divU(a, b) <= -a));");
+            Optional(new[] { "cs#divU", "cs#remU" }, "axiom (forall a: int, b: int :: { cs#remU(a, b) } b != 0 ==> (a >= 0 ==> 0 <= cs#remU(a, b) && cs#remU(a, b) <= a) && (a <= 0 ==> a <= cs#remU(a, b) && cs#remU(a, b) <= 0) && (b > 0 ==> -b < cs#remU(a, b) && cs#remU(a, b) < b) && (b < 0 ==> b < cs#remU(a, b) && cs#remU(a, b) < -b));");
+            Optional(new[] { "cs#divU", "cs#remU" }, "axiom (forall a: int, b: int :: { cs#divU(a, b), cs#remU(a, b) } b != 0 ==> a == cs#mulU(b, cs#divU(a, b)) + cs#remU(a, b));");
             // (a dividend nearer zero than the divisor: nothing of it is the quotient's, all of it the remainder's)
-            Optional("cs#divU(|cs#remU(", "function {:inline} cs#within(a: int, b: int): bool { (0 <= a && (a < b || a < -b)) || (a <= 0 && (b < a || -b < a)) }");
-            Optional("cs#divU(|cs#remU(", "axiom (forall a: int, b: int :: { cs#divU(a, b) } cs#within(a, b) ==> cs#divU(a, b) == 0);");
-            Optional("cs#divU(|cs#remU(", "axiom (forall a: int, b: int :: { cs#remU(a, b) } cs#within(a, b) ==> cs#remU(a, b) == a);");
+            Optional(new[] { "cs#divU", "cs#remU" }, "function {:inline} cs#within(a: int, b: int): bool { (0 <= a && (a < b || a < -b)) || (a <= 0 && (b < a || -b < a)) }");
+            Optional(new[] { "cs#divU", "cs#remU" }, "axiom (forall a: int, b: int :: { cs#divU(a, b) } cs#within(a, b) ==> cs#divU(a, b) == 0);");
+            Optional(new[] { "cs#divU", "cs#remU" }, "axiom (forall a: int, b: int :: { cs#remU(a, b) } cs#within(a, b) ==> cs#remU(a, b) == a);");
             // (a number the program writes is a literal, Dafny's LitInt: $lit(k) is k (Literal). By a divisor the proof
             // knows to be one, a quotient is what C# computes, which is linear: the divisor's term is then one of a
             // $lit, as a literal argument is Lit's in Dafny, where a function of literals unfolds)
-            Optional("$lit(|cs#divU(|cs#remU(|cs#mulU(|$bag", "function {:identity} $lit(k: int): int;");
-            Optional("$lit(|cs#divU(|cs#remU(|cs#mulU(|$bag", "axiom (forall k: int :: { $lit(k) } $lit(k) == k);");
+            Optional(OfLiterals, "function {:identity} $lit(k: int): int;");
+            Optional(OfLiterals, "axiom (forall k: int :: { $lit(k) } $lit(k) == k);");
             // (a product of two that are no constants: a function of the two, whichever comes first; by a factor the
             // proof knows to be a number the method writes, the product, which is linear)
-            Optional("cs#mulU(|cs#divU(|cs#remU(", "function cs#mulU(a: int, b: int): int;");
-            Optional("cs#mulU(|cs#divU(|cs#remU(", "axiom (forall a: int, b: int :: { cs#mulU(a, b) } cs#mulU(a, b) == cs#mulU(b, a));");
-            Optional("cs#mulU(|cs#divU(|cs#remU(", "axiom (forall a: int, b: int :: { cs#mulU(a, b), $lit(b) } cs#mulU(a, b) == a * b);");
+            Optional(new[] { "cs#mulU", "cs#divU", "cs#remU" }, "function cs#mulU(a: int, b: int): int;");
+            Optional(new[] { "cs#mulU", "cs#divU", "cs#remU" }, "axiom (forall a: int, b: int :: { cs#mulU(a, b) } cs#mulU(a, b) == cs#mulU(b, a));");
+            Optional(new[] { "cs#mulU", "cs#divU", "cs#remU" }, "axiom (forall a: int, b: int :: { cs#mulU(a, b), $lit(b) } cs#mulU(a, b) == a * b);");
             // (what is linear of a product, as of a quotient: its sign is its factors'; and two 32-bit values' product
             // is a 64-bit one, so (long)x * y of two ints overflows nothing. How large it is otherwise is stated: Arith)
-            Optional("cs#mulU(|cs#divU(|cs#remU(", "axiom (forall a: int, b: int :: { cs#mulU(a, b) } ((a == 0 || b == 0) ==> cs#mulU(a, b) == 0) && ((a > 0 && b > 0) || (a < 0 && b < 0) ==> cs#mulU(a, b) > 0) && ((a > 0 && b < 0) || (a < 0 && b > 0) ==> cs#mulU(a, b) < 0));");
-            Optional("cs#mulU(|cs#divU(|cs#remU(", "axiom (forall a: int, b: int :: { cs#mulU(a, b) } -2147483648 <= a && a <= 2147483648 && -2147483648 <= b && b <= 2147483648 ==> -4611686018427387904 <= cs#mulU(a, b) && cs#mulU(a, b) <= 4611686018427387904);");
-            Optional("cs#divU(|cs#remU(", "axiom (forall a: int, b: int :: { cs#divU(a, b), $lit(b) } b != 0 ==> cs#divU(a, b) == cs#divI(a, b));");
-            Optional("cs#divU(|cs#remU(", "axiom (forall a: int, b: int :: { cs#remU(a, b), $lit(b) } b != 0 ==> cs#remU(a, b) == cs#remI(a, b));");
+            Optional(new[] { "cs#mulU", "cs#divU", "cs#remU" }, "axiom (forall a: int, b: int :: { cs#mulU(a, b) } ((a == 0 || b == 0) ==> cs#mulU(a, b) == 0) && ((a > 0 && b > 0) || (a < 0 && b < 0) ==> cs#mulU(a, b) > 0) && ((a > 0 && b < 0) || (a < 0 && b > 0) ==> cs#mulU(a, b) < 0));");
+            Optional(new[] { "cs#mulU", "cs#divU", "cs#remU" }, "axiom (forall a: int, b: int :: { cs#mulU(a, b) } -2147483648 <= a && a <= 2147483648 && -2147483648 <= b && b <= 2147483648 ==> -4611686018427387904 <= cs#mulU(a, b) && cs#mulU(a, b) <= 4611686018427387904);");
+            Optional(new[] { "cs#divU", "cs#remU" }, "axiom (forall a: int, b: int :: { cs#divU(a, b), $lit(b) } b != 0 ==> cs#divU(a, b) == cs#divI(a, b));");
+            Optional(new[] { "cs#divU", "cs#remU" }, "axiom (forall a: int, b: int :: { cs#remU(a, b), $lit(b) } b != 0 ==> cs#remU(a, b) == cs#remI(a, b));");
             Line("// bitwise operators of two variables, and a shift count's power of two");
             foreach (var w in new[] { 32, 64 })
             {
@@ -468,110 +526,111 @@ namespace CsVerify.Verifier.Boogie
             Line("type LayerType;");
             Line("const $LZ: LayerType;");
             Line("function $LS(ly: LayerType): LayerType;");
-            Optional("$canBeCanceled(", "function $canBeCanceled(t: Ref): bool; // a cancellation token's, which never changes");
-            Optional("$eqc(|$eqk(|$refkey(", "function $eqc(o: Ref): Ref; // a class's own Equals: its class of equals, not known");
-            Optional("$refEq(", "function $refEq(a: Ref, b: Ref): bool; // anonymous objects' references compared: not known");
-            Optional("$strOf(", "function $strOf(o: Ref): Ref; // a string as an object: its contents");
-            Optional("$sfRef(","function $sfRef(k: int): Ref; // a static readonly field's value, which never changes");
-            Optional("$sfInt(", "function $sfInt(k: int): int;");
-            Optional("$sfBool(", "function $sfBool(k: int): bool;");
-            Optional("$eqc(|$eqk(|$refkey(", "axiom (forall o: Ref :: { $eqc(o) } o != null ==> $eqc(o) != null);");
-            Optional("$eqc(|$eqk(|$refkey(", "axiom $eqc(null) == null;");
-            Optional("$eqc(|$eqk(|$refkey(", "axiom (forall o: Ref :: { $eqc($eqc(o)) } $eqc($eqc(o)) == $eqc(o));");
+            Optional("$canBeCanceled", "function $canBeCanceled(t: Ref): bool; // a cancellation token's, which never changes");
+            Optional(new[] { "$eqc", "$eqk", "$refkey" }, "function $eqc(o: Ref): Ref; // a class's own Equals: its class of equals, not known");
+            Optional("$refEq", "function $refEq(a: Ref, b: Ref): bool; // anonymous objects' references compared: not known");
+            Optional("$strOf", "function $strOf(o: Ref): Ref; // a string as an object: its contents");
+            Optional("$sfRef","function $sfRef(k: int): Ref; // a static readonly field's value, which never changes");
+            Optional("$sfInt", "function $sfInt(k: int): int;");
+            Optional("$sfBool", "function $sfBool(k: int): bool;");
+            Optional(new[] { "$eqc", "$eqk", "$refkey" }, "axiom (forall o: Ref :: { $eqc(o) } o != null ==> $eqc(o) != null);");
+            Optional(new[] { "$eqc", "$eqk", "$refkey" }, "axiom $eqc(null) == null;");
+            Optional(new[] { "$eqc", "$eqk", "$refkey" }, "axiom (forall o: Ref :: { $eqc($eqc(o)) } $eqc($eqc(o)) == $eqc(o));");
             // (a reference a dictionary or a set compares as it is, which its type says where it is the key: its own class)
-            Optional("$refkey(", "function $refkey(o: Ref): Ref;");
-            Optional("$refkey(", "axiom (forall o: Ref :: { $refkey(o) } $refkey(o) == o && $eqc(o) == o);");
+            Optional("$refkey", "function $refkey(o: Ref): Ref;");
+            Optional("$refkey", "axiom (forall o: Ref :: { $refkey(o) } $refkey(o) == o && $eqc(o) == o);");
             // (a type parameter's Equals, GetHashCode and CompareTo: what every implementation keeps to; an integer's and a
             // bool's are of their values)
-            Optional("$eqk(", "function $eqk(b: Box): Box; // a type parameter's Equals: its class of equals, not known");
-            Optional("$eqk(", "axiom (forall b: Box :: { $eqk(b) } $eqk(b) == $eqk($box.Ref(null)) ==> b == $box.Ref(null));");
-            Optional("$eqk(", "axiom (forall x: int :: { $eqk($box.int(x)) } $eqk($box.int(x)) == $box.int(x));");
-            Optional("$eqk(", "axiom (forall x: bool :: { $eqk($box.bool(x)) } $eqk($box.bool(x)) == $box.bool(x));");
+            Optional("$eqk", "function $eqk(b: Box): Box; // a type parameter's Equals: its class of equals, not known");
+            Optional("$eqk", "axiom (forall b: Box :: { $eqk(b) } $eqk(b) == $eqk($box.Ref(null)) ==> b == $box.Ref(null));");
+            Optional("$eqk", "axiom (forall x: int :: { $eqk($box.int(x)) } $eqk($box.int(x)) == $box.int(x));");
+            Optional("$eqk", "axiom (forall x: bool :: { $eqk($box.bool(x)) } $eqk($box.bool(x)) == $box.bool(x));");
             // (a reference's class is its box's: what a class's own Equals says of it, a string its own)
-            Optional("$eqk(", "axiom (forall r: Ref :: { $eqk($box.Ref(r)) } $eqk($box.Ref(r)) == $box.Ref($eqc(r)));");
-            Optional("$eqk(", "axiom (forall b: Box :: { $eqk($eqk(b)) } $eqk($eqk(b)) == $eqk(b));");
-            Optional("$eqk(", "axiom (forall s: Ref :: { $keyed(s) } $eqc(s) == s);");
+            Optional("$eqk", "axiom (forall r: Ref :: { $eqk($box.Ref(r)) } $eqk($box.Ref(r)) == $box.Ref($eqc(r)));");
+            Optional("$eqk", "axiom (forall b: Box :: { $eqk($eqk(b)) } $eqk($eqk(b)) == $eqk(b));");
+            Optional("$eqk", "axiom (forall s: Ref :: { $keyed(s) } $eqc(s) == s);");
             // (and only an integer's box is of an integer's class: a reference's class is never one)
-            Optional("$eqk(", "axiom (forall b: Box :: { $eqk(b) } $eqk(b) == $box.int($unbox.int($eqk(b))) ==> b == $eqk(b));");
-            Optional("$eqk(", "axiom (forall b: Box :: { $eqk(b) } $eqk(b) == $box.bool($unbox.bool($eqk(b))) ==> b == $eqk(b));");
-            Optional("$hash(", "function $hash(b: Box): int; // of a class of equals");
-            Optional("$hash(", "axiom (forall b: Box :: { $hash(b) } -2147483648 <= $hash(b) && $hash(b) <= 2147483647);");
-            Optional("$cmp(", "function $order(b: Box): int; // a type parameter's CompareTo: its order, not known");
-            Optional("$cmp(", "axiom (forall x: int :: { $order($box.int(x)) } $order($box.int(x)) == x);");
-            Optional("$cmp(", "axiom (forall x: bool :: { $order($box.bool(x)) } $order($box.bool(x)) == (if x then 1 else 0));");
-            Optional("$cmp(", "function $cmp(a: Box, b: Box): int;");
-            Optional("$cmp(", "axiom (forall a: Box, b: Box :: { $cmp(a, b) } -2147483648 <= $cmp(a, b) && $cmp(a, b) <= 2147483647 && ($cmp(a, b) < 0 <==> $order(a) < $order(b)) && ($cmp(a, b) == 0 <==> $order(a) == $order(b)));");
-            Optional("$dataEq(", "function $dataEq(a: Ref, b: Ref): bool; // records' ==, of fields that don't compare as values (strings'): not known");
-            Optional("$cell(", "// a rectangular array's cell: an injective pairing of its indices");
-            Optional("$cell(", "function $cell(i: int, j: int): int;");
-            Optional("$cell(", "function $crow(c: int): int;");
-            Optional("$cell(", "function $ccol(c: int): int;");
-            Optional("$cell(", "axiom (forall i: int, j: int :: { $cell(i, j) } $crow($cell(i, j)) == i && $ccol($cell(i, j)) == j);");
-            Optional("$sbase(", "// a span's base array and offset (its length is len)");
-            Optional("$sbase(", "function $sbase(s: Ref): Ref;");
-            Optional("$sbase(", "function $soff(s: Ref): int;");
-            Optional("$dim(", "// a rectangular array's length of a dimension");
-            Optional("$dim(", "function $dim(a: Ref, d: int): int;");
-            Optional("$dim(", "axiom (forall a: Ref, d: int :: { $dim(a, d) } 0 <= $dim(a, d) && $dim(a, d) <= 2147483647);");
-            Optional("$bag", "// multisets (Bag): maps from value to count. $bag(ly, r, n) is the multiset of");
-            Optional("$bag", "// r[0..n), unfolded once per $LS, and whole where n is a literal (Dafny's literal axiom); writing r[i] inside the prefix trades the old element for the new one, outside");
-            Optional("$bag", "// it changes nothing. The write axioms are triggered only by the multiset of a written array, so they can't loop.");
-            Optional("$bag", "const $bag.empty: [int]int;");
-            Optional("$bag", "axiom (forall v: int :: $bag.empty[v] == 0);");
-            Optional("$bag", "function $badd(m: [int]int, x: int): [int]int { m[x := m[x] + 1] }");
-            Optional("$bag", "function $bremove(m: [int]int, x: int): [int]int { m[x := m[x] - 1] }");
-            Optional("$bag", "function $bunion(a: [int]int, b: [int]int): [int]int;");
-            Optional("$bag", "axiom (forall a: [int]int, b: [int]int, v: int :: { $bunion(a, b)[v] } $bunion(a, b)[v] == a[v] + b[v]);");
-            Optional("$bag", "function $bag(ly: LayerType, r: [int]int, n: int): [int]int;");
-            Optional("$bag", "axiom (forall ly: LayerType, r: [int]int, n: int :: { $bag($LS(ly), r, n) } $bag($LS(ly), r, n) == $bag(ly, r, n));");
-            Optional("$bag", "axiom (forall ly: LayerType, r: [int]int :: { $bag(ly, r, 0) } $bag(ly, r, 0) == $bag.empty);");
-            Optional("$bag", "axiom (forall ly: LayerType, r: [int]int, n: int :: { $bag($LS(ly), r, n) } 0 < n ==> $bag($LS(ly), r, n) == $badd($bag(ly, r, n - 1), r[n - 1]));");
-            Optional("$bag", "axiom (forall ly: LayerType, r: [int]int, n: int :: { $bag($LS(ly), r, $lit(n)) } 0 < n ==> $bag($LS(ly), r, n) == $badd($bag($LS(ly), r, $lit(n - 1)), r[n - 1]));");
-            Optional("$bag", "axiom (forall ly: LayerType, r: [int]int, i: int, v: int, n: int :: { $bag(ly, r[i := v], n) } 0 <= i && i < n ==> $bag(ly, r[i := v], n) == $badd($bremove($bag(ly, r, n), r[i]), v));");
-            Optional("$bag", "axiom (forall ly: LayerType, r: [int]int, i: int, v: int, n: int :: { $bag(ly, r[i := v], n) } (i < 0 || n <= i) ==> $bag(ly, r[i := v], n) == $bag(ly, r, n));");
-            Optional("$dround(|$dq(", "// decimals: an int each, its value in units of 10^-28. $drep: representable, m / 10^e with |m| < 2^96, 0 <= e <= 28;");
-            Optional("$dround(|$dq(", "// $dround: an exact result rounded as decimal arithmetic rounds it, itself where representable, of its sign (not zero, of one that isn't: a whole number of units under 2^96 is representable); $dq(n, d): n / d so rounded");
-            Optional("$dround(|$dq(", "function $drep(u: int): bool { (u mod 10000000000000000000000000000 == 0 && -792281625142643375935439503360000000000000000000000000000 < u && u < 792281625142643375935439503360000000000000000000000000000) || (u mod 1000000000000000000000000000 == 0 && -79228162514264337593543950336000000000000000000000000000 < u && u < 79228162514264337593543950336000000000000000000000000000) || (u mod 100000000000000000000000000 == 0 && -7922816251426433759354395033600000000000000000000000000 < u && u < 7922816251426433759354395033600000000000000000000000000) || (u mod 10000000000000000000000000 == 0 && -792281625142643375935439503360000000000000000000000000 < u && u < 792281625142643375935439503360000000000000000000000000) || (u mod 1000000000000000000000000 == 0 && -79228162514264337593543950336000000000000000000000000 < u && u < 79228162514264337593543950336000000000000000000000000) || (u mod 100000000000000000000000 == 0 && -7922816251426433759354395033600000000000000000000000 < u && u < 7922816251426433759354395033600000000000000000000000) || (u mod 10000000000000000000000 == 0 && -792281625142643375935439503360000000000000000000000 < u && u < 792281625142643375935439503360000000000000000000000) || (u mod 1000000000000000000000 == 0 && -79228162514264337593543950336000000000000000000000 < u && u < 79228162514264337593543950336000000000000000000000) || (u mod 100000000000000000000 == 0 && -7922816251426433759354395033600000000000000000000 < u && u < 7922816251426433759354395033600000000000000000000) || (u mod 10000000000000000000 == 0 && -792281625142643375935439503360000000000000000000 < u && u < 792281625142643375935439503360000000000000000000) || (u mod 1000000000000000000 == 0 && -79228162514264337593543950336000000000000000000 < u && u < 79228162514264337593543950336000000000000000000) || (u mod 100000000000000000 == 0 && -7922816251426433759354395033600000000000000000 < u && u < 7922816251426433759354395033600000000000000000) || (u mod 10000000000000000 == 0 && -792281625142643375935439503360000000000000000 < u && u < 792281625142643375935439503360000000000000000) || (u mod 1000000000000000 == 0 && -79228162514264337593543950336000000000000000 < u && u < 79228162514264337593543950336000000000000000) || (u mod 100000000000000 == 0 && -7922816251426433759354395033600000000000000 < u && u < 7922816251426433759354395033600000000000000) || (u mod 10000000000000 == 0 && -792281625142643375935439503360000000000000 < u && u < 792281625142643375935439503360000000000000) || (u mod 1000000000000 == 0 && -79228162514264337593543950336000000000000 < u && u < 79228162514264337593543950336000000000000) || (u mod 100000000000 == 0 && -7922816251426433759354395033600000000000 < u && u < 7922816251426433759354395033600000000000) || (u mod 10000000000 == 0 && -792281625142643375935439503360000000000 < u && u < 792281625142643375935439503360000000000) || (u mod 1000000000 == 0 && -79228162514264337593543950336000000000 < u && u < 79228162514264337593543950336000000000) || (u mod 100000000 == 0 && -7922816251426433759354395033600000000 < u && u < 7922816251426433759354395033600000000) || (u mod 10000000 == 0 && -792281625142643375935439503360000000 < u && u < 792281625142643375935439503360000000) || (u mod 1000000 == 0 && -79228162514264337593543950336000000 < u && u < 79228162514264337593543950336000000) || (u mod 100000 == 0 && -7922816251426433759354395033600000 < u && u < 7922816251426433759354395033600000) || (u mod 10000 == 0 && -792281625142643375935439503360000 < u && u < 792281625142643375935439503360000) || (u mod 1000 == 0 && -79228162514264337593543950336000 < u && u < 79228162514264337593543950336000) || (u mod 100 == 0 && -7922816251426433759354395033600 < u && u < 7922816251426433759354395033600) || (u mod 10 == 0 && -792281625142643375935439503360 < u && u < 792281625142643375935439503360) || (-79228162514264337593543950336 < u && u < 79228162514264337593543950336) }");
-            Optional("$dround(|$dq(", "function $dround(u: int): int;");
-            Optional("$dround(|$dq(", "axiom (forall u: int :: { $dround(u) } ($drep(u) ==> $dround(u) == u) && (u > 0 ==> $dround(u) > 0) && (u < 0 ==> $dround(u) < 0));");
+            Optional("$eqk", "axiom (forall b: Box :: { $eqk(b) } $eqk(b) == $box.int($unbox.int($eqk(b))) ==> b == $eqk(b));");
+            Optional("$eqk", "axiom (forall b: Box :: { $eqk(b) } $eqk(b) == $box.bool($unbox.bool($eqk(b))) ==> b == $eqk(b));");
+            Optional("$hash", "function $hash(b: Box): int; // of a class of equals");
+            Optional("$hash", "axiom (forall b: Box :: { $hash(b) } -2147483648 <= $hash(b) && $hash(b) <= 2147483647);");
+            Optional("$cmp", "function $order(b: Box): int; // a type parameter's CompareTo: its order, not known");
+            Optional("$cmp", "axiom (forall x: int :: { $order($box.int(x)) } $order($box.int(x)) == x);");
+            Optional("$cmp", "axiom (forall x: bool :: { $order($box.bool(x)) } $order($box.bool(x)) == (if x then 1 else 0));");
+            Optional("$cmp", "function $cmp(a: Box, b: Box): int;");
+            Optional("$cmp", "axiom (forall a: Box, b: Box :: { $cmp(a, b) } -2147483648 <= $cmp(a, b) && $cmp(a, b) <= 2147483647 && ($cmp(a, b) < 0 <==> $order(a) < $order(b)) && ($cmp(a, b) == 0 <==> $order(a) == $order(b)));");
+            Optional("$dataEq", "function $dataEq(a: Ref, b: Ref): bool; // records' ==, of fields that don't compare as values (strings'): not known");
+            Optional("$cell", "// a rectangular array's cell: an injective pairing of its indices");
+            Optional("$cell", "function $cell(i: int, j: int): int;");
+            Optional("$cell", "function $crow(c: int): int;");
+            Optional("$cell", "function $ccol(c: int): int;");
+            Optional("$cell", "axiom (forall i: int, j: int :: { $cell(i, j) } $crow($cell(i, j)) == i && $ccol($cell(i, j)) == j);");
+            Optional("$sbase", "// a span's base array and offset (its length is len)");
+            Optional("$sbase", "function $sbase(s: Ref): Ref;");
+            Optional("$sbase", "function $soff(s: Ref): int;");
+            Optional("$dim", "// a rectangular array's length of a dimension");
+            Optional("$dim", "function $dim(a: Ref, d: int): int;");
+            Optional("$dim", "axiom (forall a: Ref, d: int :: { $dim(a, d) } 0 <= $dim(a, d) && $dim(a, d) <= 2147483647);");
+            Optional(Bags, "// multisets (Bag): maps from value to count. $bag(ly, r, n) is the multiset of");
+            Optional(Bags, "// r[0..n), unfolded once per $LS, and whole where n is a literal (Dafny's literal axiom); writing r[i] inside the prefix trades the old element for the new one, outside");
+            Optional(Bags, "// it changes nothing. The write axioms are triggered only by the multiset of a written array, so they can't loop.");
+            Optional(Bags, "const $bag.empty: [int]int;");
+            Optional(Bags, "axiom (forall v: int :: $bag.empty[v] == 0);");
+            Optional(Bags, "function $badd(m: [int]int, x: int): [int]int { m[x := m[x] + 1] }");
+            Optional(Bags, "function $bremove(m: [int]int, x: int): [int]int { m[x := m[x] - 1] }");
+            Optional(Bags, "function $bunion(a: [int]int, b: [int]int): [int]int;");
+            Optional(Bags, "axiom (forall a: [int]int, b: [int]int, v: int :: { $bunion(a, b)[v] } $bunion(a, b)[v] == a[v] + b[v]);");
+            Optional(Bags, "function $bag(ly: LayerType, r: [int]int, n: int): [int]int;");
+            Optional(Bags, "axiom (forall ly: LayerType, r: [int]int, n: int :: { $bag($LS(ly), r, n) } $bag($LS(ly), r, n) == $bag(ly, r, n));");
+            Optional(Bags, "axiom (forall ly: LayerType, r: [int]int :: { $bag(ly, r, 0) } $bag(ly, r, 0) == $bag.empty);");
+            Optional(Bags, "axiom (forall ly: LayerType, r: [int]int, n: int :: { $bag($LS(ly), r, n) } 0 < n ==> $bag($LS(ly), r, n) == $badd($bag(ly, r, n - 1), r[n - 1]));");
+            Optional(Bags, "axiom (forall ly: LayerType, r: [int]int, n: int :: { $bag($LS(ly), r, $lit(n)) } 0 < n ==> $bag($LS(ly), r, n) == $badd($bag($LS(ly), r, $lit(n - 1)), r[n - 1]));");
+            Optional(Bags, "axiom (forall ly: LayerType, r: [int]int, i: int, v: int, n: int :: { $bag(ly, r[i := v], n) } 0 <= i && i < n ==> $bag(ly, r[i := v], n) == $badd($bremove($bag(ly, r, n), r[i]), v));");
+            Optional(Bags, "axiom (forall ly: LayerType, r: [int]int, i: int, v: int, n: int :: { $bag(ly, r[i := v], n) } (i < 0 || n <= i) ==> $bag(ly, r[i := v], n) == $bag(ly, r, n));");
+            Optional(new[] { "$dround", "$dq" }, "// decimals: an int each, its value in units of 10^-28. $drep: representable, m / 10^e with |m| < 2^96, 0 <= e <= 28;");
+            Optional(new[] { "$dround", "$dq" }, "// $dround: an exact result rounded as decimal arithmetic rounds it, itself where representable, of its sign (not zero, of one that isn't: a whole number of units under 2^96 is representable); $dq(n, d): n / d so rounded");
+            Optional(new[] { "$dround", "$dq" }, "function $drep(u: int): bool { (u mod 10000000000000000000000000000 == 0 && -792281625142643375935439503360000000000000000000000000000 < u && u < 792281625142643375935439503360000000000000000000000000000) || (u mod 1000000000000000000000000000 == 0 && -79228162514264337593543950336000000000000000000000000000 < u && u < 79228162514264337593543950336000000000000000000000000000) || (u mod 100000000000000000000000000 == 0 && -7922816251426433759354395033600000000000000000000000000 < u && u < 7922816251426433759354395033600000000000000000000000000) || (u mod 10000000000000000000000000 == 0 && -792281625142643375935439503360000000000000000000000000 < u && u < 792281625142643375935439503360000000000000000000000000) || (u mod 1000000000000000000000000 == 0 && -79228162514264337593543950336000000000000000000000000 < u && u < 79228162514264337593543950336000000000000000000000000) || (u mod 100000000000000000000000 == 0 && -7922816251426433759354395033600000000000000000000000 < u && u < 7922816251426433759354395033600000000000000000000000) || (u mod 10000000000000000000000 == 0 && -792281625142643375935439503360000000000000000000000 < u && u < 792281625142643375935439503360000000000000000000000) || (u mod 1000000000000000000000 == 0 && -79228162514264337593543950336000000000000000000000 < u && u < 79228162514264337593543950336000000000000000000000) || (u mod 100000000000000000000 == 0 && -7922816251426433759354395033600000000000000000000 < u && u < 7922816251426433759354395033600000000000000000000) || (u mod 10000000000000000000 == 0 && -792281625142643375935439503360000000000000000000 < u && u < 792281625142643375935439503360000000000000000000) || (u mod 1000000000000000000 == 0 && -79228162514264337593543950336000000000000000000 < u && u < 79228162514264337593543950336000000000000000000) || (u mod 100000000000000000 == 0 && -7922816251426433759354395033600000000000000000 < u && u < 7922816251426433759354395033600000000000000000) || (u mod 10000000000000000 == 0 && -792281625142643375935439503360000000000000000 < u && u < 792281625142643375935439503360000000000000000) || (u mod 1000000000000000 == 0 && -79228162514264337593543950336000000000000000 < u && u < 79228162514264337593543950336000000000000000) || (u mod 100000000000000 == 0 && -7922816251426433759354395033600000000000000 < u && u < 7922816251426433759354395033600000000000000) || (u mod 10000000000000 == 0 && -792281625142643375935439503360000000000000 < u && u < 792281625142643375935439503360000000000000) || (u mod 1000000000000 == 0 && -79228162514264337593543950336000000000000 < u && u < 79228162514264337593543950336000000000000) || (u mod 100000000000 == 0 && -7922816251426433759354395033600000000000 < u && u < 7922816251426433759354395033600000000000) || (u mod 10000000000 == 0 && -792281625142643375935439503360000000000 < u && u < 792281625142643375935439503360000000000) || (u mod 1000000000 == 0 && -79228162514264337593543950336000000000 < u && u < 79228162514264337593543950336000000000) || (u mod 100000000 == 0 && -7922816251426433759354395033600000000 < u && u < 7922816251426433759354395033600000000) || (u mod 10000000 == 0 && -792281625142643375935439503360000000 < u && u < 792281625142643375935439503360000000) || (u mod 1000000 == 0 && -79228162514264337593543950336000000 < u && u < 79228162514264337593543950336000000) || (u mod 100000 == 0 && -7922816251426433759354395033600000 < u && u < 7922816251426433759354395033600000) || (u mod 10000 == 0 && -792281625142643375935439503360000 < u && u < 792281625142643375935439503360000) || (u mod 1000 == 0 && -79228162514264337593543950336000 < u && u < 79228162514264337593543950336000) || (u mod 100 == 0 && -7922816251426433759354395033600 < u && u < 7922816251426433759354395033600) || (u mod 10 == 0 && -792281625142643375935439503360 < u && u < 792281625142643375935439503360) || (-79228162514264337593543950336 < u && u < 79228162514264337593543950336) }");
+            Optional(new[] { "$dround", "$dq" }, "function $dround(u: int): int;");
+            Optional(new[] { "$dround", "$dq" }, "axiom (forall u: int :: { $dround(u) } ($drep(u) ==> $dround(u) == u) && (u > 0 ==> $dround(u) > 0) && (u < 0 ==> $dround(u) < 0));");
             // (within MaxValue where the exact result is, to half a unit of 1: past that the operation throws)
             var (dmax, dbound) = (Lowering.DecimalMax, Lowering.DecimalMax + Lowering.DecimalOne / 2);
-            Optional("$dround(|$dq(", $"axiom (forall u: int :: {{ $dround(u) }} (-{dbound}) < u && u < {dbound} ==> (-{dmax}) <= $dround(u) && $dround(u) <= {dmax});");
-            Optional("$dround(|$dq(", "function $dq(n: int, d: int): int;");
-            Optional("$dround(|$dq(", $"axiom (forall n: int, d: int :: {{ $dq(n, d) }} (d > 0 && (-{dbound}) * d < n && n < {dbound} * d) || (d < 0 && {dbound} * d < n && n < (-{dbound}) * d) ==> (-{dmax}) <= $dq(n, d) && $dq(n, d) <= {dmax});");
-            Optional("$dround(|$dq(", "axiom (forall n: int, d: int :: { $dq(n, d) } (d != 0 && n mod d == 0 && $drep(n div d) ==> $dq(n, d) == n div d) && ((n >= 0 && d > 0) || (n <= 0 && d < 0) ==> $dq(n, d) >= 0) && ((n <= 0 && d > 0) || (n >= 0 && d < 0) ==> $dq(n, d) <= 0));");
+            Optional(new[] { "$dround", "$dq" }, $"axiom (forall u: int :: {{ $dround(u) }} (-{dbound}) < u && u < {dbound} ==> (-{dmax}) <= $dround(u) && $dround(u) <= {dmax});");
+            Optional(new[] { "$dround", "$dq" }, "function $dq(n: int, d: int): int;");
+            Optional(new[] { "$dround", "$dq" }, $"axiom (forall n: int, d: int :: {{ $dq(n, d) }} (d > 0 && (-{dbound}) * d < n && n < {dbound} * d) || (d < 0 && {dbound} * d < n && n < (-{dbound}) * d) ==> (-{dmax}) <= $dq(n, d) && $dq(n, d) <= {dmax});");
+            Optional(new[] { "$dround", "$dq" }, "axiom (forall n: int, d: int :: { $dq(n, d) } (d != 0 && n mod d == 0 && $drep(n div d) ==> $dq(n, d) == n div d) && ((n >= 0 && d > 0) || (n <= 0 && d < 0) ==> $dq(n, d) >= 0) && ((n <= 0 && d > 0) || (n >= 0 && d < 0) ==> $dq(n, d) <= 0));");
             Line("// arrays: references, the allocated ones, each one's length, and a map of elements per element type");
             Line("type Ref;");
             Line("const null: Ref;");
             Line("var $Alloc: [Ref]bool;");
             Line("function len(a: Ref): int;");
-            Optional("$entry(|$ectx(|$eobj(|$pentry(|$pof(", "// EF's entries: an entity's entry of a context, and a property entry of one and a column");
-            Optional("$entry(|$ectx(|$eobj(|$pentry(|$pof(", "function $entry(c: Ref, o: Ref): Ref;");
-            Optional("$entry(|$ectx(|$eobj(|$pentry(|$pof(", "function $ectx(e: Ref): Ref;");
-            Optional("$entry(|$ectx(|$eobj(|$pentry(|$pof(", "function $eobj(e: Ref): Ref;");
-            Optional("$entry(|$ectx(|$eobj(|$pentry(|$pof(", "function $pentry(e: Ref, k: int): Ref;");
-            Optional("$entry(|$ectx(|$eobj(|$pentry(|$pof(", "function $pof(p: Ref): Ref;");
-            Optional("$entry(|$ectx(|$eobj(|$pentry(|$pof(", "axiom (forall c: Ref, o: Ref :: { $entry(c, o) } $entry(c, o) != null && $ectx($entry(c, o)) == c && $eobj($entry(c, o)) == o);");
-            Optional("$entry(|$ectx(|$eobj(|$pentry(|$pof(", "axiom (forall e: Ref, k: int :: { $pentry(e, k) } $pentry(e, k) != null && $pof($pentry(e, k)) == e);");
-            Optional("$arr(|$coll(|$aempty(", "// what a collection behind an interface is: an array, or a modeled collection (List, Dictionary, ...), never both");
-            Optional("$arr(|$coll(|$aempty(", "function $arr(r: Ref): bool;");
-            Optional("$arr(|$coll(|$aempty(", "function $coll(r: Ref): bool;");
-            Optional("$ek(", "// the element kind of a collection kept as boxes: collections of two kinds are two objects");
-            Optional("$ek(", "function $ek(r: Ref): int;");
-            Optional("$arr(|$coll(|$aempty(", "axiom (forall r: Ref :: { $arr(r) } { $coll(r) } !($arr(r) && $coll(r)));");
-            Optional("$aempty(", "// Array.Empty<T>(): an array of none");
-            Optional("$aempty(", "function $aempty(): Ref;");
-            Optional("$aempty(", "axiom $aempty() != null && $arr($aempty()) && len($aempty()) == 0;");
-            Optional("$qempty(", "// Enumerable.Empty<T>(): a sequence of none (which object it is, a library's)");
-            Optional("$qempty(", "function $qempty(): Ref;");
-            Optional("$qempty(", "axiom $qempty() != null;");
+            Optional(new[] { "$entry", "$ectx", "$eobj", "$pentry", "$pof" }, "// EF's entries: an entity's entry of a context, and a property entry of one and a column");
+            Optional(new[] { "$entry", "$ectx", "$eobj", "$pentry", "$pof" }, "function $entry(c: Ref, o: Ref): Ref;");
+            Optional(new[] { "$entry", "$ectx", "$eobj", "$pentry", "$pof" }, "function $ectx(e: Ref): Ref;");
+            Optional(new[] { "$entry", "$ectx", "$eobj", "$pentry", "$pof" }, "function $eobj(e: Ref): Ref;");
+            Optional(new[] { "$entry", "$ectx", "$eobj", "$pentry", "$pof" }, "function $pentry(e: Ref, k: int): Ref;");
+            Optional(new[] { "$entry", "$ectx", "$eobj", "$pentry", "$pof" }, "function $pof(p: Ref): Ref;");
+            Optional(new[] { "$entry", "$ectx", "$eobj", "$pentry", "$pof" }, "axiom (forall c: Ref, o: Ref :: { $entry(c, o) } $entry(c, o) != null && $ectx($entry(c, o)) == c && $eobj($entry(c, o)) == o);");
+            Optional(new[] { "$entry", "$ectx", "$eobj", "$pentry", "$pof" }, "axiom (forall e: Ref, k: int :: { $pentry(e, k) } $pentry(e, k) != null && $pof($pentry(e, k)) == e);");
+            Optional(new[] { "$arr", "$coll", "$aempty" }, "// what a collection behind an interface is: an array, or a modeled collection (List, Dictionary, ...), never both");
+            Optional(new[] { "$arr", "$coll", "$aempty" }, "function $arr(r: Ref): bool;");
+            Optional(new[] { "$arr", "$coll", "$aempty" }, "function $coll(r: Ref): bool;");
+            Optional("$ek", "// the element kind of a collection kept as boxes: collections of two kinds are two objects");
+            Optional("$ek", "function $ek(r: Ref): int;");
+            Optional(new[] { "$arr", "$coll", "$aempty" }, "axiom (forall r: Ref :: { $arr(r) } { $coll(r) } !($arr(r) && $coll(r)));");
+            Optional("$aempty", "// Array.Empty<T>(): an array of none");
+            Optional("$aempty", "function $aempty(): Ref;");
+            Optional("$aempty", "axiom $aempty() != null && $arr($aempty()) && len($aempty()) == 0;");
+            Optional("$qempty", "// Enumerable.Empty<T>(): a sequence of none (which object it is, a library's)");
+            Optional("$qempty", "function $qempty(): Ref;");
+            Optional("$qempty", "axiom $qempty() != null;");
             // (EF's entities: what type an object is, where the change tracker asks; Lowering.EfTracker)
             if (KernelTypes.Ef != null)
             {
                 var entities = KernelTypes.Ef.Entities.Select(e => e.Type.OriginalDefinition).Distinct<ITypeSymbol>(SymbolEqualityComparer.Default).ToList();
                 foreach (var a in entities)
                 {
-                    Optional("$isa.", $"function {Lowering.IsaFunction(a)}(r: Ref): bool;");
+                    _isa.Add(Lowering.IsaFunction(a));
+                    Optional(_isa, $"function {Lowering.IsaFunction(a)}(r: Ref): bool;");
                 }
                 foreach (var a in entities)
                 {
@@ -579,18 +638,18 @@ namespace CsVerify.Verifier.Boogie
                     {
                         if (DerivesFrom(a, b))
                         {
-                            Optional("$isa.", $"axiom (forall r: Ref :: {{ {Lowering.IsaFunction(a)}(r) }} {Lowering.IsaFunction(a)}(r) ==> {Lowering.IsaFunction(b)}(r));");
+                            Optional(_isa, $"axiom (forall r: Ref :: {{ {Lowering.IsaFunction(a)}(r) }} {Lowering.IsaFunction(a)}(r) ==> {Lowering.IsaFunction(b)}(r));");
                         }
                         else if (!DerivesFrom(b, a) && string.CompareOrdinal(Lowering.IsaFunction(a), Lowering.IsaFunction(b)) < 0)
                         {
-                            Optional("$isa.", $"axiom (forall r: Ref :: {{ {Lowering.IsaFunction(a)}(r), {Lowering.IsaFunction(b)}(r) }} !({Lowering.IsaFunction(a)}(r) && {Lowering.IsaFunction(b)}(r)));");
+                            Optional(_isa, $"axiom (forall r: Ref :: {{ {Lowering.IsaFunction(a)}(r), {Lowering.IsaFunction(b)}(r) }} !({Lowering.IsaFunction(a)}(r) && {Lowering.IsaFunction(b)}(r)));");
                         }
                     }
                 }
             }
             // (strings as a database compares them, by its collation: an equivalence, as the same key; equal strings have
             // one: without axioms that make the solver go round)
-            Optional("$ckey(", "function $ckey(s: Ref): int;");
+            Optional("$ckey", "function $ckey(s: Ref): int;");
             Line("axiom (forall a: Ref :: 0 <= len(a) && len(a) <= 2147483647); // (an array's Length is an int)");
             foreach (var t in ElementTypes)
             {
@@ -604,51 +663,52 @@ namespace CsVerify.Verifier.Boogie
                 var xy = $"x: {t}, y: {t}";
                 foreach (var (name, op) in new[] { ("add", "fp.add RNE"), ("sub", "fp.sub RNE"), ("mul", "fp.mul RNE"), ("div", "fp.div RNE") })
                 {
-                    Optional("$fp.", FloatBuiltin(name, op, xy, t, n));
+                    Float(name + n, FloatBuiltin(name, op, xy, t, n));
                 }
                 foreach (var (name, op) in new[] { ("eq", "fp.eq"), ("lt", "fp.lt"), ("leq", "fp.leq"), ("gt", "fp.gt"), ("geq", "fp.geq") })
                 {
-                    Optional("$fp.", FloatBuiltin(name, op, xy, "bool", n));
+                    Float(name + n, FloatBuiltin(name, op, xy, "bool", n));
                 }
                 foreach (var (name, op) in new[] { ("neg", "fp.neg"), ("abs", "fp.abs"), ("sqrt", "fp.sqrt RNE"), ("floor", "fp.roundToIntegral RTN"),
                                                     ("ceil", "fp.roundToIntegral RTP"), ("trunc", "fp.roundToIntegral RTZ"), ("round", "fp.roundToIntegral RNE") })
                 {
-                    Optional("$fp.", FloatBuiltin(name, op, x, t, n));
+                    Float(name + n, FloatBuiltin(name, op, x, t, n));
                 }
-                Optional("$fp.", FloatBuiltin("fma", "fp.fma RNE", $"x: {t}, y: {t}, z: {t}", t, n));
+                Float("fma" + n, FloatBuiltin("fma", "fp.fma RNE", $"x: {t}, y: {t}, z: {t}", t, n));
                 foreach (var (name, op) in new[] { ("isNaN", "fp.isNaN"), ("isInf", "fp.isInfinite"), ("isPos", "fp.isPositive"), ("isNeg", "fp.isNegative"),
                                                     ("isNormal", "fp.isNormal"), ("isSubnormal", "fp.isSubnormal") })
                 {
-                    Optional("$fp.", FloatBuiltin(name, op, x, "bool", n));
+                    Float(name + n, FloatBuiltin(name, op, x, "bool", n));
                 }
-                Optional("$fp.", FloatBuiltin("rem", "fp.rem", xy, t, n));
-                Optional("$fp.", FloatBuiltin("isZero", "fp.isZero", x, "bool", n));
+                Float("rem" + n, FloatBuiltin("rem", "fp.rem", xy, t, n));
+                Float("isZero" + n, FloatBuiltin("isZero", "fp.isZero", x, "bool", n));
                 // (C's fmod, .NET's %: IEEE's remainder moved by |y| to x's sign, which is exact)
-                Optional("$fp.", $"function {{:inline}} $fp.fmod{n}({xy}): {t} {{ if !$fp.isZero{n}($fp.rem{n}(x, y)) && $fp.isNeg{n}($fp.rem{n}(x, y)) != $fp.isNeg{n}(x) " +
+                Float("fmod" + n, $"function {{:inline}} $fp.fmod{n}({xy}): {t} {{ if !$fp.isZero{n}($fp.rem{n}(x, y)) && $fp.isNeg{n}($fp.rem{n}(x, y)) != $fp.isNeg{n}(x) " +
                                  $"then (if $fp.isNeg{n}(x) then $fp.sub{n}($fp.rem{n}(x, y), $fp.abs{n}(y)) else $fp.add{n}($fp.rem{n}(x, y), $fp.abs{n}(y))) else $fp.rem{n}(x, y) }}");
-                Optional("$fp.", FloatBuiltin("real", "fp.to_real", x, "real", n));
-                Optional("$fp.", FloatBuiltin("ofReal", $"(_ to_fp {size}) RNE", "r: real", t, n));
-                Optional("$fp.", FloatBuiltin("bits", $"(_ to_fp {size})", $"b: {bv}", t, n));
+                Float("real" + n, FloatBuiltin("real", "fp.to_real", x, "real", n));
+                Float("ofReal" + n, FloatBuiltin("ofReal", $"(_ to_fp {size}) RNE", "r: real", t, n));
+                Float("bits" + n, FloatBuiltin("bits", $"(_ to_fp {size})", $"b: {bv}", t, n));
             }
-            Optional("$toreal(", "function $toreal(i: int): real { real(i) }");
-            Optional("$toint(", "function $toint(r: real): int { int(r) }");
-            Optional("$fp.", "function {:builtin \"(_ to_fp 11 53) RNE\"} $fp.widen(x: float24e8): float53e11;");
-            Optional("$fp.", "function {:builtin \"(_ to_fp 8 24) RNE\"} $fp.narrow(x: float53e11): float24e8;");
-            Optional("$mem.", "// manual memory (ATS's): a pointer's, a view's ghost properties, functions of it");
-            Optional("$mem.", "function $mem.Addr(v: Ref): int;");
-            Optional("$mem.", "function $mem.Length(v: Ref): int;");
-            Optional("$mem.", "function $mem.Index(v: Ref): int;");
+            Optional("$toreal", "function $toreal(i: int): real { real(i) }");
+            Optional("$toint", "function $toint(r: real): int { int(r) }");
+            Float("widen", "function {:builtin \"(_ to_fp 11 53) RNE\"} $fp.widen(x: float24e8): float53e11;");
+            Float("narrow", "function {:builtin \"(_ to_fp 8 24) RNE\"} $fp.narrow(x: float53e11): float24e8;");
+            Optional(_memory, "// manual memory (ATS's): a pointer's, a view's ghost properties, functions of it");
+            Memory("Addr", "function $mem.Addr(v: Ref): int;");
+            Memory("Length", "function $mem.Length(v: Ref): int;");
+            Memory("Index", "function $mem.Index(v: Ref): int;");
             foreach (var t in Widths.Keys.Append(SpecialType.System_Boolean))
             {
                 var k = NameOf(t);
                 var ty = t == SpecialType.System_Boolean ? "bool" : "int";
-                Optional("$mem.", $"function $mem.Value.{k}(v: Ref): {ty};");
-                Optional("$mem.", $"function $mem.Elems.{k}(v: Ref): [int]{ty};");
+                Memory("Value." + k, $"function $mem.Value.{k}(v: Ref): {ty};");
+                Memory("Elems." + k, $"function $mem.Elems.{k}(v: Ref): [int]{ty};");
             }
-            Optional("$sealed.", "// sealed values: what each holds, a function of it");
+            Optional(_sealed, "// sealed values: what each holds, a function of it");
             foreach (var ty in new[] { "int", "bool", "Ref", "Box" })
             {
-                Optional("$sealed.", $"function $sealed.{ty}(s: Ref): {ty};");
+                _sealed.Add("$sealed." + ty);
+                Optional(_sealed, $"function $sealed.{ty}(s: Ref): {ty};");
             }
             Line("// strings: values, of a length and UTF-16 code units (null counts as empty where it is concatenated)");
             Line("function slen(s: Ref): int;");
@@ -661,11 +721,11 @@ namespace CsVerify.Verifier.Boogie
             Line("axiom (forall a: Ref, b: Ref :: { scat(a, b) } scat(a, b) != null && slen(scat(a, b)) == sl(a) + sl(b));");
             Line("axiom (forall a: Ref, b: Ref, i: int :: { sat(scat(a, b), i) } 0 <= i && i < sl(a) + sl(b) ==> sat(scat(a, b), i) == (if i < sl(a) then sat(a, i) else sat(b, i - sl(a))));");
             Line("function sdiff(a: Ref, b: Ref): int;");
-            Optional("$keyed(", "// a collection's string key: the string itself, marked; two marked keys of one content are one key (a string is its characters)");
-            Optional("$keyed(|$eqk(", "function $key(s: Ref): bool;");
-            Optional("$keyed(|$eqk(", "function $keyed(s: Ref): Ref;");
-            Optional("$keyed(", "axiom (forall s: Ref :: { $keyed(s) } $keyed(s) == s && $key(s));");
-            Optional("$keyed(", "axiom (forall a: Ref, b: Ref :: { $key(a), $key(b) } a != null && b != null && a != b && slen(a) == slen(b) ==> 0 <= sdiff(a, b) && sdiff(a, b) < slen(a) && sat(a, sdiff(a, b)) != sat(b, sdiff(a, b)));");
+            Optional("$keyed", "// a collection's string key: the string itself, marked; two marked keys of one content are one key (a string is its characters)");
+            Optional(new[] { "$keyed", "$eqk" }, "function $key(s: Ref): bool;");
+            Optional(new[] { "$keyed", "$eqk" }, "function $keyed(s: Ref): Ref;");
+            Optional("$keyed", "axiom (forall s: Ref :: { $keyed(s) } $keyed(s) == s && $key(s));");
+            Optional("$keyed", "axiom (forall a: Ref, b: Ref :: { $key(a), $key(b) } a != null && b != null && a != b && slen(a) == slen(b) ==> 0 <= sdiff(a, b) && sdiff(a, b) < slen(a) && sat(a, sdiff(a, b)) != sat(b, sdiff(a, b)));");
             Line("// what is read from memory is in its type's range");
             Line("function $InRange(" + string.Join(", ", IntegerMaps.Select(t => $"{Param(t)}: [Ref][int]int")) + "): bool { " +
                  string.Join(" && ", IntegerMaps.Select(t =>
@@ -863,7 +923,7 @@ namespace CsVerify.Verifier.Boogie
         {
             if (_literals == null)
             {
-                return $"$lit({number})";
+                return Apply("$lit", number);
             }
             _literals.Add(number);
             return number;
@@ -876,7 +936,7 @@ namespace CsVerify.Verifier.Boogie
                 // (a number the program writes: a literal, as Dafny's LitInt, but in a trigger, which is to match the
                 // number however it came about)
                 case MLit l: return l.Written && _inTrigger == 0 && _unmarked == 0 ? Literal(l.Text) : l.Text;
-                case MVar v when _unmarked == 0 && _inTrigger == 0 && IsLiteral(v): return $"$lit({Map(v.Name, cx)})";
+                case MVar v when _unmarked == 0 && _inTrigger == 0 && IsLiteral(v): return Apply("$lit", Map(v.Name, cx));
                 case MVar v when cx.AtEntry && cx.Ins.Contains(v.Name): return v.Name + "$in";
                 case MVar v: return v.Name == "result" ? cx.Result : Map(v.Name, cx);
                 case MOp { Op: "old" } old when cx.Ins.Count > 0 && !cx.AtEntry:
@@ -918,7 +978,7 @@ namespace CsVerify.Verifier.Boogie
                     // (Dafny's: a function's application to literals alone is a literal, so one applied to it unfolds too)
                     bool literal = _inTrigger == 0 && _unmarked == 0 && f.Callee is { IsStatic: true } callee && TypeOf(callee.ReturnType) == "int" &&
                                    f.Args.Any() && f.Args.All(IsLiteral);
-                    return literal ? $"$lit({applied})" : applied;
+                    return literal ? Apply("$lit", applied) : applied;
                 }
                 case MBound b: return _binders[_binders.Count - 1 - b.Index];
                 case MMapLambda l:
@@ -1009,18 +1069,18 @@ namespace CsVerify.Verifier.Boogie
                         // nothing is known but what a proof states, CsVerify.Arith's lemmas)
                         case "*" when LinearArithmetic && !(op.Args[0] is MLit) && !(op.Args[1] is MLit):
                             AsksForLiterals();
-                            return $"cs#mulU({a[0]}, {a[1]})";
+                            return Apply("cs#mulU", a);
                         // (and a quotient or a remainder by what is no constant, its sign and bounds known)
                         case "div" when LinearArithmetic && !(op.Args[1] is MLit):
                             AsksForLiterals();
-                            return $"cs#divU({a[0]}, {a[1]})";
+                            return Apply("cs#divU", a);
                         case "rem" when LinearArithmetic && !(op.Args[1] is MLit):
                             AsksForLiterals();
-                            return $"cs#remU({a[0]}, {a[1]})";
+                            return Apply("cs#remU", a);
                         case "$LS" or "$lit":
                             AsksForLiterals();
-                            return $"{op.Op}({string.Join(", ", a)})";
-                        case "div": return $"cs#div{(IndexArithmetic(op.Args[0]) ? "" : "I")}({a[0]}, {a[1]})";
+                            return Apply(op.Op, a);
+                        case "div": return Apply(IndexArithmetic(op.Args[0]) ? "cs#div" : "cs#divI", a);
                         case "rem": return $"cs#remI({a[0]}, {a[1]})";
                         case "ediv": return $"({a[0]} div {a[1]})";
                         case "emod": return $"({a[0]} mod {a[1]})";
@@ -1078,7 +1138,7 @@ namespace CsVerify.Verifier.Boogie
                         case "dtype": return $"dtype({a[0]})";
                         case "sub": return $"sub({a[0]}, {a[1]})";
                         case "streq": return $"({a[0]} == {a[1]})";
-                        case "$collate": return $"($ckey({a[0]}) == $ckey({a[1]}))";
+                        case "$collate": return $"({Apply("$ckey", a[0])} == {Apply("$ckey", a[1])})";
                         case "inst": return $"{a[0]}({string.Join(", ", a.Skip(1))})";
                         case var f when FunctionOf(f) is TypeFunction made:
                             switch (made.Kind)
@@ -1090,7 +1150,7 @@ namespace CsVerify.Verifier.Boogie
                                 case FunctionKind.NullableValue or FunctionKind.NullableMaker: _nullables[made.Key] = made; break;
                                 case FunctionKind.DelegatePreIn or FunctionKind.DelegatePostIn or FunctionKind.DelegateReadsIn or FunctionKind.DelegateFrame: _named.Add(Stateful); break;
                             }
-                            return $"{f}({string.Join(", ", a)})";
+                            return Apply(f, a);
                         case var infix when Infix.Contains(infix):
                             if (a.Length != 2)
                             {
@@ -1098,7 +1158,7 @@ namespace CsVerify.Verifier.Boogie
                             }
                             return $"({a[0]} {op.Op} {a[1]})";
                         // (any other: a function of the program's, by its name)
-                        default: return $"{op.Op}({string.Join(", ", a)})";
+                        default: return Apply(op.Op, a);
                     }
                 }
                 default: throw new NotTranslated("not printable: " + e.GetType().Name);
@@ -1400,7 +1460,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     var (seen, its) = (SignatureOf(view), SignatureOf(key));
                     var xs = seen.Params.Select((t, k) => (name: $"x{k}", type: BoogieOf(t))).ToList();
-                    string Own(string value, string viewed, string part) => viewed == part ? value : $"$unbox.{KindNamed(part).Unbox}({value})";
+                    string Own(string value, string viewed, string part) => viewed == part ? value : Apply($"$unbox.{KindNamed(part).Unbox}", value);
                     var decl = string.Concat(xs.Select(x => $", {x.name}: {x.type}"));
                     var use = string.Concat(xs.Select(x => $", {x.name}"));
                     var own = string.Concat(xs.Select((x, k) => ", " + Own(x.name, seen.Params[k], its.Params[k])));
@@ -1699,8 +1759,10 @@ namespace CsVerify.Verifier.Boogie
         /// the dictionaries' pairs' Key and Value, functions of them.
         /// </summary>
         /// <summary>The uninterpreted functions procedures name (their declarations, whole).</summary>
-        public void Declarations(IEnumerable<string> lines)
+        /// <summary>The program's own declarations, and the prelude's functions they apply.</summary>
+        public void Declarations(IEnumerable<string> lines, IEnumerable<string> applied)
         {
+            _applied.UnionWith(applied);
             foreach (var l in lines)
             {
                 Line(l);
@@ -1758,8 +1820,9 @@ namespace CsVerify.Verifier.Boogie
         {
             get
             {
-                var held = _stateMaps.Where(m => m.HeldKey != null).Select(m => $"$held.{m.HeldKey}{(m.Value == "Box" ? ".Box" : "")}({m.Name}, $Alloc)").ToList();
-                return held.Count == 0 ? "true" : string.Join(" && ", held);
+                var held = _stateMaps.Where(m => m.HeldKey != null).Select(m => $"$held.{m.HeldKey}{(m.Value == "Box" ? ".Box" : "")}").ToList();
+                _applied.UnionWith(held);
+                return held.Count == 0 ? "true" : string.Join(" && ", _stateMaps.Where(m => m.HeldKey != null).Select(m => $"$held.{m.HeldKey}{(m.Value == "Box" ? ".Box" : "")}({m.Name}, $Alloc)"));
             }
         }
 
@@ -1772,8 +1835,8 @@ namespace CsVerify.Verifier.Boogie
                 var (name, of, held) = boxes ? ($"$held.{key}.Box", "Box", "$unbox.Ref(m[o][j])") : ($"$held.{key}", "Ref", "m[o][j]");
                 // (declared where some procedure says it: a program without one has no quantifier over maps for it.
                 // Of an allocated object only: one made later has its row assumed where it is made, of what is allocated then)
-                Optional(name + "(", $"function {name}(m: [Ref][{key}]{of}, a: [Ref]bool): bool;");
-                Optional(name + "(", $"axiom (forall m: [Ref][{key}]{of}, a: [Ref]bool, o: Ref, j: {key} :: {{ {name}(m, a), m[o][j] }} {name}(m, a) && a[o] ==> {held} == null || a[{held}]);");
+                Optional(name, $"function {name}(m: [Ref][{key}]{of}, a: [Ref]bool): bool;");
+                Optional(name, $"axiom (forall m: [Ref][{key}]{of}, a: [Ref]bool, o: Ref, j: {key} :: {{ {name}(m, a), m[o][j] }} {name}(m, a) && a[o] ==> {held} == null || a[{held}]);");
             }
         }
 
@@ -1865,7 +1928,7 @@ namespace CsVerify.Verifier.Boogie
                 }
                 if (Kind(t) is string kind)
                 {
-                    of.Add($"({map}[o] == null || {kind}({map}[o]))");
+                    of.Add($"({map}[o] == null || {Apply(kind, $"{map}[o]")})");
                 }
                 // (a collection of the class's own type parameter: of the kind the object's type argument is)
                 if (MathTypes.OfOwnersKind(Sel(map, new MVar("o")), new MVar("o"), f) is MExpr owners)
@@ -2061,7 +2124,7 @@ namespace CsVerify.Verifier.Boogie
                 }
                 foreach (var literals in both)
                 {
-                    var marked = string.Join("", fields.Select(x => ", h" + x)) + string.Join("", m.Parameters.Select(x => ", " + (literals.Contains(Local(x)) ? $"$lit({Local(x)})" : Local(x))));
+                    var marked = string.Join("", fields.Select(x => ", h" + x)) + string.Join("", m.Parameters.Select(x => ", " + (literals.Contains(Local(x)) ? Apply("$lit", Local(x)) : Local(x))));
                     _literalFormals = new HashSet<string>(literals, StringComparer.Ordinal);
                     try
                     {
@@ -2295,7 +2358,7 @@ namespace CsVerify.Verifier.Boogie
                 }
                 if (Kind(x.Type) is string kind)
                 {
-                    Line($"  free ensures {Local(x)} == null || {kind}({Local(x)});");
+                    Line($"  free ensures {Local(x)} == null || {Apply(kind, Local(x))};");
                 }
                 // (a data value given back: one of its type's cases, a record's too, or null)
                 if (IsData(x.Type))
@@ -2359,7 +2422,7 @@ namespace CsVerify.Verifier.Boogie
             }
             if (Returns(m) != null && Kind(Returns(m)) is string made)
             {
-                Line($"  free ensures result == null || {made}(result);");
+                Line($"  free ensures result == null || {Apply(made, "result")};");
             }
             // (a list's constructor: a new list)
             if (p.Source.ListCtor)
@@ -2367,7 +2430,7 @@ namespace CsVerify.Verifier.Boogie
                 Line("  free ensures result != null && !old($Alloc[result]) && $Alloc[result];");
                 if (Kind(m.ContainingType) is string built)
                 {
-                    Line($"  free ensures {built}(result);");
+                    Line($"  free ensures {Apply(built, "result")};");
                 }
             }
             if (Returns(m) != null && IsNullable(Returns(m)) && NotNullable(Returns(m)))
@@ -2436,6 +2499,7 @@ namespace CsVerify.Verifier.Boogie
             // the solver reasons about them itself)
             if (LinearArithmetic && SpecSymbols.HasAttribute(m, "NonlinearAttribute"))
             {
+                _applied.UnionWith(new[] { "cs#mulU", "cs#divU", "cs#remU" });
                 Line("    assume (forall a: int, b: int :: { cs#mulU(a, b) } cs#mulU(a, b) == a * b);");
                 Line("    assume (forall a: int, b: int :: { cs#divU(a, b) } b != 0 ==> cs#divU(a, b) == cs#divI(a, b));");
                 Line("    assume (forall a: int, b: int :: { cs#remU(a, b) } b != 0 ==> cs#remU(a, b) == cs#remI(a, b));");
@@ -2656,7 +2720,7 @@ namespace CsVerify.Verifier.Boogie
             // (a span from elsewhere: its cells some array's, within its length)
             if (IsSpan(type))
             {
-                yield return $"$sbase({name}) != null && $Alloc[$sbase({name})] && 0 <= $soff({name}) && 0 <= len({name}) && $soff({name}) + len({name}) <= len($sbase({name}))";
+                yield return $"{Apply("$sbase", name)} != null && $Alloc[$sbase({name})] && 0 <= $soff({name}) && 0 <= len({name}) && $soff({name}) + len({name}) <= len($sbase({name}))";
             }
             if (IsRef(type) || IsView(type) || IsShare(type))
             {
@@ -2665,7 +2729,7 @@ namespace CsVerify.Verifier.Boogie
             // (an array, a modeled collection: one, as a collection interface over it reads it)
             if (Kind(type) is string kind)
             {
-                yield return $"{name} == null || {kind}({name})";
+                yield return $"{name} == null || {Apply(kind, name)}";
             }
             // (not null: checked at each call's argument)
             if (IsNullable(type) && (NotNullable(type) || x != null && (NotNullParameter(x) || IsQueryParameter(x) || IsConverterParameter(x))))
