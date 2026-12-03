@@ -1560,6 +1560,27 @@ run-time `[Pure]` function's value is in its type's range. The method stays a pr
 says its result is the function's value on `$LS($LZ)` (so a call in code knows its body too). A `[GhostFunction]`, and a lemma, is ghost code: its arithmetic is
 mathematical.
 
+**Opaque functions.** An `[Opaque]` function's applications, outside its own recursion group, are not on `$LS($LZ)`
+but on a fuel of its own, a constant. The definition and the literal axioms are of applications on `$LS(ly)`, which
+the constant isn't known to be, so they say nothing of them; the postconditions and the range are axioms of every
+layer, so the contract is known. `Spec.Reveal(F)` assumes a boolean that makes the fuel one layer, from that
+statement on. (Dafny's `reveal F();` assumes such a constant too, `reveal_F`; there it is an argument of the
+function, and the definition is of applications where it is true. Here the fuel has that argument's part.)
+
+```boogie
+const $fuel.f$V: LayerType;
+const $reveal.f$V: bool;
+axiom $reveal.f$V ==> $fuel.f$V == $LS($LZ);
+// an application, anywhere:    f$V($fuel.f$V, c)
+// Spec.Reveal(V):              assume $reveal.f$V;
+```
+
+The assumption is of constants nothing else constrains, so it adds no fact but the definition's. In another
+function's definition the application has the same fuel, so it is as hidden there, and as revealed; and a call in
+code says its result is the function's value on that fuel, so it knows no more of the body than a specification does. `[Opaque]` on a
+method that isn't a function, and `Spec.Reveal` of other than an opaque function by its name, leave the method not
+verified (CSV1902).
+
 **Termination.** Ordinary methods are verified for partial correctness, so only what
 `Spec.Decreases` gives is checked:
 - a call back into its own recursion group (the methods that call each other), of a method with a measure from one

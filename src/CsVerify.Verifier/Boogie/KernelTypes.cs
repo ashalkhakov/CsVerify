@@ -1939,6 +1939,17 @@ namespace CsVerify.Verifier.Boogie
 
         public static string FunctionName(IMethodSymbol m) => "f$" + Name(m);
 
+        /// <summary>
+        /// The fuel of an [Opaque] function's applications: a constant of its own, which isn't known to be a successor,
+        /// so its definition, an axiom of applications at a successor, says nothing of them. Any other function's is one layer.
+        /// </summary>
+        public static string FuelOf(IMethodSymbol m) => SpecSymbols.IsOpaque(m?.OriginalDefinition) ? "$fuel." + FunctionName(m.OriginalDefinition) : OneLayer;
+
+        public const string OneLayer = "$LS($LZ)";
+
+        /// <summary>An [Opaque] function is revealed (Spec.Reveal assumes it): its fuel is one layer.</summary>
+        public static string Revealed(IMethodSymbol m) => "$reveal." + FunctionName(m.OriginalDefinition);
+
         public static string Ident(string s)
         {
             var b = new StringBuilder();

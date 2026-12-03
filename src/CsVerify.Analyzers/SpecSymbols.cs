@@ -28,6 +28,7 @@ namespace CsVerify.Analyzers
 
         public static bool IsLemma(ISymbol s) => HasAttribute(s, "LemmaAttribute");
         public static bool IsGhostFunction(ISymbol s) => HasAttribute(s, "GhostFunctionAttribute");
+        public static bool IsOpaque(ISymbol s) => HasAttribute(s, "OpaqueAttribute");
         public static bool IsInvariant(ISymbol s) => HasAttribute(s, "InvariantAttribute");
         public static bool IsPredicate(ISymbol s) => HasAttribute(s, "PredicateAttribute");
         public static bool IsOwnType(ITypeSymbol type) => IsCsVerifyType(type, "Own`1");

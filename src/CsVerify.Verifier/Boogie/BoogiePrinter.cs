@@ -961,7 +961,9 @@ namespace CsVerify.Verifier.Boogie
                     var own = OwnArrays(f.Callee);
                     // (in a function's axioms, only a call back into its recursion group is on the layer below: Dafny's rule;
                     // any other has the fuel a specification's call has)
-                    var layer = f.Layer ?? (cx.Group != null && !cx.Group(f.Callee) ? "$LS($LZ)" : cx.Layer);
+                    // (an [Opaque] function's, from outside its group: its own fuel, which Spec.Reveal makes a layer)
+                    var outside = cx.Group == null || !cx.Group(f.Callee);
+                    var layer = f.Layer ?? (outside && SpecSymbols.IsOpaque(f.Callee?.OriginalDefinition) ? FuelOf(f.Callee) : cx.Group != null && outside ? OneLayer : cx.Layer);
                     var parts = new List<string> { layer };
                     if (own == null)
                     {
@@ -2073,6 +2075,14 @@ namespace CsVerify.Verifier.Boogie
             var bound = $"ly: LayerType{Sep(memory)}{ps}";
             Line($"function {name}(ly: LayerType{Sep(memory)}{ps}): {TypeOf(m.ReturnType)};");
             Line($"axiom (forall {bound} :: {{ {FunctionAt("$LS(ly)", name, memoryArgs, args)} }} {FunctionAt("$LS(ly)", name, memoryArgs, args)} == {FunctionAt("ly", name, memoryArgs, args)});");
+            // (an [Opaque] one: the fuel its applications are at, which the definition below, of a successor, says nothing
+            // of until Spec.Reveal's constant is assumed)
+            if (SpecSymbols.IsOpaque(m.OriginalDefinition))
+            {
+                Line($"const {FuelOf(m)}: LayerType;");
+                Line($"const {Revealed(m)}: bool;");
+                Line($"axiom {Revealed(m)} ==> {FuelOf(m)} == {OneLayer};");
+            }
             var cx = new Context
             {
                 InFunction = true,
@@ -2411,7 +2421,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     Callee = m,
                     Function = FunctionName(m),
-                    Layer = "$LS($LZ)",
+                    Layer = FuelOf(m),
                     Fields = functionFields,
                     Args = (p.Source.HasThis ? new[] { new MVar("this") } : new MExpr[0]).Concat(m.Parameters.Select(x => (MExpr)new MVar(Local(x)))).ToArray(),
                 }, cx)};");
@@ -2994,12 +3004,12 @@ namespace CsVerify.Verifier.Boogie
                             {
                                 Callee = qm,
                                 Function = FunctionName(qm),
-                                Layer = "$LS($LZ)",
+                                Layer = FuelOf(qm),
                                 Fields = qfields,
                                 Args = new MExpr[] { x },
                             }, cx);
                             var maps = OwnArrays(qm) == null ? Maps(cx) : "";
-                            var then = $"{FunctionName(qm)}($LS($LZ){(maps.Length == 0 ? "" : ", " + maps)}{string.Join("", qfields.Select(f => ", " + (frame.Maps.Contains(f) ? sn + f : Map(f, cx))))}, x$q)";
+                            var then = $"{FunctionName(qm)}({FuelOf(qm)}{(maps.Length == 0 ? "" : ", " + maps)}{string.Join("", qfields.Select(f => ", " + (frame.Maps.Contains(f) ? sn + f : Map(f, cx))))}, x$q)";
                             var recv = frame.Receiver == null ? "" : $" && x$q != {E(frame.Receiver, cx)} && {sn}$root[x$q] != {E(frame.Receiver, cx)}";
                             Line($"    assume (forall x$q: Ref :: {{ {now} }} {sn}$Alloc[x$q] && ({sn}$perm[x$q] || {sn}$perm[{sn}$root[x$q]]){recv} ==> {now} == {then});");
                         }

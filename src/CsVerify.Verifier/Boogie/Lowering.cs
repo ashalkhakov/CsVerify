@@ -323,6 +323,10 @@ namespace CsVerify.Verifier.Boogie
             // (a capture written on more than one path, a ?? b, c ? a : b: a variable, and no name for what one path gave it)
             _branched = cfg.Blocks.SelectMany(b => b.Operations).SelectMany(o => o.DescendantsAndSelf()).OfType<IFlowCaptureOperation>()
                 .GroupBy(c => c.Id).Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet();
+            if (SpecSymbols.IsOpaque(_m) && !_isFunction(_m))
+            {
+                throw new NotTranslated("[Opaque] on other than a [Pure] or [GhostFunction] function");
+            }
             // (a function's definition is its body: not one an override may answer, which is of its contract alone)
             bool ofContractAlone = false;
             if (_isFunction(_m) && _contract.PureBody != null && !Engine.IsOverridable(_m))

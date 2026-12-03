@@ -6,10 +6,16 @@ namespace Samples.Good
 {
     public static class Base64
     {
-        /// <summary>The value of a Base64 character, or -1 for any other.</summary>
-        [GhostFunction]
-        public static int V(int c) =>
-            'A' <= c && c <= 'Z' ? c - 'A' : 'a' <= c && c <= 'z' ? c - 'a' + 26 : '0' <= c && c <= '9' ? c - '0' + 52 : c == '+' ? 62 : c == '/' ? 63 : -1;
+        /// <summary>
+        /// The value of a Base64 character, or -1 for any other. Opaque: the proofs below are of sums of values, and
+        /// need its range, not its cases; Symbol and Value, which compute it, reveal it.
+        /// </summary>
+        [GhostFunction, Opaque]
+        public static int V(int c)
+        {
+            Spec.Ensures<int>(r => -1 <= r && r < 64);
+            return 'A' <= c && c <= 'Z' ? c - 'A' : 'a' <= c && c <= 'z' ? c - 'a' + 26 : '0' <= c && c <= '9' ? c - '0' + 52 : c == '+' ? 62 : c == '/' ? 63 : -1;
+        }
 
         /// <summary>Four characters say what three bytes do.</summary>
         [GhostFunction]
@@ -21,6 +27,7 @@ namespace Samples.Good
         {
             Spec.Requires(0 <= i && i < 64);
             Spec.Ensures<char>(r => V(r) == i);
+            Spec.Reveal(V);
             if (i < 26) return (char)('A' + i);
             if (i < 52) return (char)('a' + i - 26);
             if (i < 62) return (char)('0' + i - 52);
@@ -30,6 +37,7 @@ namespace Samples.Good
         private static int Value(char c)
         {
             Spec.Ensures<int>(r => r == V(c));
+            Spec.Reveal(V);
             if ('A' <= c && c <= 'Z') return c - 'A';
             if ('a' <= c && c <= 'z') return c - 'a' + 26;
             if ('0' <= c && c <= '9') return c - '0' + 52;
@@ -59,6 +67,14 @@ namespace Samples.Good
         [GhostFunction]
         public static bool Tail2(int c0, int c1, int c2, int p0, int b0, int b1) =>
             V(c0) >= 0 && V(c1) >= 0 && V(c2) >= 0 && V(c2) % 4 == 0 && p0 == '=' && V(c0) * 1024 + V(c1) * 16 + V(c2) / 4 == b0 * 256 + b1;
+
+        /// <summary>The padding character has no value: what V's cases say of it, for where the padding is counted.</summary>
+        [Lemma, System.Diagnostics.Conditional(Spec.Symbol)]
+        public static void PaddingHasNoValue()
+        {
+            Spec.Ensures(V('=') == -1);
+            Spec.Reveal(V);
+        }
 
         /// <summary>How many padding characters end text.</summary>
         [GhostFunction]
@@ -125,6 +141,7 @@ namespace Samples.Good
                 Spec.Assert(Tail2(text[text.Length - 4], text[text.Length - 3], text[text.Length - 2], text[text.Length - 1], data[data.Length - 2], data[data.Length - 1]));
             }
             Spec.Assert(Spec.Forall(0, 4 * blocks, i => V(text[i]) >= 0));
+            PaddingHasNoValue();
             Spec.Assert(Pad(text) == (3 - left) % 3);
             Spec.Assert(WellFormed(text));
             return text;

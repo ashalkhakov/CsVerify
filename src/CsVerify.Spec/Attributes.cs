@@ -161,6 +161,14 @@ namespace CsVerify
     public sealed class GhostFunctionAttribute : Attribute { }
 
     /// <summary>
+    /// A function whose definition is hidden (Dafny's <c>opaque</c>): where it is applied, its contract is known and its
+    /// body is not, until <see cref="Spec.Reveal"/> names it. For a definition whose cases the proofs around it
+    /// seldom need: the solver isn't given them where nothing asks.
+    /// </summary>
+    [AttributeUsage(AttributeTargets.Method)]
+    public sealed class OpaqueAttribute : Attribute { }
+
+    /// <summary>
     /// A predicate (Viper's, or ATS's dataview): a static bool method whose body, one expression, describes a
     /// footprint of permissions (<see cref="Spec.Acc(object)"/>, other predicates, conjoined with <c>&amp;&amp;</c> or in the branches
     /// of <c>?:</c>) and facts about it. Holding an instance <c>P(args)</c> holds those permissions, folded:

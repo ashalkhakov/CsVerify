@@ -370,6 +370,17 @@ namespace CsVerify.Verifier.Boogie
                         ArgumentAt = inv.Arguments[0].Syntax,
                     });
                     return;
+                // (Dafny's reveal, an assumed constant: from here on, the function's applications have the fuel its definition unfolds at)
+                case "Reveal":
+                {
+                    var named = Unconverted(inv.Arguments[0].Value) is IDelegateCreationOperation { Target: IMethodReferenceOperation { Method: var f } } ? f.OriginalDefinition : null;
+                    if (named == null || !SpecSymbols.IsOpaque(named) || !_isFunction(named))
+                    {
+                        throw new NotTranslated("Spec.Reveal of other than an [Opaque] function by its name, Spec.Reveal(F)");
+                    }
+                    Emit(KSpecStmt.AssumedFree(new KLit(KernelTypes.Revealed(named)), inv.Syntax, argumentAt: inv.Arguments[0].Syntax));
+                    return;
+                }
                 default: throw new NotTranslated("Spec." + inv.TargetMethod.Name);
             }
         }
