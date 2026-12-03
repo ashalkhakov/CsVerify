@@ -202,6 +202,45 @@ namespace Samples.Good
             Spec.Ensures(a == x && b == y && c == z);
         }
 
+        /// <summary>Two arrays of bytes that one text says, block by block, have the same bytes in block k.</summary>
+        [Lemma, System.Diagnostics.Conditional(Spec.Symbol)]
+        public static void SameBlock(char[] text, byte[] data, byte[] back, int k)
+        {
+            Spec.Requires(back.Length == data.Length && 0 <= k && k < data.Length / 3 && 4 * (data.Length / 3) <= text.Length);
+            Spec.Requires(Spec.Forall(0, data.Length / 3, j =>
+                Block(text[4 * j], text[4 * j + 1], text[4 * j + 2], text[4 * j + 3], data[3 * j], data[3 * j + 1], data[3 * j + 2])));
+            Spec.Requires(Spec.Forall(0, data.Length / 3, j =>
+                Block(text[4 * j], text[4 * j + 1], text[4 * j + 2], text[4 * j + 3], back[3 * j], back[3 * j + 1], back[3 * j + 2])));
+            Spec.Ensures(back[3 * k] == data[3 * k] && back[3 * k + 1] == data[3 * k + 1] && back[3 * k + 2] == data[3 * k + 2]);
+            Spec.Assert(Block(text[4 * k], text[4 * k + 1], text[4 * k + 2], text[4 * k + 3], data[3 * k], data[3 * k + 1], data[3 * k + 2]));
+            Spec.Assert(Block(text[4 * k], text[4 * k + 1], text[4 * k + 2], text[4 * k + 3], back[3 * k], back[3 * k + 1], back[3 * k + 2]));
+            Spec.Assert(data[3 * k] * 65536 + data[3 * k + 1] * 256 + data[3 * k + 2] == back[3 * k] * 65536 + back[3 * k + 1] * 256 + back[3 * k + 2]);
+            Digits(data[3 * k], data[3 * k + 1], data[3 * k + 2], back[3 * k], back[3 * k + 1], back[3 * k + 2]);
+        }
+
+        /// <summary>
+        /// And so they have the same bytes in every whole block. The lemmas are given only what the blocks say: a
+        /// proof that also knows what the text's last characters say, and that it is well-formed, searches through
+        /// the characters' values, which nothing here depends on.
+        /// </summary>
+        [Lemma, System.Diagnostics.Conditional(Spec.Symbol)]
+        public static void SameBlocks(char[] text, byte[] data, byte[] back)
+        {
+            Spec.Requires(back.Length == data.Length && 4 * (data.Length / 3) <= text.Length);
+            Spec.Requires(Spec.Forall(0, data.Length / 3, j =>
+                Block(text[4 * j], text[4 * j + 1], text[4 * j + 2], text[4 * j + 3], data[3 * j], data[3 * j + 1], data[3 * j + 2])));
+            Spec.Requires(Spec.Forall(0, data.Length / 3, j =>
+                Block(text[4 * j], text[4 * j + 1], text[4 * j + 2], text[4 * j + 3], back[3 * j], back[3 * j + 1], back[3 * j + 2])));
+            Spec.Ensures(Spec.Forall(0, 3 * (data.Length / 3), i => back[i] == data[i]));
+            for (int k = 0; k < data.Length / 3; k++)
+            {
+                Spec.Invariant(0 <= k && k <= data.Length / 3);
+                Spec.Invariant(Spec.Forall(0, 3 * k, i => back[i] == data[i]));
+                Spec.Decreases(data.Length / 3 - k);
+                SameBlock(text, data, back, k);
+            }
+        }
+
         /// <summary>Encoding and decoding give the bytes back, whatever their number.</summary>
         public static void RoundTrip(byte[] data)
         {
@@ -210,15 +249,7 @@ namespace Samples.Good
             var back = Decode(text);
             Spec.Assert(back != null);
             Spec.Assert(back.Length == data.Length);
-            for (int k = 0; k < data.Length / 3; k++)
-            {
-                Spec.Invariant(0 <= k && k <= data.Length / 3);
-                Spec.Invariant(Spec.Forall(0, 3 * k, i => back[i] == data[i]));
-                Spec.Assert(Block(text[4 * k], text[4 * k + 1], text[4 * k + 2], text[4 * k + 3], data[3 * k], data[3 * k + 1], data[3 * k + 2]));
-                Spec.Assert(Block(text[4 * k], text[4 * k + 1], text[4 * k + 2], text[4 * k + 3], back[3 * k], back[3 * k + 1], back[3 * k + 2]));
-                Spec.Assert(data[3 * k] * 65536 + data[3 * k + 1] * 256 + data[3 * k + 2] == back[3 * k] * 65536 + back[3 * k + 1] * 256 + back[3 * k + 2]);
-                Digits(data[3 * k], data[3 * k + 1], data[3 * k + 2], back[3 * k], back[3 * k + 1], back[3 * k + 2]);
-            }
+            SameBlocks(text, data, back);
             if (data.Length % 3 == 1)
                 Spec.Assert(back[data.Length - 1] == data[data.Length - 1]);
             if (data.Length % 3 == 2)
