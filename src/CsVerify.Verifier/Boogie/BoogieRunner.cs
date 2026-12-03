@@ -87,7 +87,7 @@ namespace CsVerify.Verifier.Boogie
             // all of it verified again; it was assumed of everything after it)
             bool Late(List<(MethodResult method, VerificationDiagnostic diagnostic)> found)
             {
-                var late = found.Where(f => f.diagnostic.Id == Checks.Candidate).Select(f => int.Parse(f.diagnostic.Message)).Where(l => !program.Disabled.Contains(l)).ToList();
+                var late = found.Where(f => f.diagnostic.Id == Checks.Candidate).Select(f => f.diagnostic.FactLine).Where(l => !program.Disabled.Contains(l)).ToList();
                 foreach (var line in late)
                 {
                     program.AddDisabled(line);
@@ -99,7 +99,7 @@ namespace CsVerify.Verifier.Boogie
             var (failures, undecided, factsIn) = Run(cores, program, z3Path, quick, null, only, names, times);
             for (int round = 1; factsIn.Count > 0; round++)
             {
-                var facts = failures.Where(f => f.diagnostic.Id == Checks.Candidate).Select(f => int.Parse(f.diagnostic.Message)).ToList();
+                var facts = failures.Where(f => f.diagnostic.Id == Checks.Candidate).Select(f => f.diagnostic.FactLine).ToList();
                 var redo = new HashSet<MethodResult>(failures.Where(f => f.diagnostic.Id == Checks.Candidate).Select(f => f.method));
                 if (round > 5)
                 {
@@ -468,7 +468,7 @@ namespace CsVerify.Verifier.Boogie
             // (a loop's inferred fact that doesn't hold: its line, for the next run to leave it out)
             if (at.Id == Checks.Candidate)
             {
-                return (at.Method, new VerificationDiagnostic(Checks.Candidate, false, info.Tok.line.ToString(), at.Span));
+                return (at.Method, new VerificationDiagnostic(Checks.Candidate, false, "an inferred fact that doesn't hold", at.Span) { FactLine = info.Tok.line });
             }
             // (a timeout, or running out of memory or resources: nothing was decided, which isn't verified)
             if (at.Id == BoogieTranslator.Undecided)

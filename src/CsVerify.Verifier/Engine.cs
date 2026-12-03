@@ -116,6 +116,9 @@ namespace CsVerify.Verifier
 
         public int Line => Span.StartLinePosition.Line + 1;
 
+        /// <summary>Of an inferred fact that didn't hold (Checks.Candidate, never reported): the program's line it is on.</summary>
+        internal int FactLine;
+
         /// <summary>
         /// For a failed obligation, where the unknown values its condition mentions come from (the library report):
         /// "library M" (a library member without a contract: its result, or what it may have changed), "source M" (a
