@@ -431,10 +431,10 @@ namespace CsVerify.Verifier.Boogie
                                 frame.Stores.Add((fill.Map, null));
                                 break;
                             // (a map assigned whole)
-                            case MAssign { Var: var whole } when whole.StartsWith("$"):
+                            case MAssign { Var: var whole } when IsHeapMap(whole):
                                 frame.Stores.Add((whole, null));
                                 break;
-                            case MHavoc { Var: var forgotten } when forgotten.StartsWith("$"):
+                            case MHavoc { Var: var forgotten } when IsHeapMap(forgotten):
                                 frame.Stores.Add((forgotten, null));
                                 break;
                             // (a new object's fields: of an object that wasn't there when the loop was entered)
@@ -502,7 +502,7 @@ namespace CsVerify.Verifier.Boogie
                                 cf.Locals[fv.Name].Add(FieldMap(kf.Field));
                                 break;
                             case MCall kc when kc.Receiver is MVar rv && cf.Locals.ContainsKey(rv.Name):
-                                cf.Locals[rv.Name].Add("$M.");
+                                cf.Locals[rv.Name].Add(AnyModel);
                                 break;
                             case MCall kc2:
                                 foreach (var a in kc2.Args.OfType<MVar>().Where(a => cf.Locals.ContainsKey(a.Name)))

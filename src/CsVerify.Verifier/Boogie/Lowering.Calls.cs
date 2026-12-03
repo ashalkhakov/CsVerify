@@ -339,8 +339,7 @@ namespace CsVerify.Verifier.Boogie
             foreach (var model in ModelsOf((INamedTypeSymbol)callee.ContainingType))
             {
                 _p.Models[model.Name] = model;
-                var row = model.Type.Substring("[Ref]".Length);
-                Emit(KRow.Of(model.Name, recv, new KVar(LinqMap(row)), at: at));
+                Emit(KRow.Of(model.Name, recv, new KVar(LinqMap(model.Row)), at: at));
             }
             if (SizeModelOf(callee) is string size)
             {
@@ -715,7 +714,7 @@ namespace CsVerify.Verifier.Boogie
                     // (and the arrays whose cells are kept as boxes)
                     if (SharedKinds is { Count: > 0 })
                     {
-                        _p.Models[BoxItems] = new ModelMap { Name = BoxItems, Type = "[Ref][int]Box", Range = BoxKindName };
+                        _p.Models[BoxItems] = MapOf(BoxItems);
                         la.AddFresh((BoxItems, LinqMap("[Ref][int]Box")));
                     }
                 }
@@ -954,7 +953,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 if (boxes)
                 {
-                    _p.Models[BoxItems] = new ModelMap { Name = BoxItems, Type = "[Ref][int]Box", Range = BoxKindName };
+                    _p.Models[BoxItems] = MapOf(BoxItems);
                     var each = new KVar("i$r");
                     Emit(KSpecStmt.AssumedFree(KQuant.ForAll("i$r", Eq(Sel(BoxItems, list, each), ToItem(FromItem(Sel(BoxItems, list, each), element), element))), at, argumentAt: at));
                 }

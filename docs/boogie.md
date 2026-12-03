@@ -308,6 +308,9 @@ no locks or atomics) is a `Ref`, as an array is. Each of its fields and auto-pro
 of a field whose type has a range (an integer; a decimal; a `DateTime`'s or a `TimeSpan`'s ticks), or is a struct
 with such a part (a nullable struct's value's too), has a `where` clause keeping every value in it; one of a data
 type's says each value is null or one of the type's cases, by its tag.
+Each map of the heap has a declaration in the engine (`HeapMap`: what it is of, a field, arrays' cells, a collection's
+model, EF's tracker; the types of its indices after the object; its values' type), made where the map is named. A pass
+that asks whether a name is a field's map or the cells', or what a model's row is, asks the declaration.
 - `o.f` reads `$F.C.f[o]`, and `o.f = v` writes it, each asserting `o != null` first (CSV1013; `this` needs none).
 - A field of non-nullable type is never null once its object is built: each write asserts it (CSV1014), each read
   assumes it (but `this`'s, in its constructor; and but an EF entity's reference navigation, which EF sets, to the

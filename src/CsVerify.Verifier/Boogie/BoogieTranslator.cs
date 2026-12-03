@@ -438,10 +438,10 @@ namespace CsVerify.Verifier.Boogie
         private readonly Dictionary<IMethodSymbol, HashSet<ISymbol>> _fieldsRead = new Dictionary<IMethodSymbol, HashSet<ISymbol>>(SymbolEqualityComparer.Default);
 
         /// <summary>The collection models each procedure's declaration may read: those of the collection types it names.</summary>
-        private readonly Dictionary<IMethodSymbol, List<ModelMap>> _modelsRead = new Dictionary<IMethodSymbol, List<ModelMap>>(SymbolEqualityComparer.Default);
+        private readonly Dictionary<IMethodSymbol, List<HeapMap>> _modelsRead = new Dictionary<IMethodSymbol, List<HeapMap>>(SymbolEqualityComparer.Default);
 
         /// <summary>The models some function takes: declared, though no code may read them.</summary>
-        private readonly Dictionary<string, ModelMap> _functionModels = new Dictionary<string, ModelMap>();
+        private readonly Dictionary<string, HeapMap> _functionModels = new Dictionary<string, HeapMap>();
 
         private static ITypeSymbol TypeNamed(ISymbol s) => s switch
         {
@@ -454,17 +454,17 @@ namespace CsVerify.Verifier.Boogie
         };
 
         /// <summary>A collection's models, or (a list interface's) those of the list it may be.</summary>
-        private static IEnumerable<ModelMap> ModelsNamed(ITypeSymbol t) =>
+        private static IEnumerable<HeapMap> ModelsNamed(ITypeSymbol t) =>
             t is INamedTypeSymbol c && IsCollection(c) ? KernelTypes.ModelsOf(c)
             : t is INamedTypeSymbol i && IsCollectionInterface(i) ? KernelTypes.ModelsOf(KernelTypes.Compilation.GetTypeByMetadataName("System.Collections.Generic.List`1").Construct(i.TypeArguments[0]))
-            : Enumerable.Empty<ModelMap>();
+            : Enumerable.Empty<HeapMap>();
 
         /// <summary>The models a function may read: those it, or what it calls, may (every one, of one an override may answer).</summary>
         private IEnumerable<string> ModelsRead(IMethodSymbol m)
         {
             m = m.OriginalDefinition;
             var of = Engine.IsOverridable(m) || ReadsWholeState(m) ? _modelsRead.Values.SelectMany(x => x)
-                : new[] { m }.Concat(_reaches.TryGetValue(m, out var r) ? r : Enumerable.Empty<IMethodSymbol>()).SelectMany(x => _modelsRead.TryGetValue(x, out var ms) ? ms : Enumerable.Empty<ModelMap>());
+                : new[] { m }.Concat(_reaches.TryGetValue(m, out var r) ? r : Enumerable.Empty<IMethodSymbol>()).SelectMany(x => _modelsRead.TryGetValue(x, out var ms) ? ms : Enumerable.Empty<HeapMap>());
             foreach (var model in of.Where(x => x != null))
             {
                 _functionModels[model.Name] = model;
@@ -833,7 +833,7 @@ namespace CsVerify.Verifier.Boogie
             }
             // (generic code may read an array's cells as boxes: the boxes' rows, declared where there is generic code)
             var boxes = SharedKinds is { Count: > 0 } || _pending.Any(p => p.Source.Method.IsGenericMethod || p.Source.Method.ContainingType?.IsGenericType == true)
-                ? new[] { new ModelMap { Name = BoxItems, Type = "[Ref][int]Box", Range = BoxKindName } } : new ModelMap[0];
+                ? new[] { MapOf(BoxItems) } : new HeapMap[0];
             var models = _pending.SelectMany(p => p.Source.Models.Values).Concat(_signatures.Values.SelectMany(s => s.Models.Values)).Concat(_functionModels.Values).Concat(boxes)
                 .GroupBy(m => m.Name).Select(g => g.First()).OrderBy(m => m.Name, StringComparer.Ordinal).ToList();
             _printer.Models(models, _pending.SelectMany(p => p.Source.Pairs).Concat(_signatures.Values.SelectMany(s => s.Pairs)).Distinct().ToList());
@@ -943,7 +943,7 @@ namespace CsVerify.Verifier.Boogie
                     }
                     if (frame.Cells)
                     {
-                        frame.AddElementMaps((w ?? new HashSet<string>()).Where(x => x.StartsWith("$E.") || x == BoxItems).OrderBy(x => x, StringComparer.Ordinal));
+                        frame.AddElementMaps((w ?? new HashSet<string>()).Where(x => IsElementMap(x) || x == BoxItems).OrderBy(x => x, StringComparer.Ordinal));
                         p.Source.AddLocal(KLocal.Of($"s{frame.Id}$cells", "[Ref][int]real"));
                         p.Source.AddLocal(KLocal.Of($"s{frame.Id}$cowner", "[Ref][int]Inst"));
                         foreach (var map in frame.ElementMaps)
@@ -954,9 +954,8 @@ namespace CsVerify.Verifier.Boogie
                     // (and the globals its postconditions read as they were)
                     foreach (var g in frame.OldGlobals.Where(g => !p.Source.Locals.Any(l => l.Name == $"s{frame.Id}{g}")).ToList())
                     {
-                        var raw = g.StartsWith("$E.") ? ("[Ref][int]" + ElementValue(g))
-                                // (the boxes' map, where arrays are kept so)
-                                : g == BoxItems ? "[Ref][int]Box"
+                        // (an element map, the boxes' where arrays are kept so, a field's)
+                        var raw = IsElementMap(g) || g == BoxItems ? MapOf(g).Type
                                 : fields.FirstOrDefault(f => FieldMap(f) == g) is ISymbol fs ? $"[Ref]{TypeOf(FieldType(fs))}" : null;
                         if (raw != null)
                         {
@@ -969,7 +968,7 @@ namespace CsVerify.Verifier.Boogie
             foreach (var a in _pending.SelectMany(p => p.Blocks).SelectMany(b => b.Stmts).OfType<MAssert>().Where(a => a.UnlessWritesArrays != null))
             {
                 var cw = writes.TryGetValue(a.UnlessWritesArrays, out var w) || writes.TryGetValue(a.UnlessWritesArrays.OriginalDefinition, out w) ? w : new HashSet<string>();
-                bool arrays = cw.Any(x => x.StartsWith("$E.") || x == BoxItems), writesFields = cw.Any(x => x.StartsWith("$F.") && !_printer.OwnedMaps.Contains(x));
+                bool arrays = cw.Any(x => IsElementMap(x) || x == BoxItems), writesFields = cw.Any(x => IsObjectMap(x) && !_printer.OwnedMaps.Contains(x));
                 // (a callee of the program's that writes only arrays it makes, as the Engine's MayWriteHeap infers it: none of ours)
                 var uw = a.UnlessWritesArrays;
                 if (arrays && uw.DeclaringSyntaxReferences.Length > 0 && KernelTypes.MayWriteHeap != null && !KernelTypes.MayWriteHeap(uw))
@@ -987,7 +986,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 foreach (var keep in p.Blocks.SelectMany(b => b.Stmts).OfType<MKeep>().Where(k => !k.After))
                 {
-                    foreach (var (name, type) in _printer.StateMaps)
+                    foreach (var (name, type) in _printer.StateMaps.Select(m => (m.Name, m.Type)))
                     {
                         p.Source.AddLocal(KLocal.Of($"k${keep.Id}{name}", type));
                     }
@@ -998,7 +997,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 foreach (var cf in p.Blocks.SelectMany(b => b.Stmts).OfType<HConfinedFrame>())
                 {
-                    foreach (var (name, type) in _printer.StateMaps)
+                    foreach (var (name, type) in _printer.StateMaps.Select(m => (m.Name, m.Type)))
                     {
                         p.Source.AddLocal(KLocal.Of($"c${cf.Head}{name}", type));
                     }
@@ -1015,7 +1014,7 @@ namespace CsVerify.Verifier.Boogie
                 foreach (var frame in p.Blocks.SelectMany(b => b.Stmts).OfType<HLoopFrame>())
                 {
                     frame.Allocates |= frame.Calls.Any(c => !(writes.TryGetValue(c.callee, out var cw) || writes.TryGetValue(c.callee.OriginalDefinition, out cw)) || cw.Contains("$Alloc"));
-                    foreach (var (map, type) in _printer.StateMaps)
+                    foreach (var (map, type) in _printer.StateMaps.Select(m => (m.Name, m.Type)))
                     {
                         if (LoopKeeps(frame, map, procedures, writes, any) is HLoopFrame.Kept kept)
                         {
@@ -1330,7 +1329,7 @@ namespace CsVerify.Verifier.Boogie
         private bool Reads(MExpr e, HashSet<string> mine, HashSet<IMethodSymbol> own) => e switch
         {
             // (an array's cells: its element type's map, or the boxes' where they are kept so, which a list's items are in too)
-            MOp { Op: "sel" } s when s.Args.Length == 3 && s.Args[0] is MVar map && (map.Name.StartsWith("$E.") || map.Name == BoxItems) =>
+            MOp { Op: "sel" } s when s.Args.Length == 3 && s.Args[0] is MVar map && (IsElementMap(map.Name) || map.Name == BoxItems) =>
                 s.Args[1] is MVar a && mine.Contains(a.Name) && Reads(s.Args[2], mine, own),
             MOp op => op.Args.All(x => Reads(x, mine, own)),
             MQuant q => (q.Range == null || Reads(q.Range, mine, own)) && Reads(q.Body, mine, own),
@@ -1459,7 +1458,7 @@ namespace CsVerify.Verifier.Boogie
         {
             var kept = new HLoopFrame.Kept { Map = map };
             bool written = false;
-            bool Same(MExpr e) => e is MLit || e is MVar v && !frame.Assigned.Contains(v.Name) && !v.Name.StartsWith("$");
+            bool Same(MExpr e) => e is MLit || e is MVar v && !frame.Assigned.Contains(v.Name) && !IsHeapMap(v.Name);
             // (a set of objects that reads no state: these, and their unions)
             bool SameSet(MExpr e) => Same(e) || e is MOp { Op: "set.union" } u && u.Args.All(SameSet) || e is MOp { Op: "set.of" or "set.ofbox", Args: [var of] } && Same(of);
             foreach (var (_, at) in frame.Stores.Where(s => s.map == map))
@@ -1605,7 +1604,7 @@ namespace CsVerify.Verifier.Boogie
                     continue;
                 }
                 // (the boxes' map holds arrays' cells too: kept only where the body writes no array a caller had)
-                var kept = all ? new HashSet<string>() : new HashSet<string>(_allMaps.Where(x => x.StartsWith("$F.") &&
+                var kept = all ? new HashSet<string>() : new HashSet<string>(_allMaps.Where(x => IsObjectMap(x) &&
                     (x != BoxItems || KernelTypes.MayWriteHeap != null && !KernelTypes.MayWriteHeap(p.Source.Method))));
                 if (!all)
                 {

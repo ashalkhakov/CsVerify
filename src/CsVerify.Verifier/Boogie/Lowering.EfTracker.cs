@@ -27,7 +27,7 @@ namespace CsVerify.Verifier.Boogie
     internal sealed partial class Lowering
     {
         private const int EfDetached = 0, Unchanged = 1, Deleted = 2, Modified = 3, Added = 4;
-        private const string StateMap = "$F.$ef.State", UnsavedMap = "$F.$ef.Unsaved", InTxMap = "$F.$ef.InTx";
+        private const string StateMap = TrackerState, UnsavedMap = TrackerUnsaved, InTxMap = TrackerInTx;
 
         /// <summary>The method's own record (locals, set at entry), where the program references EF Core.</summary>
         private string _failed, _savedAlone, _stale, _read;
@@ -42,21 +42,9 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>The tracker's maps, models of the program (Lowering.Ef's EfNotYet calls this first).</summary>
         private void TrackerModels()
         {
-            _p.Models[StateMap] = new ModelMap
-            {
-                Name = StateMap,
-                Type = "[Ref][Ref]int",
-            };
-            _p.Models[UnsavedMap] = new ModelMap
-            {
-                Name = UnsavedMap,
-                Type = "[Ref]bool",
-            };
-            _p.Models[InTxMap] = new ModelMap
-            {
-                Name = InTxMap,
-                Type = "[Ref]bool",
-            };
+            _p.Models[StateMap] = MapOf(StateMap);
+            _p.Models[UnsavedMap] = MapOf(UnsavedMap);
+            _p.Models[InTxMap] = MapOf(InTxMap);
             _failed = "ef$failed";
             _savedAlone = "ef$savedAlone";
             _stale = "ef$stale";

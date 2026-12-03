@@ -143,7 +143,7 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>An element map's Boogie type of value.</summary>
         public static string ElementValue(SpecialType t) => t == SpecialType.System_Boolean ? "bool" : t == SpecialType.System_Object ? "Ref" :
             t == SpecialType.System_Single ? "float24e8" : t == SpecialType.System_Double ? "float53e11" : "int";
-        public static string ElementValue(string map) => map == BoxItems ? "Box" : ElementValue(ElementTypes.First(t => ElementMap(t) == map));
+        public static string ElementValue(string map) => MapOf(map).Value;
 
         /// <summary>An array's element type: a scalar, or a reference (an object, an interface's, a string, object).</summary>
         public static bool IsElement(ITypeSymbol t) => IsBoxElement(t) || Scalar(t) || FloatArrays && IsFloating(t) || RefArrays && (IsClass(t) || IsInterface(t) || IsString(t) || IsStruct(t) || IsData(t) || IsNullableValue(t) || t?.SpecialType == SpecialType.System_Object ||
@@ -1143,78 +1143,137 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>A kind's Boogie type.</summary>
         public static string BoogieOf(string kind) => kind == "Ref" ? "Ref" : kind == "Boolean" ? "bool" : kind == BoxKindName ? "Box" : "int";
 
-        /// <summary>A model map: its name, its Boogie type, and the kind of what it holds where that has a range (else null).</summary>
-        public sealed class ModelMap
+        /// <summary>What a map of the heap is of: what is allocated, a tree's roots, arrays' cells, a field, a collection's model, EF's tracker.</summary>
+        public enum MapKind { Allocated, Root, Elements, Field, Model, Tracker }
+
+        /// <summary>
+        /// A map of the heap, a global of the program: what it is of, the types of its indices after the object, its
+        /// values' type, and their kind where that has a range (else null). Declared where its name is made, once a
+        /// run (Declared), and found by its name (MapOf).
+        /// </summary>
+        public sealed class HeapMap
         {
-            public string Name, Type, Range;
+            public string Name, Range;
+            public MapKind Kind;
+            public string[] Keys = new string[0];
+            /// <summary>A field's symbol.</summary>
+            public ISymbol Field;
+            private string _value;
+
+            public string Value
+            {
+                get => _value ??= TypeOf(FieldType(Field));
+                set => _value = value;
+            }
+
+            /// <summary>An object's row: its indices to its values.</summary>
+            public string Row => string.Concat(Keys.Select(k => $"[{k}]")) + Value;
+
+            public string Type => "[Ref]" + Row;
+
+            /// <summary>The index of its rows where they hold references or boxes, one index each (null of any other map).</summary>
+            public string HeldKey => Keys.Length == 1 && Value is "Ref" or "Box" && Keys[0] is "int" or "Ref" or "bool" or "Box" ? Keys[0] : null;
         }
 
-        public const string SizeMap = "$F.$M.Size", VersionMap = "$F.$M.Version";
+        public const string AllocMap = "$Alloc", RootMap = "$root";
+        public const string SizeMap = "$F.$M.Size", VersionMap = "$F.$M.Version", LengthMap = "$F.$M.Length";
+        public const string TrackerState = "$F.$ef.State", TrackerUnsaved = "$F.$ef.Unsaved", TrackerInTx = "$F.$ef.InTx";
+
+        /// <summary>In a set of maps written: any of a collection's models.</summary>
+        public const string AnyModel = "$M.";
+
+        [System.ThreadStatic] private static Dictionary<string, HeapMap> _heapMaps;
+
+        /// <summary>The maps every program may have: their names are constants.</summary>
+        private static Dictionary<string, HeapMap> NoMapsYet() => new[]
+        {
+            new HeapMap { Name = AllocMap, Kind = MapKind.Allocated, Value = "bool" },
+            new HeapMap { Name = RootMap, Kind = MapKind.Root, Value = "Ref" },
+            new HeapMap { Name = SizeMap, Kind = MapKind.Model, Value = "int" },
+            new HeapMap { Name = LengthMap, Kind = MapKind.Model, Value = "int" },
+            new HeapMap { Name = VersionMap, Kind = MapKind.Model, Value = "int" },
+            new HeapMap { Name = BoxItems, Kind = MapKind.Model, Keys = new[] { "int" }, Value = "Box", Range = BoxKindName },
+            new HeapMap { Name = TrackerState, Kind = MapKind.Tracker, Keys = new[] { "Ref" }, Value = "int" },
+            new HeapMap { Name = TrackerUnsaved, Kind = MapKind.Tracker, Value = "bool" },
+            new HeapMap { Name = TrackerInTx, Kind = MapKind.Tracker, Value = "bool" },
+        }.ToDictionary(m => m.Name);
+
+        /// <summary>A run starts: no map but those every program may have.</summary>
+        public static void ForgetHeapMaps() => _heapMaps = NoMapsYet();
+
+        /// <summary>The heap's map of this name (null: the name of something else, a local's).</summary>
+        public static HeapMap MapOf(string name) => name != null && (_heapMaps ??= NoMapsYet()).TryGetValue(name, out var m) ? m : null;
+
+        /// <summary>The map of this name, declared by this where none was.</summary>
+        private static HeapMap Declared(HeapMap map)
+        {
+            if ((_heapMaps ??= NoMapsYet()).TryGetValue(map.Name, out var before))
+            {
+                return before;
+            }
+            _heapMaps.Add(map.Name, map);
+            return map;
+        }
+
+        /// <summary>A map of the heap, of any kind.</summary>
+        public static bool IsHeapMap(string name) => MapOf(name) != null;
+
+        /// <summary>A map from an object to its value or its row: a field's, a model's, the tracker's.</summary>
+        public static bool IsObjectMap(string name) => MapOf(name) is { Kind: MapKind.Field or MapKind.Model or MapKind.Tracker };
+
+        /// <summary>A map of arrays' cells.</summary>
+        public static bool IsElementMap(string name) => MapOf(name) is { Kind: MapKind.Elements };
+
+        /// <summary>A map an object's state is in: its fields' and models', its cells'.</summary>
+        public static bool IsObjectState(string name) => IsObjectMap(name) || IsElementMap(name);
+
+        /// <summary>A collection's model, or a stub's.</summary>
+        public static bool IsModelMap(string name) => MapOf(name) is { Kind: MapKind.Model };
 
         /// <summary>A collection's model by name (Size, Version, Items, Members, Domain, Entries), for its type's kinds.</summary>
-        public static ModelMap ModelOf(string model, INamedTypeSymbol collection)
+        public static HeapMap ModelOf(string model, INamedTypeSymbol collection)
         {
             // (elements, keys and values kept as boxes: of a type parameter, of a shared kind)
             var args = collection.TypeArguments.Select(a => BoxStored(a) ? BoxKindName : Kind(a)).ToArray();
+            HeapMap Model(string name, string value, string key = null, string range = null) => Declared(new HeapMap
+            {
+                Name = name,
+                Kind = MapKind.Model,
+                Keys = key == null ? new string[0] : new[] { key },
+                Value = value,
+                Range = range,
+            });
             return model switch
             {
                 // (a builder's length: a map of its own, so that no list is thought to be one)
-                "Size" when CollectionKind(collection) == "StringBuilder" => new ModelMap
-                {
-                    Name = "$F.$M.Length",
-                    Type = "[Ref]int",
-                },
-                "Size" => new ModelMap
-                {
-                    Name = SizeMap,
-                    Type = "[Ref]int",
-                },
-                "Version" => new ModelMap
-                {
-                    Name = VersionMap,
-                    Type = "[Ref]int",
-                },
-                "Items" => new ModelMap
-                {
-                    Name = "$F.$M.Items." + args[0],
-                    Type = $"[Ref][int]{BoogieOf(args[0])}",
-                    Range = args[0],
-                },
-                "Members" => new ModelMap
-                {
-                    Name = "$F.$M.Members." + args[0],
-                    Type = $"[Ref][{BoogieOf(args[0])}]bool",
-                },
-                "Domain" => new ModelMap
-                {
-                    Name = "$F.$M.Domain." + args[0],
-                    Type = $"[Ref][{BoogieOf(args[0])}]bool",
-                },
-                "Entries" => new ModelMap
-                {
-                    Name = $"$F.$M.Entries.{args[0]}.{args[1]}",
-                    Type = $"[Ref][{BoogieOf(args[0])}]{BoogieOf(args[1])}",
-                    Range = args[1],
-                },
+                "Size" when CollectionKind(collection) == "StringBuilder" => MapOf(LengthMap),
+                "Size" => MapOf(SizeMap),
+                "Version" => MapOf(VersionMap),
+                "Items" => Model("$F.$M.Items." + args[0], BoogieOf(args[0]), "int", args[0]),
+                "Members" => Model("$F.$M.Members." + args[0], "bool", BoogieOf(args[0])),
+                "Domain" => Model("$F.$M.Domain." + args[0], "bool", BoogieOf(args[0])),
+                "Entries" => Model($"$F.$M.Entries.{args[0]}.{args[1]}", BoogieOf(args[1]), BoogieOf(args[0]), args[1]),
                 _ => null,
             };
         }
 
         /// <summary>All of a collection's models (what a member that changes it may change).</summary>
         /// <summary>A model a stub declares ([Model] static R M(T o, int i, ...)): a map of objects (and its other arguments) to its values.</summary>
-        public static ModelMap UserModel(IMethodSymbol m)
+        public static HeapMap UserModel(IMethodSymbol m)
         {
-            var keys = string.Concat(m.Parameters.Skip(1).Select(p => "[" + TypeOf(p.Type) + "]"));
+            var keys = m.Parameters.Skip(1).Select(p => TypeOf(p.Type)).ToArray();
             var kind = Scalar(m.ReturnType) ? Sp(m.ReturnType).ToString().Substring("System_".Length) : null;
-            return new ModelMap
+            return Declared(new HeapMap
             {
                 Name = "$F.$M.User." + Ident(m.ContainingType.ToDisplayString() + "." + m.Name),
-                Type = "[Ref]" + keys + TypeOf(m.ReturnType),
+                Kind = MapKind.Model,
+                Keys = keys,
+                Value = TypeOf(m.ReturnType),
                 Range = keys.Length == 0 ? null : kind,
-            };
+            });
         }
 
-        public static IEnumerable<ModelMap> ModelsOf(INamedTypeSymbol collection) =>
+        public static IEnumerable<HeapMap> ModelsOf(INamedTypeSymbol collection) =>
             (CollectionKind(collection) switch
             {
                 "Dictionary" => new[] { "Size", "Version", "Domain", "Entries" },
@@ -1478,7 +1537,12 @@ namespace CsVerify.Verifier.Boogie
             : s.OriginalDefinition is IFieldSymbol f ? f.Type : ((IPropertySymbol)s.OriginalDefinition).Type;
 
         /// <summary>A field's map: object (null for a static field's one object) to value.</summary>
-        public static string FieldMap(ISymbol s) => "$F." + Ident(MetadataEntities.Instantiated(s).ContainingType.ToDisplayString() + "." + s.Name);
+        public static string FieldMap(ISymbol s) => Declared(new HeapMap
+        {
+            Name = "$F." + Ident(MetadataEntities.Instantiated(s).ContainingType.ToDisplayString() + "." + s.Name),
+            Kind = MapKind.Field,
+            Field = s,
+        }).Name;
 
         /// <summary>The fields of a class an object of it has (the static ones aren't its).</summary>
         public static IEnumerable<ISymbol> InstanceFields(ITypeSymbol t)
@@ -1572,7 +1636,13 @@ namespace CsVerify.Verifier.Boogie
             IsSeqValue(t) ? "[int]" + (((INamedTypeSymbol)t).TypeArguments[0].SpecialType == SpecialType.System_Boolean ? "bool" : "int") :
             IsRef(t) || IsView(t) || IsShare(t) || IsString(t) || IsException(t) || IsDelegate(t) || IsPair(t) || IsData(t) || IsToken(t) || IsGivenTask(t) || IsTuple(t) || IsStruct(t) || IsSpan(t) || IsNullableValue(t) || IsQueryHandle(t) || IsEfTransaction(t) || IsEfFactory(t) || IsSemaphore(t) ? "Ref" : t.SpecialType == SpecialType.System_Boolean ? "bool" : "int";
 
-        public static string ElementMap(SpecialType t) => "$E." + t.ToString().Substring("System_".Length);
+        public static string ElementMap(SpecialType t) => Declared(new HeapMap
+        {
+            Name = "$E." + t.ToString().Substring("System_".Length),
+            Kind = MapKind.Elements,
+            Keys = new[] { "int" },
+            Value = ElementValue(t),
+        }).Name;
 
         /// <summary>The map of an array type's elements.</summary>
         public static string Elements(ITypeSymbol array) => BoxStored(((IArrayTypeSymbol)array).ElementType) ? BoxItems : ElementMap(IsRefArray(array) ? SpecialType.System_Object : Sp(((IArrayTypeSymbol)array).ElementType));

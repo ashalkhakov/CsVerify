@@ -553,7 +553,7 @@ namespace CsVerify.Verifier.Boogie
                                                   ts.TargetMethod.ContainingType?.ToDisplayString() == "CsVerify.Ef.Tracker":
                 {
                     var args = ts.Arguments.OrderBy(a => a.Parameter.Ordinal).ToList();
-                    _p.Models[StateMap] = new ModelMap { Name = StateMap, Type = "[Ref][Ref]int" };
+                    _p.Models[StateMap] = MapOf(StateMap);
                     return State(Spec(Unconverted(args[0].Value), result), Spec(Unconverted(args[1].Value), result));
                 }
                 // (a list's model: its size, its version, its elements; Count and the indexer as their contracts say)

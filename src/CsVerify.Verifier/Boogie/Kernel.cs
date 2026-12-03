@@ -1045,7 +1045,7 @@ namespace CsVerify.Verifier.Boogie
     internal sealed class KConfinedFrame : KStmt
     {
         public int Head;
-        /// <summary>Each local (its Boogie name), with the maps the loop writes through it ("$M." for any of a collection's models).</summary>
+        /// <summary>Each local (its Boogie name), with the maps the loop writes through it (AnyModel for any of a collection's models).</summary>
         public Dictionary<string, HashSet<string>> Locals = new Dictionary<string, HashSet<string>>();
     }
 
@@ -1214,7 +1214,7 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>The library's members it calls (list members, by their stub contracts).</summary>
         public HashSet<IMethodSymbol> LibCalls = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
         /// <summary>The collections' models it names.</summary>
-        public Dictionary<string, KernelTypes.ModelMap> Models = new Dictionary<string, KernelTypes.ModelMap>();
+        public Dictionary<string, KernelTypes.HeapMap> Models = new Dictionary<string, KernelTypes.HeapMap>();
         /// <summary>The kinds of the dictionaries' pairs it reads (key kind, value kind).</summary>
         public HashSet<(string key, string value)> Pairs = new HashSet<(string, string)>();
         /// <summary>The predicates it names.</summary>

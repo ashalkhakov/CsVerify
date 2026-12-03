@@ -1558,7 +1558,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             }
             var t = Declare("t$" + _temps++, type);
             Emit(KNewCollection.Of(t, ModelsOf(type).Select(model =>
-                (model.Name, same ? Sel(model.Name, new KVar(from)) : (KExpr)new KVar(LinqMap(model.Type.Substring("[Ref]".Length))))).ToArray()));
+                (model.Name, same ? Sel(model.Name, new KVar(from)) : (KExpr)new KVar(LinqMap(model.Row)))).ToArray()));
             if (ModelsOf(type).Any(model => model.Name == SizeMap))
             {
                 Emit(KAssume.Of(Ge(Sel(SizeMap, new KVar(t)), KLit.Zero)));

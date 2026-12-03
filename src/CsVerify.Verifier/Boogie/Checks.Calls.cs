@@ -407,7 +407,7 @@ namespace CsVerify.Verifier.Boogie
             switch (x)
             {
                 case MVar v when v.Name == "psnap": return new MVar($"s{frame.Id}$psnap");
-                case MVar v when v.Name.StartsWith("$"):
+                case MVar v when IsHeapMap(v.Name):
                     frame.AddOldGlobal(v.Name);
                     return new MVar($"s{frame.Id}{v.Name}");
                 // (a function over a predicate: of the snapshot as it was, at no layer and of no maps)

@@ -934,7 +934,7 @@ namespace CsVerify.Verifier.Boogie
     internal sealed class HConfinedFrame : IHeapStmt
     {
         public int Head;
-        /// <summary>Each local (its Boogie name), with the maps the loop writes through it ("$M." for any of a collection's models).</summary>
+        /// <summary>Each local (its Boogie name), with the maps the loop writes through it (AnyModel for any of a collection's models).</summary>
         public Dictionary<string, HashSet<string>> Locals = new Dictionary<string, HashSet<string>>();
 
         public bool RemoveLocal(string key) => Locals.Remove(key);

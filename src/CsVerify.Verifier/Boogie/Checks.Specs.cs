@@ -37,8 +37,8 @@ namespace CsVerify.Verifier.Boogie
             switch (e)
             {
                 case MLit or MBound: return true;
-                case MVar v: return v.Name != "$Alloc";
-                case MOp { Op: "sel" } s when s.Args[0] is MVar map && (map.Name.StartsWith("$F.") || map.Name.StartsWith("$E.")):
+                case MVar v: return v.Name != AllocMap;
+                case MOp { Op: "sel" } s when s.Args[0] is MVar map && IsObjectState(map.Name):
                     // (an object named by a quantifier's variable: no set of objects says which)
                     if (s.Args[1].HasLooseBound())
                     {
@@ -124,9 +124,9 @@ namespace CsVerify.Verifier.Boogie
             };
 
         /// <summary>The models a collection's [Pure] member is a function of (its version aside); none for another stub's.</summary>
-        public static List<ModelMap> StubModels(IMethodSymbol callee, Contract contract)
+        public static List<HeapMap> StubModels(IMethodSymbol callee, Contract contract)
         {
-            var models = IsCollection(callee.ContainingType) ? ModelsOf((INamedTypeSymbol)callee.ContainingType).Where(m => m.Name != VersionMap).ToList() : new List<ModelMap>();
+            var models = IsCollection(callee.ContainingType) ? ModelsOf((INamedTypeSymbol)callee.ContainingType).Where(m => m.Name != VersionMap).ToList() : new List<HeapMap>();
             // (and the models its stub declares, that its contract reads)
             if (contract != null)
             {

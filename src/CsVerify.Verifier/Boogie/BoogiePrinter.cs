@@ -740,8 +740,8 @@ namespace CsVerify.Verifier.Boogie
         private readonly List<string> _binders = new List<string>();
 
         private static string Map(string name, Context cx) =>
-            cx.MapAt != null && (name.StartsWith("$E.") || name.StartsWith("$F.")) ? cx.MapAt(name) :
-            cx.InFunction && (name.StartsWith("$E.") || name.StartsWith("$F.")) ? cx.Prefix + name : name;
+            cx.MapAt != null && IsObjectState(name) ? cx.MapAt(name) :
+            cx.InFunction && IsObjectState(name) ? cx.Prefix + name : name;
 
         private static string Maps(Context cx) => string.Join(", ", ElementTypes.Select(t => Map(ElementMap(t), cx)));
 
@@ -1255,16 +1255,16 @@ namespace CsVerify.Verifier.Boogie
             // (a state the procedure states or needs a delegate's facts in: the frame axioms relate each later term to it)
             Line("function $named(s: St): bool;");
             Line("function $steady(d: Ref): bool;");
-            var ms = string.Join(", ", _stateMaps.Select(m => $"{m.name}: {m.type}"));
-            var mns = string.Join(", ", _stateMaps.Select(m => m.name));
+            var ms = string.Join(", ", _stateMaps.Select(m => $"{m.Name}: {m.Type}"));
+            var mns = string.Join(", ", _stateMaps.Select(m => m.Name));
             Line($"function $st({ms}): St;");
             foreach (var m in _stateMaps)
             {
-                Line($"function $st.{m.name}(s: St): {m.type};");
+                Line($"function $st.{m.Name}(s: St): {m.Type};");
             }
             if (_stateMaps.Count > 0)
             {
-                var projections = string.Join(" && ", _stateMaps.Select(m => $"$st.{m.name}($s) == {m.name}"));
+                var projections = string.Join(" && ", _stateMaps.Select(m => $"$st.{m.Name}($s) == {m.Name}"));
                 Line($"axiom (forall {ms} :: {{ $st({mns}) }} (var $s := $st({mns}); {projections}));");
             }
             if (UsesState)
@@ -1284,7 +1284,7 @@ namespace CsVerify.Verifier.Boogie
                     }
                 }
             }
-            var modifies = Heap.Globals.Where(maps.Contains).Concat(maps.Where(x => x.StartsWith("$F.")).OrderBy(x => x, System.StringComparer.Ordinal)).ToList();
+            var modifies = Heap.Globals.Where(maps.Contains).Concat(maps.Where(IsObjectMap).OrderBy(x => x, System.StringComparer.Ordinal)).ToList();
             foreach (var key in all)
             {
                 var parts = key.Split('.');
@@ -1340,9 +1340,9 @@ namespace CsVerify.Verifier.Boogie
                 Line($"  free ensures $postS.{key}(d, old({State}){use}{(res == "void" ? "" : ", res")});");
                 // (only what's in its frame changes, of what was allocated: said of an object where the map is read
                 // of it after the call, not of every object known to be allocated, of every map)
-                foreach (var m in _stateMaps.Where(m => modifies.Contains(m.name)))
+                foreach (var m in _stateMaps.Where(m => modifies.Contains(m.Name)))
                 {
-                    Line($"  free ensures (forall o: Ref :: {{ {m.name}[o] }} old($Alloc[o]) && !$frame.{key}(d{use})[o] ==> {m.name}[o] == old({m.name}[o]));");
+                    Line($"  free ensures (forall o: Ref :: {{ {m.Name}[o] }} old($Alloc[o]) && !$frame.{key}(d{use})[o] ==> {m.Name}[o] == old({m.Name}[o]));");
                 }
                 if (res != "void" && PartType(res) == "int")
                 {
@@ -1396,7 +1396,7 @@ namespace CsVerify.Verifier.Boogie
         }
 
         private string StatesAgreeOn(string r) => _stateMaps.Count == 0 ? "true" :
-            $"(forall o: Ref :: {r}[o] ==> {string.Join(" && ", _stateMaps.Select(m => $"$st.{m.name}(s1)[o] == $st.{m.name}(s2)[o]"))})";
+            $"(forall o: Ref :: {r}[o] ==> {string.Join(" && ", _stateMaps.Select(m => $"$st.{m.Name}(s1)[o] == $st.{m.Name}(s2)[o]"))})";
 
         private string PartType(string part) => part == "Ref" ? "Ref" : part == "Boolean" ? "bool" : part == "Box" ? "Box" : "int";
 
@@ -1417,8 +1417,8 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>A call of code whose contract isn't known: anything may change (but what's allocated stays so).</summary>
         public void Havoc(ISet<string> maps)
         {
-            var modifies = Heap.Globals.Where(maps.Contains).Concat(maps.Where(x => x.StartsWith("$F.")).OrderBy(x => x, System.StringComparer.Ordinal)).ToList();
-            foreach (var (name, these) in new[] { ("$havoc", modifies), ("$havocProgram", modifies.Where(x => !x.StartsWith("$F.$M.")).ToList()), ("$havocCallers", modifies) })
+            var modifies = Heap.Globals.Where(maps.Contains).Concat(maps.Where(IsObjectMap).OrderBy(x => x, System.StringComparer.Ordinal)).ToList();
+            foreach (var (name, these) in new[] { ("$havoc", modifies), ("$havocProgram", modifies.Where(x => !IsModelMap(x)).ToList()), ("$havocCallers", modifies) })
             {
                 Line($"procedure {name}();");
                 if (these.Count > 0)
@@ -1462,7 +1462,7 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         public void Await(ISet<string> maps, string suffix = "")
         {
-            var modifies = Heap.Globals.Where(maps.Contains).Concat(maps.Where(x => x.StartsWith("$F.")).OrderBy(x => x, System.StringComparer.Ordinal)).ToList();
+            var modifies = Heap.Globals.Where(maps.Contains).Concat(maps.Where(IsObjectMap).OrderBy(x => x, System.StringComparer.Ordinal)).ToList();
             // (each: always, or where a task the method started may be running alongside, changing nothing if none is;
             // and, for a method of permissions, keeping what they cover)
             foreach (var (name, when, held) in new[] { ("$await", false, false), ("$awaitIf", true, false), ("$awaitHeld", false, true), ("$awaitIfHeld", true, true) })
@@ -1481,9 +1481,9 @@ namespace CsVerify.Verifier.Boogie
                     Line("  free ensures (forall r: Ref :: old($Alloc[r]) ==> $Alloc[r]);");
                 }
                 Line($"  free ensures {InRangeOfMemory};");
-                foreach (var m in _stateMaps.Where(m => modifies.Contains(m.name)))
+                foreach (var m in _stateMaps.Where(m => modifies.Contains(m.Name)))
                 {
-                    Line($"  free ensures (forall o: Ref :: {{ {m.name}[o] }} k[o] ==> {m.name}[o] == old({m.name}[o]));");
+                    Line($"  free ensures (forall o: Ref :: {{ {m.Name}[o] }} k[o] ==> {m.Name}[o] == old({m.Name}[o]));");
                 }
                 if (when)
                 {
@@ -1615,7 +1615,7 @@ namespace CsVerify.Verifier.Boogie
             Line($"procedure {callee.Name}$throws({ps}) returns (ex: Ref);");
             if (modifies.Count > 0)
             {
-                Line($"  modifies {string.Join(", ", Heap.Globals.Where(modifies.Contains).Concat(modifies.Where(x => x.StartsWith("$F.")).OrderBy(x => x, System.StringComparer.Ordinal)))};");
+                Line($"  modifies {string.Join(", ", Heap.Globals.Where(modifies.Contains).Concat(modifies.Where(IsObjectMap).OrderBy(x => x, System.StringComparer.Ordinal)))};");
             }
             Line("  free ensures ex != null;");
             foreach (var (type, cond) in clauses)
@@ -1665,13 +1665,13 @@ namespace CsVerify.Verifier.Boogie
         /// which Boogie assumes wherever it forgets the map (after a call that modifies it, at a loop head).
         /// </summary>
         /// <summary>The memory a delegate's state is: the element maps and the field maps (with their types).</summary>
-        private readonly List<(string name, string type)> _stateMaps = new List<(string, string)>();
+        private readonly List<HeapMap> _stateMaps = new List<HeapMap>();
 
         /// <summary>Some procedure reads a collection through an interface: the state ($st) is declared, and its functions.</summary>
         public bool UsesState;
 
         /// <summary>This state, as delegates take it.</summary>
-        private string State => $"$st({string.Join(", ", _stateMaps.Select(m => m.name))})";
+        private string State => $"$st({string.Join(", ", _stateMaps.Select(m => m.Name))})";
 
         /// <summary>
         /// The collections' models: maps as fields are (a size never negative, what an integer's holds in its range); and
@@ -1686,27 +1686,26 @@ namespace CsVerify.Verifier.Boogie
             }
         }
 
-        public void Models(List<ModelMap> models, List<(string key, string value)> pairs)
+        public void Models(List<HeapMap> models, List<(string key, string value)> pairs)
         {
             foreach (var m in models)
             {
                 string where = "";
-                if (m.Name == SizeMap || m.Name == "$F.$M.Length")
+                if (m.Name == SizeMap || m.Name == LengthMap)
                 {
                     // (a Count, an int: read through an interface it is this map's value, with no getter's result to bound it)
                     where = $" where (forall o: Ref :: 0 <= {m.Name}[o] && {m.Name}[o] <= 2147483647)";
                 }
                 else if (m.Range != null && RangeOfKind(m.Range, "x") != null)
                 {
-                    var key = m.Type.Substring("[Ref][".Length, m.Type.IndexOf(']', 5) - "[Ref][".Length);
-                    where = $" where (forall o: Ref, j: {key} :: {RangeOfKind(m.Range, $"{m.Name}[o][j]")})";
+                    where = $" where (forall o: Ref, j: {m.Keys[0]} :: {RangeOfKind(m.Range, $"{m.Name}[o][j]")})";
                 }
-                else if (HeldKey(m.Type) is string held)
+                else if (m.HeldKey is string held)
                 {
-                    HeldDeclared(held, m.Type.EndsWith("]Box"));
+                    HeldDeclared(held, m.Value == "Box");
                 }
                 Line($"var {m.Name}: {m.Type}{where};");
-                _stateMaps.Add((m.Name, m.Type));
+                _stateMaps.Add(m);
                 _modelTypes[m.Name] = m.Type;
             }
             foreach (var k in pairs.Select(p => p.key).Distinct().OrderBy(x => x, System.StringComparer.Ordinal))
@@ -1738,18 +1737,10 @@ namespace CsVerify.Verifier.Boogie
         {
             get
             {
-                var held = _stateMaps.Where(m => HeldKey(m.type) != null).Select(m => $"$held.{HeldKey(m.type)}{(m.type.EndsWith("]Box") ? ".Box" : "")}({m.name}, $Alloc)").ToList();
+                var held = _stateMaps.Where(m => m.HeldKey != null).Select(m => $"$held.{m.HeldKey}{(m.Value == "Box" ? ".Box" : "")}({m.Name}, $Alloc)").ToList();
                 return held.Count == 0 ? "true" : string.Join(" && ", held);
             }
         }
-
-        /// <summary>
-        /// The key of a map from an object to rows of references, [Ref][K]Ref, or of boxes, [Ref][K]Box (a box is of an
-        /// object, or of none: $unbox.Ref of it is null); null of any other.
-        /// </summary>
-        private static string HeldKey(string type) =>
-            type.StartsWith("[Ref][") && (type.EndsWith("]Ref") || type.EndsWith("]Box")) && type.IndexOf(']', 5) == type.Length - "]Ref".Length
-                ? type.Substring("[Ref][".Length, type.IndexOf(']', 5) - "[Ref][".Length) : null;
 
         private readonly HashSet<string> _heldDeclared = new HashSet<string>();
 
@@ -1812,7 +1803,7 @@ namespace CsVerify.Verifier.Boogie
         private HashSet<string> _fixedMaps = new HashSet<string>();
 
         /// <summary>The memory's maps, with their types (once the fields and models are declared).</summary>
-        public IReadOnlyList<(string name, string type)> StateMaps => _stateMaps;
+        public IReadOnlyList<HeapMap> StateMaps => _stateMaps;
 
         public void Fields(IEnumerable<ISymbol> fields)
         {
@@ -1820,11 +1811,11 @@ namespace CsVerify.Verifier.Boogie
             _fixedMaps = fields.Where(KernelTypes.FixedOnceMade).Select(FieldMap).ToHashSet();
             foreach (var t in ElementTypes)
             {
-                _stateMaps.Add((ElementMap(t), "[Ref][int]" + ElementValue(t)));
+                _stateMaps.Add(MapOf(ElementMap(t)));
             }
             foreach (var f in fields.OrderBy(FieldMap, System.StringComparer.Ordinal))
             {
-                _stateMaps.Add((FieldMap(f), $"[Ref]{TypeOf(FieldType(f))}"));
+                _stateMaps.Add(MapOf(FieldMap(f)));
             }
             foreach (var f in fields.OrderBy(FieldMap, System.StringComparer.Ordinal))
             {
@@ -1880,7 +1871,7 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         /// <summary>Does it read memory, or a procedure's state (a global, a snapshot, a function of the memory)?</summary>
         private static bool ReadsMemory(MExpr e) =>
-            e.Subterms().Any(x => x is MFnApp or MOp { Op: "old" } || x is MVar v && (v.Name.StartsWith("$") || v.Name == "psnap"));
+            e.Subterms().Any(x => x is MFnApp or MOp { Op: "old" } || x is MVar v && (IsHeapMap(v.Name) || v.Name == "psnap"));
 
 
         /// <summary>Does it speak of snapshots (a function over a predicate)?</summary>
@@ -1929,7 +1920,7 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>An expression of these variables and the memory's maps alone (no snapshot, no local, no old).</summary>
         private bool Closed(MExpr e, HashSet<string> vars) => e switch
         {
-            MVar v => vars.Contains(v.Name) || _stateMaps.Any(m => m.name == v.Name),
+            MVar v => vars.Contains(v.Name) || _stateMaps.Any(m => m.Name == v.Name),
             MLit or MBound => true,
             MOp { Op: "old" } => false,
             MOp op => op.Args.All(a => Closed(a, vars)),
@@ -2113,15 +2104,15 @@ namespace CsVerify.Verifier.Boogie
             {
                 return (false, null, false);
             }
-            if (map.StartsWith("$E.") && (!p.Source.Abstract || p.Source.Opaque) && p.Frame == null && KernelTypes.MayWriteHeap != null && !KernelTypes.MayWriteHeap(p.Source.Method))
+            if (IsElementMap(map) && (!p.Source.Abstract || p.Source.Opaque) && p.Frame == null && KernelTypes.MayWriteHeap != null && !KernelTypes.MayWriteHeap(p.Source.Method))
             {
                 return (true, null, false);
             }
-            if (map.StartsWith("$F.") && !anyWrites.Contains(map))
+            if (IsObjectMap(map) && !anyWrites.Contains(map))
             {
                 return (true, null, p.Source.IsCtor);
             }
-            return p.Frame != null && (map.StartsWith("$F.") || map.StartsWith("$E.")) ? (true, p.Frame, false) : (false, null, false);
+            return p.Frame != null && IsObjectState(map) ? (true, p.Frame, false) : (false, null, false);
         }
 
         /// <summary>The procedure being printed speaks of delegates (HeldOfMemory is said in it).</summary>
@@ -2181,7 +2172,7 @@ namespace CsVerify.Verifier.Boogie
             Line($"procedure {inlined}{p.Source.Name}({ps}){ret}{(p.Source.Abstract ? ";" : "")}", Undecided(p));
             if (modifies.Count > 0)
             {
-                Line($"  modifies {string.Join(", ", Heap.Globals.Where(modifies.Contains).Concat(modifies.Where(x => x.StartsWith("$F.")).OrderBy(x => x, System.StringComparer.Ordinal)))};");
+                Line($"  modifies {string.Join(", ", Heap.Globals.Where(modifies.Contains).Concat(modifies.Where(IsObjectMap).OrderBy(x => x, System.StringComparer.Ordinal)))};");
             }
             if (modifies.Contains("$Alloc"))
             {
@@ -2198,13 +2189,13 @@ namespace CsVerify.Verifier.Boogie
             // (a method that writes only arrays it makes (the Engine's MayWriteHeap): every other array as it was)
             if ((!p.Source.Abstract || p.Source.Opaque) && p.Frame == null && KernelTypes.MayWriteHeap != null && !KernelTypes.MayWriteHeap(p.Source.Method))
             {
-                foreach (var map in modifies.Where(x => x.StartsWith("$E.")).OrderBy(x => x, System.StringComparer.Ordinal))
+                foreach (var map in modifies.Where(IsElementMap).OrderBy(x => x, System.StringComparer.Ordinal))
                 {
                     Line($"  free ensures (forall o: Ref :: {{ {map}[o] }} old($Alloc[o]) ==> {map}[o] == old({map}[o]));");
                 }
             }
             // (a field written only at this object, in its constructor, or at objects allocated since: the same at every other)
-            foreach (var map in modifies.Where(x => x.StartsWith("$F.") && !anyWrites.Contains(x) && !OwnedMaps.Contains(x)).OrderBy(x => x, System.StringComparer.Ordinal))
+            foreach (var map in modifies.Where(x => IsObjectMap(x) && !anyWrites.Contains(x) && !OwnedMaps.Contains(x)).OrderBy(x => x, System.StringComparer.Ordinal))
             {
                 Line($"  free ensures (forall o: Ref :: {{ {map}[o] }} {(p.Source.IsCtor ? "o != this && " : "")}old($Alloc[o]) ==> {map}[o] == old({map}[o]));");
             }
@@ -2227,11 +2218,11 @@ namespace CsVerify.Verifier.Boogie
             if (p.Frame != null)
             {
                 var w = E(Old(p.Frame), cx);
-                foreach (var map in modifies.Where(x => x.StartsWith("$F.") && !OwnedMaps.Contains(x)).OrderBy(x => x, System.StringComparer.Ordinal))
+                foreach (var map in modifies.Where(x => IsObjectMap(x) && !OwnedMaps.Contains(x)).OrderBy(x => x, System.StringComparer.Ordinal))
                 {
                     Line($"  free ensures (forall o: Ref :: {{ {map}[o] }} old($Alloc[o]) && !{w}[o] ==> {map}[o] == old({map}[o]));");
                 }
-                foreach (var map in modifies.Where(x => x.StartsWith("$E.")).OrderBy(x => x, System.StringComparer.Ordinal))
+                foreach (var map in modifies.Where(IsElementMap).OrderBy(x => x, System.StringComparer.Ordinal))
                 {
                     Line($"  free ensures (forall a: Ref, i: int :: {{ {map}[a][i] }} old($Alloc[a]) && !{w}[a] ==> {map}[a][i] == old({map}[a][i]));");
                 }
@@ -2743,13 +2734,13 @@ namespace CsVerify.Verifier.Boogie
                 case MKeep keep when !keep.After:
                     foreach (var m in _stateMaps)
                     {
-                        Line($"    k${keep.Id}{m.name} := {m.name};");
+                        Line($"    k${keep.Id}{m.Name} := {m.Name};");
                     }
                     return;
                 case MKeep keep:
                     foreach (var m in _stateMaps)
                     {
-                        Line($"    assume (forall o: Ref :: ({string.Join(" || ", keep.Keep.Select(x => $"o == {E(new MVar(x), cx)}"))}) ==> {m.name}[o] == k${keep.Id}{m.name}[o]);");
+                        Line($"    assume (forall o: Ref :: ({string.Join(" || ", keep.Keep.Select(x => $"o == {E(new MVar(x), cx)}"))}) ==> {m.Name}[o] == k${keep.Id}{m.Name}[o]);");
                     }
                     return;
                 // (a path of its own, which ends where it ends)
@@ -2859,7 +2850,7 @@ namespace CsVerify.Verifier.Boogie
                     foreach (var x in new[] { "perm", "pinst", "owner", "psnap", "$Alloc" }.Concat(KernelTypes.Trees ? new[] { "$root" } : new string[0]).Concat(frame.Maps).Concat(frame.Fields ? new[] { "fperm", "fowner" } : new string[0])
                                  .Concat(frame.Cells ? new[] { "cells", "cowner" }.Concat(frame.ElementMaps) : new string[0]).Concat(frame.OldGlobals).Distinct())
                     {
-                        Line($"    s{frame.Id}{(x.StartsWith("$") ? "" : "$")}{x} := {x};");
+                        Line($"    s{frame.Id}{(IsHeapMap(x) ? "" : "$")}{x} := {x};");
                     }
                     return;
                 case MCallFrame frame:
@@ -2961,7 +2952,7 @@ namespace CsVerify.Verifier.Boogie
                     }
                     return;
                 case HConfinedSnapshot cs:
-                    foreach (var (name, _) in _stateMaps)
+                    foreach (var name in _stateMaps.Select(m => m.Name))
                     {
                         Line($"    c${cs.Head}{name} := {name};");
                     }
@@ -2969,7 +2960,7 @@ namespace CsVerify.Verifier.Boogie
                 case HConfinedFrame cf:
                     foreach (var (local, written) in cf.Locals.OrderBy(x => x.Key, System.StringComparer.Ordinal))
                     {
-                        foreach (var (name, _) in _stateMaps.Where(m => !written.Contains(m.name) && !(written.Contains("$M.") && m.name.StartsWith("$F.$M."))))
+                        foreach (var name in _stateMaps.Where(m => !written.Contains(m.Name) && !(written.Contains(AnyModel) && m.Kind == MapKind.Model)).Select(m => m.Name))
                         {
                             Line($"    assume {local} != null ==> {name}[{local}] == c${cf.Head}{name}[{local}];");
                         }
