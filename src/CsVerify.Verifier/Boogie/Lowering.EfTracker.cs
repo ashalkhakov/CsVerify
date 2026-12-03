@@ -220,21 +220,24 @@ namespace CsVerify.Verifier.Boogie
         private KExpr KeyUnset(EfModel.Entity e, KExpr o) =>
             e.Key.Count == 1 && IsIntegral(e.Key[0].Type) && IsField(e.Key[0]) ? Eq(Column(e.Key[0], o), KLit.Zero) : KLit.False;
 
-        /// <summary>No other instance of the type with o's key is tracked by the context.</summary>
-        private KExpr NoOtherWithKey(KExpr c, KExpr o, EfModel.Entity e)
+        /// <summary>No other instance of the type with o's value of this key is tracked by the context.</summary>
+        private KExpr NoOtherWithKey(KExpr c, KExpr o, EfModel.Entity e, List<IPropertySymbol> key)
         {
-            if (e.Key.Count == 0)
-            {
-                return KLit.True;
-            }
-            if (!e.Key.All(IsField))
+            if (!key.All(IsField))
             {
                 return KLit.False;
             }
             var y = new KVar("y$");
-            var clash = AndAll(new KExpr[] { Ne(State(c, y), I(EfDetached)), Ne(y, o), Isa(y, e), KeyColumnsEqual(e.Key, y, o) });
+            var clash = AndAll(new KExpr[] { Ne(State(c, y), I(EfDetached)), Ne(y, o), Isa(y, e), KeyColumnsEqual(key, y, o) });
             return KQuant.ForAll("y$", "Ref", Not(clash));
         }
+
+        /// <summary>
+        /// The context tracks no other instance of the type with a key of o's, the key or an alternate key: EF keeps an
+        /// identity map for each. A key still to be generated meets none (where that counts: Add, Attach, Update, Remove).
+        /// </summary>
+        private KExpr NoOtherWithAKey(KExpr c, KExpr o, EfModel.Entity e, bool generated) =>
+            AndAll(e.Keys.Select(key => generated && key == e.Key ? OrElse(KeyUnset(e, o), NoOtherWithKey(c, o, e, key)) : NoOtherWithKey(c, o, e, key)));
 
         /// <summary>What o's navigations hold: nothing (each reference null, each collection null or empty)?</summary>
         private KExpr NavigationsEmpty(KExpr o, EfModel.Entity e)
@@ -673,7 +676,7 @@ namespace CsVerify.Verifier.Boogie
             // another instance of the same row already tracked: EF throws
             if (how != "Add" || e.Key.Count > 0)
             {
-                TrackerCheck(OrElse(OrElse(Ne(state, I(EfDetached)), unset), NoOtherWithKey(c, o, e)), "CSV1033", at,
+                TrackerCheck(OrElse(Ne(state, I(EfDetached)), NoOtherWithAKey(c, o, e, generated: true)), "CSV1033", at,
                     $"'{at}' may meet another {e.Type.Name} with the same key that the context already tracks, and EF throws: use the tracked one, or a context that tracks none");
             }
             // Update and Attach take the whole graph: what o's navigations hold is tracked too (and Update marks it modified)
@@ -728,11 +731,17 @@ namespace CsVerify.Verifier.Boogie
             }
             if (e.Key.Count > 0)
             {
-                var (i, j, k) = (Atom(), Atom(), Atom());
+                var (i, k) = (Atom(), Atom());
                 var x = xs.Elem.At(i);
-                var apart = Over(KLit.Zero, n, j, OrElse(Eq(xs.Elem.At(j), x), Not(KeyColumnsEqual(e.Key, xs.Elem.At(j), x))));
-                var alone = AndAlso(AndAlso(NoOtherWithKey(c, x, e), apart), Over(KLit.Zero, n, k, NavigationsEmpty(xs.Elem.At(k), e)));
-                TrackerCheck(Named(Over(KLit.Zero, n, i, OrElse(OrElse(Ne(State(c, x), I(EfDetached)), KeyUnset(e, x)), alone))), "CSV1033", at,
+                // (of a key: no instance the context tracks has the element's value of it, nor has another element)
+                KExpr Alone(List<IPropertySymbol> key)
+                {
+                    var j = Atom();
+                    return AndAlso(NoOtherWithKey(c, x, e, key), Over(KLit.Zero, n, j, OrElse(Eq(xs.Elem.At(j), x), Not(KeyColumnsEqual(key, xs.Elem.At(j), x)))));
+                }
+                var alone = AndAlso(Alone(e.Key), Over(KLit.Zero, n, k, NavigationsEmpty(xs.Elem.At(k), e)));
+                var others = AndAll(e.Alternate.Select(Alone));
+                TrackerCheck(Named(Over(KLit.Zero, n, i, OrElse(Ne(State(c, x), I(EfDetached)), AndAlso(OrElse(KeyUnset(e, x), alone), others)))), "CSV1033", at,
                     $"'{at}' may meet another {e.Type.Name} with the same key, one the context already tracks or another it is given, and EF throws: " +
                     "add ones whose keys are still to be generated, or to a context that tracks none");
             }
@@ -1038,7 +1047,7 @@ namespace CsVerify.Verifier.Boogie
         {
             UsableContext(c, at);
             Emit(KAssume.Of(Isa(o, e)));
-            TrackerCheck(OrElse(Ne(State(c, o), I(EfDetached)), NoOtherWithKey(c, o, e)), "CSV1033", at,
+            TrackerCheck(OrElse(Ne(State(c, o), I(EfDetached)), NoOtherWithAKey(c, o, e, generated: false)), "CSV1033", at,
                 $"'{at}' may meet another {e.Type.Name} with the same key that the context already tracks, and EF throws: use the tracked one, or a context that tracks none");
             if (state == Modified)
             {
@@ -1084,12 +1093,15 @@ namespace CsVerify.Verifier.Boogie
                     message: $"'{at}' writes {p.Name}, a row version: the database sets it on every write, and EF checks the row against the value read"));
             }
             // (a key's, or an alternate key's: EF throws at the next DetectChanges where a context tracks it, unless added.
-            // A constructor's object isn't tracked yet)
+            // An added entity is tracked by the new value, and EF throws where another instance has it. A constructor's
+            // object isn't tracked yet)
             if (entities.FirstOrDefault(x => x.IsKeyProperty(p)) is EfModel.Entity keyed && !building)
             {
                 var t = new KVar("c$");
-                TrackerCheck(KQuant.ForAll("c$", "Ref", OrElse(Eq(State(t, o), I(EfDetached)), Eq(State(t, o), I(Added)))), "CSV1033", at,
-                    $"'{at}' changes {p.Name}, part of a key of {keyed.Type.Name}, of an entity a context may track: EF throws where it detects the change. Make a new entity, or delete and add");
+                var written = keyed.Keys.Where(k => k.Any(q => SymbolEqualityComparer.Default.Equals(q.OriginalDefinition, p.OriginalDefinition)));
+                var added = AndAlso(Eq(State(t, o), I(Added)), AndAll(written.Select(key => NoOtherWithKey(t, o, keyed, key))));
+                TrackerCheck(KQuant.ForAll("c$", "Ref", OrElse(Eq(State(t, o), I(EfDetached)), added)), "CSV1033", at,
+                    $"'{at}' changes {p.Name}, part of a key of {keyed.Type.Name}, of an entity a context may track: EF throws where it detects the change (of an added entity, where the context tracks another with the new value). Make a new entity, or delete and add");
             }
             var c = new KVar("c$");
             Emit(KRow.Of(UnsavedMap, null, MapLambda("c$", "Ref", OrElse(Ne(Sel(StateMap, c, o), I(EfDetached)), Unsaved(c)))));

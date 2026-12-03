@@ -817,14 +817,54 @@ public static class C
         return db.Set<Locker>().Local.SingleOrDefault(l => l.Id == id);
     }
     public static Locker? ByAnyId(Db db, long id) => db.Set<Locker>().Local.SingleOrDefault(l => l.Id == id);
+    public static void AddToAny(Db db, Guid tag) => db.Set<Locker>().Add(new Locker { Tag = tag });
+    public static void AddToNew(DbContextOptions<Db> options, Guid tag)
+    {
+        using var db = new Db(options);
+        db.Set<Locker>().Add(new Locker { Tag = tag });
+    }
+    public static void AddTwoApart(DbContextOptions<Db> options, Guid a, Guid b)
+    {
+        Spec.Requires(a != b);
+        using var db = new Db(options);
+        db.Set<Locker>().Add(new Locker { Tag = a });
+        db.Set<Locker>().Add(new Locker { Tag = b });
+    }
+    public static void AddTwoOfATag(DbContextOptions<Db> options, Guid tag)
+    {
+        using var db = new Db(options);
+        db.Set<Locker>().Add(new Locker { Tag = tag });
+        db.Set<Locker>().Add(new Locker { Tag = tag });
+    }
+    public static void AttachOfATag(DbContextOptions<Db> options, Guid tag)
+    {
+        using var db = new Db(options);
+        db.Set<Locker>().Add(new Locker { Tag = tag });
+        db.Set<Locker>().Attach(new Locker { Id = 5, Tag = tag });
+    }
+    public static void Retag(DbContextOptions<Db> options, Guid a, Guid b)
+    {
+        Spec.Requires(a != b);
+        using var db = new Db(options);
+        db.Set<Locker>().Add(new Locker { Tag = a });
+        var other = new Locker { Tag = b };
+        db.Set<Locker>().Add(other);
+        other.Tag = a;
+    }
 }");
-            foreach (var ok in new[] { "ByTag", "ById" })
+            foreach (var ok in new[] { "ByTag", "ById", "AddToNew", "AddTwoApart" })
             {
                 Assert.True(r.Errors(ok).Length == 0, r.Explain(ok));
             }
             // (a unique index says nothing of what is tracked; two entities added and not saved both have the key 0)
             Assert.Equal(new[] { "CSV1001" }, r.Errors("BySlot"));
             Assert.Equal(new[] { "CSV1001" }, r.Errors("ByAnyId"));
+            // (a second instance of an alternate key's value: EF throws at Add and Attach, and where it finds an added
+            // entity's changed to it. A context passed in may track one with any value)
+            foreach (var clash in new[] { "AddToAny", "AddTwoOfATag", "AttachOfATag", "Retag" })
+            {
+                Assert.Equal(new[] { "CSV1033" }, r.Errors(clash));
+            }
         }
 
         // ---- transactions (CSV1035) ----
@@ -1306,8 +1346,9 @@ public static class C
         var m = await db.Set<Member>().FirstOrDefaultAsync(x => x.RowId == row) ?? throw new InvalidOperationException();
         m.Code = Guid.NewGuid();
     }
-    public static void Added(Db db)
+    public static void Added(DbContextOptions<Db> options)
     {
+        using var db = new Db(options);
         var m = new Member { Code = Guid.NewGuid() };
         db.Set<Member>().Add(m);
         m.Code = Guid.NewGuid();

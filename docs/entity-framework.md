@@ -322,8 +322,8 @@ modified). Their `...Async` forms are the same, read where they're awaited; an e
 value generator that does, EF says: where the model has none (no HiLo sequence, no `HasValueGenerator`), they add
 where they are called, before other code runs, so what the caller says of an entity it hands over
 (`Spec.Requires(s.Id == 0)`) is still so. `AddRange` of a sequence is `Add` of each
-element: every one added, none null, and none of a key the context tracks or another element has (CSV1033), which
-keys still to be generated never are (`Spec.Forall(0, xs.Count, i => xs[i] != null && xs[i].Id == 0)`; elements a
+element: every one added, none null, and none of a key or alternate key value the context tracks or another element
+has (CSV1033), which keys still to be generated never are (`Spec.Forall(0, xs.Count, i => xs[i] != null && xs[i].Id == 0)`; elements a
 `Select` makes there, `xs.Select(x => new T { ... })`, are new, and what the initializer doesn't set is its default).
 
 An entry is a value: `ctx.Entry(o)` is its context and its entity, and `entry.Property(x => x.P)`, `Property("P")` or
@@ -359,11 +359,14 @@ saves.
 
 **Reported:**
 - **CSV1033**, the tracker misused:
-  - `Attach`, `Update`, `Add` (of a key that is set), `Remove` or `Entry(e).State = ...` where the context may track
-    another instance with the same key: EF throws. A key EF generates (an integer key still 0) never clashes; of an entity passed in, the caller says so
-    (`Spec.Requires(posting.Id == 0)`). (EF throws for an alternate key's value too; that isn't reported.)
-  - a write of a key's or an alternate key's property of an entity a context may track (unless added): EF throws where
-    it detects the change. A new entity's, and a constructor's, are not tracked.
+  - `Attach`, `Update`, `Add`, `Remove` or `Entry(e).State = ...` where the context may track another instance with
+    the same value of the key or of an alternate key: EF throws. A key EF generates (an integer key still 0) never
+    clashes; of an entity passed in, the caller says so (`Spec.Requires(posting.Id == 0)`). An alternate key's value
+    is the program's, so it clashes where another tracked entity may have it: a context made in the method tracks
+    what the method put there; one passed in may track an entity with any value.
+  - a write of a key's or an alternate key's property of an entity a context may track: EF throws where it detects
+    the change. An added entity's may change, to a value no other the context tracks has. A new entity's, and a
+    constructor's, are not tracked.
   - `Update` of an entity whose navigations hold something: EF marks what they hold as modified too, and writes every
     column of each. Update the one entity (`Entry(e).State = EntityState.Modified`), or load the graph tracked.
   - a context used after `SaveChanges` failed on it, or after its transaction rolled back (or was disposed

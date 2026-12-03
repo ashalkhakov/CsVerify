@@ -690,7 +690,7 @@ query filters, navigations, tokens; Lowering.Ef, Lowering.EfTracker):
   `Attach`, `Update`, `Remove`, `Entry(e).State =`, `SaveChanges`, `Find`, `Entry(e).Reload`, `Database.BeginTransaction`,
   `CurrentTransaction`, a transaction's `Commit`, `Rollback` and `Dispose`, `ChangeTracker.Clear`, `ExecuteUpdate` and
   `ExecuteDelete`, a write of an entity's column, and what a call of the program's may do (break a context, save, bulk
-  update: read from its code) are checked (`Lowering.EfTracker`): CSV1033 (another tracked instance with the key,
+  update: read from its code) are checked (`Lowering.EfTracker`): CSV1033 (another tracked instance with the key or an alternate key's value,
   an `Update` of a graph, a context done with, a stale row written), CSV1034 (a token changed since read), CSV1035 (two
   saves outside a transaction, a transaction begun with one open, a commit with changes not saved).
 - A database query's lambdas are checked translatable (CSV1032: a call of the
