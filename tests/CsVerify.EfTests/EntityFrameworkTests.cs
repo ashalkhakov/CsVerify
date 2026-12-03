@@ -787,6 +787,46 @@ public static class Store
         public void Local_OfAContextPassedIn_IsUnknown() => Assert.NotEmpty(Errors("M",
             "public static class C { public static void M(Shop db) { var n = db.Orders.Local.Count; Spec.Assert(n == 0); } }"));
 
+        [Fact]
+        public void Local_HoldsOneEntityOfAKey_AndOfAnAlternateKey()
+        {
+            // (EF keeps an identity map for the key and for each alternate key: a second instance with a key's value
+            // isn't tracked, EF throws. A unique index is checked by the database, when the context saves)
+            var r = VerifyEf(@"public sealed class Locker
+{
+    public long Id { get; set; }
+    public Guid Tag { get; set; }
+    public int Slot { get; set; }
+    public bool Closed { get; set; }
+}
+public sealed class Db(DbContextOptions<Db> options) : DbContext(options)
+{
+    protected override void OnModelCreating(ModelBuilder b)
+    {
+        b.Entity<Locker>().HasAlternateKey(l => l.Tag);
+        b.Entity<Locker>().HasIndex(l => l.Slot).IsUnique();
+    }
+}
+public static class C
+{
+    public static Locker? ByTag(Db db, Guid tag) => db.Set<Locker>().Local.SingleOrDefault(l => l.Tag == tag && !l.Closed);
+    public static Locker? BySlot(Db db, int slot) => db.Set<Locker>().Local.SingleOrDefault(l => l.Slot == slot);
+    public static Locker? ById(Db db, long id)
+    {
+        Spec.Requires(id != 0);
+        return db.Set<Locker>().Local.SingleOrDefault(l => l.Id == id);
+    }
+    public static Locker? ByAnyId(Db db, long id) => db.Set<Locker>().Local.SingleOrDefault(l => l.Id == id);
+}");
+            foreach (var ok in new[] { "ByTag", "ById" })
+            {
+                Assert.True(r.Errors(ok).Length == 0, r.Explain(ok));
+            }
+            // (a unique index says nothing of what is tracked; two entities added and not saved both have the key 0)
+            Assert.Equal(new[] { "CSV1001" }, r.Errors("BySlot"));
+            Assert.Equal(new[] { "CSV1001" }, r.Errors("ByAnyId"));
+        }
+
         // ---- transactions (CSV1035) ----
 
         [Fact]

@@ -206,13 +206,14 @@ namespace CsVerify.Verifier.Boogie
         public static string IsaFunction(ITypeSymbol t) => "$isa." + Ident(t.OriginalDefinition.ToDisplayString());
 
 
-        private KExpr KeyColumnsEqual(EfModel.Entity e, KExpr a, KExpr b)
+        /// <summary>Two entities' values of a key (the key, or an alternate key) are the same.</summary>
+        private KExpr KeyColumnsEqual(List<IPropertySymbol> key, KExpr a, KExpr b)
         {
-            foreach (var p in e.Key)
+            foreach (var p in key)
             {
                 _p.AddField(p.OriginalDefinition);
             }
-            return AndAll(e.Key.Select(p => IsString(p.Type) ? new KOp("streq", Column(p, a), Column(p, b)) : (KExpr)Eq(Column(p, a), Column(p, b))));
+            return AndAll(key.Select(p => IsString(p.Type) ? new KOp("streq", Column(p, a), Column(p, b)) : (KExpr)Eq(Column(p, a), Column(p, b))));
         }
 
         /// <summary>A key EF generates on insert, not set yet: a single integer key at 0.</summary>
@@ -231,7 +232,7 @@ namespace CsVerify.Verifier.Boogie
                 return KLit.False;
             }
             var y = new KVar("y$");
-            var clash = AndAll(new KExpr[] { Ne(State(c, y), I(EfDetached)), Ne(y, o), Isa(y, e), KeyColumnsEqual(e, y, o) });
+            var clash = AndAll(new KExpr[] { Ne(State(c, y), I(EfDetached)), Ne(y, o), Isa(y, e), KeyColumnsEqual(e.Key, y, o) });
             return KQuant.ForAll("y$", "Ref", Not(clash));
         }
 
@@ -729,7 +730,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 var (i, j, k) = (Atom(), Atom(), Atom());
                 var x = xs.Elem.At(i);
-                var apart = Over(KLit.Zero, n, j, OrElse(Eq(xs.Elem.At(j), x), Not(KeyColumnsEqual(e, xs.Elem.At(j), x))));
+                var apart = Over(KLit.Zero, n, j, OrElse(Eq(xs.Elem.At(j), x), Not(KeyColumnsEqual(e.Key, xs.Elem.At(j), x))));
                 var alone = AndAlso(AndAlso(NoOtherWithKey(c, x, e), apart), Over(KLit.Zero, n, k, NavigationsEmpty(xs.Elem.At(k), e)));
                 TrackerCheck(Named(Over(KLit.Zero, n, i, OrElse(OrElse(Ne(State(c, x), I(EfDetached)), KeyUnset(e, x)), alone))), "CSV1033", at,
                     $"'{at}' may meet another {e.Type.Name} with the same key, one the context already tracks or another it is given, and EF throws: " +
@@ -899,7 +900,10 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>
         /// A local view (DbSet.Local) as it is now: each entity of its type the context tracks and doesn't delete
-        /// (Unchanged, Modified or Added) once, in some order, and every one.
+        /// (Unchanged, Modified or Added) once, in some order, and every one. No two have the same value of the key or
+        /// of an alternate key: EF keeps an identity map for each, and throws where a second instance would be tracked,
+        /// or where it detects a tracked one's key changed to another's, as reading Local does. (Entities added whose
+        /// key is still to be generated all have it unset.)
         /// </summary>
         private LSeq LocalView(IPropertyReferenceOperation local)
         {
@@ -931,6 +935,13 @@ namespace CsVerify.Verifier.Boogie
                 "Ref",
                 Implies(AndAlso(Isa(y, e), IsLive(y, c)),
                 AndAll(new KExpr[] { Le(KLit.Zero, Sel(idx, y)), Lt(Sel(idx, y), len), Eq(Sel(el, Sel(idx, y)), y) }))), at);
+            foreach (var key in e.Keys.Where(k => k.All(IsField)))
+            {
+                var (a, b) = (Atom(), Atom());
+                var same = KeyColumnsEqual(key, Sel(el, a), Sel(el, b));
+                var apart = key == e.Key ? OrElse(Not(same), KeyUnset(e, Sel(el, a))) : Not(same);
+                ShapeFact(Over(KLit.Zero, len, a, Over(KLit.Zero, len, b, OrElse(Eq(a, b), apart))), at);
+            }
             _known = known;
             var i = Atom();
             return new LSeq

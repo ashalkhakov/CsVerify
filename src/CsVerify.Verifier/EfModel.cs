@@ -102,9 +102,15 @@ namespace CsVerify.Verifier
 
             public void AddUnique(List<IPropertySymbol> unique) => Unique.Add(unique);
 
+            /// <summary>
+            /// The keys a context tracks one instance of, as EF's identity maps have them: the key, then each alternate
+            /// key. (Not a unique index: the database checks that one, when the context saves.)
+            /// </summary>
+            public IEnumerable<List<IPropertySymbol>> Keys => (Key.Count > 0 ? new[] { Key } : Array.Empty<List<IPropertySymbol>>()).Concat(Alternate);
+
             /// <summary>A property of the key or of an alternate key: a tracked entity's is its row's (EF throws where one changes).</summary>
             public bool IsKeyProperty(IPropertySymbol p) =>
-                Key.Concat(Alternate.SelectMany(k => k)).Any(k => SymbolEqualityComparer.Default.Equals(k.OriginalDefinition, p.OriginalDefinition));
+                Keys.SelectMany(k => k).Any(k => SymbolEqualityComparer.Default.Equals(k.OriginalDefinition, p.OriginalDefinition));
 
             /// <summary>Every set of properties that identifies a row: the key, then the unique ones.</summary>
             public IEnumerable<List<IPropertySymbol>> Identifying => (Key.Count > 0 ? new[] { Key } : Array.Empty<List<IPropertySymbol>>()).Concat(Unique);

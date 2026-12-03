@@ -71,6 +71,12 @@ namespace CsVerify.Tests
             public int Qty { get; set; }
         }
 
+        public sealed class Badge
+        {
+            public int Id { get; set; }
+            public int Serial { get; set; }
+        }
+
         public sealed class Shop : DbContext
         {
             private readonly Action<DbContextOptionsBuilder> _configure;
@@ -90,6 +96,7 @@ namespace CsVerify.Tests
                 b.Entity<Dog>();
                 b.Entity<Cat>();
                 b.Entity<Animal>().HasQueryFilter(a => !a.Gone).HasIndex(a => a.Name).IsUnique();
+                b.Entity<Badge>().HasAlternateKey(x => x.Serial);
             }
         }
 
@@ -373,6 +380,46 @@ namespace CsVerify.Tests
             db.Orders.Remove(read[2]);
             Assert.Equal(new[] { read[0], read[1], added }.OrderBy(o => o.Total), db.Orders.Local.OrderBy(o => o.Total));
             Assert.Equal(EntityState.Modified, db.Entry(read[1]).State);
+        }
+
+        [Fact]
+        public void TheTracker_HoldsOneInstanceOfAKey_AndOfAnAlternateKey()
+        {
+            // (a second instance with an alternate key's value isn't tracked: EF throws, as for the key's)
+            using (var db = New())
+            {
+                db.Add(new Badge { Serial = 7 });
+                Assert.Throws<InvalidOperationException>(() => db.Add(new Badge { Serial = 7 }));
+            }
+            using (var db = New())
+            {
+                db.Attach(new Badge { Id = 5, Serial = 7 });
+                Assert.Throws<InvalidOperationException>(() => db.Attach(new Badge { Id = 6, Serial = 7 }));
+            }
+            using (var db = New())
+            {
+                db.Attach(new Badge { Id = 5, Serial = 7 });
+                Assert.Throws<InvalidOperationException>(() => db.Attach(new Badge { Id = 5, Serial = 8 }));
+            }
+            // (an added entity's alternate key changed to a tracked one's: EF throws where it detects the change, which
+            // reading Local does)
+            using (var db = New())
+            {
+                db.Add(new Badge { Serial = 7 });
+                var other = new Badge { Serial = 8 };
+                db.Add(other);
+                other.Serial = 7;
+                Assert.Throws<InvalidOperationException>(() => db.Set<Badge>().Local.Count);
+            }
+            using (var db = New())
+            {
+                // (keys the database is to generate are all unset in what is added)
+                db.AddRange(new Badge { Serial = 1 }, new Badge { Serial = 2 });
+                Assert.Equal(new[] { 0, 0 }, db.Set<Badge>().Local.Select(x => x.Id));
+                // (a unique index is the database's to check, when the context saves: two tracked share its value)
+                db.AddRange(new Customer { Email = "twice@example.com" }, new Customer { Email = "twice@example.com" });
+                Assert.Equal(2, db.Customers.Local.Count(c => c.Email == "twice@example.com"));
+            }
         }
 
         [Fact]

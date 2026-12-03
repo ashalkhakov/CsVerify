@@ -349,13 +349,19 @@ anything.
 Queries read the database, not the changes a context holds. `ctx.Orders.Local` is what it holds: each entity of the
 type it tracks and doesn't delete (unchanged, modified or added), once, as it is when the view is read, and LINQ over
 it is read from LINQ to Objects' definitions. So after `Add(o)` on a new context, `Local` holds `o` and nothing else;
-after `Remove(o)` of an added `o`, it is empty.
+after `Remove(o)` of an added `o`, it is empty. No two of them have the same value of the key or of an alternate key,
+whatever the context was handed: EF tracks one instance of each, and throws where a second would be tracked or where
+it finds a tracked one's changed to another's (as reading `Local` does). So
+`ctx.Members.Local.SingleOrDefault(m => m.Code == code)`, of an alternate key `Code`, meets its precondition. Entities
+added whose key is still to be generated all have it unset (0), so a filter by the key says so of a key that is set
+(`Spec.Requires(id != 0)`). A unique index says nothing of what is tracked: the database checks it, when the context
+saves.
 
 **Reported:**
 - **CSV1033**, the tracker misused:
   - `Attach`, `Update`, `Add` (of a key that is set), `Remove` or `Entry(e).State = ...` where the context may track
     another instance with the same key: EF throws. A key EF generates (an integer key still 0) never clashes; of an entity passed in, the caller says so
-    (`Spec.Requires(posting.Id == 0)`).
+    (`Spec.Requires(posting.Id == 0)`). (EF throws for an alternate key's value too; that isn't reported.)
   - a write of a key's or an alternate key's property of an entity a context may track (unless added): EF throws where
     it detects the change. A new entity's, and a constructor's, are not tracked.
   - `Update` of an entity whose navigations hold something: EF marks what they hold as modified too, and writes every
