@@ -28,7 +28,7 @@ namespace CsVerify.Verifier.Boogie
             public KExpr Length;
             public KAbs Elem;
             public ITypeSymbol Type;
-            /// <summary>A filter's (and a projection of one): the source index of its element i (a term over i).</summary>
+            /// <summary>A filter's: the source index of its element i (a term over i).</summary>
             public KAbs Index;
             /// <summary>A GroupBy's groups: the call (its source, key and counts in _groupsOf).</summary>
             public IInvocationOperation Groups;
@@ -1695,13 +1695,11 @@ namespace CsVerify.Verifier.Boogie
                         _groupParams[f.p1] = (gi.src, gi.key, gi.count);
                     }
                     var i = Atom();
-                    // (element i is the source's element i: of a filter, at the filter's source index, for AtMostOneHint)
                     return new LSeq
                     {
                         Length = src.Length,
                         Elem = KAbs.Of(i, Apply(f, src.Elem.At(i), i)),
                         Type = resultElem,
-                        Index = src.Index,
                     };
                 }
                 // (the first n, or all but them: n clamped to [0, Count], as their definitions have it)
@@ -2424,19 +2422,6 @@ namespace CsVerify.Verifier.Boogie
         private const int Late = 16;
 
         /// <summary>
-        /// Of a filter, where at most one element matching is to be shown: two matches are at two indices, the first
-        /// before the second (what its facts say; said of indices 0 and 1, for the solver to find them).
-        /// </summary>
-        private void AtMostOneHint(LSeq s, SyntaxNode at)
-        {
-            if (s.Index == null)
-            {
-                return;
-            }
-            LinqFact(Implies(Ge(s.Length, new KLit("2")), Lt(s.Index.At(KLit.Zero), s.Index.At(KLit.One))), at);
-        }
-
-        /// <summary>
         /// A running value over a sequence (a filter's count of matches, a sum's partial sums, a fold's accumulator),
         /// as Dafny has a recursive function: with fuel. Its value at an index is of a layer: at `from` the seed, at
         /// j + 1 the step of its value at j and element j, said of a layer $LS(ly) by the layer ly below it, and of
@@ -2551,9 +2536,8 @@ namespace CsVerify.Verifier.Boogie
                 var i5 = Atom();
                 ShapeFact(Over(KLit.Zero, c(n), i5, Between(KLit.Zero, Sel(ix, i5), n)), at);
             }
-            // (two matches are at two indices, the first before the second: said of the first two, which the solver
-            // doesn't come to by itself now that the count unfolds back from its end, not on from its start. It is how
-            // at most one match is shown: two rows of one key)
+            // (ix is the Skolem function of "there is an i-th match", and its facts are used where a proof names ix[i].
+            // A proof of at most one match names none: it refutes "two match", so those two witnesses are named here)
             LinqFact(Implies(Ge(count(n), new KLit("2")), Lt(Sel(ix, KLit.Zero), Sel(ix, KLit.One))), at);
             // (of two indices there are: one alone would make the next, and so on without end)
             var i3 = Atom();
@@ -2840,7 +2824,6 @@ namespace CsVerify.Verifier.Boogie
                 case "First" or "Last" or "FirstOrDefault" or "LastOrDefault" when args.Count <= 2:
                 {
                     var s = FilteredSequence(true, args, call, at);
-                    ByKey(call, () => { AtMostOneHint(s, at); return 0; });
                     DatabaseOrder(call, args[0].Value, s.Length);
                     var pos = name.StartsWith("First") ? KLit.Zero : (KExpr)Minus(s.Length, KLit.One);
                     if (!name.EndsWith("OrDefault"))
@@ -2858,7 +2841,6 @@ namespace CsVerify.Verifier.Boogie
                 {
                     // (one, or with OrDefault none, else InvalidOperationException: its precondition)
                     var s = FilteredSequence(true, args, call, at);
-                    ByKey(call, () => { AtMostOneHint(s, at); return 0; });
                     var src = args.Count == 1 ? "Q.Count(source)" : "Q.Count(Where(source, predicate))";
                     if (name == "Single")
                     {

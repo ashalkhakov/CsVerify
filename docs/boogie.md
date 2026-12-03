@@ -1773,9 +1773,12 @@ that fails ends: an unprovable `xs.Where(p).Sum(f)` is reported in a second, whe
   that is arithmetic of others (a concatenation's) is a literal where the program writes that number, as `Fib(n + 1)`
   is in Dafny. It stops near twenty steps, as a function's does (**Functions**): a sum over thirty elements written
   out isn't computed.
-- The count no longer unfolds on from its start, so the solver doesn't come to a filter's first two matches by
-  itself. They are said: `c[n] >= 2 ==> ix[0] < ix[1]`. At most one match is shown by them (two rows of one key), as
-  a database's `Single` of a join on keys is.
+- A filter's `ix` is the Skolem function of "there is an i-th match": what is said of `ix[i]` (it is an index
+  of the source, the predicate holds there, `i` matches are before it) is used where a proof names `ix[i]`, and
+  that the indices increase where it names two neighbours. A proof that at most one element matches names none:
+  it refutes "two match" (two rows of one key), and the two are its witnesses. They are named once, where the
+  filter is: `c[n] >= 2 ==> ix[0] < ix[1]`. Every such proof downstream has them, whatever it is of: the filter's
+  own `Single`, a join of it on keys, the first row of it in a key's order.
 - What is left to the solver: a predicate that divides by a variable (`y / x > 1`) is nonlinear, and a failing
   proof over it takes a fraction of a second or the whole time limit, with or without an outer comprehension.
 
