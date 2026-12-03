@@ -254,16 +254,16 @@ namespace CsVerify.Verifier.Boogie
                                 }
                                 for (int k = 0; k < (n.Elements?.Length ?? 0); k++)
                                 {
-                                    stmts.Add(MAssume.Of(Eq(Sel(new MVar(map), t, new MLit(k.ToString())), n.Elements[k])));
+                                    stmts.Add(MAssume.Of(Eq(Sel(new MVar(map), t, MLit.Of(k)), n.Elements[k])));
                                 }
                                 break;
                             }
                             // (a struct's array: each cell the struct's default value)
                             var element = ((IArrayTypeSymbol)n.ArrayType).ElementType;
-                            var zero = element.SpecialType == SpecialType.System_Boolean ? "false" : Scalar(element) ? "0" : "null";
+                            var zero = element.SpecialType == SpecialType.System_Boolean ? MLit.False : Scalar(element) ? MLit.Zero : MLit.Null;
                             MExpr cell = MathTypes.ToItem(IsStruct(element) ? MathTypes.StructDefault(element)
                                 : IsFloating(element) ? MathTypes.FloatLiteral(0.0, element)
-                                : new MLit(zero), element);
+                                : zero, element);
                             // (the new array's cells are what it is made with: an object not allocated before has cells
                             // nothing was known of, so they are these, and no array's cells change. Cell by cell, the
                             // initializer's and then every other: a row's equality with a lambda is hard on the solver)
@@ -275,11 +275,11 @@ namespace CsVerify.Verifier.Boogie
                             int given = n.Elements?.Length ?? 0;
                             for (int k = 0; k < given; k++)
                             {
-                                stmts.Add(MAssume.Of(Eq(Sel(new MVar(map), t, new MLit(k.ToString())), MathTypes.ToItem(n.Elements[k], element))));
+                                stmts.Add(MAssume.Of(Eq(Sel(new MVar(map), t, MLit.Of(k)), MathTypes.ToItem(n.Elements[k], element))));
                             }
                             var j = new MVar("j$");
                             stmts.Add(MAssume.Of(MQuant.ForAll("j$", Eq(Sel(new MVar(map), t, j), cell),
-                                given == 0 ? null : OrElse(Lt(j, MLit.Zero), Le(new MLit(given.ToString()), j)))));
+                                given == 0 ? null : OrElse(Lt(j, MLit.Zero), Le(MLit.Of(given), j)))));
                             break;
                         }
                         // (as a new array: its models' rows are what it is made with, and no collection's change)

@@ -43,7 +43,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 (KernelTypes.StaticReadonlyNonNull ??= new HashSet<int>()).Add(k);
             }
-            return new KOp("$sf" + kind, new KLit(k.ToString()));
+            return new KOp("$sf" + kind, KLit.Of(k));
         }
 
         /// <summary>A tuple whose elements compare as values: integers, enums, chars and bools.</summary>
@@ -391,7 +391,7 @@ namespace CsVerify.Verifier.Boogie
             };
         }
 
-        private KExpr AsFloat(KExpr x, ITypeSymbol type) => x is KLit lit && System.Numerics.BigInteger.TryParse(lit.Text, out var k) ? FloatLiteral((double)k, type) : x;
+        private KExpr AsFloat(KExpr x, ITypeSymbol type) => x is KLit { Number: { } k } ? FloatLiteral((double)k, type) : x;
 
         private static string Op(BinaryOperatorKind k) => k switch
         {
@@ -1320,7 +1320,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             Emit(KNew.Of(t, mc.Type, Product(sizes)));
             for (int d = 0; d < sizes.Length; d++)
             {
-                Emit(KAssume.Of(Eq(new KOp("$dim", new KVar(t), new KLit(d.ToString())), sizes[d])));
+                Emit(KAssume.Of(Eq(new KOp("$dim", new KVar(t), KLit.Of(d)), sizes[d])));
             }
             if (mc.Initializer != null)
             {
@@ -1333,7 +1333,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
         {
             for (int i = 0; i < init.ElementValues.Length; i++)
             {
-                var at = new List<KExpr>(prefix) { new KLit(i.ToString()) };
+                var at = new List<KExpr>(prefix) { KLit.Of(i) };
                 if (at.Count < sizes.Length)
                 {
                     Fill((IArrayInitializerOperation)init.ElementValues[i], at, sizes, t, mc);
@@ -1851,7 +1851,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                 default: throw new NotTranslated("a constant " + v);
             }
             // (a number the program writes: a literal, as Dafny's LitInt)
-            return new KLit(((KLit)Number(n)).Text) { Written = true };
+            return KLit.Of(n, written: true);
         }
 
         private KExpr Binary(IBinaryOperation b)

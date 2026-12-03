@@ -655,7 +655,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 Emit(KAssign.Of(fe.Size0, LengthOf(fe)));
                 // (its Count, an int)
-                Emit(KAssume.Of(Le(new KVar(fe.Size0), new KLit("2147483647"))));
+                Emit(KAssume.Of(Le(new KVar(fe.Size0), KLit.Of(int.MaxValue))));
             }
             else if (fe.Collection == null)
             {
@@ -1044,7 +1044,7 @@ namespace CsVerify.Verifier.Boogie
             KExpr all = KLit.True;
             for (int d = 0; d < ix.Count; d++)
             {
-                var within = AndAlso(Le(KLit.Zero, ix[d]), Lt(ix[d], new KOp("$dim", a, new KLit(d.ToString()))));
+                var within = AndAlso(Le(KLit.Zero, ix[d]), Lt(ix[d], new KOp("$dim", a, KLit.Of(d))));
                 // (null first: a null array's check is its own)
                 var cond = OrElse(IsNull(a), within);
                 if (inSpec)

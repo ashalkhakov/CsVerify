@@ -37,7 +37,7 @@ namespace CsVerify.Verifier.Boogie
 
         private static readonly KLit Null = KLit.Null;
 
-        private static KExpr I(int v) => new KLit(v.ToString());
+        private static KExpr I(int v) => KLit.Of(v);
 
         /// <summary>The tracker's maps, models of the program (Lowering.Ef's EfNotYet calls this first).</summary>
         private void TrackerModels()

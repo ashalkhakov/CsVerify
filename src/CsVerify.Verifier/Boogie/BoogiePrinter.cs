@@ -241,7 +241,7 @@ namespace CsVerify.Verifier.Boogie
             }
             foreach (var (k, type) in (KernelTypes.StaticReadonlyTypes ?? new Dictionary<int, ITypeSymbol>()).OrderBy(x => x.Key).Where(x => _staticTyped.Add(x.Key)).Select(x => (x.Key, x.Value)))
             {
-                var value = new MOp("$sf" + (TypeOf(type) == "Ref" ? "Ref" : TypeOf(type) == "int" ? "Int" : "Bool"), new MLit(k.ToString()));
+                var value = new MOp("$sf" + (TypeOf(type) == "Ref" ? "Ref" : TypeOf(type) == "int" ? "Int" : "Bool"), MLit.Of(k));
                 foreach (var fact in Ranges(value, type, InProcedure))
                 {
                     Line($"axiom {fact};");

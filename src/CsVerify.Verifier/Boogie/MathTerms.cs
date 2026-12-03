@@ -70,7 +70,7 @@ namespace CsVerify.Verifier.Boogie
         public bool IsTrue => this is MLit { Text: "true" };
 
         /// <summary>An integer literal other than 0 (a divisor that needs no check).</summary>
-        public bool IsNonzeroLiteral => this is MLit l && long.TryParse(l.Text, out var v) && v != 0;
+        public bool IsNonzeroLiteral => this is MLit { Number: { } n } && n != 0;
 
         /// <summary>This term with a variable's name the index of a quantifier around it (0 here, one more under each quantifier in it).</summary>
         public MExpr CloseOver(string name) => CloseOver(name, 0);
@@ -134,7 +134,7 @@ namespace CsVerify.Verifier.Boogie
         {
             switch (e)
             {
-                case KLit l: return new MLit(l.Text) { Written = l.Written };
+                case KLit l: return new MLit(l.Text) { Number = l.Number, Written = l.Written };
                 case KVar v: return new MVar(v.Name);
                 case KBound b: return new MBound(b.Index);
                 case KOp op: return AllToMath(op.Args) is MExpr[] operands ? new MOp(op.Op, operands) : null;

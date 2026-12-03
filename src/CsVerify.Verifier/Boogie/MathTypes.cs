@@ -1,5 +1,4 @@
 using System.Collections.Generic;
-using System.Globalization;
 using System.Linq;
 using System.Numerics;
 using Microsoft.CodeAnalysis;
@@ -14,11 +13,11 @@ namespace CsVerify.Verifier.Boogie
     /// </summary>
     internal static class MathTypes
     {
-        public static MExpr Number(BigInteger n) => new MLit(n < 0 ? $"({n.ToString(CultureInfo.InvariantCulture)})" : n.ToString(CultureInfo.InvariantCulture));
+        public static MExpr Number(BigInteger n) => MLit.Of(n);
 
         public static MExpr Default(ITypeSymbol t) =>
-            IsGhost(t) ? Default(GhostOf(t)) : IsStruct(t) ? StructDefault(t) : IsObjSet(t) ? new MLit("(lambda r$: Ref :: false)") : IsFloating(t) ? FloatLiteral(0.0, t)
-            : new MLit(IsNullable(t) || TypeOf(t) == "Ref" ? "null" : t.SpecialType == SpecialType.System_Boolean ? "false" : "0");
+            IsGhost(t) ? Default(GhostOf(t)) : IsStruct(t) ? StructDefault(t) : IsObjSet(t) ? MLit.NoObjects : IsFloating(t) ? FloatLiteral(0.0, t)
+            : IsNullable(t) || TypeOf(t) == "Ref" ? MLit.Null : t.SpecialType == SpecialType.System_Boolean ? MLit.False : MLit.Zero;
 
         /// <summary>A struct's default value: each element its type's.</summary>
         /// <summary>A struct's or a tuple's parts, at any depth (a struct's struct's fields too), each with its type.</summary>
@@ -172,7 +171,7 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>A reference of a collection type kept as boxes is null or a collection of its element kind (KernelTypes.ElementKind).</summary>
         public static MExpr OfElementKind(MExpr v, ITypeSymbol type) =>
-            ElementKind(type) is int kind ? OrElse(IsNull(v), Eq(new MOp("$ek", v), new MLit(kind.ToString()))) : null;
+            ElementKind(type) is int kind ? OrElse(IsNull(v), Eq(new MOp("$ek", v), MLit.Of(kind))) : null;
 
         /// <summary>
         /// A field declared as a collection of its class's own type parameter holds null or a collection of the kind
@@ -185,7 +184,7 @@ namespace CsVerify.Verifier.Boogie
                 return null;
             }
             // (the tag KernelTypes.KindTag gives the collection's type at the owner's type arguments)
-            MExpr tag = new MLit(sort.ToString());
+            MExpr tag = MLit.Of(sort);
             foreach (var element in elements)
             {
                 bool owned = element is ITypeParameterSymbol { TypeParameterKind: TypeParameterKind.Type } p && SymbolEqualityComparer.Default.Equals(p.ContainingSymbol, field.ContainingType?.OriginalDefinition);
@@ -193,7 +192,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     return null;
                 }
-                tag = Plus(new MOp("*", tag, new MLit("100")), owned ? new MOp(TypeArgumentKind((ITypeParameterSymbol)element), owner) : new MLit(KindNumber(element).ToString()));
+                tag = Plus(new MOp("*", tag, MLit.Of(100)), owned ? new MOp(TypeArgumentKind((ITypeParameterSymbol)element), owner) : MLit.Of(KindNumber(element)));
             }
             return OrElse(IsNull(value), Eq(new MOp("$ek", value), tag));
         }
@@ -214,7 +213,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     if (c.DeclaringSyntaxReferences.Length > 0 && IsTypeParameter(c.OriginalDefinition.TypeParameters[k]) && SharedKind(c.TypeArguments[k]) is string kind && SharedKinds.Contains(kind))
                     {
-                        yield return OrElse(IsNull(v), Eq(new MOp(TypeArgumentKind(c.OriginalDefinition.TypeParameters[k]), v), new MLit(KindNumber(c.TypeArguments[k]).ToString())));
+                        yield return OrElse(IsNull(v), Eq(new MOp(TypeArgumentKind(c.OriginalDefinition.TypeParameters[k]), v), MLit.Of(KindNumber(c.TypeArguments[k]))));
                     }
                 }
             }

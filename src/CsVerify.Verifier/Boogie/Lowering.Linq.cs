@@ -462,7 +462,7 @@ namespace CsVerify.Verifier.Boogie
             // (its index is one of a sequence: from 0, and below the most elements there can be)
             if (counted != null)
             {
-                Emit(KAssume.Of(AndAlso(Le(KLit.Zero, new KVar(Local(counted))), Lt(new KVar(Local(counted)), new KLit(int.MaxValue.ToString())))));
+                Emit(KAssume.Of(AndAlso(Le(KLit.Zero, new KVar(Local(counted))), Lt(new KVar(Local(counted)), KLit.Of(int.MaxValue)))));
             }
             bool atOnce = true;
             foreach (var (stage, lambda) in stages)
@@ -507,7 +507,7 @@ namespace CsVerify.Verifier.Boogie
                     {
                         var index = new KVar(Declare("t$" + _temps++, f.p2.Type));
                         Emit(KHavoc.Of(index.Name));
-                        Emit(KAssume.Of(AndAlso(Le(KLit.Zero, index), Lt(index, new KLit(int.MaxValue.ToString())))));
+                        Emit(KAssume.Of(AndAlso(Le(KLit.Zero, index), Lt(index, KLit.Of(int.MaxValue)))));
                         read = KLet.Of("q$" + f.p2.Name, index, read);
                     }
                     if (!map)
@@ -1649,7 +1649,7 @@ namespace CsVerify.Verifier.Boogie
                     var given = Operands(args[0].Value, args[1].Value);
                     Emit(KAssign.Of(from, given[0]));
                     Emit(KAssign.Of(count, given[1]));
-                    CheckPrecondition(AndAlso(Ge(new KVar(count), KLit.Zero), Le(Plus(new KVar(from), new KVar(count)), new KLit("2147483648"))),
+                    CheckPrecondition(AndAlso(Ge(new KVar(count), KLit.Zero), Le(Plus(new KVar(from), new KVar(count)), KLit.Of(1L + int.MaxValue))),
                         "count >= 0 && start + count - 1 <= int.MaxValue", q.Syntax, "Range");
                     var at = Atom();
                     return new LSeq { Length = new KVar(count), Elem = KAbs.Of(at, Plus(new KVar(from), at)), Type = resultElem };
@@ -2538,7 +2538,7 @@ namespace CsVerify.Verifier.Boogie
             }
             // (ix is the Skolem function of "there is an i-th match", and its facts are used where a proof names ix[i].
             // A proof of at most one match names none: it refutes "two match", so those two witnesses are named here)
-            LinqFact(Implies(Ge(count(n), new KLit("2")), Lt(Sel(ix, KLit.Zero), Sel(ix, KLit.One))), at);
+            LinqFact(Implies(Ge(count(n), KLit.Of(2)), Lt(Sel(ix, KLit.Zero), Sel(ix, KLit.One))), at);
             // (of two indices there are: one alone would make the next, and so on without end)
             var i3 = Atom();
             var pattern = new KOp("$pattern", Sel(ix, i3), Sel(ix, Plus(i3, KLit.One)));
@@ -2745,7 +2745,7 @@ namespace CsVerify.Verifier.Boogie
                     DistinctKeys(args[0].Value, s, at);
                     var t = Declare("t$" + _temps++, callType);
                     Emit(KNew.Of(t, callType, s.Length, cells:
-                        MapLambda("j$", "int", Ite(Between(KLit.Zero, new KVar("j$"), s.Length), s.Elem.At(new KVar("j$")), new KLit(Default(s.Type) is KLit d ? d.Text : "0")))));
+                        MapLambda("j$", "int", Ite(Between(KLit.Zero, new KVar("j$"), s.Length), s.Elem.At(new KVar("j$")), Default(s.Type) as KLit ?? KLit.Zero))));
                     return new KVar(t);
                 }
                 case "ToList" when args.Count == 1 && IsList(callType):

@@ -56,7 +56,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     var (l, r) = (Code(cat.Args[0]), Code(cat.Args[1]));
                     // (a concatenation too long for a string throws: the path ends)
-                    Assume(Le(Plus(new MOp("sl", l), new MOp("sl", r)), new MLit("2147483647")));
+                    Assume(Le(Plus(new MOp("sl", l), new MOp("sl", r)), MLit.Of(int.MaxValue)));
                     return new MOp("scat", l, r);
                 }
                 case KOp { Op: "streq" } eq:
@@ -315,7 +315,7 @@ namespace CsVerify.Verifier.Boogie
             // (a readonly array only its initializer sets: of the initializer's length, in a built object)
             if (InitializedLength(fd.Field) is int length && !(_p.IsCtor && fd.OnThis))
             {
-                Emit(MAssume.Of(Implies(NotNull(o), AndAlso(NotNull(v), Eq(Length(v), new MLit(length.ToString())))), always: true));
+                Emit(MAssume.Of(Implies(NotNull(o), AndAlso(NotNull(v), Eq(Length(v), MLit.Of(length)))), always: true));
             }
             // (a field of an allocated object refers to an allocated object)
             if (IsRef(FieldType(fd.Field)))

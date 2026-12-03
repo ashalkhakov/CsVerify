@@ -1,5 +1,4 @@
 using System.Collections.Generic;
-using System.Globalization;
 using System.Linq;
 using System.Numerics;
 using Microsoft.CodeAnalysis;
@@ -24,15 +23,7 @@ namespace CsVerify.Verifier.Boogie
 
         private static BigInteger Pow2(int k) => BigInteger.One << k;
 
-        private static BigInteger? ConstOf(KExpr e)
-        {
-            if (!(e is KLit l))
-            {
-                return null;
-            }
-            var s = l.Text.Trim('(', ')');
-            return BigInteger.TryParse(s, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var v) ? v : (BigInteger?)null;
-        }
+        private static BigInteger? ConstOf(KExpr e) => (e as KLit)?.Number;
 
         private static (int width, bool signed) WidthOf(ITypeSymbol type) => (Widths[Sp(type)].bits, Widths[Sp(type)].signed);
 

@@ -1,5 +1,7 @@
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
+using System.Numerics;
 using Microsoft.CodeAnalysis;
 
 namespace CsVerify.Verifier.Boogie
@@ -35,6 +37,9 @@ namespace CsVerify.Verifier.Boogie
     {
         public string Text;
 
+        /// <summary>Of an integer literal: its value.</summary>
+        public BigInteger? Number;
+
         /// <summary>A number the program writes (KLit.Written).</summary>
         public bool Written;
         public MLit(string text)
@@ -42,12 +47,21 @@ namespace CsVerify.Verifier.Boogie
             Text = text;
         }
 
+        /// <summary>An integer literal.</summary>
+        public static MLit Of(BigInteger n) =>
+            new MLit(n < 0 ? $"({n.ToString(CultureInfo.InvariantCulture)})" : n.ToString(CultureInfo.InvariantCulture)) { Number = n };
+
         public static MLit True => new MLit("true");
         public static MLit False => new MLit("false");
         public static MLit Null => new MLit("null");
-        public static MLit Zero => new MLit("0");
-        public static MLit One => new MLit("1");
-        public static MLit MinusOne => new MLit("(-1)");
+        public static MLit Zero => Of(0);
+        public static MLit One => Of(1);
+        public static MLit MinusOne => Of(-1);
+
+        /// <summary>The empty set of objects.</summary>
+        public const string NoObjectsText = "(lambda r$: Ref :: false)";
+        public static MLit NoObjects => new MLit(NoObjectsText);
+        public bool IsNoObjects => Text == NoObjectsText;
 
         /// <summary>A whole permission to a cell (Spec.Acc's, a write's).</summary>
         public static MLit FullPermission => new MLit("1.0");

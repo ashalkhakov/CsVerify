@@ -217,12 +217,12 @@ namespace CsVerify.Verifier.Boogie
             int rank = ((IArrayTypeSymbol)gli.Type).Rank;
             var a = Lower(gli, mode);
             var d = Lower(gl.Arguments[0].Value, mode);
-            KExpr len = new KOp("$dim", a, new KLit((rank - 1).ToString()));
+            KExpr len = new KOp("$dim", a, KLit.Of(rank - 1));
             for (int k = rank - 2; k >= 0; k--)
             {
-                len = Ite(Eq(d, new KLit(k.ToString())), new KOp("$dim", a, new KLit(k.ToString())), len);
+                len = Ite(Eq(d, KLit.Of(k)), new KOp("$dim", a, KLit.Of(k)), len);
             }
-            return Defined(AndAlso(NotNull(a), AndAlso(Le(KLit.Zero, d), Lt(d, new KLit(rank.ToString())))), len,
+            return Defined(AndAlso(NotNull(a), AndAlso(Le(KLit.Zero, d), Lt(d, KLit.Of(rank)))), len,
                            "CSV1003", gl.Syntax, $"dimension in '{gl.Syntax}' might be out of range", mode.InSpec);
         }
 
@@ -237,7 +237,7 @@ namespace CsVerify.Verifier.Boogie
                     KExpr len = new KOp("$dim", a, KLit.Zero);
                     for (int k = 1; k < ((IArrayTypeSymbol)ml.Instance.Type).Rank; k++)
                     {
-                        len = Times(len, new KOp("$dim", a, new KLit(k.ToString())));
+                        len = Times(len, new KOp("$dim", a, KLit.Of(k)));
                     }
                     return Defined(NotNull(a), len, "CSV1013", ml.Syntax, $"'{ml.Instance.Syntax}' might be null in '{ml.Syntax}'", mode.InSpec);
                 }

@@ -363,8 +363,7 @@ namespace CsVerify.Verifier.Boogie
             }
             else if (value.Kind == EfRuntimeModel.StoredValue.Kinds.Number && (IsIntegral(v.Type) || v.Type.TypeKind == TypeKind.Enum))
             {
-                long n = value.Number;
-                same = Eq(Expr(v), new KLit(n < 0 ? "(" + n.ToString(System.Globalization.CultureInfo.InvariantCulture) + ")" : n.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+                same = Eq(Expr(v), KLit.Of(value.Number));
             }
             else if (value.Kind == EfRuntimeModel.StoredValue.Kinds.EmptyString && IsString(v.Type))
             {

@@ -116,7 +116,7 @@ namespace CsVerify.Verifier.Boogie
             // (ObjSet.Empty: no objects)
             if ((e is IFieldReferenceOperation { Field.Name: "Empty", Instance: null } || e is IPropertyReferenceOperation { Property.Name: "Empty", Instance: null }) && IsObjSet(e.Type))
             {
-                return new KLit("(lambda r$: Ref :: false)");
+                return KLit.NoObjects;
             }
             // (a slice a list pattern binds in a specification, .. var rest: its Length, and its elements, rest[i] a[start + i],
             // where 0 <= i < Length; nothing else of it)
@@ -368,7 +368,7 @@ namespace CsVerify.Verifier.Boogie
                     return new KLit("$bag.empty");
                 // (ghost sets of objects)
                 case IPropertyReferenceOperation { Property.Name: "Empty" } empty when IsObjSet(empty.Type) && empty.Instance == null:
-                    return new KLit("(lambda r$: Ref :: false)");
+                    return KLit.NoObjects;
                 case IPropertyReferenceOperation sct when sct.Instance != null && IsToken(sct.Instance.Type) && sct.Property.Name == "CanBeCanceled":
                     return new KOp("$canBeCanceled", Spec(sct.Instance, result));
                 // (a library property that may change, in an assertion of the body's: not supported, CSV1901)

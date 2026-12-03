@@ -1,5 +1,7 @@
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
+using System.Numerics;
 using Microsoft.CodeAnalysis;
 
 namespace CsVerify.Verifier.Boogie
@@ -36,6 +38,9 @@ namespace CsVerify.Verifier.Boogie
     {
         public string Text;
 
+        /// <summary>Of an integer literal: its value.</summary>
+        public BigInteger? Number;
+
         /// <summary>A number the program writes (a C# constant): Dafny's Lit, which the printer marks it with ($lit).</summary>
         public bool Written;
         public KLit(string text)
@@ -43,12 +48,19 @@ namespace CsVerify.Verifier.Boogie
             Text = text;
         }
 
+        /// <summary>An integer literal.</summary>
+        public static KLit Of(BigInteger n, bool written = false) =>
+            new KLit(n < 0 ? $"({n.ToString(CultureInfo.InvariantCulture)})" : n.ToString(CultureInfo.InvariantCulture)) { Number = n, Written = written };
+
         public static KLit True => new KLit("true");
         public static KLit False => new KLit("false");
         public static KLit Null => new KLit("null");
-        public static KLit Zero => new KLit("0");
-        public static KLit One => new KLit("1");
-        public static KLit MinusOne => new KLit("(-1)");
+        public static KLit Zero => Of(0);
+        public static KLit One => Of(1);
+        public static KLit MinusOne => Of(-1);
+
+        /// <summary>The empty set of objects.</summary>
+        public static KLit NoObjects => new KLit(MLit.NoObjectsText);
     }
 
     /// <summary>A variable: a parameter, a local, a quantifier's variable, "result".</summary>

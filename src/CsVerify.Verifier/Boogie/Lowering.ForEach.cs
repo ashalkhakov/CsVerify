@@ -516,7 +516,7 @@ namespace CsVerify.Verifier.Boogie
                         _p.Models[m.Name] = m;
                     }
                     var k = AddsTo(l, loop.Statement, _model);
-                    var fact = Le(Sel(SizeMap, list), Plus(new KVar(entry), k == 1 ? new KVar(fe.Index) : Times(new KLit(k.ToString()), new KVar(fe.Index))));
+                    var fact = Le(Sel(SizeMap, list), Plus(new KVar(entry), k == 1 ? new KVar(fe.Index) : Times(KLit.Of(k), new KVar(fe.Index))));
                     if (!_p.Candidates.TryGetValue(fe.Head, out var cands))
                     {
                         _p.Candidates[fe.Head] = cands = new List<KSpec>();

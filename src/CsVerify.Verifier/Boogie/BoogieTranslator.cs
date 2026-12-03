@@ -1551,7 +1551,7 @@ namespace CsVerify.Verifier.Boogie
                     return true;
                 case MOp { Op: "set.union" } union:
                     return union.Args.All(a => ObjectsOf(a, objects));
-                case MLit { Text: "(lambda r$: Ref :: false)" }:
+                case MLit { IsNoObjects: true }:
                     return true;
                 default:
                     return false;

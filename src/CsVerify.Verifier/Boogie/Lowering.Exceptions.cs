@@ -277,7 +277,7 @@ namespace CsVerify.Verifier.Boogie
                 Ordinal = ordinal,
                 Stmts =
                 {
-                    KAssign.Of(Continuation(fin), new KLit(id.ToString())),
+                    KAssign.Of(Continuation(fin), KLit.Of(id)),
                 },
                 Jump = new KGoto(KBlock.Start(fin.FirstBlockOrdinal)),
             });
@@ -327,7 +327,7 @@ namespace CsVerify.Verifier.Boogie
                     {
                         Label = label,
                         Ordinal = end.Ordinal,
-                        Stmts = { KAssume.Of(Eq(new KVar(v), new KLit(id.ToString()))) },
+                        Stmts = { KAssume.Of(Eq(new KVar(v), KLit.Of(id))) },
                         Jump = then,
                     };
                     // (a return through the finally: the tasks are awaited by now, CSV1026)

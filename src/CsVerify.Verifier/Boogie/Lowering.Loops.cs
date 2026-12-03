@@ -109,7 +109,7 @@ namespace CsVerify.Verifier.Boogie
             }
         }
 
-        private KExpr Offset(int k, KExpr rv) => k == 0 ? rv : Plus(rv, new KLit(k < 0 ? $"(-{-k})" : k.ToString()));
+        private KExpr Offset(int k, KExpr rv) => k == 0 ? rv : Plus(rv, KLit.Of(k));
 
         private void Conjuncts(IOperation o, List<IBinaryOperation> comparisons)
         {

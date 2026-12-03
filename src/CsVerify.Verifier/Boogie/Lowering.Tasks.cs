@@ -520,7 +520,7 @@ namespace CsVerify.Verifier.Boogie
                 return new Awaited
                 {
                     Value = new KVar(arr),
-                    After = () => Emit(KNew.Of(arr, rat, new KLit(order.Count.ToString()), elements: elements)),
+                    After = () => Emit(KNew.Of(arr, rat, KLit.Of(order.Count), elements: elements)),
                 };
             }
             if (used)

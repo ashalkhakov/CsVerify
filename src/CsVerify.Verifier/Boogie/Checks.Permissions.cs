@@ -393,7 +393,7 @@ namespace CsVerify.Verifier.Boogie
                 case MFieldAcc fa:
                 {
                     GiveField(fa, g, at, $"folding needs '{fa.At}', but that permission is not in hand here");
-                    var k = new MLit(_program.FieldId(fa.Field).ToString());
+                    var k = MLit.Of(_program.FieldId(fa.Field));
                     Emit(MAssign.Of(
                         "fowner",
                         Store("fowner", fa.Obj,
@@ -494,13 +494,13 @@ namespace CsVerify.Verifier.Boogie
                     ownCells.Add((g, cl));
                     return;
                 case MFieldAcc fa:
-                    Assume(Implication(g, Eq(Sel("fowner", fa.Obj, new MLit(_program.FieldId(fa.Field).ToString())), p)));
+                    Assume(Implication(g, Eq(Sel("fowner", fa.Obj, MLit.Of(_program.FieldId(fa.Field))), p)));
                     TakeField(fa, g);
                     // (folded nowhere now: the body's own)
                     Emit(MAssign.Of(
                         "fowner",
                         Store("fowner", fa.Obj,
-                Store(Sel("fowner", fa.Obj), new MLit(_program.FieldId(fa.Field).ToString()), Ite(g, None, Sel("fowner", fa.Obj, new MLit(_program.FieldId(fa.Field).ToString())))))));
+                Store(Sel("fowner", fa.Obj), MLit.Of(_program.FieldId(fa.Field)), Ite(g, None, Sel("fowner", fa.Obj, MLit.Of(_program.FieldId(fa.Field))))))));
                     return;
                 case MAcc acc:
                     Assume(Implication(g, AndAlso(AndAlso(NotNull(acc.Obj), Eq(Sel("footprint$", acc.Obj), p)), Not(Held(acc.Obj)))));
@@ -544,7 +544,7 @@ namespace CsVerify.Verifier.Boogie
             MExpr to = None;
             for (int k = nested.Count - 1; k >= 0; k--)
             {
-                var pick = nested.Count > 1 ? Conj(nested[k].g, Eq(Sel("choice$", yv), new MLit(k.ToString()))) : nested[k].g;
+                var pick = nested.Count > 1 ? Conj(nested[k].g, Eq(Sel("choice$", yv), MLit.Of(k))) : nested[k].g;
                 to = Ite(pick, nested[k].q, to);
             }
             foreach (var (g, o) in own)
@@ -572,7 +572,7 @@ namespace CsVerify.Verifier.Boogie
             MExpr cto = None;
             for (int k = nested.Count - 1; k >= 0; k--)
             {
-                var pick = nested.Count > 1 ? Conj(nested[k].g, Eq(Sel("cchoice$", xv, iv), new MLit(k.ToString()))) : nested[k].g;
+                var pick = nested.Count > 1 ? Conj(nested[k].g, Eq(Sel("cchoice$", xv, iv), MLit.Of(k))) : nested[k].g;
                 cto = Ite(pick, nested[k].q, cto);
             }
             foreach (var (g, c) in ownCells)
@@ -674,7 +674,7 @@ namespace CsVerify.Verifier.Boogie
 
         // ------------------------------------------------------------------ single fields (Viper's acc(o.f))
 
-        private MExpr FieldHeld(MExpr o, ISymbol field) => Sel("fperm", o, new MLit(_program.FieldId(field).ToString()));
+        private MExpr FieldHeld(MExpr o, ISymbol field) => Sel("fperm", o, MLit.Of(_program.FieldId(field)));
 
         /// <summary>Write permission to o.F: the whole object, or that field.</summary>
         private MExpr CanWrite(MExpr o, ISymbol field) => _p.UsesFields ? OrElse(Held(o), FieldHeld(o, field)) : Held(o);
@@ -683,7 +683,7 @@ namespace CsVerify.Verifier.Boogie
             Emit(MAssign.Of(
                 "fperm",
                 Store("fperm", o,
-        Store(Sel("fperm", o), new MLit(_program.FieldId(field).ToString()), value))));
+        Store(Sel("fperm", o), MLit.Of(_program.FieldId(field)), value))));
 
         /// <summary>A whole object received is nobody else's, field by field either.</summary>
         private void NoFieldsHeld(MExpr g, MExpr o, ITypeSymbol type)
