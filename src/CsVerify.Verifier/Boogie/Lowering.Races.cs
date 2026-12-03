@@ -59,7 +59,7 @@ namespace CsVerify.Verifier.Boogie
                 }
                 if (s is ILocalSymbol l && IsRef(l.Type) && l.RefKind == RefKind.None && _decl.Span.Contains(l.DeclaringSyntaxReferences.FirstOrDefault()?.Span ?? default))
                 {
-                    return new KVar(Declare(Local(l), l.Type));
+                    return new KVar(Declare(l, l.Type));
                 }
                 return null;
             },

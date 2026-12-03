@@ -19,8 +19,8 @@ namespace CsVerify.Verifier.Boogie
         public MethodResult Method;
         /// <summary>For a requires or an ensures (Id Aux): the diagnostic a failure of it is (CSV1001 or CSV1014; CSV1002 or CSV1014).</summary>
         public string ReportAs;
-        /// <summary>An inferred fact's name, of its candidates (Id Checks.Candidate) and of what assumes it (Id Checks.FactUse).</summary>
-        public string Key;
+        /// <summary>The inferred fact, of its candidates (Id Checks.Candidate) and of what assumes it (Id Checks.FactUse).</summary>
+        public Fact Key;
         /// <summary>What the unknown values its conditions read come from (the library report's causes).</summary>
         public readonly HashSet<string> Causes = new HashSet<string>();
 
@@ -1347,7 +1347,7 @@ namespace CsVerify.Verifier.Boogie
         // such functions or mathematics; its procedure's value is then of its arguments alone too)
         private bool ReadsNothing(IMethodSymbol m) => m.IsStatic && !m.IsAbstract && !Engine.IsOverridable(m) && m.Parameters.All(x => Scalar(x.Type)) && FieldsOf(m).Count == 0 &&
             m.DeclaringSyntaxReferences.Select(r => r.GetSyntax()).All(d => !d.DescendantNodes().Any(n => n is ElementAccessExpressionSyntax || n is ObjectCreationExpressionSyntax ||
-                n is InvocationExpressionSyntax inv && !(inv.Expression.ToString().StartsWith("Spec.") || inv.Expression.ToString().StartsWith("Math."))));
+                n is InvocationExpressionSyntax inv && !(Lowering.IsSpecCall(inv) || Lowering.Called(inv)?.ContainingType?.ToDisplayString() == "System.Math")));
 
         private HashSet<string> _allMaps = new HashSet<string>();
 
@@ -1403,7 +1403,7 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         public List<(MethodResult method, List<string> procedures)> LeaveOutUses()
         {
-            var keys = new HashSet<string>(Disabled.Where(Lines.ContainsKey).Select(l => Lines[l].Key).Where(k => k != null));
+            var keys = new HashSet<Fact>(Disabled.Where(Lines.ContainsKey).Select(l => Lines[l].Key).Where(k => k != null));
             var touched = new List<(MethodResult, List<string>)>();
             foreach (var (line, c) in Lines)
             {
@@ -1419,9 +1419,9 @@ namespace CsVerify.Verifier.Boogie
         /// The inferred facts' procedures, by fact: those that prove it and those that assume it. They are verified
         /// together: an assumption stands only by a proof of this run.
         /// </summary>
-        public Dictionary<string, (HashSet<string> proving, HashSet<string> assuming)> FactProcedures()
+        public Dictionary<Fact, (HashSet<string> proving, HashSet<string> assuming)> FactProcedures()
         {
-            var groups = new Dictionary<string, (HashSet<string>, HashSet<string>)>();
+            var groups = new Dictionary<Fact, (HashSet<string>, HashSet<string>)>();
             foreach (var c in Lines.Values.Where(c => c.Key != null && c.Method != null))
             {
                 if (!groups.TryGetValue(c.Key, out var g))
@@ -1433,15 +1433,12 @@ namespace CsVerify.Verifier.Boogie
             return groups;
         }
 
-        /// <summary>Is the fact of this key one this method would prove (of its results, given its queries)?</summary>
-        public static bool FactOf(string key, IMethodSymbol method) => key.StartsWith(Lowering.FactPrefix(method), StringComparison.Ordinal);
-
         /// <summary>Leaves out every assumption of a fact (one no candidate of this run proves).</summary>
-        public void LeaveOutFact(string key)
+        public void LeaveOutFact(Fact key)
         {
             foreach (var (line, c) in Lines)
             {
-                if (c.Key == key)
+                if (key.Equals(c.Key))
                 {
                     Disabled.Add(line);
                 }

@@ -120,9 +120,9 @@ namespace CsVerify.Verifier.Boogie
                 }
             }
             // (a parameter, this, what a lambda captures: a caller's)
-            var locals = p.Source.Locals.Select(l => l.Name).ToHashSet();
+            var locals = p.Source.Locals.Where(l => !(l.Symbol is IParameterSymbol)).Select(l => l.Name).ToHashSet();
             not.UnionWith(p.Source.Captured.Select(c => c.input));
-            var made = from.Keys.Where(v => locals.Contains(v) && !v.StartsWith("p$") && v != "this" && !not.Contains(v)).ToHashSet();
+            var made = from.Keys.Where(v => locals.Contains(v) && v != "this" && !not.Contains(v)).ToHashSet();
             for (bool shrank = true; shrank;)
             {
                 shrank = made.RemoveWhere(v => from[v].Any(source => !made.Contains(source))) > 0;
@@ -359,11 +359,11 @@ namespace CsVerify.Verifier.Boogie
                 }
             }
             // (null: not reached yet, every variable; the head, and a block nothing in the loop jumps to, none)
-            var into = body.ToDictionary(b => b, b => b.Label == $"b{head}" || from[b].Count == 0 ? new HashSet<string>() : null);
+            var into = body.ToDictionary(b => b, b => b.Label == KBlock.Start(head) || from[b].Count == 0 ? new HashSet<string>() : null);
             for (bool changed = true; changed;)
             {
                 changed = false;
-                foreach (var b in body.Where(b => b.Label != $"b{head}" && from[b].Count > 0))
+                foreach (var b in body.Where(b => b.Label != KBlock.Start(head) && from[b].Count > 0))
                 {
                     HashSet<string> met = null;
                     foreach (var pred in from[b].Where(x => into[x] != null))
@@ -478,9 +478,9 @@ namespace CsVerify.Verifier.Boogie
                     MNewExc e => new[] { e.Var },
                     _ => Enumerable.Empty<string>(),
                 }).Where(x => x != null));
-                var entry = p.Blocks.FirstOrDefault(b => b.Label == $"b{head}");
-                var hEntry = h.Blocks.FirstOrDefault(b => b.Label == $"b{head}");
-                var hInto = h.Blocks.Where(b => b.Ordinal < head && b.Jump is KGoto g && g.Targets.Contains($"b{head}")).ToList();
+                var entry = p.Blocks.FirstOrDefault(b => b.Label == KBlock.Start(head));
+                var hEntry = h.Blocks.FirstOrDefault(b => b.Label == KBlock.Start(head));
+                var hInto = h.Blocks.Where(b => b.Ordinal < head && b.Jump is KGoto g && g.Targets.Contains(KBlock.Start(head))).ToList();
                 // (a loop that awaits or calls what may change anything: the confined objects it doesn't reassign still
                 // hold what they held, but what it writes through them)
                 var confined = p.Source.Confined.Where(c => !assigned.Contains(c)).ToList();

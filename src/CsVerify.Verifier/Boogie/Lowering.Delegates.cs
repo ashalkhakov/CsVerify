@@ -62,7 +62,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     throw new NotTranslated("a lambda that writes a variable of " + type);
                 }
-                Emit(KHavoc.Of(s is IParameterSymbol p ? _assigned[p] : Declare(Local(s), type)));
+                Emit(KHavoc.Of(s is IParameterSymbol p ? _assigned[p] : Declare(s, type)));
             }
         }
 
@@ -318,7 +318,7 @@ namespace CsVerify.Verifier.Boogie
                 return e;
             }
             if (f.Block is BlockSyntax b && b.Statements.Count > 0 && b.Statements.Last() is ReturnStatementSyntax { Expression: { } r } &&
-                b.Statements.Take(b.Statements.Count - 1).All(st => st is ExpressionStatementSyntax es && es.Expression is InvocationExpressionSyntax si && si.Expression.ToString().StartsWith("Spec.")))
+                b.Statements.Take(b.Statements.Count - 1).All(st => st is ExpressionStatementSyntax es && es.Expression is InvocationExpressionSyntax si && IsSpecCall(si)))
             {
                 return r;
             }

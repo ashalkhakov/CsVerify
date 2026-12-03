@@ -55,6 +55,8 @@ namespace CsVerify.Verifier.Boogie
     internal sealed class KVar : KExpr
     {
         public string Name;
+        /// <summary>An atom: a fresh variable of the lowering's, which a binder closes over (Nameless.Close); none leaves the lowering.</summary>
+        public bool Atom;
         public KVar(string name)
         {
             Name = name;
@@ -777,8 +779,36 @@ namespace CsVerify.Verifier.Boogie
     internal sealed class KFactUse : KStmt
     {
         public KExpr Cond;
-        public string Key;
+        public Fact Key;
         public SyntaxNode At;
+    }
+
+    /// <summary>
+    /// An inferred fact of a method's results, which the method proves and its callers assume: whose it is (by the
+    /// method's qualified name, the same in every project that sees it) and which of its facts.
+    /// </summary>
+    internal sealed class Fact : System.IEquatable<Fact>
+    {
+        public readonly string Owner, Name;
+
+        public Fact(IMethodSymbol method, string name)
+        {
+            Owner = NameOf(method);
+            Name = name;
+        }
+
+        private static string NameOf(IMethodSymbol method) => method.OriginalDefinition.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+
+        /// <summary>Is it one this method would prove?</summary>
+        public bool Of(IMethodSymbol method) => Owner == NameOf(method);
+
+        public bool Equals(Fact other) => other != null && Owner == other.Owner && Name == other.Name;
+
+        public override bool Equals(object other) => Equals(other as Fact);
+
+        public override int GetHashCode() => unchecked(System.StringComparer.Ordinal.GetHashCode(Owner) * 31 + System.StringComparer.Ordinal.GetHashCode(Name));
+
+        public override string ToString() => Owner + "#" + Name;
     }
 
     internal sealed class KCheck : KStmt
@@ -788,8 +818,8 @@ namespace CsVerify.Verifier.Boogie
         public SyntaxNode At;
         /// <summary>Not assumed after it: a report, not a fact.</summary>
         public bool NotAssumedAfter;
-        /// <summary>Of an inferred fact (Id Checks.Candidate) other procedures use (KFactUse): what names it.</summary>
-        public string Key;
+        /// <summary>Of an inferred fact (Id Checks.Candidate) other procedures use (KFactUse): which.</summary>
+        public Fact Key;
 
         public static KCheck Of(KExpr cond, string id, SyntaxNode at, string message, bool notAssumedAfter = false) => new KCheck
         {
@@ -995,6 +1025,12 @@ namespace CsVerify.Verifier.Boogie
 
         public void InsertStmt(int index, KStmt stmt) => Stmts.Insert(index, stmt);
 
+        /// <summary>The label the control-flow graph's block of this ordinal begins at.</summary>
+        public static string Start(int ordinal) => "b" + ordinal;
+
+        /// <summary>Is it where its graph's block begins: not a branch of it, nor a block made within it?</summary>
+        public bool Starts => Label == Start(Ordinal);
+
         public static KBlock Of(string label, int ordinal, KJump jump = null) => new KBlock
         {
             Label = label,
@@ -1011,6 +1047,8 @@ namespace CsVerify.Verifier.Boogie
         public string Raw;
         /// <summary>A map's index types, where it is declared by them (Raw is [Indices]value).</summary>
         public string[] Indices;
+        /// <summary>The program's variable it is (a local; a parameter the body assigns or captures); null: one the translation made.</summary>
+        public ISymbol Symbol;
 
         public static KLocal Of(string name, string raw, ITypeSymbol type = null) => new KLocal
         {
@@ -1267,6 +1305,9 @@ namespace CsVerify.Verifier.Boogie
         public bool AddDelegateKey(string delegateKey) => DelegateKeys.Add(delegateKey);
 
         public void AddEnsures(KSpec ensures) => Ensures.Add(ensures);
+
+        /// <summary>The graph's block that begins at this label, a jump's target (its ordinal); none where a branch of one does.</summary>
+        public int? BlockAt(string label) => Blocks.FirstOrDefault(b => b.Label == label) is { Starts: true } b ? b.Ordinal : (int?)null;
 
         public bool AddExceptionType(ITypeSymbol exceptionType) => ExceptionTypes.Add(exceptionType);
 

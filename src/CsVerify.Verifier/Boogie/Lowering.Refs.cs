@@ -110,7 +110,7 @@ namespace CsVerify.Verifier.Boogie
             switch (target)
             {
                 case ILocalReferenceOperation l when l.Local.RefKind == RefKind.None && InSubset(l.Local.Type):
-                    _refAlias[r] = RefAlias.OfVariable(Declare(Local(l.Local), l.Local.Type));
+                    _refAlias[r] = RefAlias.OfVariable(Declare(l.Local, l.Local.Type));
                     return;
                 case ILocalReferenceOperation l2 when _refAlias.TryGetValue(l2.Local, out var other):
                     _refAlias[r] = other;
@@ -187,7 +187,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 // (out _: a variable of its own, never read)
                 case IDiscardOperation discard when InSubset(discard.Type): return Declare("t$" + _temps++, discard.Type);
-                case ILocalReferenceOperation l when InSubset(l.Local.Type) && l.Local.RefKind == RefKind.None: return Declare(Local(l.Local), l.Local.Type);
+                case ILocalReferenceOperation l when InSubset(l.Local.Type) && l.Local.RefKind == RefKind.None: return Declare(l.Local, l.Local.Type);
                 case ILocalReferenceOperation rl when _refAlias.TryGetValue(rl.Local, out var ral) && ral.Var != null: return ral.Var;
                 case ILocalReferenceOperation rc when _refAlias.TryGetValue(rc.Local, out var rca):
                 {

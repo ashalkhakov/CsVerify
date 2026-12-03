@@ -49,8 +49,8 @@ namespace CsVerify.Verifier
             /// must not hold in a column to be one of those (a filter's [C] &lt;&gt; v: the column, and the value of its
             /// type stored as v, as EfRuntimeModel.Index.Excluded has it).
             /// </summary>
-            public List<(List<string> columns, List<(string column, string value)> unless, bool whereFiltered)> KeysUnless =
-                new List<(List<string>, List<(string, string)>, bool)>();
+            public List<(List<string> columns, List<(string column, EfRuntimeModel.StoredValue value)> unless, bool whereFiltered)> KeysUnless =
+                new List<(List<string>, List<(string, EfRuntimeModel.StoredValue)>, bool)>();
             /// <summary>The properties EF's model maps to columns, as read from it: one kept in a field written by hand too.</summary>
             public HashSet<IPropertySymbol> Columns = new HashSet<IPropertySymbol>(SymbolEqualityComparer.Default);
             /// <summary>The shadow columns that are NOT NULL, as EF's model has them.</summary>

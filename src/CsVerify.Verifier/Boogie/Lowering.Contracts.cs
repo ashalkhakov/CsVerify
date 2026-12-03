@@ -215,7 +215,7 @@ namespace CsVerify.Verifier.Boogie
             // (a function over a predicate, with its body: its procedure gives its value, of the instance's snapshot, as
             // the body says where it unfolds it; so a call of it in code tells what a specification's use of it reads)
             if (l._m.IsStatic && l._isFunction(l._m) && contract.PureBody != null && contract.Requires.Any(HasAtoms) && l._m.DeclaringSyntaxReferences.Length > 0 &&
-                l._m.DeclaringSyntaxReferences[0].GetSyntax().DescendantNodes().OfType<InvocationExpressionSyntax>().Any(i => i.Expression.ToString() == "Spec.Unfold"))
+                l._m.DeclaringSyntaxReferences[0].GetSyntax().DescendantNodes().OfType<InvocationExpressionSyntax>().Any(i => IsSpecCall(i, "Unfold")))
             {
                 l._p.AddEnsures(KSpec.Of(
                     at: l._m.DeclaringSyntaxReferences[0].GetSyntax(),

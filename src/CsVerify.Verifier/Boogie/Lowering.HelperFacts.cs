@@ -31,10 +31,7 @@ namespace CsVerify.Verifier.Boogie
             return ElementOf(t) is ITypeSymbol e && InSubset(e) && (IsArray(t) || IsList(t) || IsCollectionInterface(t)) ? t : null;
         }
 
-        private static string FactKey(IMethodSymbol m, IParameterSymbol p) => FactPrefix(m) + p.Ordinal;
-
-        /// <summary>What every fact of a method's query parameters is named by.</summary>
-        internal static string FactPrefix(IMethodSymbol m) => "rows:" + m.OriginalDefinition.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) + "#";
+        private static Fact FactKey(IMethodSymbol m, IParameterSymbol p) => new Fact(m, "rows:" + p.Ordinal);
 
         /// <summary>The ghost input of a query parameter of this method: has the query one row at most?</summary>
         private string OneRow(IParameterSymbol p) => Declare("q$one$" + p.Name, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Boolean));
@@ -152,7 +149,7 @@ namespace CsVerify.Verifier.Boogie
                 .Distinct(SymbolEqualityComparer.Default).ToList();
         });
 
-        private static string CountKey(IMethodSymbol m, ISymbol source) => FactPrefix(m) + "count:" + source.Name;
+        private static Fact CountKey(IMethodSymbol m, ISymbol source) => new Fact(m, "count:" + source.Name);
 
         /// <summary>The result has as many elements as the collection, where that isn't null.</summary>
         private KExpr SameCount(KExpr result, ITypeSymbol resultType, KExpr source, ITypeSymbol sourceType) =>
@@ -237,7 +234,7 @@ namespace CsVerify.Verifier.Boogie
             return kinds.Count == 1 ? kinds[0] : null;
         });
 
-        private static string KindKey(IMethodSymbol m) => FactPrefix(m) + "is:" + ReturnedKind(m);
+        private static Fact KindKey(IMethodSymbol m) => new Fact(m, "is:" + ReturnedKind(m));
 
         /// <summary>At a return of such a member: the candidate that its result is what its type said where it was converted.</summary>
         private void KindCandidate(IOperation returned)

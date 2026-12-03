@@ -92,6 +92,7 @@ namespace CsVerify.Verifier.Boogie
                 return keys;
             }
             var lines = text.Split('\n');
+            var byName = program.Implementations.GroupBy(i => i.Name).ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
             // (each top-level declaration's text: its lines, to the next declaration's)
             var starts = program.TopLevelDeclarations.Select(d => d.tok.line).Where(l => l > 0).Distinct().OrderBy(l => l).ToList();
             string TextOf(Declaration d, bool contractOnly)
@@ -103,16 +104,20 @@ namespace CsVerify.Verifier.Boogie
                 }
                 int end = k + 1 < starts.Count ? starts[k + 1] - 1 : lines.Length;
                 var segment = lines.Skip(d.tok.line - 1).Take(end - d.tok.line + 1);
-                // (a procedure called: its contract, not its body, which its own proof is about)
-                if (contractOnly)
+                // (a procedure called: its contract, not its body, which its own proof is about: the lines before the
+                // first of its body's, as Boogie parsed it)
+                if (contractOnly && byName.TryGetValue(((Procedure)d).Name, out var its))
                 {
-                    segment = segment.TakeWhile(l => l.TrimEnd() != "{");
+                    int first = its.LocVars.Select(v => v.tok.line).Concat(its.Blocks.Select(b => b.tok.line)).Where(l => l > d.tok.line).DefaultIfEmpty(0).Min();
+                    if (first > 0)
+                    {
+                        segment = segment.Take(first - d.tok.line);
+                    }
                 }
                 return string.Join("\n", segment);
             }
             var axioms = program.TopLevelDeclarations.OfType<Axiom>().Select(a => (axiom: a, names: Names.Of(a.Expr))).ToList();
             var types = string.Join("\n", program.TopLevelDeclarations.Where(d => d is TypeCtorDecl || d is TypeSynonymDecl).Select(d => TextOf(d, false)).OrderBy(t => t, StringComparer.Ordinal));
-            var byName = program.Implementations.GroupBy(i => i.Name).ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
             foreach (var name in procedures.Distinct())
             {
                 if (!byName.TryGetValue(name, out var impl))

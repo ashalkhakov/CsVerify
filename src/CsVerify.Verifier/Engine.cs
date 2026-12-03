@@ -1590,7 +1590,7 @@ namespace CsVerify.Verifier
                         .SelectMany(x => translator.Procedures.TryGetValue(x.result, out var ps) ? ps : new List<string>()).ToHashSet();
                     var unproved = translator.FactProcedures().Where(f => f.Value.proving.Count == 0 && f.Value.assuming.Any(running.Contains)).Select(f => f.Key).ToList();
                     var helpers = included.Where(x => x.result.Unselected && !provers.Contains(x.result) && !(x.decl is TypeDeclarationSyntax) && !SpecSymbols.IsTrusted(x.method) &&
-                                                      unproved.Any(key => Boogie.BoogieTranslator.FactOf(key, x.method))).ToList();
+                                                      unproved.Any(fact => fact.Of(x.method))).ToList();
                     if (helpers.Count > 0)
                     {
                         foreach (var x in helpers)

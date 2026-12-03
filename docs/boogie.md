@@ -278,7 +278,8 @@ complement bits, which Boogie's Euclidean `div` and `mod` by a power of two read
   it: if one operand has no bits where the other may (a value shifted by k, and one below 2^k, as when a word is
   packed), their sum (or 0 for `&`); otherwise bit by bit, each bit of the result from the operands', and the value
   they add up to. In a specification it is translated only where it stands in a statement (`Spec.Assert`), whose
-  facts are assumed just before it; not in a contract, nor of a quantifier's variable.
+  facts are assumed just before it; not in a contract, nor of a variable that isn't the method's own (a quantifier's,
+  a lambda's).
 - Types narrower than `int` are computed as `int` and narrowed, as `x op= y` is.
 
 **Arrays.** Dafny's encoding: an array is a `Ref`; `a.Length` is `len(a)`; `a[i]` is `$E.T[a][i]`. A read or a write

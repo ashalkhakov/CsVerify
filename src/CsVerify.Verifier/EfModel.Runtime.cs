@@ -264,9 +264,9 @@ namespace CsVerify.Verifier
         /// a value the model knows (Index.Excluded) leaves it among the rows that don't hold that value there (unless).
         /// Any other: nothing.
         /// </summary>
-        private static IndexFilter FilterKind(EfRuntimeModel.Index ix, EfRuntimeModel.Entity e, out List<(string column, string value)> unless)
+        private static IndexFilter FilterKind(EfRuntimeModel.Index ix, EfRuntimeModel.Entity e, out List<(string column, EfRuntimeModel.StoredValue value)> unless)
         {
-            unless = new List<(string, string)>();
+            unless = new List<(string, EfRuntimeModel.StoredValue)>();
             if (string.IsNullOrWhiteSpace(ix.Filter))
             {
                 return IndexFilter.None;

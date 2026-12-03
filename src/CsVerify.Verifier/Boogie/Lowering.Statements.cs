@@ -331,7 +331,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 foreach (var l in Confined())
                 {
-                    jk.AddKeep(Declare(Local(l), l.Type));
+                    jk.AddKeep(Declare(l, l.Type));
                 }
             }
             _p.Awaits = true;
@@ -602,7 +602,7 @@ namespace CsVerify.Verifier.Boogie
                     return;
                 case IFlowCaptureOperation wa when Unconverted(wa.Value) is IInvocationOperation wc && wc.TargetMethod.IsAsync && wc.TargetMethod.DeclaringSyntaxReferences.Length > 0 &&
                                                    wc.Syntax.Parent is ArgumentSyntax { Parent.Parent: InvocationExpressionSyntax { Parent: AwaitExpressionSyntax } wi } &&
-                                                   wi.Expression.ToString().EndsWith("WhenAll"):
+                                                   IsWhenAll(wi):
                     StartCaptured(wa.Id, wc);
                     return;
                 // (this, captured as the receiver of a call whose arguments branch, M(a ?? b), this(...), base(...): nothing to
@@ -659,7 +659,7 @@ namespace CsVerify.Verifier.Boogie
             }
             else if (fe.Collection == null)
             {
-                var count = Declare(fe.Array.Replace("$a", "$n"), _model.Compilation.GetSpecialType(SpecialType.System_Int32));
+                var count = Declare(fe.Length, _model.Compilation.GetSpecialType(SpecialType.System_Int32));
                 var length = new KLen
                 {
                     String = fe.String,
@@ -933,7 +933,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 if (tparts[k] != null)
                 {
-                    Emit(KAssign.Of(Declare(Local(tparts[k]), tparts[k].Type), new KVar(temps[k])));
+                    Emit(KAssign.Of(Declare(tparts[k], tparts[k].Type), new KVar(temps[k])));
                 }
             }
             return;
@@ -1003,7 +1003,7 @@ namespace CsVerify.Verifier.Boogie
                     Struct = dc.Value.Type.IsValueType,
                 };
                 read = Unbox(read, field.OriginalDefinition.Type, parts[k].Type);
-                var local = Declare(Local(parts[k]), parts[k].Type);
+                var local = Declare(parts[k], parts[k].Type);
                 Emit(KAssign.Of(local, read));
                 if (IsView(parts[k].Type))
                 {
@@ -1144,7 +1144,7 @@ namespace CsVerify.Verifier.Boogie
                 // (a view moved from one variable to another: its permission is its object's, so it goes along; the
                 // linearity analyzer sees that the variable it overwrites held none)
                 case ILocalReferenceOperation l when IsView(l.Local.Type) && l.Local.RefKind == RefKind.None:
-                    Emit(KAssign.Of(Declare(Local(l.Local), l.Local.Type), value));
+                    Emit(KAssign.Of(Declare(l.Local, l.Local.Type), value));
                     return;
                 case ILocalReferenceOperation l when IsView(l.Local.Type) || IsShare(l.Local.Type):
                     throw new NotTranslated("a view moved from one variable to another");
@@ -1153,7 +1153,7 @@ namespace CsVerify.Verifier.Boogie
                     // (a local of non-nullable type: each write is checked, so it stays not null)
                     bool nonNull = IsNullable(l.Local.Type) && NotNullable(l.Local.Type);
                     Emit(KAssign.Of(
-                        Declare(Local(l.Local), l.Local.Type),
+                        Declare(l.Local, l.Local.Type),
                         value,
                         notNullAt: nonNull ? l.Syntax.Parent ?? l.Syntax : null,
                         notNullName: l.Local.Name));
@@ -1295,7 +1295,7 @@ namespace CsVerify.Verifier.Boogie
         private void Branch(BasicBlock b)
         {
             var fall = b.FallThroughSuccessor;
-            string then = $"b{b.Ordinal}$then", otherwise = $"b{b.Ordinal}$else";
+            string then = KBlock.Start(b.Ordinal) + "$then", otherwise = KBlock.Start(b.Ordinal) + "$else";
             if (b.ConditionalSuccessor != null)
             {
                 bool inSpec = InSpec(b.BranchValue?.Syntax);

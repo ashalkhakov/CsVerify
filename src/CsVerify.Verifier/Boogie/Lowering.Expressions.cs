@@ -798,7 +798,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                 case ILocalReferenceOperation lazy when _lazyQueries.TryGetValue(lazy.Local, out var kept) && kept is IInvocationOperation query && IsSequence(lazy.Local.Type) &&
                                                         QueryAsValue(query, lazy.Local.Type) is KExpr asValue:
                     return asValue;
-                case ILocalReferenceOperation l when InSubset(l.Local.Type) && l.Local.RefKind == RefKind.None: return new KVar(Declare(Local(l.Local), l.Local.Type));
+                case ILocalReferenceOperation l when InSubset(l.Local.Type) && l.Local.RefKind == RefKind.None: return new KVar(Declare(l.Local, l.Local.Type));
                 case ILocalReferenceOperation rr when _refAlias.TryGetValue(rr.Local, out var ra):
                     if (ra.Var != null)
                     {

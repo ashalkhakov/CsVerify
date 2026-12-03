@@ -566,7 +566,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 foreach (var l in Confined())
                 {
-                    keep.AddKeep(Declare(Local(l), l.Type));
+                    keep.AddKeep(Declare(l, l.Type));
                 }
                 // (a new object the awaited call is handed, made before it: nobody else has it yet, #130)
                 var called = aw.Operation;
@@ -850,7 +850,7 @@ namespace CsVerify.Verifier.Boogie
                                                                                                                  ma.Name.Identifier.Text == "ConfigureAwait" && ma.Parent?.Parent is AwaitExpressionSyntax) ||
                           // (a Task.Run's kept in a field: whoever has it awaits it)
                           lambda != null && e.Parent is AssignmentExpressionSyntax kasg && kasg.Right == e && _model.GetSymbolInfo(kasg.Left).Symbol is IFieldSymbol ||
-                          e.Parent is ArgumentSyntax arg && arg.Parent?.Parent is InvocationExpressionSyntax wa && wa.Expression.ToString().EndsWith("WhenAll");
+                          e.Parent is ArgumentSyntax arg && arg.Parent?.Parent is InvocationExpressionSyntax wa && IsWhenAll(wa);
                 if (!ok || id.Ancestors().Any(a => a is AnonymousFunctionExpressionSyntax || a is LocalFunctionStatementSyntax))
                 {
                     Misused(id, local, "used otherwise than awaited (returned, stored, waited on or captured)");
@@ -985,9 +985,9 @@ namespace CsVerify.Verifier.Boogie
             }
             // (once, on each path: where an earlier await joined it already (its awaited flag), nothing is given back again)
             var n = _joins++;
-            var (join, skip, after) = (KBlock.Of($"b{_cfgBlock.Ordinal}$j{n}", _cfgBlock.Ordinal),
-                                       KBlock.Of($"b{_cfgBlock.Ordinal}$j{n}$no", _cfgBlock.Ordinal),
-                                       KBlock.Of($"b{_cfgBlock.Ordinal}$j{n}$after", _cfgBlock.Ordinal));
+            var (join, skip, after) = (KBlock.Of($"{KBlock.Start(_cfgBlock.Ordinal)}$j{n}", _cfgBlock.Ordinal),
+                                       KBlock.Of($"{KBlock.Start(_cfgBlock.Ordinal)}$j{n}$no", _cfgBlock.Ordinal),
+                                       KBlock.Of($"{KBlock.Start(_cfgBlock.Ordinal)}$j{n}$after", _cfgBlock.Ordinal));
             _block.Jump = new KGoto(join.Label, skip.Label);
             _p.AddBlock(join);
             _p.AddBlock(skip);
@@ -1191,7 +1191,7 @@ namespace CsVerify.Verifier.Boogie
             }
             foreach (var id in _decl.DescendantNodes().OfType<IdentifierNameSyntax>().Where(i => i.Identifier.Text == local.Name && SymbolEqualityComparer.Default.Equals(_model.GetSymbolInfo(i).Symbol, local)))
             {
-                if (!(id.Parent is ArgumentSyntax { Parent.Parent: InvocationExpressionSyntax wa } && wa.Expression.ToString().EndsWith("WhenAll")) || id.Ancestors().Any(a => a is AnonymousFunctionExpressionSyntax))
+                if (!(id.Parent is ArgumentSyntax { Parent.Parent: InvocationExpressionSyntax wa } && IsWhenAll(wa)) || id.Ancestors().Any(a => a is AnonymousFunctionExpressionSyntax))
                 {
                     throw new NotTranslated("a batch of tasks used otherwise than by Task.WhenAll: " + local.Name);
                 }
@@ -1336,7 +1336,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 foreach (var l in Confined())
                 {
-                    k.AddKeep(Declare(Local(l), l.Type));
+                    k.AddKeep(Declare(l, l.Type));
                 }
             }
             Emit(k);
@@ -1345,7 +1345,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 foreach (var l in t.Shared)
                 {
-                    var v = Declare(Local(l), l.Type);
+                    var v = Declare(l, l.Type);
                     var h = Declare("t$" + _temps++, l.Type);
                     Emit(KHavoc.Of(h));
                     Emit(KAssign.Of(v, Ite(new KVar(t.Awaited), new KVar(v), new KVar(h))));
@@ -1470,7 +1470,7 @@ namespace CsVerify.Verifier.Boogie
                 .Concat(ctor.ContainingType.GetMembers().Where(m => !m.IsStatic).SelectMany(m => m.DeclaringSyntaxReferences).Select(r => r.GetSyntax()).OfType<VariableDeclaratorSyntax>());
             foreach (var n in code.SelectMany(c => c.DescendantNodesAndSelf()))
             {
-                if (n is InvocationExpressionSyntax inv && !(inv.Expression.ToString() is "nameof") && !inv.Expression.ToString().StartsWith("Spec."))
+                if (n is InvocationExpressionSyntax inv && !IsNameOf(inv) && !IsSpecCall(inv))
                 {
                     return false;
                 }

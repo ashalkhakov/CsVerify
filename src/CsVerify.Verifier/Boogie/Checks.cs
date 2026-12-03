@@ -111,7 +111,8 @@ namespace CsVerify.Verifier.Boogie
             {
                 origins.Add(origin);
             }
-            if (ChangedSinceChecked(what, symbol, model) is string changed)
+            var changed = ChangedSinceChecked(what, symbol, model);
+            if (changed != null)
             {
                 origins.Add(changed);
             }
@@ -120,7 +121,7 @@ namespace CsVerify.Verifier.Boogie
                 return "";
             }
             var reasons = ": " + string.Join("; ", origins.Take(3));
-            if (origins.Any(o => o.Contains(" may change ")))
+            if (changed != null)
             {
                 reasons += " (a check made before a call does not hold after it: copy the value to a local, check that, and use the local)";
             }
@@ -444,7 +445,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     AtEntry(contract);
                 }
-                bool head = b.Label == $"b{b.Ordinal}";
+                bool head = b.Starts;
                 if (head)
                 {
                     AtLoopHead(b, contract);
@@ -753,7 +754,7 @@ namespace CsVerify.Verifier.Boogie
         {
             foreach (var target in g.Targets)
             {
-                if (target.StartsWith("b") && int.TryParse(target.Substring(1), out var into) && Exchanges(into))
+                if (_p.BlockAt(target) is int into && Exchanges(into))
                 {
                     // the invariant's permissions go round the loop: given up on each way into its head
                     foreach (var (inv, at) in _rawInvariants.GetValueOrDefault(into) ?? new List<(KExpr, SyntaxNode)>())
@@ -784,7 +785,7 @@ namespace CsVerify.Verifier.Boogie
             }
             foreach (var target in g.Targets)
             {
-                if (target.StartsWith("b") && int.TryParse(target.Substring(1), out var to) && to <= b.Ordinal && contract.Measures.TryGetValue(to, out var now))
+                if (_p.BlockAt(target) is int to && to <= b.Ordinal && contract.Measures.TryGetValue(to, out var now))
                 {
                     var spec = _p.Measures[to];
                     var then = Enumerable.Range(0, now.Count).Select(k => (MExpr)new MVar($"m${to}${k}")).ToList();

@@ -814,6 +814,9 @@ namespace CsVerify.Verifier.Boogie
 
         public void AddStmt(MStmt stmt) => Stmts.Add(stmt);
 
+        /// <summary>Is it where its graph's block begins: not a branch of it, nor a block made within it?</summary>
+        public bool Starts => Label == KBlock.Start(Ordinal);
+
         public static MBlock Of(string label, int ordinal, KJump jump = null) => new MBlock
         {
             Label = label,
@@ -867,6 +870,9 @@ namespace CsVerify.Verifier.Boogie
         public int Ordinal;
         public List<IHeapStmt> Stmts = new List<IHeapStmt>();
         public KJump Jump;
+
+        /// <summary>Is it where its graph's block begins: not a branch of it, nor a block made within it?</summary>
+        public bool Starts => Label == KBlock.Start(Ordinal);
 
         /// <summary>A level 2 block at level 3: its statements these.</summary>
         public static HBlock Of(MBlock b, List<IHeapStmt> stmts) => new HBlock

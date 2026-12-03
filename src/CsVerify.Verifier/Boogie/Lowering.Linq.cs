@@ -353,7 +353,7 @@ namespace CsVerify.Verifier.Boogie
         private int _atoms;
 
         /// <summary>A fresh atom: a name a binder's body is made of, then closed over (Nameless).</summary>
-        private KVar Atom() => new KVar(Nameless.AtomPrefix + _atoms++);
+        private KVar Atom() => new KVar(Nameless.AtomPrefix + _atoms++) { Atom = true };
 
         /// <summary>forall (or exists) i in [lo, hi): body, i an atom in it (and in the triggers').</summary>
         private static KQuant Over(KExpr lo, KExpr hi, KVar i, KExpr body, bool forall = true, KExpr[] trigger = null, int weight = 0) =>
@@ -2186,7 +2186,7 @@ namespace CsVerify.Verifier.Boogie
                     Elem = KAbs.Of(i, Sel(g.map, i)),
                     Type = g.elem,
                 };
-                var gv = new KVar(Declare(Local(fe.GroupOf), fe.GroupOf.Type));
+                var gv = new KVar(Declare(fe.GroupOf, fe.GroupOf.Type));
                 var x = Atom();
                 seq = Filter(src, KAbs.Of(x, SameValue(Apply(g.key, x), Apply(g.key, src.Elem.At(gv)), g.key.Item1.Type)), at);
             }

@@ -30,6 +30,8 @@ namespace CsVerify.Verifier.Boogie
         {
             public int Head;
             public string Array, Index;
+            /// <summary>An array's or a string's: the variable its length is read into where the loop begins (declared there).</summary>
+            public string Length;
             public ITypeSymbol Type, Element;
             public bool String;
             /// <summary>Over a collection (null: an array or a string).</summary>
@@ -51,6 +53,8 @@ namespace CsVerify.Verifier.Boogie
             public SyntaxNode At;
         }
 
+        /// <summary>The loops whose enumerator's Current was reported as not modeled.</summary>
+        private readonly HashSet<SyntaxNode> _currentUnknownAt = new HashSet<SyntaxNode>();
         private readonly Dictionary<CaptureId, ForEach> _forEach = new Dictionary<CaptureId, ForEach>();
         private readonly Dictionary<int, ForEach> _forEachAt = new Dictionary<int, ForEach>();
         private readonly Dictionary<ILocalSymbol, ForEach> _forEachOf = new Dictionary<ILocalSymbol, ForEach>(SymbolEqualityComparer.Default);
@@ -127,6 +131,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     Head = head.Ordinal,
                     Array = Declare($"fe${n}$a", collection.Type),
+                    Length = $"fe${n}$n",
                     Index = Declare($"fe${n}$i", _model.Compilation.GetSpecialType(SpecialType.System_Int32)),
                     Type = collection.Type,
                     Element = element,
@@ -195,6 +200,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 Head = head.Ordinal,
                 Array = Declare($"fe${n}$a", collection.Type),
+                Length = $"fe${n}$n",
                 Index = Declare($"fe${n}$i", _model.Compilation.GetSpecialType(SpecialType.System_Int32)),
                 Type = collection.Type,
                 Element = element,
@@ -355,7 +361,7 @@ namespace CsVerify.Verifier.Boogie
                 return CurrentOf(fe);
             }
             // (through the enumerator: what it gives isn't known; a dictionary's, a pair it has)
-            if (!_p.Warnings.Any(w => w.Message.Contains("'Current'") && w.Span.Equals(fe.At.GetLocation().GetLineSpan())))
+            if (_currentUnknownAt.Add(fe.At))
             {
                 _p.AddWarning(new VerificationDiagnostic("CSV1900", false, "property 'Current' of Enumerator is not modeled; its value is unknown", fe.At.GetLocation().GetLineSpan()));
             }
@@ -502,7 +508,7 @@ namespace CsVerify.Verifier.Boogie
                 }
                 foreach (var l in built)
                 {
-                    var list = new KVar(Declare(Local(l), l.Type));
+                    var list = new KVar(Declare(l, l.Type));
                     var entry = Declare($"lf${fe.Head}${_entryValues.Count}", _model.Compilation.GetSpecialType(SpecialType.System_Int32));
                     _entryValues.Add((fe.Head, entry, Sel(SizeMap, list)));
                     foreach (var m in ModelsOf((INamedTypeSymbol)l.Type))

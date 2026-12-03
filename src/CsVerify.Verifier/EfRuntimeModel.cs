@@ -24,6 +24,27 @@ namespace CsVerify.Verifier
             public bool Shadow, Nullable, Converted, Token, RowVersion;
         }
 
+        /// <summary>The value of a property's type that the model stores as an SQL literal.</summary>
+        internal sealed class StoredValue
+        {
+            public enum Kinds
+            {
+                /// <summary>No value: the property's converter can't read the literal (it throws).</summary>
+                None,
+                Null,
+                /// <summary>A value type's default.</summary>
+                Default,
+                /// <summary>An integer, an enum member: Number.</summary>
+                Number,
+                EmptyString,
+            }
+
+            public Kinds Kind;
+            public long Number;
+
+            public override string ToString() => Kind == Kinds.Number ? "number:" + Number.ToString(System.Globalization.CultureInfo.InvariantCulture) : Kind.ToString();
+        }
+
         internal sealed class Index
         {
             public List<string> Properties;
@@ -31,10 +52,9 @@ namespace CsVerify.Verifier
             public string Filter;
             /// <summary>
             /// The filter's conjuncts [C] &lt;&gt; v, each as C's property and the value of the property's type the model
-            /// stores as v: "none" (its converter reads v as no value: it throws), "null", "default" (a value type's),
-            /// "number:n" (an integer's, an enum member's), "string:" (the empty string).
+            /// stores as v.
             /// </summary>
-            public List<(string Property, string Value)> Excluded = new List<(string, string)>();
+            public List<(string Property, StoredValue Value)> Excluded = new List<(string, StoredValue)>();
         }
 
         internal sealed class ForeignKey
@@ -1006,9 +1026,9 @@ namespace CsVerify.Verifier
         /// the property's converter reads v as. A converter's two directions are taken to be each other's inverse, as
         /// EF takes them where it compares a column to a value: no value is stored as a v that it can't read.
         /// </summary>
-        private static List<(string, string)> Excluded(string filter, Entity e, Dictionary<string, object> mapped)
+        private static List<(string, StoredValue)> Excluded(string filter, Entity e, Dictionary<string, object> mapped)
         {
-            var found = new List<(string, string)>();
+            var found = new List<(string, StoredValue)>();
             if (string.IsNullOrWhiteSpace(filter))
             {
                 return found;
@@ -1022,7 +1042,7 @@ namespace CsVerify.Verifier
                 }
                 try
                 {
-                    if (StoredAs(property, m.Groups[2].Value) is string value)
+                    if (StoredAs(property, m.Groups[2].Value) is StoredValue value)
                     {
                         found.Add((column.Name, value));
                     }
@@ -1036,7 +1056,7 @@ namespace CsVerify.Verifier
         }
 
         /// <summary>The value of a property's type that the model stores as this SQL literal (see Index.Excluded); null: not one of those.</summary>
-        private static string StoredAs(object property, string literal)
+        private static StoredValue StoredAs(object property, string literal)
         {
             var clr = (Type)Get(property, "ClrType");
             var type = Nullable.GetUnderlyingType(clr) ?? clr;
@@ -1067,17 +1087,17 @@ namespace CsVerify.Verifier
                 }
                 catch (TargetInvocationException)
                 {
-                    return "none";
+                    return new StoredValue { Kind = StoredValue.Kinds.None };
                 }
             }
             return value switch
             {
-                null => "null",
-                Enum member => "number:" + Convert.ToInt64(member).ToString(System.Globalization.CultureInfo.InvariantCulture),
+                null => new StoredValue { Kind = StoredValue.Kinds.Null },
+                Enum member => new StoredValue { Kind = StoredValue.Kinds.Number, Number = Convert.ToInt64(member) },
                 _ when value.GetType() != type => null,
-                _ when type.IsValueType && value.Equals(Activator.CreateInstance(type)) => "default",
-                string { Length: 0 } => "string:",
-                sbyte or byte or short or ushort or int or uint or long => "number:" + Convert.ToInt64(value).ToString(System.Globalization.CultureInfo.InvariantCulture),
+                _ when type.IsValueType && value.Equals(Activator.CreateInstance(type)) => new StoredValue { Kind = StoredValue.Kinds.Default },
+                string { Length: 0 } => new StoredValue { Kind = StoredValue.Kinds.EmptyString },
+                sbyte or byte or short or ushort or int or uint or long => new StoredValue { Kind = StoredValue.Kinds.Number, Number = Convert.ToInt64(value) },
                 _ => null,
             };
         }

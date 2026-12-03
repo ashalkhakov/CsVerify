@@ -619,7 +619,7 @@ namespace CsVerify.Verifier.Boogie
                 if (KernelTypes.Locks.GateOfTry(t, _model) is IFieldSymbol g && !g.IsStatic && KernelTypes.Locks.TryOwner(t, g, _model) is string name && name != "this" &&
                     _model.LookupSymbols(t.SpanStart, name: name).FirstOrDefault() is ISymbol owner && owner is IParameterSymbol or ILocalSymbol && NeverWritten(owner))
                 {
-                    yield return (g, owner is IParameterSymbol op && _assigned.TryGetValue(op, out var av) ? new KVar(av) : new KVar(owner is IParameterSymbol ? Local(owner) : Declare(Local(owner), ((ILocalSymbol)owner).Type)));
+                    yield return (g, owner is IParameterSymbol op && _assigned.TryGetValue(op, out var av) ? new KVar(av) : new KVar(owner is IParameterSymbol ? Local(owner) : Declare(owner, ((ILocalSymbol)owner).Type)));
                 }
             }
         }
@@ -722,7 +722,7 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>An object only this code has: a confined local's.</summary>
         private KExpr InHand(KExpr o) =>
-            OrAny(Confined().Select(l => (KExpr)Eq(o, new KVar(Declare(Local(l), l.Type)))));
+            OrAny(Confined().Select(l => (KExpr)Eq(o, new KVar(Declare(l, l.Type)))));
 
         /// <summary>
         /// A call under a lock of what may enter it again, which relies on its invariants: they hold at the call (CSV1024),

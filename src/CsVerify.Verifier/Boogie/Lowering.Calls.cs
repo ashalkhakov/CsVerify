@@ -1727,7 +1727,7 @@ namespace CsVerify.Verifier.Boogie
             var throwsTo = _cfgBlock == null || !partial && _contractOf?.Invoke(callee) is Contract cc && (cc.IsPure || cc.IsLemma) ? null : ThrowTarget(_cfgBlock.EnclosingRegion);
             SteadyArguments(callee, args, call.Syntax);
             // (an async callee's awaits let other code run, which can't reach this method's confined objects)
-            var keepers = IsTaskMethod(constructed) && !list ? Confined().Select(l => Declare(Local(l), l.Type)).ToList() : new List<string>();
+            var keepers = IsTaskMethod(constructed) && !list ? Confined().Select(l => Declare(l, l.Type)).ToList() : new List<string>();
             int keepId = _keeps++;
             if (keepers.Count > 0)
             {

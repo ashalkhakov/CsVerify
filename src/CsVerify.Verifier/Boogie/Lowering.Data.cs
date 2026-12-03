@@ -21,7 +21,7 @@ namespace CsVerify.Verifier.Boogie
 
         private void BindInCode(ILocalSymbol l, KExpr v)
         {
-            Emit(KAssign.Of(Declare(Local(l), l.Type), v));
+            Emit(KAssign.Of(Declare(l, l.Type), v));
             // (a value a pattern binds is valid, as every data value is: its invariant was proved where it was built)
             if (HasInvariants(l.Type))
             {

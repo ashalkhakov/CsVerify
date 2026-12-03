@@ -256,7 +256,7 @@ namespace CsVerify.Verifier.Boogie
                 case ILocalReferenceOperation cl when _capturedIn.ContainsKey(cl.Local): return CapturedInSpec(cl.Local);
                 case ILocalReferenceOperation sr when _refAlias.TryGetValue(sr.Local, out var sra):
                     return sra.Var != null ? new KVar(sra.Var) : sra.ReadInSpec(sr.Syntax);
-                case ILocalReferenceOperation l when InSubset(l.Local.Type): return new KVar(Declare(Local(l.Local), l.Local.Type));
+                case ILocalReferenceOperation l when InSubset(l.Local.Type): return new KVar(Declare(l.Local, l.Local.Type));
                 default: return SpecOther(e, result);
             }
         }
@@ -378,7 +378,7 @@ namespace CsVerify.Verifier.Boogie
                 // (a computed property that isn't [Pure], read in an assertion of the body's: unknown, a warning)
                 case IPropertyReferenceOperation npr when _p.Result != null && IsComputed(npr.Property) && npr.Property.GetMethod is IMethodSymbol ng && !_isFunction(ng) &&
                                                           !SpecSymbols.IsPure(npr.Property) && !(_contractOf?.Invoke(ng.OriginalDefinition) is Contract pc && pc.IsPure) && InSubset(npr.Type) &&
-                                                          npr.Syntax.Ancestors().OfType<InvocationExpressionSyntax>().FirstOrDefault(i => i.Expression.ToString() is "Spec.Assert" or "Spec.Assume") != null:
+                                                          InAssertion(npr.Syntax):
                     return SpecImpureProperty(npr);
                 // (any other computed property of the program's that is no function: a specification can't read it)
                 case IPropertyReferenceOperation np when IsComputed(np.Property) && np.Property.GetMethod is IMethodSymbol g && g.DeclaringSyntaxReferences.Length > 0 && !_isFunction(g) &&
@@ -543,7 +543,7 @@ namespace CsVerify.Verifier.Boogie
                     return SpecCollectionMethod(cm, fm, result);
                 case IInvocationOperation st when !_isFunction(st.TargetMethod) && IsStub(st.TargetMethod.OriginalDefinition):
                     // (in an assertion of the body's: the proof assumes the stub)
-                    if (st.Syntax.Ancestors().OfType<InvocationExpressionSyntax>().FirstOrDefault(i => i.Expression.ToString() is "Spec.Assert" or "Spec.Assume") != null)
+                    if (InAssertion(st.Syntax))
                     {
                         Assumed(st.TargetMethod.OriginalDefinition);
                     }
@@ -636,7 +636,7 @@ namespace CsVerify.Verifier.Boogie
                 // (a call of what isn't [Pure], in an assertion of the body's: unknown, which warns)
                 case IInvocationOperation np when _p.Result != null && !SpecSymbols.IsSpecClass(np.TargetMethod.ContainingType) && InSubset(np.Type) &&
                                                   !(_contractOf?.Invoke(np.TargetMethod.OriginalDefinition) is Contract nc && (nc.IsPure || nc.IsLemma)) && !_isFunction(np.TargetMethod) &&
-                                                  np.Syntax.Ancestors().OfType<InvocationExpressionSyntax>().FirstOrDefault(i => i.Expression.ToString() is "Spec.Assert" or "Spec.Assume") != null:
+                                                  InAssertion(np.Syntax):
                     return SpecImpureCall(np);
                 default: return SpecOther(e, result);
             }
@@ -986,7 +986,7 @@ namespace CsVerify.Verifier.Boogie
                 _p.AddWarning(new VerificationDiagnostic("CSV1901", true, $"property '{slp.Property.Name}' is not supported: only auto-properties, properties with code, and properties of immutable types are", span));
             }
             // (in an assertion, a value of its own; in a contract, which is outside the body, its type's default: the error stands either way)
-            if (slp.Syntax.Ancestors().OfType<InvocationExpressionSyntax>().FirstOrDefault(i => i.Expression.ToString() is "Spec.Assert" or "Spec.Assume") != null)
+            if (InAssertion(slp.Syntax))
             {
                 return new KVar(Declare("t$" + _temps++, slp.Type));
             }
