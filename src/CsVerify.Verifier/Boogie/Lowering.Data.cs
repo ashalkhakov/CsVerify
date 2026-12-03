@@ -1319,7 +1319,7 @@ namespace CsVerify.Verifier.Boogie
                 KExpr any = KLit.False, aKnown = KLit.False, bKnown = KLit.False;
                 foreach (var c in cases)
                 {
-                    var tag = "$is." + CaseName(c).Substring(3);
+                    var tag = CaseTest(c);
                     aKnown = OrElse(aKnown, new KOp(tag, a));
                     bKnown = OrElse(bKnown, new KOp(tag, b));
                     KExpr all = AndAlso(new KOp(tag, a), new KOp(tag, b));

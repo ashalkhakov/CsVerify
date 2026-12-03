@@ -578,7 +578,7 @@ namespace CsVerify.Verifier.Boogie
                 case IInvocationOperation mu when SpecSymbols.IsCsVerifyType(mu.TargetMethod.ContainingType, "Map`2") && mu.TargetMethod.Name == "Update" && mu.Instance != null:
                     return Store(Spec(mu.Instance, result), Spec(mu.Arguments[0].Value, result), Spec(mu.Arguments[1].Value, result));
                 case IInvocationOperation mk when SpecSymbols.IsCsVerifyType(mk.TargetMethod.ContainingType, "Map") && mk.TargetMethod.Name == "Const" && mk.Arguments.Length == 1:
-                    return new KOp("map.const." + BoogieOf(Kind(Actual(mk.TargetMethod.TypeArguments[0]))), Spec(mk.Arguments[0].Value, result));
+                    return ConstantMap(BoogieOf(Kind(Actual(mk.TargetMethod.TypeArguments[0]))), Spec(mk.Arguments[0].Value, result));
                 case IInvocationOperation sq when SpecSymbols.IsCsVerifyType(sq.TargetMethod.ContainingType, "Seq`1") && sq.Instance != null:
                     return SpecSeqMember(sq, result);
                 case IInvocationOperation sc when SpecSymbols.IsCsVerifyType(sc.TargetMethod.ContainingType, "Seq") && sc.TargetMethod.Name == "Const" && sc.Arguments.Length == 1:
@@ -874,6 +874,9 @@ namespace CsVerify.Verifier.Boogie
         };
 
         /// <summary>Map.Const's value; null of any other expression.</summary>
+        /// <summary>The map that is this value at every index of this type.</summary>
+        private static KExpr ConstantMap(string index, KExpr value) => KMapLambda.Of("k$", index, value);
+
         private static IOperation ConstMap(IOperation e) => e switch
         {
             IConversionOperation c => ConstMap(c.Operand),
@@ -909,7 +912,7 @@ namespace CsVerify.Verifier.Boogie
                 case var _ when ConstMap(e) is IOperation constant:
                 {
                     var to = Spec(constant, result);
-                    return new KOp("map.const." + StoredType(key), value == null ? to : ToItem(to, value));
+                    return ConstantMap(StoredType(key), value == null ? to : ToItem(to, value));
                 }
                 case IInvocationOperation mo: return Model(model, of, Spec(Unconverted(mo.Arguments[0].Value), result));
                 default: throw new NotTranslated("a map of a collection's model: " + e.Syntax);

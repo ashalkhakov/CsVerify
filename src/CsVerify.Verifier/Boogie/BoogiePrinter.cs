@@ -281,8 +281,8 @@ namespace CsVerify.Verifier.Boogie
         private readonly HashSet<string> _tuples = new HashSet<string>();
 
         private readonly HashSet<string> _tupleMakers = new HashSet<string>();
-        /// <summary>The scalars of the nullable values it names (int?: Int32).</summary>
-        private readonly HashSet<string> _nullables = new HashSet<string>();
+        /// <summary>The nullable values it names, by their functions' key (int?: Int32), each with one of its functions.</summary>
+        private readonly Dictionary<string, TypeFunction> _nullables = new Dictionary<string, TypeFunction>();
 
         /// <summary>
         /// The static readonly fields' values, once each: never null (made by new, of a non-nullable type); of their
@@ -301,7 +301,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     Line($"axiom {fact};");
                 }
-                if (IsData(type) && !type.IsValueType && _caseTags != null && KernelTypes.Data.Cases(DataTypes.Def(type)) is { } cases && cases.All(c => _caseTags.ContainsKey("$is." + CaseName(c).Substring(3))))
+                if (IsData(type) && !type.IsValueType && _caseTags != null && KernelTypes.Data.Cases(DataTypes.Def(type)) is { } cases && cases.All(c => _caseTags.ContainsKey(CaseTest(c))))
                 {
                     Line($"axiom {E(value, InProcedure)} == null || {ByTag(MathTypes.IsCase(value, type), InProcedure)};");
                 }
@@ -315,25 +315,24 @@ namespace CsVerify.Verifier.Boogie
 
             foreach (var mk in _tupleMakers.OrderBy(x => x, System.StringComparer.Ordinal))
             {
-                var types = mk.Substring("$tupmk.".Length).Split('_').Select(t => t.StartsWith("-") ? "[" + t.Substring(1).Replace("-", "]") : t).ToList();
+                var types = FunctionOf(mk).Params;
                 var ps = string.Join(", ", types.Select((t, i) => $"x{i}: {t}"));
                 var app = $"{mk}({string.Join(", ", types.Select((t, i) => "x" + i))})";
                 Line($"function {mk}({ps}): Ref;");
                 // (one made isn't null: null is an anonymous object's none, an OrDefault's)
-                Line(types.Count == 0 ? $"axiom {app} != null;" : $"axiom (forall {ps} :: {{ {app} }} {app} != null);");
-                for (int i = 0; i < types.Count; i++)
+                Line(types.Length == 0 ? $"axiom {app} != null;" : $"axiom (forall {ps} :: {{ {app} }} {app} != null);");
+                for (int i = 0; i < types.Length; i++)
                 {
-                    var item = $"$tup.{i}.{types[i].Replace("[", "_").Replace("]", "_")}";
+                    var item = TuplePart(i, types[i]);
                     _tuples.Add(item);
                     Line($"axiom (forall {ps} :: {{ {app} }} {item}({app}) == x{i});");
                 }
             }
             // (a nullable value: null, or the one reference of its value)
-            foreach (var u in _nullables.OrderBy(x => x, System.StringComparer.Ordinal))
+            foreach (var (u, value) in _nullables.OrderBy(x => x.Key, System.StringComparer.Ordinal).Select(x => (x.Key, x.Value)))
             {
                 // (its value: a struct's, a reference; any other's, of its type, and within the type's range where it has one)
-                var of = u.StartsWith(KernelTypes.StructNullable) ? null : KernelTypes.Compilation.GetTypeByMetadataName("System." + u);
-                var ty = of == null ? "Ref" : TypeOf(of);
+                var (of, ty) = (value.Of, value.Value);
                 string Typed(MExpr v) => of != null && MathTypes.Within(v, of) is MExpr typed ? E(typed, InProcedure) : null;
                 Line($"function $nv.{u}(x: Ref): {ty};");
                 Line($"function $nmk.{u}(v: {ty}): Ref;");
@@ -346,9 +345,7 @@ namespace CsVerify.Verifier.Boogie
             }
             foreach (var f in _tuples.OrderBy(x => x, System.StringComparer.Ordinal))
             {
-                var ty = f.Substring(f.IndexOf('.', 5) + 1);
-                var boogie = ty.StartsWith("_") ? "[" + ty.Substring(1).Replace("_", "]") : ty;
-                Line($"function {f}(t: Ref): {boogie};");
+                Line($"function {f}(t: Ref): {FunctionOf(f).Result};");
             }
         }
 
@@ -736,6 +733,9 @@ namespace CsVerify.Verifier.Boogie
 
         private static readonly Context InProcedure = new Context();
 
+        /// <summary>Boogie's operators written between their two operands.</summary>
+        private static readonly HashSet<string> Infix = new HashSet<string> { "==", "!=", "<", "<=", ">", ">=", "+", "-", "*", "&&", "||", "==>", "<==>", "|", "&" };
+
         /// <summary>The names of the quantifiers' variables around what is being printed, the innermost last.</summary>
         private readonly List<string> _binders = new List<string>();
 
@@ -1026,7 +1026,6 @@ namespace CsVerify.Verifier.Boogie
                         case "seq.drop": return $"(lambda j$: int :: {a[0]}[j$ + {a[1]}])";
                         case "seq.concat": return $"(lambda j$: int :: (if j$ < {a[1]} then {a[0]}[j$] else {a[2]}[j$ - {a[1]}]))";
                         case "seq.const": return $"(lambda j$: int :: {a[0]})";
-                        case var mc when mc.StartsWith("map.const."): return $"(lambda k$: {mc.Substring("map.const.".Length)} :: {a[0]})";
                         case "set.of": return $"(lambda r$: Ref :: r$ == {a[0]})";
                         case "set.ofbox": return $"(lambda r$: Ref :: r$ != null && r$ == $unbox.Ref({a[0]}))";
                         case "set.add": return $"{a[0]}[{a[1]} := true]";
@@ -1053,22 +1052,23 @@ namespace CsVerify.Verifier.Boogie
                         case "streq": return $"({a[0]} == {a[1]})";
                         case "$collate": return $"($ckey({a[0]}) == $ckey({a[1]}))";
                         case "inst": return $"{a[0]}({string.Join(", ", a.Skip(1))})";
-                        case var f when f.StartsWith("$tup."):
-                            _tuples.Add(f);
+                        case var f when FunctionOf(f) is TypeFunction made:
+                            switch (made.Kind)
+                            {
+                                case FunctionKind.TuplePart: _tuples.Add(f); break;
+                                case FunctionKind.TupleMaker: _tupleMakers.Add(f); break;
+                                // (a nullable's two functions are declared together)
+                                default: _nullables[made.Key] = made; break;
+                            }
                             return $"{f}({string.Join(", ", a)})";
-                        case var f when f.StartsWith("$tupmk."):
-                            _tupleMakers.Add(f);
-                            return $"{f}({string.Join(", ", a)})";
-                        case var f when f.StartsWith("$nv.") || f.StartsWith("$nmk."):
-                            _nullables.Add(f.Substring(f.IndexOf('.') + 1));
-                            return $"{f}({string.Join(", ", a)})";
-                        case var f when f.StartsWith("$") || f.StartsWith("mk."): return $"{f}({string.Join(", ", a)})";
-                        default:
+                        case var infix when Infix.Contains(infix):
                             if (a.Length != 2)
                             {
                                 throw new NotTranslated("the kernel's operator " + op.Op);
                             }
                             return $"({a[0]} {op.Op} {a[1]})";
+                        // (any other: a function of the program's, by its name)
+                        default: return $"{op.Op}({string.Join(", ", a)})";
                     }
                 }
                 default: throw new NotTranslated("not printable: " + e.GetType().Name);
@@ -1134,7 +1134,8 @@ namespace CsVerify.Verifier.Boogie
         public sealed class DataCase
         {
             public INamedTypeSymbol Type;
-            public string Name;
+            /// <summary>Its constructor, and the test of a value's being of it.</summary>
+            public string Name, Test;
             public int Tag;
             public List<(string name, string type, bool data, string field)> Params = new List<(string, string, bool, string)>();
             /// <summary>Its fields' values (a guard, where one is computed: it holds where the value is of the field's type).</summary>
@@ -1164,7 +1165,7 @@ namespace CsVerify.Verifier.Boogie
             var cx = InProcedure;
             // (a field's case, by its tag: a test of the case ($is.C) would be a term that makes the case's value its
             // constructor of its fields, whose fields' cases would make more, without end)
-            _caseTags = cases.ToDictionary(c => "$is." + c.Name.Substring(3), c => c.Tag);
+            _caseTags = cases.ToDictionary(c => c.Test, c => c.Tag);
             _tags = _caseTags;
             foreach (var (function, type, fact) in fields)
             {
@@ -1177,7 +1178,7 @@ namespace CsVerify.Verifier.Boogie
             _tags = null;
             foreach (var c in cases)
             {
-                Line($"function $is.{c.Name.Substring(3)}(d: Ref): bool {{ $tag(d) == {c.Tag} }}");
+                Line($"function {c.Test}(d: Ref): bool {{ $tag(d) == {c.Tag} }}");
                 var ps = string.Join(", ", c.Params.Select(x => $"{x.name}: {x.type}"));
                 var app = $"{c.Name}({string.Join(", ", c.Params.Select(x => x.name))})";
                 Line($"function {c.Name}({ps}): Ref;");
@@ -1196,7 +1197,7 @@ namespace CsVerify.Verifier.Boogie
                 Line(c.Params.Count == 0 ? $"axiom {string.Join(" && ", facts)};" : $"axiom (forall {ps} :: {{ {app} }} {holds});");
                 // (a value of the case is the case's constructor of its fields)
                 var eta = $"{c.Name}({string.Join(", ", c.Params.Select(x => $"{x.field}(d)"))})";
-                Line($"axiom (forall d: Ref :: {{ $is.{c.Name.Substring(3)}(d) }} d != null && $is.{c.Name.Substring(3)}(d) ==> d == {eta});");
+                Line($"axiom (forall d: Ref :: {{ {c.Test}(d) }} d != null && {c.Test}(d) ==> d == {eta});");
             }
         }
 
@@ -1826,7 +1827,7 @@ namespace CsVerify.Verifier.Boogie
                 var of = IsGhost(t) ? new List<string>() : Ranges(Sel(map, new MVar("o")), t, InProcedure).ToList();
                 if (IsData(t) && !t.IsValueType && !KernelTypes.Data.IsOpen(DataTypes.Def(t)))
                 {
-                    _tags = KernelTypes.Data.Cases(DataTypes.Def(t)).ToDictionary(c => "$is." + CaseName(c).Substring(3), c => KernelTypes.Data.TagOf(c));
+                    _tags = KernelTypes.Data.Cases(DataTypes.Def(t)).ToDictionary(c => CaseTest(c), c => KernelTypes.Data.TagOf(c));
                     of.Add($"({map}[o] == null || {E(MathTypes.IsCase(Sel(map, new MVar("o")), t), InProcedure)})");
                     _tags = null;
                 }

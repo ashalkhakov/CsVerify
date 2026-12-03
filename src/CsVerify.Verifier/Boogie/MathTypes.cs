@@ -27,7 +27,7 @@ namespace CsVerify.Verifier.Boogie
             // (a nullable struct's: its value's, whatever it is where it has none)
             if (depth <= 8 && IsNullableStruct(t))
             {
-                foreach (var inner in Parts(new MOp("$nv." + NullableKey(t), v), Underlying(t), depth + 1))
+                foreach (var inner in Parts(new MOp(NullableValueFunction(t), v), Underlying(t), depth + 1))
                 {
                     yield return inner;
                 }
@@ -95,7 +95,7 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>A tuple's element i.</summary>
         public static MExpr TupleItem(MExpr v, ITypeSymbol tuple, int i) =>
-            Unbox(new MOp($"$tup.{i}.{TypeOf(LayoutOf(tuple)[i]).Replace("[", "_").Replace("]", "_")}", v), LayoutOf(tuple)[i], PartsOf(tuple)[i]);
+            Unbox(new MOp(TuplePart(i, TypeOf(LayoutOf(tuple)[i])), v), LayoutOf(tuple)[i], PartsOf(tuple)[i]);
 
         /// <summary>A data value is of this type: not null, and its tag one of the type's cases'.</summary>
         public static MExpr IsCase(MExpr v, ITypeSymbol type)
@@ -105,7 +105,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 return NotNull(v);
             }
-            var tags = Data.Cases(DataTypes.Def(type)).Select(c => (MExpr)new MOp("$is." + CaseName(c).Substring(3), v)).ToList();
+            var tags = Data.Cases(DataTypes.Def(type)).Select(c => (MExpr)new MOp(CaseTest(c), v)).ToList();
             var any = tags.Count == 0 ? MLit.False : OrAny(tags);
             return AndAlso(NotNull(v), any);
         }
@@ -138,7 +138,7 @@ namespace CsVerify.Verifier.Boogie
             }
             if (IsNullableStruct(t))
             {
-                var inner = PartsWithin(new MOp("$nv." + NullableKey(t), v), Underlying(t), depth + 1).ToList();
+                var inner = PartsWithin(new MOp(NullableValueFunction(t), v), Underlying(t), depth + 1).ToList();
                 if (inner.Count > 0)
                 {
                     yield return Implies(NotNull(v), AndAll(inner));

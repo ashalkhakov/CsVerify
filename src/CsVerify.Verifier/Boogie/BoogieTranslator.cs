@@ -1199,13 +1199,14 @@ namespace CsVerify.Verifier.Boogie
                 {
                     Type = c,
                     Name = CaseName(c),
+                    Test = CaseTest(c),
                     Tag = Data.TagOf(c),
                 };
                 foreach (var p in ctor.Parameters)
                 {
                     // (read back from the field that holds it; one no field holds (D(int N) : A(N + 1)), from a function of
                     // its own: some argument the value was built of)
-                    var back = Data.Holder(c, p) is IPropertySymbol holder ? FieldFunction(holder) : "$arg." + CaseName(c).Substring(3) + "." + Ident(p.Name);
+                    var back = Data.Holder(c, p) is IPropertySymbol holder ? FieldFunction(holder) : "$arg." + CaseKey(c) + "." + Ident(p.Name);
                     if (Data.Holder(c, p) == null && !fields.ContainsKey(back))
                     {
                         fields[back] = (TypeOf(p.Type), FieldFact(back, p.Type));
@@ -1283,13 +1284,13 @@ namespace CsVerify.Verifier.Boogie
                 var parts = new List<(string, MExpr)>();
                 foreach (var c in Data.KnownCases(t).Where(c => !SymbolEqualityComparer.Default.Equals(c, t) && HasInvariants(c)))
                 {
-                    parts.Add(("$is." + CaseName(c).Substring(3), new MOp(ValidName(c), dv)));
+                    parts.Add((CaseTest(c), new MOp(ValidName(c), dv)));
                 }
                 foreach (var c in Data.KnownCases(t))
                 {
                     foreach (var f in Data.Fields(c).Where(f => HasInvariants(f.Type)))
                     {
-                        parts.Add(("$is." + CaseName(c).Substring(3), OrElse(IsNull(new MOp(FieldFunction(f), dv)), new MOp(ValidName(f.Type), new MOp(FieldFunction(f), dv)))));
+                        parts.Add((CaseTest(c), OrElse(IsNull(new MOp(FieldFunction(f), dv)), new MOp(ValidName(f.Type), new MOp(FieldFunction(f), dv)))));
                     }
                 }
                 validity.Add((ValidName(t), invs.Count == 0 ? MLit.True : AndAll(invs), parts));

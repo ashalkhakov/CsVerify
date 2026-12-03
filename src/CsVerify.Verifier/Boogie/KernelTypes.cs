@@ -174,16 +174,61 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>A nullable value's functions' suffix: its scalar's (Int32), the opaque value's name (DateTime, Guid), or S$ and the struct's.</summary>
         public static string NullableKey(ITypeSymbol nullable) =>
             Scalar(Underlying(nullable)) ? Sp(Underlying(nullable)).ToString().Substring("System_".Length)
-            : IsStruct(Underlying(nullable)) ? StructNullable + Ident(Underlying(nullable).ToDisplayString()) : Underlying(nullable).Name;
-
-        /// <summary>What a nullable struct's functions' suffix starts with: their values are references (a struct's), not ints.</summary>
-        public const string StructNullable = "S$";
+            : IsStruct(Underlying(nullable)) ? "S$" + Ident(Underlying(nullable).ToDisplayString()) : Underlying(nullable).Name;
 
         public static ITypeSymbol Underlying(ITypeSymbol nullable) => ((INamedTypeSymbol)nullable).TypeArguments[0];
 
-        public static KExpr NullableValue(KExpr v, ITypeSymbol nullable) => new KOp("$nv." + NullableKey(nullable), v);
+        /// <summary>What a function the engine makes for a type is: a tuple's maker, a part of one, a nullable's value, the nullable of a value.</summary>
+        public enum FunctionKind { TupleMaker, TuplePart, NullableValue, NullableMaker }
 
-        public static KExpr NullableOf(KExpr v, ITypeSymbol nullable) => new KOp("$nmk." + NullableKey(nullable), v);
+        /// <summary>
+        /// A function made for a type: its parameters' types and its result's; for a nullable's, its key, its
+        /// values' type (null: a struct's, a reference) and their Boogie type. Declared where its name is made, once a
+        /// run, and found by its name (FunctionOf), as a map of the heap is.
+        /// </summary>
+        public sealed class TypeFunction
+        {
+            public string Name, Result, Key, Value;
+            public FunctionKind Kind;
+            public string[] Params;
+            public ITypeSymbol Of;
+        }
+
+        [System.ThreadStatic] private static Dictionary<string, TypeFunction> _typeFunctions;
+
+        /// <summary>The function of this name made for a type (null: any other name).</summary>
+        public static TypeFunction FunctionOf(string name) => _typeFunctions != null && _typeFunctions.TryGetValue(name, out var f) ? f : null;
+
+        private static string Declared(TypeFunction f)
+        {
+            (_typeFunctions ??= new Dictionary<string, TypeFunction>()).TryAdd(f.Name, f);
+            return f.Name;
+        }
+
+        /// <summary>A nullable value's function: its value ($nv.K), or the nullable of a value ($nmk.K).</summary>
+        private static string NullableFunction(ITypeSymbol nullable, bool maker)
+        {
+            var u = Underlying(nullable);
+            // (its values: a struct's, references; a scalar's, of the scalar's type; any other's, of its own)
+            var of = Scalar(u) ? Compilation.GetSpecialType(Sp(u)) : IsStruct(u) ? null : u;
+            var (key, value) = (NullableKey(nullable), of == null ? "Ref" : TypeOf(of));
+            return Declared(new TypeFunction
+            {
+                Name = (maker ? "$nmk." : "$nv.") + key,
+                Kind = maker ? FunctionKind.NullableMaker : FunctionKind.NullableValue,
+                Key = key,
+                Value = value,
+                Params = new[] { maker ? value : "Ref" },
+                Result = maker ? "Ref" : value,
+                Of = of,
+            });
+        }
+
+        public static string NullableValueFunction(ITypeSymbol nullable) => NullableFunction(nullable, false);
+
+        public static KExpr NullableValue(KExpr v, ITypeSymbol nullable) => new KOp(NullableValueFunction(nullable), v);
+
+        public static KExpr NullableOf(KExpr v, ITypeSymbol nullable) => new KOp(NullableFunction(nullable, true), v);
 
         public static bool IsArray(ITypeSymbol t) => t is IArrayTypeSymbol a && a.IsSZArray && IsElement(a.ElementType);
 
@@ -404,8 +449,26 @@ namespace CsVerify.Verifier.Boogie
             t is INamedTypeSymbol { IsGenericType: true, TypeKind: TypeKind.Struct, IsTupleType: false } n ? StructFields(n.OriginalDefinition).Select(f => f.Type).ToList() : PartsOf(t);
 
         /// <summary>The function making a tuple of this type from its elements ($tupmk.int_int): its elements are its arguments.</summary>
-        public static string TupleMaker(ITypeSymbol tuple) =>
-            "$tupmk." + string.Join("_", LayoutOf(tuple).Select(e => TypeOf(e).Replace("[", "-").Replace("]", "-")));
+        public static string TupleMaker(ITypeSymbol tuple)
+        {
+            var types = LayoutOf(tuple).Select(TypeOf).ToArray();
+            return Declared(new TypeFunction
+            {
+                Name = "$tupmk." + string.Join("_", types.Select(t => t.Replace("[", "-").Replace("]", "-"))),
+                Kind = FunctionKind.TupleMaker,
+                Params = types,
+                Result = "Ref",
+            });
+        }
+
+        /// <summary>The function that is the i-th part, of this type, of a tuple ($tup.0.int).</summary>
+        public static string TuplePart(int i, string type) => Declared(new TypeFunction
+        {
+            Name = $"$tup.{i}.{type.Replace("[", "_").Replace("]", "_")}",
+            Kind = FunctionKind.TuplePart,
+            Params = new[] { "Ref" },
+            Result = type,
+        });
 
         /// <summary>A tuple or a struct of its parts, each boxed where its layout's is a type parameter's.</summary>
         public static KExpr MakeTuple(ITypeSymbol t, IReadOnlyList<KExpr> parts) =>
@@ -413,7 +476,7 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>A tuple's element i (unboxed where its layout's is a type parameter's).</summary>
         public static KExpr TupleItem(KExpr v, ITypeSymbol tuple, int i) =>
-            Unbox(new KOp($"$tup.{i}.{TypeOf(LayoutOf(tuple)[i]).Replace("[", "_").Replace("]", "_")}", v), LayoutOf(tuple)[i], PartsOf(tuple)[i]);
+            Unbox(new KOp(TuplePart(i, TypeOf(LayoutOf(tuple)[i])), v), LayoutOf(tuple)[i], PartsOf(tuple)[i]);
 
         /// <summary>A task one is given (Task, Task&lt;T&gt; of the subset's values): a reference to work running elsewhere.</summary>
         public static bool IsGivenTask(ITypeSymbol t) =>
@@ -565,7 +628,13 @@ namespace CsVerify.Verifier.Boogie
         public static ITypeSymbol GhostOf(ITypeSymbol t) => ((INamedTypeSymbol)t).TypeArguments[0];
 
         /// <summary>A data type's names: its case's constructor function, a field's function.</summary>
-        public static string CaseName(INamedTypeSymbol c) => "mk." + Ident(DataTypes.Def(c).ToDisplayString());
+        public static string CaseName(INamedTypeSymbol c) => "mk." + CaseKey(c);
+
+        /// <summary>A data case's name in its functions' names.</summary>
+        public static string CaseKey(INamedTypeSymbol c) => Ident(DataTypes.Def(c).ToDisplayString());
+
+        /// <summary>The test of a data value's case, by its tag.</summary>
+        public static string CaseTest(INamedTypeSymbol c) => "$is." + CaseKey(c);
         public static string FieldFunction(IPropertySymbol p) => "$d." + Ident(p.OriginalDefinition.ContainingType.OriginalDefinition.ToDisplayString() + "." + p.Name);
 
         /// <summary>A data type with [Invariant]s (its own or its bases'): its values are valid ($valid.T).</summary>
@@ -582,7 +651,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 return NotNull(v);
             }
-            var tags = Data.Cases(DataTypes.Def(type)).Select(c => (KExpr)new KOp("$is." + CaseName(c).Substring(3), v)).ToList();
+            var tags = Data.Cases(DataTypes.Def(type)).Select(c => (KExpr)new KOp(CaseTest(c), v)).ToList();
             var any = tags.Count == 0 ? KLit.False : OrAny(tags);
             return AndAlso(NotNull(v), any);
         }
@@ -1199,7 +1268,11 @@ namespace CsVerify.Verifier.Boogie
         }.ToDictionary(m => m.Name);
 
         /// <summary>A run starts: no map but those every program may have.</summary>
-        public static void ForgetHeapMaps() => _heapMaps = NoMapsYet();
+        public static void ForgetHeapMaps()
+        {
+            _heapMaps = NoMapsYet();
+            _typeFunctions = null;
+        }
 
         /// <summary>The heap's map of this name (null: the name of something else, a local's).</summary>
         public static HeapMap MapOf(string name) => name != null && (_heapMaps ??= NoMapsYet()).TryGetValue(name, out var m) ? m : null;
