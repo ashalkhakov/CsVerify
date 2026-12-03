@@ -213,6 +213,7 @@ namespace CsVerify.Verifier.Boogie
         {
             TupleMaker, TuplePart, NullableValue, NullableMaker,
             DelegatePre, DelegatePost, DelegateTotal, DelegateHas, DelegatePreIn, DelegatePostIn, DelegateReadsIn, DelegateFrame,
+            TypeArgument,
         }
 
         /// <summary>
@@ -1274,7 +1275,11 @@ namespace CsVerify.Verifier.Boogie
         /// object): what a field declared as a collection of the class's T holds is a collection of that kind
         /// (the field's map says so), and the code that has the object at a type (Bag&lt;int&gt;) knows the kind.
         /// </summary>
-        public static string TypeArgumentKind(ITypeParameterSymbol p) => "$targ." + Ident(((INamedTypeSymbol)p.ContainingSymbol).OriginalDefinition.ToDisplayString()) + "." + p.Ordinal;
+        public static string TypeArgumentKind(ITypeParameterSymbol p) => Declared(new TypeFunction
+        {
+            Name = "$targ." + Ident(((INamedTypeSymbol)p.ContainingSymbol).OriginalDefinition.ToDisplayString()) + "." + p.Ordinal,
+            Kind = FunctionKind.TypeArgument,
+        });
 
         /// <summary>A list's item at an index, as its element type's value.</summary>
         public static KExpr ListItem(INamedTypeSymbol list, KExpr of, KExpr index) => FromItem(Sel(ModelOf("Items", list).Name, of, index), list.TypeArguments[0]);

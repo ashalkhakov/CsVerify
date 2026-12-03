@@ -1027,8 +1027,12 @@ kept nowhere, as before. What was allocated when the loop
 was entered still is: said of the objects the procedure's variables hold (`assume s$3$Alloc[l$ys] ==> $Alloc[l$ys];`),
 each an instance of it, not of every object, which the solver would carry through every later state and every
 frame. And a map's frame is said only where the procedure reads the map, itself or in the contract of what it
-calls (the printer resolves it when the procedure's text is whole, `OfMapsRead`): a method with six loops and
-calls that may write any array has thirty facts of arrays it never reads otherwise. A confined local's object (one the method
+calls: a method with six loops and calls that may write any array has thirty facts of arrays it never reads
+otherwise. The printer notes the maps each line names as it writes the line (a map as it is now: not a snapshot,
+not a frame, not the ranges of what the memory holds), and whom the procedure calls; once the program is printed,
+a procedure's reads are its own lines' and its callees' contracts' (the body too of a lambda inlined where it is
+applied), and each frame's line is its text or a blank line (`BoogiePrinter.WhereRead`). So a field the loop
+changes only through a call, and the method reads only through a contract, is still kept through the loop. A confined local's object (one the method
 made and never hands on) that the loop doesn't reassign is as it was on the way in, but for what the loop writes
 through that local, even where the loop awaits or calls what may change anything (`c$`*h* snapshots of every map).
 

@@ -229,5 +229,48 @@ namespace CsVerify.Tests
             Assert.Equal(1 + 2 + 3, loops.GetMethod("Total").Invoke(null, new object[] { new[] { 1, 2, 3 } }));
             Assert.Equal(3, loops.GetMethod("UpTo").Invoke(null, new object[] { -5 }));
         }
+
+        // ---- what a loop keeps of a field its body never names ------------------------------------------------
+
+        private const string Gauges = @"
+public class Gauge { public int Level; public int Ticks; }
+public static class Meters
+{
+    public static void Tick(Gauge g)
+    {
+        Spec.Requires(g != null);
+        Spec.Modifies(ObjSet.Of(g));
+        g.Ticks = g.Ticks < 1000 ? g.Ticks + 1 : 0;
+        g.Level = 3;
+    }
+
+    public static void Check(Gauge g) { Spec.Requires(g != null && g.Level == 7); }
+";
+
+        /// <summary>
+        /// The loop changes Level only through a call, and the method reads it only through contracts (its own and
+        /// Check's): the loop still keeps it at the object the call leaves alone.
+        /// </summary>
+        [Fact]
+        public void FieldReadOnlyInContracts_IsKeptThroughTheLoop() => Assert.Empty(Harness.Verify(Gauges + @"
+    public static void Run(Gauge g, Gauge other, int n)
+    {
+        Spec.Requires(g != null && other != null && g != other && g.Level == 7 && 0 <= n);
+        Spec.Modifies(ObjSet.Of(other));
+        for (int i = 0; i < n; i++) { Spec.Invariant(0 <= i && i <= n); Tick(other); }
+        Check(g);
+    }
+}").Errors("Run"));
+
+        [Fact]
+        public void FieldReadOnlyInContracts_IsNotKeptWhereTheCallMayChangeIt() => Assert.Equal(new[] { "CSV1001" }, Harness.Verify(Gauges + @"
+    public static void Run(Gauge g, int n)
+    {
+        Spec.Requires(g != null && g.Level == 7 && 0 <= n);
+        Spec.Modifies(ObjSet.Of(g));
+        for (int i = 0; i < n; i++) { Spec.Invariant(0 <= i && i <= n); Tick(g); }
+        Check(g);
+    }
+}").Errors("Run"));
     }
 }
