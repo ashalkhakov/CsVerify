@@ -591,7 +591,7 @@ namespace CsVerify.Verifier.Boogie
             var d = Code(iv.Delegate);
             var args = iv.Args.Select(Code).ToArray();
             Assert(NotNull(d), NullAt(iv.At, iv.DelegateAt, $"'{iv.DelegateAt}' might be null in '{iv.At}'"));
-            Assert(new MOp("$preS." + iv.Key, new[] { d, new MOp("$state") }.Concat(args).ToArray()),
+            Assert(new MOp(DelegateFunction(FunctionKind.DelegatePreIn, iv.Key), new[] { d, new MOp("$state") }.Concat(args).ToArray()),
                 At("CSV1001", iv.At, $"'{iv.DelegateAt}' might not accept these arguments: say what it accepts with Spec.Requires(Spec.Pre({iv.DelegateAt}, ...))"));
             Emit(MInvoke.Of(iv, d, args));
             return;

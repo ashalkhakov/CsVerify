@@ -116,6 +116,32 @@ namespace CsVerify.Verifier.Boogie
         private static readonly SpecialType[] Scalars = Widths.Keys.Append(SpecialType.System_Boolean).ToArray();
         private static readonly SpecialType[] WithReferences = Scalars.Append(SpecialType.System_Object).ToArray();
 
+        /// <summary>A special type's name in the names made of it ($E.Int32, a kind's): Roslyn's, less its namespace.</summary>
+        public static string NameOf(SpecialType t) => t.ToString().Substring("System_".Length);
+
+        /// <summary>A kind of value (Kind's): the name its functions carry, its Boogie type, and what it is.</summary>
+        public sealed class ValueKind
+        {
+            public string Name, Type;
+
+            /// <summary>An integer type's: its values are within the type's range. Null of any other kind.</summary>
+            public SpecialType? Integer;
+
+            /// <summary>What reads a box as one of its values ($unbox.): an integer type's own, bool's, a reference's.</summary>
+            public string Unbox;
+        }
+
+        private static readonly Dictionary<string, ValueKind> Kinds = Widths.Keys
+            .Select(t => new ValueKind { Name = NameOf(t), Type = "int", Integer = t, Unbox = NameOf(t) })
+            .Append(new ValueKind { Name = NameOf(SpecialType.System_Boolean), Type = "bool", Unbox = "bool" })
+            .Append(new ValueKind { Name = "Ref", Type = "Ref", Unbox = "Ref" })
+            .Append(new ValueKind { Name = BoxKindName, Type = "Box" })
+            .Append(new ValueKind { Name = OpaqueKind, Type = "int" })
+            .ToDictionary(k => k.Name);
+
+        /// <summary>The kind of this name (Kind's, a signature's part).</summary>
+        public static ValueKind KindNamed(string name) => Kinds[name];
+
         /// <summary>The program has arrays of references (its references' map, $E.Object, is declared), for the run this thread is in.</summary>
         [System.ThreadStatic] public static bool RefArrays;
 
@@ -173,13 +199,21 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>A nullable value's functions' suffix: its scalar's (Int32), the opaque value's name (DateTime, Guid), or S$ and the struct's.</summary>
         public static string NullableKey(ITypeSymbol nullable) =>
-            Scalar(Underlying(nullable)) ? Sp(Underlying(nullable)).ToString().Substring("System_".Length)
+            Scalar(Underlying(nullable)) ? NameOf(Sp(Underlying(nullable)))
             : IsStruct(Underlying(nullable)) ? "S$" + Ident(Underlying(nullable).ToDisplayString()) : Underlying(nullable).Name;
 
         public static ITypeSymbol Underlying(ITypeSymbol nullable) => ((INamedTypeSymbol)nullable).TypeArguments[0];
 
-        /// <summary>What a function the engine makes for a type is: a tuple's maker, a part of one, a nullable's value, the nullable of a value.</summary>
-        public enum FunctionKind { TupleMaker, TuplePart, NullableValue, NullableMaker }
+        /// <summary>
+        /// What a function the engine makes for a type is: a tuple's maker, a part of one, a nullable's value, the
+        /// nullable of a value; of a delegate's signature, what one accepts, gives, accepts always and is of (the same
+        /// in every state), and in a state what it accepts, gives and reads, and what a call of it may change.
+        /// </summary>
+        public enum FunctionKind
+        {
+            TupleMaker, TuplePart, NullableValue, NullableMaker,
+            DelegatePre, DelegatePost, DelegateTotal, DelegateHas, DelegatePreIn, DelegatePostIn, DelegateReadsIn, DelegateFrame,
+        }
 
         /// <summary>
         /// A function made for a type: its parameters' types and its result's; for a nullable's, its key, its
@@ -204,6 +238,41 @@ namespace CsVerify.Verifier.Boogie
             (_typeFunctions ??= new Dictionary<string, TypeFunction>()).TryAdd(f.Name, f);
             return f.Name;
         }
+
+        /// <summary>A delegate's signature: the kinds of what it takes, and of what it gives (null: nothing).</summary>
+        public sealed class DelegateSignature
+        {
+            public string Key, Result;
+            public string[] Params;
+        }
+
+        [System.ThreadStatic] private static Dictionary<string, DelegateSignature> _delegateSignatures;
+
+        /// <summary>The signature of this key (FuncKey's).</summary>
+        public static DelegateSignature SignatureOf(string key) => _delegateSignatures[key];
+
+        /// <summary>A function of the delegates of a signature: $pre.K, $post.K, $total.K, $has.K, $preS.K, $postS.K, $readsS.K, $frame.K.</summary>
+        public static string DelegateFunction(FunctionKind kind, string key) => Declared(new TypeFunction
+        {
+            Name = kind switch
+            {
+                FunctionKind.DelegatePre => "$pre.",
+                FunctionKind.DelegatePost => "$post.",
+                FunctionKind.DelegateTotal => "$total.",
+                FunctionKind.DelegateHas => "$has.",
+                FunctionKind.DelegatePreIn => "$preS.",
+                FunctionKind.DelegatePostIn => "$postS.",
+                FunctionKind.DelegateReadsIn => "$readsS.",
+                FunctionKind.DelegateFrame => "$frame.",
+                _ => throw new System.ArgumentException(kind.ToString()),
+            } + key,
+            Kind = kind,
+            Key = key,
+        });
+
+        /// <summary>A function of a delegate in a state, or of what a call of it may change: the state's maps are its arguments, or its frame's.</summary>
+        public static bool OfDelegateState(string function) =>
+            FunctionOf(function) is { Kind: FunctionKind.DelegatePreIn or FunctionKind.DelegatePostIn or FunctionKind.DelegateReadsIn or FunctionKind.DelegateFrame };
 
         /// <summary>A nullable value's function: its value ($nv.K), or the nullable of a value ($nmk.K).</summary>
         private static string NullableFunction(ITypeSymbol nullable, bool maker)
@@ -682,7 +751,7 @@ namespace CsVerify.Verifier.Boogie
         /// What reads a box as a type's value: an integer type's own ($unbox.Int32), whose values are within the type's
         /// range whatever the box (a box of the type's value holds one, and the code that reads it knows no more).
         /// </summary>
-        public static string UnboxKind(ITypeSymbol t) => t.SpecialType == SpecialType.System_Boolean ? "bool" : Scalar(t) ? Sp(t).ToString().Substring("System_".Length) : "Ref";
+        public static string UnboxKind(ITypeSymbol t) => KindNamed(Scalar(t) ? NameOf(Sp(t)) : "Ref").Unbox;
 
         /// <summary>A delegate of the subset's values: a Func or an Action, or a non-generic delegate type of the program's.</summary>
         public static bool IsDelegate(ITypeSymbol t) =>
@@ -740,10 +809,17 @@ namespace CsVerify.Verifier.Boogie
         public static string FuncKey(ITypeSymbol t)
         {
             var inv = ((INamedTypeSymbol)t).DelegateInvokeMethod;
-            return string.Join(".", inv.Parameters.Select(p => FunctionKey(p.Type)).Append(inv.ReturnsVoid ? "void" : FunctionKey(inv.ReturnType)));
+            var signature = new DelegateSignature
+            {
+                Params = inv.Parameters.Select(p => FunctionKey(p.Type)).ToArray(),
+                Result = inv.ReturnsVoid ? null : FunctionKey(inv.ReturnType),
+            };
+            signature.Key = string.Join(".", signature.Params.Append(signature.Result ?? "void"));
+            (_delegateSignatures ??= new Dictionary<string, DelegateSignature>()).TryAdd(signature.Key, signature);
+            return signature.Key;
         }
 
-        private static string FunctionKey(ITypeSymbol x) => Scalar(x) ? Sp(x).ToString().Substring("System_".Length) : IsTypeParameter(x) ? "Box" : "Ref";
+        private static string FunctionKey(ITypeSymbol x) => Scalar(x) ? NameOf(Sp(x)) : IsTypeParameter(x) ? "Box" : "Ref";
 
         /// <summary>A string: a value (its length, its characters), a Ref only so that null is one; never allocated.</summary>
         public static bool IsString(ITypeSymbol t) => t?.SpecialType == SpecialType.System_String;
@@ -1129,7 +1205,7 @@ namespace CsVerify.Verifier.Boogie
         /// A value's kind, as Boogie keeps it: an integer type's name, Boolean, Value (a Guid's or a DateTime's integer),
         /// Box (a type parameter's), or Ref.
         /// </summary>
-        public static string Kind(ITypeSymbol t) => Scalar(t) ? Sp(t).ToString().Substring("System_".Length) : IsOpaqueElement(t) ? OpaqueKind : IsTypeParameter(t) ? BoxKindName : "Ref";
+        public static string Kind(ITypeSymbol t) => Scalar(t) ? NameOf(Sp(t)) : IsOpaqueElement(t) ? OpaqueKind : IsTypeParameter(t) ? BoxKindName : "Ref";
 
         public const string BoxKindName = "Box";
 
@@ -1155,7 +1231,7 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         public static string SharedKind(ITypeSymbol element) =>
             element == null || IsBoxElement(element) || IsFloating(element) || IsOpaqueElement(element) || IsDecimal(element) ? null
-            : Scalar(element) ? Sp(element).ToString().Substring("System_".Length) : "Ref";
+            : Scalar(element) ? NameOf(Sp(element)) : "Ref";
 
         /// <summary>Is a collection of this element type kept as boxes: of a type parameter's values, or of a shared kind's?</summary>
         public static bool BoxStored(ITypeSymbol element) =>
@@ -1210,7 +1286,7 @@ namespace CsVerify.Verifier.Boogie
         public const string OpaqueKind = "Value";
 
         /// <summary>A kind's Boogie type.</summary>
-        public static string BoogieOf(string kind) => kind == "Ref" ? "Ref" : kind == "Boolean" ? "bool" : kind == BoxKindName ? "Box" : "int";
+        public static string BoogieOf(string kind) => KindNamed(kind).Type;
 
         /// <summary>What a map of the heap is of: what is allocated, a tree's roots, arrays' cells, a field, a collection's model, EF's tracker.</summary>
         public enum MapKind { Allocated, Root, Elements, Field, Model, Tracker }
@@ -1272,6 +1348,7 @@ namespace CsVerify.Verifier.Boogie
         {
             _heapMaps = NoMapsYet();
             _typeFunctions = null;
+            _delegateSignatures = null;
         }
 
         /// <summary>The heap's map of this name (null: the name of something else, a local's).</summary>
@@ -1335,7 +1412,7 @@ namespace CsVerify.Verifier.Boogie
         public static HeapMap UserModel(IMethodSymbol m)
         {
             var keys = m.Parameters.Skip(1).Select(p => TypeOf(p.Type)).ToArray();
-            var kind = Scalar(m.ReturnType) ? Sp(m.ReturnType).ToString().Substring("System_".Length) : null;
+            var kind = Scalar(m.ReturnType) ? NameOf(Sp(m.ReturnType)) : null;
             return Declared(new HeapMap
             {
                 Name = "$F.$M.User." + Ident(m.ContainingType.ToDisplayString() + "." + m.Name),
@@ -1711,7 +1788,7 @@ namespace CsVerify.Verifier.Boogie
 
         public static string ElementMap(SpecialType t) => Declared(new HeapMap
         {
-            Name = "$E." + t.ToString().Substring("System_".Length),
+            Name = "$E." + NameOf(t),
             Kind = MapKind.Elements,
             Keys = new[] { "int" },
             Value = ElementValue(t),

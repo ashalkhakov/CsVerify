@@ -32,7 +32,7 @@ namespace CsVerify.Verifier.Boogie
             // (for a test of the storage itself: every kind shared)
             if (System.Environment.GetEnvironmentVariable("CSVERIFY_SHARE_ALL") == "1")
             {
-                return new HashSet<string>(Widths.Keys.Select(t => t.ToString().Substring("System_".Length)).Append("Boolean").Append("Ref"));
+                return new HashSet<string>(Widths.Keys.Select(NameOf).Append("Boolean").Append("Ref"));
             }
             var reads = new HashSet<ITypeParameterSymbol>(SymbolEqualityComparer.Default);
             var given = new Dictionary<ITypeParameterSymbol, HashSet<string>>(SymbolEqualityComparer.Default);

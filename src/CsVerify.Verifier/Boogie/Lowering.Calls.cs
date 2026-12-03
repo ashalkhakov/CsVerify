@@ -100,14 +100,14 @@ namespace CsVerify.Verifier.Boogie
                     Emit(KCheck.Of(
                         KQuant.ForAll(
                      "q$i",
-                     Implies(AndAlso(Le(lo, new KVar("q$i")), Lt(new KVar("q$i"), hi)), new KOp("$pre." + key, d, new KVar("q$i")))),
+                     Implies(AndAlso(Le(lo, new KVar("q$i")), Lt(new KVar("q$i"), hi)), new KOp(DelegateFunction(FunctionKind.DelegatePre, key), d, new KVar("q$i")))),
                         "CSV1001",
                         a.Syntax,
                         $"'{m.Name}' calls this with each index from {ordered[0].Value.Syntax} up to {ordered[1].Value.Syntax}, but it might not accept them all"));
                     continue;
                 }
                 Emit(KCheck.Of(
-                    new KOp("$total." + key, d),
+                    new KOp(DelegateFunction(FunctionKind.DelegateTotal, key), d),
                     "CSV1029",
                     a.Syntax,
                     made ? $"'{m.Name}' may call this with any arguments, but its precondition might not hold for them all"
@@ -204,7 +204,7 @@ namespace CsVerify.Verifier.Boogie
                     var (lo, hi) = (vals[0], vals[1]);
                     each = KQuant.ForAll(
                         "q$i",
-                        Implies(AndAlso(Le(lo, new KVar("q$i")), Lt(new KVar("q$i"), hi)), new KOp("$pre." + key, d, new KVar("q$i"))));
+                        Implies(AndAlso(Le(lo, new KVar("q$i")), Lt(new KVar("q$i"), hi)), new KOp(DelegateFunction(FunctionKind.DelegatePre, key), d, new KVar("q$i"))));
                     what = $"each index from {others[0].Value.Syntax} up to {others[1].Value.Syntax}";
                 }
                 else if (kind == "each" && quiet && type.DelegateInvokeMethod.Parameters.Length == 1)
@@ -228,7 +228,7 @@ namespace CsVerify.Verifier.Boogie
                         var items = ModelOf("Items", (INamedTypeSymbol)st).Name;
                         element = FromItem(Sel(items, src, qi), ((INamedTypeSymbol)st).TypeArguments[0]);
                     }
-                    each = KQuant.ForAll("q$i", Implies(AndAlso(Le(KLit.Zero, qi), Lt(qi, len)), new KOp("$pre." + key, d, element)));
+                    each = KQuant.ForAll("q$i", Implies(AndAlso(Le(KLit.Zero, qi), Lt(qi, len)), new KOp(DelegateFunction(FunctionKind.DelegatePre, key), d, element)));
                     what = $"each element of {srcOp.Syntax}";
                 }
                 if (each != null)
@@ -238,7 +238,7 @@ namespace CsVerify.Verifier.Boogie
                 else
                 {
                     Emit(KCheck.Of(
-                        new KOp("$total." + key, d),
+                        new KOp(DelegateFunction(FunctionKind.DelegateTotal, key), d),
                         "CSV1029",
                         da.Syntax,
                         lambda != null ? $"'{m.Name}' may call this with anything (it may change what it is called with), but its precondition might not hold for them all"
@@ -308,7 +308,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 Assumed(ctor);
                 Emit(KCheck.Of(
-                    new KOp("$pre." + key, d),
+                    new KOp(DelegateFunction(FunctionKind.DelegatePre, key), d),
                     "CSV1001",
                     x.Syntax,
                     $"'{ctor.ContainingType.Name}' calls '{x.Value.Syntax}', but its precondition might not hold"));
@@ -316,7 +316,7 @@ namespace CsVerify.Verifier.Boogie
             else
             {
                 Emit(KCheck.Of(
-                    new KOp("$total." + key, d),
+                    new KOp(DelegateFunction(FunctionKind.DelegateTotal, key), d),
                     "CSV1029",
                     x.Syntax,
                     $"'{ctor.ContainingType.Name}' may call '{x.Value.Syntax}' with anything, but it isn't known to accept them all"));
@@ -662,7 +662,7 @@ namespace CsVerify.Verifier.Boogie
                 if (!free)
                 {
                     Emit(KCheck.Of(
-                        new KOp("$total." + key, dv),
+                        new KOp(DelegateFunction(FunctionKind.DelegateTotal, key), dv),
                         "CSV1029",
                         da.Syntax,
                         lambda != null ? $"'{m.Name}' may call this with any arguments, but its precondition might not hold for them all"
@@ -1685,7 +1685,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     _p.AddDelegateKey(FuncKey(taken));
                     _p.AddDelegateKey(FuncKey(given));
-                    Emit(KAssume.Of(OrElse(Eq(inValues[k], Null), new KOp("$has." + FuncKey(given), inValues[k]))));
+                    Emit(KAssume.Of(OrElse(Eq(inValues[k], Null), new KOp(DelegateFunction(FunctionKind.DelegateHas, FuncKey(given)), inValues[k]))));
                 }
                 if (ThroughTypeParameter(taken, given))
                 {

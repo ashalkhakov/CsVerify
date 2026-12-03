@@ -1233,7 +1233,7 @@ namespace CsVerify.Verifier.Boogie
             var key = FuncKey(dc.Type);
             _p.AddDelegateKey(key);
             Emit(KCheck.Of(
-                new KOp("$pre." + key, d),
+                new KOp(DelegateFunction(FunctionKind.DelegatePre, key), d),
                 "CSV1029",
                 arg.Syntax,
                 "Task.Run calls this with no arguments, but its precondition might not hold here"));

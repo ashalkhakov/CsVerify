@@ -677,19 +677,19 @@ namespace CsVerify.Verifier.Boogie
                     var stated = new[] { args[0], new KOp("$state") }.Concat(args.Skip(1)).ToArray();
                     switch (inv.TargetMethod.Name)
                     {
-                        case "Pre": return steady ? new KOp("$pre." + key, args.ToArray()) : new KOp("$preS." + key, stated);
-                        case "Post": return steady ? new KOp("$post." + key, args.ToArray()) : new KOp("$postS." + key, stated);
-                        case "ReadsOf": return new KOp("$readsS." + key, stated);
-                        case "Total" when steady: return new KOp("$total." + key, args[0]);
+                        case "Pre": return steady ? new KOp(DelegateFunction(FunctionKind.DelegatePre, key), args.ToArray()) : new KOp(DelegateFunction(FunctionKind.DelegatePreIn, key), stated);
+                        case "Post": return steady ? new KOp(DelegateFunction(FunctionKind.DelegatePost, key), args.ToArray()) : new KOp(DelegateFunction(FunctionKind.DelegatePostIn, key), stated);
+                        case "ReadsOf": return new KOp(DelegateFunction(FunctionKind.DelegateReadsIn, key), stated);
+                        case "Total" when steady: return new KOp(DelegateFunction(FunctionKind.DelegateTotal, key), args[0]);
                         // (of a field its object never reassigns, as an invariant has it: that it accepts every argument
                         // in every state, so wherever it is called later)
                         case "Total" when f is IFieldReferenceOperation { Field: { IsReadOnly: true, IsStatic: false }, Instance: IInstanceReferenceOperation }:
-                            return AndAlso(new KOp("$steady", args[0]), new KOp("$total." + key, args[0]));
+                            return AndAlso(new KOp("$steady", args[0]), new KOp(DelegateFunction(FunctionKind.DelegateTotal, key), args[0]));
                         // (of one that may read state: that it accepts every argument in this one)
                         case "Total":
                         {
                             var ps = ((INamedTypeSymbol)f.Type).DelegateInvokeMethod.Parameters.Select((p, k) => ("x$tot" + k, TypeOf(p.Type))).ToList();
-                            return Forall(ps, new KOp("$preS." + key, new[] { args[0], new KOp("$state") }.Concat(ps.Select(p => (KExpr)new KVar(p.Item1))).ToArray()));
+                            return Forall(ps, new KOp(DelegateFunction(FunctionKind.DelegatePreIn, key), new[] { args[0], new KOp("$state") }.Concat(ps.Select(p => (KExpr)new KVar(p.Item1))).ToArray()));
                         }
                         default: return new KOp("$nochange", args[0]);
                     }
@@ -719,8 +719,8 @@ namespace CsVerify.Verifier.Boogie
                     var xs = ps.Select(p => (KExpr)new KVar(p.name)).ToArray();
                     var d = Spec(f, result);
                     var set = inv.TargetMethod.Name == "Reads"
-                        ? new KOp("$readsS." + key, new[] { d, new KOp("$state") }.Concat(xs).ToArray())
-                        : new KOp("$frame." + key, new[] { d }.Concat(xs).ToArray());
+                        ? new KOp(DelegateFunction(FunctionKind.DelegateReadsIn, key), new[] { d, new KOp("$state") }.Concat(xs).ToArray())
+                        : new KOp(DelegateFunction(FunctionKind.DelegateFrame, key), new[] { d }.Concat(xs).ToArray());
                     return Forall(ps, new KOp("set.subset", set, within));
                 }
                 // (a foreach's index: of its element in the body, the number gone through at its head; through an

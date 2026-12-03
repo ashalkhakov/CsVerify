@@ -1606,7 +1606,7 @@ namespace CsVerify.Verifier.Boogie
                 if (!free)
                 {
                     Emit(KCheck.Of(
-                        new KOp("$total." + key, d),
+                        new KOp(DelegateFunction(FunctionKind.DelegateTotal, key), d),
                         "CSV1029",
                         args[1].Syntax,
                         $"'{m.Name}' may call this with anything (its query runs later), but its precondition might not hold for them all"));

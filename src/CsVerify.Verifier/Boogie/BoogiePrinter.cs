@@ -362,7 +362,7 @@ namespace CsVerify.Verifier.Boogie
             _line++;
         }
 
-        private static string Param(SpecialType t) => "m" + t.ToString().Substring("System_".Length);
+        private static string Param(SpecialType t) => "m" + NameOf(t);
 
         private static string InRangeOfMemory => "$InRange(" + string.Join(", ", IntegerMaps.Select(ElementMap)) + ")";
 
@@ -388,14 +388,14 @@ namespace CsVerify.Verifier.Boogie
             // (a box read as an integer type's value: within the type's range, and the value itself of a box of one)
             foreach (var t in Widths.Keys)
             {
-                var name = t.ToString().Substring("System_".Length);
+                var name = NameOf(t);
                 var (lo, hi) = Range(t);
                 Optional($"$unbox.{name}(|$unrow.{name}(", $"function $unbox.{name}(b: Box): int;");
                 Optional($"$unbox.{name}(|$unrow.{name}(", $"axiom (forall b: Box :: {{ $unbox.{name}(b) }} {lo} <= $unbox.{name}(b) && $unbox.{name}(b) <= {hi});");
                 Optional($"$unbox.{name}(|$unrow.{name}(", $"axiom (forall x: int :: {{ $box.int(x) }} {lo} <= x && x <= {hi} ==> $unbox.{name}($box.int(x)) == x);");
             }
             // (a collection's row of boxes as its element type's values, and a row of those as boxes: at each index)
-            foreach (var (name, of, unbox) in Widths.Keys.Select(t => t.ToString().Substring("System_".Length)).Select(n => (n, "int", "$unbox." + n))
+            foreach (var (name, of, unbox) in Widths.Keys.Select(NameOf).Select(n => (n, "int", "$unbox." + n))
                          .Append(("bool", "bool", "$unbox.bool")).Append(("Ref", "Ref", "$unbox.Ref")))
             {
                 Optional($"$unrow.{name}(", $"function $unrow.{name}(r: [int]Box): [int]{of};");
@@ -634,7 +634,7 @@ namespace CsVerify.Verifier.Boogie
             Optional("$mem.", "function $mem.Index(v: Ref): int;");
             foreach (var t in Widths.Keys.Append(SpecialType.System_Boolean))
             {
-                var k = t.ToString().Substring("System_".Length);
+                var k = NameOf(t);
                 var ty = t == SpecialType.System_Boolean ? "bool" : "int";
                 Optional("$mem.", $"function $mem.Value.{k}(v: Ref): {ty};");
                 Optional("$mem.", $"function $mem.Elems.{k}(v: Ref): [int]{ty};");
@@ -1058,7 +1058,7 @@ namespace CsVerify.Verifier.Boogie
                                 case FunctionKind.TuplePart: _tuples.Add(f); break;
                                 case FunctionKind.TupleMaker: _tupleMakers.Add(f); break;
                                 // (a nullable's two functions are declared together)
-                                default: _nullables[made.Key] = made; break;
+                                case FunctionKind.NullableValue or FunctionKind.NullableMaker: _nullables[made.Key] = made; break;
                             }
                             return $"{f}({string.Join(", ", a)})";
                         case var infix when Infix.Contains(infix):
@@ -1275,12 +1275,12 @@ namespace CsVerify.Verifier.Boogie
                 // (a collection through its interface, neither an array nor a modeled collection: values of the state)
                 Line("function $ocount(r: Ref, s: St): int;");
                 Line("axiom (forall r: Ref, s: St :: { $ocount(r, s) } 0 <= $ocount(r, s) && $ocount(r, s) <= 2147483647);");
-                foreach (var k in ElementTypes.Where(t => !(t is SpecialType.System_Single or SpecialType.System_Double)).Select(t => t == SpecialType.System_Object ? "Ref" : t.ToString().Substring("System_".Length)).Append(OpaqueKind).Append(BoxKindName))
+                foreach (var k in ElementTypes.Where(t => !(t is SpecialType.System_Single or SpecialType.System_Double)).Select(t => t == SpecialType.System_Object ? "Ref" : NameOf(t)).Append(OpaqueKind).Append(BoxKindName))
                 {
                     Line($"function $oitem.{k}(r: Ref, i: int, s: St): {BoogieOf(k)};");
-                    if (k is not ("Ref" or "Boolean" or OpaqueKind or BoxKindName))
+                    if (KindNamed(k).Integer is SpecialType integer)
                     {
-                        var (lo, hi) = Range((SpecialType)System.Enum.Parse(typeof(SpecialType), "System_" + k));
+                        var (lo, hi) = Range(integer);
                         Line($"axiom (forall r: Ref, i: int, s: St :: {{ $oitem.{k}(r, i, s) }} {(lo < 0 ? $"({lo})" : lo.ToString())} <= $oitem.{k}(r, i, s) && $oitem.{k}(r, i, s) <= {hi});");
                     }
                 }
@@ -1288,19 +1288,18 @@ namespace CsVerify.Verifier.Boogie
             var modifies = Heap.Globals.Where(maps.Contains).Concat(maps.Where(IsObjectMap).OrderBy(x => x, System.StringComparer.Ordinal)).ToList();
             foreach (var key in all)
             {
-                var parts = key.Split('.');
-                var res = parts[parts.Length - 1];
-                var xs = parts.Take(parts.Length - 1).Select((t, k) => (name: $"x{k}", type: PartType(t))).ToList();
+                var res = SignatureOf(key).Result;
+                var xs = SignatureOf(key).Params.Select((t, k) => (name: $"x{k}", type: BoogieOf(t))).ToList();
                 var decl = string.Concat(xs.Select(x => $", {x.name}: {x.type}"));
                 var use = string.Concat(xs.Select(x => $", {x.name}"));
                 Line($"function $pre.{key}(d: Ref{decl}): bool;");
-                Line($"function $post.{key}(d: Ref{decl}{(res == "void" ? "" : $", r: {PartType(res)}")}): bool;");
+                Line($"function $post.{key}(d: Ref{decl}{(res == null ? "" : $", r: {BoogieOf(res)}")}): bool;");
                 Line($"function $total.{key}(d: Ref): bool;");
                 Line(xs.Count == 0
                     ? $"axiom (forall d: Ref :: {{ $total.{key}(d) }} $total.{key}(d) <==> $pre.{key}(d));"
                     : $"axiom (forall d: Ref :: {{ $total.{key}(d) }} $total.{key}(d) <==> (forall {string.Join(", ", xs.Select(x => $"{x.name}: {x.type}"))} :: {{ $pre.{key}(d{use}) }} $pre.{key}(d{use})));");
-                var rr = res == "void" ? "" : $", r: {PartType(res)}";
-                var ru = res == "void" ? "" : ", r";
+                var rr = res == null ? "" : $", r: {BoogieOf(res)}";
+                var ru = res == null ? "" : ", r";
                 // in a state: steady, as in every state; one that reads state, the same where what it reads is
                 Line($"function $preS.{key}(d: Ref, s: St{decl}): bool;");
                 Line($"function $postS.{key}(d: Ref, s: St{decl}{rr}): bool;");
@@ -1319,7 +1318,7 @@ namespace CsVerify.Verifier.Boogie
                      $"{StatesAgreeOn(r1)} ==> $preS.{key}(d, s1{use}) == $preS.{key}(d, s2{use}) && {r1} == $readsS.{key}(d, s2{use}));");
                 Line($"axiom (forall d: Ref, s1: St, s2: St{decl}{rr} :: {{ $postS.{key}(d, s1{use}{ru}), $postS.{key}(d, s2{use}{ru}) }} {{ $named(s1), $postS.{key}(d, s2{use}{ru}) }} " +
                      $"{StatesAgreeOn(r1)} ==> $postS.{key}(d, s1{use}{ru}) == $postS.{key}(d, s2{use}{ru}));");
-                Line($"procedure $call.{key}(d: Ref{decl}){(res == "void" ? "" : $" returns (res: {PartType(res)})")};");
+                Line($"procedure $call.{key}(d: Ref{decl}){(res == null ? "" : $" returns (res: {BoogieOf(res)})")};");
                 if (modifies.Count > 0)
                 {
                     Line($"  modifies {string.Join(", ", modifies)};");
@@ -1338,16 +1337,16 @@ namespace CsVerify.Verifier.Boogie
                 {
                     Line($"  free ensures (forall o: Ref :: {{ {map}[o] }} old($Alloc[o]) ==> {map}[o] == old({map}[o]));");
                 }
-                Line($"  free ensures $postS.{key}(d, old({State}){use}{(res == "void" ? "" : ", res")});");
+                Line($"  free ensures $postS.{key}(d, old({State}){use}{(res == null ? "" : ", res")});");
                 // (only what's in its frame changes, of what was allocated: said of an object where the map is read
                 // of it after the call, not of every object known to be allocated, of every map)
                 foreach (var m in _stateMaps.Where(m => modifies.Contains(m.Name)))
                 {
                     Line($"  free ensures (forall o: Ref :: {{ {m.Name}[o] }} old($Alloc[o]) && !$frame.{key}(d{use})[o] ==> {m.Name}[o] == old({m.Name}[o]));");
                 }
-                if (res != "void" && PartType(res) == "int")
+                if (res != null && KindNamed(res).Integer is SpecialType integer)
                 {
-                    var (lo, hi) = Range((SpecialType)System.Enum.Parse(typeof(SpecialType), "System_" + res));
+                    var (lo, hi) = Range(integer);
                     Line($"  free ensures {(lo < 0 ? $"({lo})" : lo.ToString())} <= res && res <= {hi};");
                 }
                 var same = modifies.Where(x => x != "$Alloc").ToList();
@@ -1369,14 +1368,14 @@ namespace CsVerify.Verifier.Boogie
             {
                 foreach (var key in all.Where(k => Views(view, k)))
                 {
-                    var (vp, kp) = (view.Split('.'), key.Split('.'));
-                    var xs = vp.Take(vp.Length - 1).Select((t, k) => (name: $"x{k}", type: PartType(t))).ToList();
-                    string Own(string value, int k) => vp[k] == kp[k] ? value : $"$unbox.{UnboxOf(kp[k])}({value})";
+                    var (seen, its) = (SignatureOf(view), SignatureOf(key));
+                    var xs = seen.Params.Select((t, k) => (name: $"x{k}", type: BoogieOf(t))).ToList();
+                    string Own(string value, string viewed, string part) => viewed == part ? value : $"$unbox.{KindNamed(part).Unbox}({value})";
                     var decl = string.Concat(xs.Select(x => $", {x.name}: {x.type}"));
                     var use = string.Concat(xs.Select(x => $", {x.name}"));
-                    var own = string.Concat(xs.Select((x, k) => ", " + Own(x.name, k)));
-                    bool gives = vp[^1] != "void";
-                    var (rd, ru, ro) = gives ? ($", r: {PartType(vp[^1])}", ", r", ", " + Own("r", vp.Length - 1)) : ("", "", "");
+                    var own = string.Concat(xs.Select((x, k) => ", " + Own(x.name, seen.Params[k], its.Params[k])));
+                    bool gives = seen.Result != null;
+                    var (rd, ru, ro) = gives ? ($", r: {BoogieOf(seen.Result)}", ", r", ", " + Own("r", seen.Result, its.Result)) : ("", "", "");
                     Line($"axiom (forall d: Ref{decl} :: {{ $pre.{view}(d{use}) }} $has.{key}(d) ==> $pre.{view}(d{use}) == $pre.{key}(d{own}));");
                     Line($"axiom (forall d: Ref{decl}{rd} :: {{ $post.{view}(d{use}{ru}) }} $has.{key}(d) ==> $post.{view}(d{use}{ru}) == $post.{key}(d{own}{ro}));");
                     Line($"axiom (forall d: Ref, s: St{decl} :: {{ $preS.{view}(d, s{use}) }} $has.{key}(d) ==> $preS.{view}(d, s{use}) == $preS.{key}(d, s{own}));");
@@ -1392,24 +1391,18 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>Is the first signature the second seen through type parameters: the same but where it has a box?</summary>
         private static bool Views(string view, string key)
         {
-            var (v, k) = (view.Split('.'), key.Split('.'));
-            return view != key && v.Length == k.Length && v.Zip(k, (a, b) => a == b || a == "Box" && b != "void").All(x => x);
+            var (v, k) = (SignatureOf(view), SignatureOf(key));
+            bool Seen(string viewed, string part) => viewed == part || viewed == BoxKindName && part != null;
+            return view != key && v.Params.Length == k.Params.Length && v.Params.Zip(k.Params, Seen).All(x => x) && Seen(v.Result, k.Result);
         }
 
         private string StatesAgreeOn(string r) => _stateMaps.Count == 0 ? "true" :
             $"(forall o: Ref :: {r}[o] ==> {string.Join(" && ", _stateMaps.Select(m => $"$st.{m.Name}(s1)[o] == $st.{m.Name}(s2)[o]"))})";
 
-        private string PartType(string part) => part == "Ref" ? "Ref" : part == "Boolean" ? "bool" : part == "Box" ? "Box" : "int";
-
-        /// <summary>What reads a box as a signature's part (KernelTypes.UnboxKind): an integer type's own, within its range.</summary>
-        private static string UnboxOf(string part) =>
-            part == "Ref" ? "Ref" : part == "Boolean" ? "bool" : Widths.Keys.Any(t => t.ToString() == "System_" + part) ? part : "int";
-
         /// <summary>An object is in a delegate's frame ($frame) for no arguments: no call of the delegate changes it.</summary>
         private string OutsideFrame(string called, string key, string o)
         {
-            var parts = key.Split('.');
-            var xs = parts.Take(parts.Length - 1).Select((t, k) => (name: $"x{k}", type: PartType(t))).ToList();
+            var xs = SignatureOf(key).Params.Select((t, k) => (name: $"x{k}", type: BoogieOf(t))).ToList();
             var use = string.Concat(xs.Select(x => $", {x.name}"));
             var inFrame = $"$frame.{key}({called}{use})[{o}]";
             return xs.Count == 0 ? $"!{inFrame}" : $"(forall {string.Join(", ", xs.Select(x => $"{x.name}: {x.type}"))} :: {{ {inFrame} }} !{inFrame})";
@@ -1767,7 +1760,7 @@ namespace CsVerify.Verifier.Boogie
         private static MExpr[] StateFreeTriggers(MQuant q)
         {
             bool Bound(MExpr e) => e.Subterms().Any(x => x is MBound);
-            if (!q.Forall || !q.Body.Subterms(x => !(x is MQuant)).Any(x => x is MOp { Op: var op } && (op.StartsWith("$pre") || op.StartsWith("$post"))))
+            if (!q.Forall || !q.Body.Subterms(x => !(x is MQuant)).Any(x => x is MOp { Op: var op } && FunctionOf(op)?.Kind is FunctionKind.DelegatePre or FunctionKind.DelegatePost or FunctionKind.DelegatePreIn or FunctionKind.DelegatePostIn))
             {
                 return new MExpr[0];
             }
@@ -1777,11 +1770,11 @@ namespace CsVerify.Verifier.Boogie
 
         private string RangeOfKind(string kind, string at)
         {
-            if (kind == null || kind is "Ref" or "Boolean" or OpaqueKind or BoxKindName)
+            if (kind == null || !(KindNamed(kind).Integer is SpecialType integer))
             {
                 return null;
             }
-            var (lo, hi) = Range((SpecialType)System.Enum.Parse(typeof(SpecialType), "System_" + kind));
+            var (lo, hi) = Range(integer);
             return $"{(lo < 0 ? $"({lo})" : lo.ToString())} <= {at} && {at} <= {hi}";
         }
 
@@ -2773,10 +2766,10 @@ namespace CsVerify.Verifier.Boogie
                     return;
                 case MLambda lam:
                 {
-                    var pre = StatementApp("$pre." + lam.Key, "", lam);
+                    var pre = StatementApp(DelegateFunction(FunctionKind.DelegatePre, lam.Key), "", lam);
                     Line($"    assume {ForallOver(new string[0], pre, lam.Pre == null ? pre : $"{pre} == ({E(lam.Pre, cx)})", lam)};");
                     var rs = lam.ResultType == null ? new string[0] : new[] { $"r$q: {lam.ResultType}" };
-                    var post = StatementApp("$post." + lam.Key, lam.ResultType == null ? "" : ", r$q", lam);
+                    var post = StatementApp(DelegateFunction(FunctionKind.DelegatePost, lam.Key), lam.ResultType == null ? "" : ", r$q", lam);
                     foreach (var fact in lam.Posts)
                     {
                         Line($"    assume {ForallOver(rs, post, $"{post} && {pre} ==> ({E(fact, cx)})", lam)};");
