@@ -287,10 +287,15 @@ namespace CsVerify.Verifier.Boogie
                 {
                     Line($"axiom (forall x: Ref :: {{ $nv.{u}(x) }} {within});");
                 }
+                if (of != null && (IsOpaqueId(of) || ty != "int"))
+                {
+                    PartThere("$nv." + u, ty);
+                }
             }
             foreach (var f in _tuples.OrderBy(x => x, System.StringComparer.Ordinal))
             {
                 Line($"function {f}(t: Ref): {FunctionOf(f).Result};");
+                PartThere(f, FunctionOf(f).Result);
             }
         }
 
@@ -604,7 +609,11 @@ namespace CsVerify.Verifier.Boogie
             Line("// arrays: references, the allocated ones, each one's length, and a map of elements per element type");
             Line("type Ref;");
             Line("const null: Ref;");
-            Line("var $Alloc: [Ref]bool;");
+            if (KernelTypes.FreshGuids)
+            {
+                Line($"function {PartsThere}(a: [Ref]bool): bool;");
+            }
+            Line($"var $Alloc: [Ref]bool{(KernelTypes.FreshGuids ? $" where {PartsThere}($Alloc)" : "")};");
             Line("function len(a: Ref): int;");
             Optional(new[] { "$entry", "$ectx", "$eobj", "$pentry", "$pof" }, "// EF's entries: an entity's entry of a context, and a property entry of one and a column");
             Optional(new[] { "$entry", "$ectx", "$eobj", "$pentry", "$pof" }, "function $entry(c: Ref, o: Ref): Ref;");
@@ -656,7 +665,9 @@ namespace CsVerify.Verifier.Boogie
             Line("axiom (forall a: Ref :: 0 <= len(a) && len(a) <= 2147483647); // (an array's Length is an int)");
             foreach (var t in ElementTypes)
             {
-                Line($"var {ElementMap(t)}: [Ref][int]{ElementValue(t)};");
+                // (what an allocated array holds is there, as what a collection holds is)
+                var held = KernelTypes.FreshGuids && t == SpecialType.System_Object ? $" where (forall o: Ref, j: int :: {{ {ElementMap(t)}[o][j] }} $Alloc[o] ==> {ThereOf("Ref", $"{ElementMap(t)}[o][j]", "$Alloc")})" : "";
+                Line($"var {ElementMap(t)}: [Ref][int]{ElementValue(t)}{held};");
             }
             HeldDeclared("int");
             // (float and double as IEEE 754: Z3's floating point, rounding to nearest as .NET does)
@@ -1163,7 +1174,12 @@ namespace CsVerify.Verifier.Boogie
                             }
                             return $"({a[0]} {op.Op} {a[1]})";
                         // (any other: a function of the program's, by its name)
-                        default: return Apply(op.Op, a);
+                        default:
+                            if (op.Op.StartsWith("$oitem.", StringComparison.Ordinal))
+                            {
+                                _named.Add(HeldItems);
+                            }
+                            return Apply(op.Op, a);
                     }
                 }
                 default: throw new NotTranslated("not printable: " + e.GetType().Name);
@@ -1369,10 +1385,19 @@ namespace CsVerify.Verifier.Boogie
                 Line("function $sst(s: int): St;");
                 // (a collection through its interface, neither an array nor a modeled collection: values of the state)
                 Line("function $ocount(r: Ref, s: St): int;");
+                if (KernelTypes.FreshGuids)
+                {
+                    Line($"function {StateThere}(s: St, a: [Ref]bool): bool;");
+                }
                 Line("axiom (forall r: Ref, s: St :: { $ocount(r, s) } 0 <= $ocount(r, s) && $ocount(r, s) <= 2147483647);");
-                foreach (var k in ElementTypes.Where(t => !(t is SpecialType.System_Single or SpecialType.System_Double)).Select(t => t == SpecialType.System_Object ? "Ref" : NameOf(t)).Append(OpaqueKind).Append(BoxKindName))
+                foreach (var k in HeldKinds)
                 {
                     Line($"function $oitem.{k}(r: Ref, i: int, s: St): {BoogieOf(k)};");
+                    if (KernelTypes.FreshGuids && ThereOf(k, $"$oitem.{k}(r, i, s)", "a") is string there)
+                    {
+                        _applied.Add(GuidObject);
+                        Line($"axiom (forall s: St, a: [Ref]bool, r: Ref, i: int :: {{ {StateThere}(s, a), $oitem.{k}(r, i, s) }} {StateThere}(s, a) && a[r] ==> {there});");
+                    }
                     if (KindNamed(k).Integer is SpecialType integer)
                     {
                         var (lo, hi) = Range(integer);
@@ -1792,6 +1817,18 @@ namespace CsVerify.Verifier.Boogie
                 {
                     HeldDeclared(held, m.Value == "Box");
                 }
+                // (what an allocated collection holds is there, where the program makes new Guids: a Guid, a member
+                // or a key that is one, and a reference, which a struct's value is)
+                if (KernelTypes.FreshGuids && m.Kind == MapKind.Model && m.Keys.Length == 1 && There(m) is string there)
+                {
+                    _applied.Add(GuidObject);
+                    where = $" where (forall o: Ref, j: {m.Keys[0]} :: {{ {m.Name}[o][j] }} $Alloc[o] ==> {there})";
+                }
+                // (and what a context tracks is allocated)
+                if (KernelTypes.FreshGuids && m.Name == TrackerState)
+                {
+                    where = $" where {GoodTracker}";
+                }
                 Line($"var {m.Name}: {m.Type}{where};");
                 _stateMaps.Add(m);
                 _modelTypes[m.Name] = m.Type;
@@ -1939,6 +1976,13 @@ namespace CsVerify.Verifier.Boogie
                 if (MathTypes.OfOwnersKind(Sel(map, new MVar("o")), new MVar("o"), f) is MExpr owners)
                 {
                     of.Add(E(owners, InProcedure));
+                }
+                // (and the Guids an allocated object's field holds are Guids there are, where the program makes new
+                // ones: what the heap holds is there in every state, so wherever the map is forgotten, a loop's head too)
+                if (KernelTypes.FreshGuids && IsField(f) && !f.IsStatic && !IsTypeParameter(t) && GuidsThere(KOp.Sel(map, new KVar("o")), t).ToList() is { Count: > 0 } there)
+                {
+                    _applied.Add(GuidObject);
+                    of.Add($"($Alloc[o] ==> {E(MathTerms.Math(KOp.AndAll(there)), InProcedure)})");
                 }
                 var where = of.Count > 0 ? $" where (forall o: Ref :: {{ {map}[o] }} {string.Join(" && ", of)})" : "";
                 Line($"var {map}: [Ref]{TypeOf(t)}{where};");
@@ -2297,10 +2341,6 @@ namespace CsVerify.Verifier.Boogie
             {
                 Line($"  free ensures {GoodGuids(f, cx)};");
             }
-            if (KernelTypes.FreshGuids && modifies.Contains(TrackerState))
-            {
-                Line($"  free ensures {GoodTracker};");
-            }
             foreach (var f in RefFieldsOf(p).Where(f => SpecSymbols.IsOwnsField(f) && KernelTypes.Trees && (modifies.Contains(FieldMap(f)) || modifies.Contains("$root"))))
             {
                 Line($"  free ensures {TreeField(f)};");
@@ -2635,14 +2675,13 @@ namespace CsVerify.Verifier.Boogie
         private static string TreeField(ISymbol f) =>
             $"(forall o: Ref :: {{ {FieldMap(f)}[o] }} $Alloc[o] && {FieldMap(f)}[o] != null ==> $root[{FieldMap(f)}[o]] == $root[o] && $root[{FieldMap(f)}[o]] != {FieldMap(f)}[o])";
 
-        /// <summary>The fields a procedure reads or writes whose values hold Guids, in order: where the program makes new Guids.</summary>
+        /// <summary>The static fields a procedure reads or writes whose values hold Guids, in order: where the program makes new Guids.</summary>
         private static IEnumerable<ISymbol> GuidFieldsOf(HProcedure p) => !KernelTypes.FreshGuids ? Enumerable.Empty<ISymbol>() :
-            p.Source.Fields.Where(f => IsField(f) && !IsTypeParameter(FieldType(f)) && GuidsThere(KLit.Null, FieldType(f)).Any()).OrderBy(FieldMap, System.StringComparer.Ordinal);
+            p.Source.Fields.Where(f => IsField(f) && f.IsStatic && !IsTypeParameter(FieldType(f)) && GuidsThere(KLit.Null, FieldType(f)).Any()).OrderBy(FieldMap, System.StringComparer.Ordinal);
 
-        /// <summary>A Guid in a field of an allocated object is a Guid there is (as GoodField is of a reference).</summary>
-        private string GoodGuids(ISymbol f, Context cx) => f.IsStatic
-            ? E(MathTerms.Math(KOp.AndAll(GuidsThere(KOp.Sel(FieldMap(f), KLit.Null), FieldType(f)))), cx)
-            : $"(forall o: Ref :: {{ {FieldMap(f)}[o] }} $Alloc[o] ==> {E(MathTerms.Math(KOp.AndAll(GuidsThere(KOp.Sel(FieldMap(f), new KVar("o")), FieldType(f)))), cx)})";
+        /// <summary>A Guid in a static field is a Guid there is.</summary>
+        private string GoodGuids(ISymbol f, Context cx) =>
+            E(MathTerms.Math(KOp.AndAll(GuidsThere(KOp.Sel(FieldMap(f), KLit.Null), FieldType(f)))), cx);
 
         /// <summary>
         /// The Guids a variable holds are Guids there are, wherever it is given a value nothing else is known of (as a
@@ -2656,6 +2695,72 @@ namespace CsVerify.Verifier.Boogie
             KernelTypes.StaticReadonlyTypes.OrderBy(x => x.Key).SelectMany(x =>
                 GuidsThere(new KOp("$sf" + (TypeOf(x.Value) == "Ref" ? "Ref" : TypeOf(x.Value) == "int" ? "Int" : "Bool"), KLit.Of(x.Key)), x.Value))
                 .Select(there => E(MathTerms.Math(there), cx));
+
+        /// <summary>What a collection's model holds at o, j is there: its value (a Guid, a reference), and its key where it is a member's or a key's.</summary>
+        private static string There(HeapMap m)
+        {
+            string at = $"{m.Name}[o][j]";
+            string value = m.Value == "bool" ? null : ThereOf(m.Range ?? m.Value, at, "$Alloc");
+            string key = m.KeyKind != null && m.Value == "bool" && ThereOf(m.KeyKind, "j", "$Alloc") is string k ? $"({at} ==> {k})" : null;
+            return value ?? key;
+        }
+
+        /// <summary>
+        /// A value of this kind is there, of what is allocated: a Guid is one there is, a reference null or allocated,
+        /// a box either of them (a box of a Guid is its id's). Null of a kind that holds neither.
+        /// </summary>
+        private static string ThereOf(string kind, string v, string allocated) =>
+            kind == GuidKind ? $"({v} == 0 || {allocated}[{GuidObject}({v})])"
+            : kind == "Ref" ? $"({v} == null || {allocated}[{v}])"
+            : kind == BoxKindName ? $"(($unbox.Ref({v}) == null || {allocated}[$unbox.Ref({v})]) && ($unbox.int({v}) == 0 || {allocated}[{GuidObject}($unbox.int({v}))]))"
+            : null;
+
+        /// <summary>
+        /// What is allocated holds what is there (Dafny's $IsAlloc of a datatype's value, by its parts): the parts of a
+        /// struct's or a tuple's value that is allocated, and a nullable's value. A value a collection holds is
+        /// allocated, so the Guids in it are ones there are. Said of every state: where $Alloc is declared and after
+        /// each write of it.
+        /// </summary>
+        public const string PartsThere = "$there";
+
+        /// <summary>
+        /// What a state holds behind an interface is there, of what is allocated ($oitem's values of allocated
+        /// objects): said before each allocation and each call that may allocate, of the state then, so what is made is none of them
+        /// (a nonce is fresh where it is not among those used so far). In a procedure that reads one (HeldItems).
+        /// Said of a state an item is read in, where that is the state then: the state's term, an application to
+        /// every map, is the solver's to consider only where such a read is.
+        /// </summary>
+        public const string StateThere = "$there.state";
+        private const string HeldItems = "$oitems";
+
+        /// <summary>The kinds of what a collection behind its interface holds ($oitem.K).</summary>
+        private IEnumerable<string> HeldKinds =>
+            ElementTypes.Where(t => !(t is SpecialType.System_Single or SpecialType.System_Double)).Select(t => t == SpecialType.System_Object ? "Ref" : NameOf(t))
+                .Append(OpaqueKind).Append(GuidKind).Append(BoxKindName);
+
+        /// <summary>Whether a call of a method may allocate ($Alloc among what it modifies); not known, it may.</summary>
+        public Func<IMethodSymbol, bool> MayAllocate = _ => true;
+
+        private void StateThereNow(IMethodSymbol callee = null)
+        {
+            if (KernelTypes.FreshGuids && UsesState && (callee == null || MayAllocate(callee)))
+            {
+                var read = string.Join(" ", HeldKinds.Where(k => ThereOf(k, "v", "a") != null).Select(k => $"{{ $oitem.{k}(r, i, s) }}"));
+                WhereRead(HeldItems, $"    assume (forall s: St, r: Ref, i: int :: {read} s == {State} ==> {StateThere}(s, $Alloc));");
+            }
+        }
+
+        /// <summary>A part's or a nullable's value is there where what has it is allocated (PartsThere): of a part by its Boogie type, an int one a Guid's id.</summary>
+        private void PartThere(string function, string kind)
+        {
+            if (KernelTypes.FreshGuids && ThereOf(kind == "int" ? GuidKind : kind, $"{function}(t)", "a") is string there)
+            {
+                _applied.Add(GuidObject);
+                Line($"axiom (forall a: [Ref]bool, t: Ref :: {{ {PartsThere}(a), a[t], {function}(t) }} {PartsThere}(a) && a[t] ==> {there});");
+                // (and null's, which has no parts: a value read where there is none)
+                Line($"axiom (forall a: [Ref]bool :: {{ {PartsThere}(a) }} {PartsThere}(a) ==> {ThereOf(kind == "int" ? GuidKind : kind, $"{function}(null)", "a")});");
+            }
+        }
 
         /// <summary>What a context tracks is allocated, in every state.</summary>
         private const string GoodTracker = "(forall c: Ref, o: Ref :: { " + TrackerState + "[c][o] } " + TrackerState + "[c][o] != 0 ==> $Alloc[o])";
@@ -2692,7 +2797,8 @@ namespace CsVerify.Verifier.Boogie
             {
                 Line($"  free requires {GoodField(f)};");
             }
-            // (and a Guid in one is a Guid there is, where the program makes new ones)
+            // (and a Guid in a static one is a Guid there is, where the program makes new ones; an object's field's
+            // is its map's where clause)
             foreach (var f in GuidFieldsOf(p))
             {
                 Line($"  free requires {GoodGuids(f, cx)};");
@@ -2701,11 +2807,6 @@ namespace CsVerify.Verifier.Boogie
             foreach (var there in StaticReadonlyGuids(cx))
             {
                 Line($"  free requires {there};");
-            }
-            // (and what a context tracks is allocated)
-            if (KernelTypes.FreshGuids && p.Source.Models.ContainsKey(TrackerState))
-            {
-                Line($"  free requires {GoodTracker};");
             }
             foreach (var f in RefFieldsOf(p).Where(f => SpecSymbols.IsOwnsField(f) && KernelTypes.Trees))
             {
@@ -2842,11 +2943,27 @@ namespace CsVerify.Verifier.Boogie
             {
                 case MAssign a:
                     Names(a.Var);
+                    if (a.Var == AllocMap)
+                    {
+                        StateThereNow();
+                    }
                     Line($"    {a.Var} := {E(a.Value, cx)};");
+                    if (a.Var == AllocMap && KernelTypes.FreshGuids)
+                    {
+                        Line($"    assume {PartsThere}($Alloc);");
+                    }
                     return;
                 case MMapUpdate u:
                     Names(u.Map);
+                    if (u.Map == AllocMap)
+                    {
+                        StateThereNow();
+                    }
                     Line($"    {u.Map}[{E(u.Ref, cx)}]{(u.Index == null ? "" : $"[{E(u.Index, cx)}]")} := {E(u.Value, cx)};");
+                    if (u.Map == AllocMap && KernelTypes.FreshGuids)
+                    {
+                        Line($"    assume {PartsThere}($Alloc);");
+                    }
                     return;
                 // (a check not assumed after: on a branch of its own that ends, so that, reported, it isn't assumed where
                 // Boogie looks for the next failure either, which would hide those after it on the same path)
@@ -2946,6 +3063,7 @@ namespace CsVerify.Verifier.Boogie
                 }
                 case MInvoke iv:
                     _uses?.Calls.Add("$call." + iv.Key);
+                    StateThereNow();
                     Line($"    call {(iv.Result == null ? "" : iv.Result + " := ")}$call.{iv.Key}({string.Join(", ", new[] { iv.Delegate }.Concat(iv.Args).Select(x => E(x, cx)))});");
                     WhereRead(Stateful, $"    assume {HeldOfMemory};");
                     return;
@@ -3021,6 +3139,7 @@ namespace CsVerify.Verifier.Boogie
                         var given = fork.Call.Args.Where((a, k) => k >= fork.Call.Callee.Parameters.Length || fork.Call.Callee.Parameters[k].RefKind != RefKind.Out);
                         _calls?.Add(Name(fork.Call.Callee));
                         _uses?.Calls.Add(Name(fork.Call.Callee) + "$throws");
+                        StateThereNow(fork.Call.Callee);
                         Line($"    call ex$ := {Name(fork.Call.Callee)}$throws({string.Join(", ", (fork.Call.Receiver == null ? given : new[] { fork.Call.Receiver }.Concat(given)).Select(a => E(a, cx)))});");
                         Throwing.Add(fork.Call.Callee);
                     }
@@ -3176,6 +3295,12 @@ namespace CsVerify.Verifier.Boogie
                         {
                             Line($"    assume s${frame.Head}$Alloc[{held}] ==> $Alloc[{held}];");
                         }
+                        // (and of a Guid's object, asked of the head's $Alloc: a Guid there was is none made in the loop)
+                        if (KernelTypes.FreshGuids)
+                        {
+                            _applied.Add(GuidObject);
+                            Line($"    assume (forall g: int :: {{ $Alloc[{GuidObject}(g)] }} s${frame.Head}$Alloc[{GuidObject}(g)] ==> $Alloc[{GuidObject}(g)]);");
+                        }
                     }
                     if (_ofDelegates)
                     {
@@ -3212,6 +3337,7 @@ namespace CsVerify.Verifier.Boogie
                     }
                     _calls?.Add(Name(c.Callee));
                     _uses?.Calls.Add(Name(c.Callee) + (c.Phase == 2 ? "$started" : ""));
+                    StateThereNow(c.Callee);
                     Line($"    call {(targets.Count == 0 ? "" : string.Join(", ", targets) + " := ")}{Name(c.Callee)}{(c.Phase == 2 ? "$started" : "")}({string.Join(", ", (c.Receiver == null ? given : new[] { c.Receiver }.Concat(given)).Select(a => E(a, cx)))});", c.Check);
                     if (_ofDelegates)
                     {

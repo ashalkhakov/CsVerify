@@ -137,6 +137,7 @@ namespace CsVerify.Verifier.Boogie
             .Append(new ValueKind { Name = "Ref", Type = "Ref", Unbox = "Ref" })
             .Append(new ValueKind { Name = BoxKindName, Type = "Box" })
             .Append(new ValueKind { Name = OpaqueKind, Type = "int" })
+            .Append(new ValueKind { Name = GuidKind, Type = "int" })
             .ToDictionary(k => k.Name);
 
         /// <summary>The kind of this name (Kind's, a signature's part).</summary>
@@ -1038,7 +1039,7 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>
         /// Each Guid a value of the type holds is one there is (GuidThere): a Guid, a nullable one that has a value,
-        /// those in a struct's fields or a tuple's items at any depth.
+        /// those in a struct's fields or a tuple's items at any depth. An object such a part is, is null or allocated.
         /// </summary>
         public static IEnumerable<KExpr> GuidsThere(KExpr v, ITypeSymbol t, int depth = 0)
         {
@@ -1049,6 +1050,10 @@ namespace CsVerify.Verifier.Boogie
             else if (IsNullableValue(t) && IsOpaqueId(Underlying(t)))
             {
                 yield return Implies(NotNull(v), GuidThere(NullableValue(v, t)));
+            }
+            else if (depth > 0 && IsRef(t))
+            {
+                yield return OrElse(Eq(v, KLit.Null), Sel(AllocMap, v));
             }
             else if (depth <= 8 && (IsStruct(t) || IsTuple(t)))
             {
@@ -1165,7 +1170,7 @@ namespace CsVerify.Verifier.Boogie
             }
             var other = Ite(new KOp("$coll", x), FromItem(Sel(ModelOf("Items", list).Name, x, index), element), new KOp("$oitem." + kind, x, index, new KOp("$state")));
             // (an array of Guids has no element map: what it holds is the state's, as any other object's)
-            return kind == OpaqueKind ? other : Ite(new KOp("$arr", x), FromItem(Sel(Elements((IArrayTypeSymbol)Compilation.CreateArrayTypeSymbol(element)), x, index), element), other);
+            return IsOpaqueKind(kind) ? other : Ite(new KOp("$arr", x), FromItem(Sel(Elements((IArrayTypeSymbol)Compilation.CreateArrayTypeSymbol(element)), x, index), element), other);
         }
 
         /// <summary>The BCL collections whose contents CsVerify.Bcl's models are (their stub contracts speak of them).</summary>
@@ -1242,10 +1247,10 @@ namespace CsVerify.Verifier.Boogie
             n.TypeArguments.All(a => FuncValue(a) || IsBoxElement(a));
 
         /// <summary>
-        /// A value's kind, as Boogie keeps it: an integer type's name, Boolean, Value (a Guid's or a DateTime's integer),
-        /// Box (a type parameter's), or Ref.
+        /// A value's kind, as Boogie keeps it: an integer type's name, Boolean, Guid (its id), Value (a DateTime's
+        /// integer), Box (a type parameter's), or Ref.
         /// </summary>
-        public static string Kind(ITypeSymbol t) => Scalar(t) ? NameOf(Sp(t)) : IsOpaqueElement(t) ? OpaqueKind : IsTypeParameter(t) ? BoxKindName : "Ref";
+        public static string Kind(ITypeSymbol t) => Scalar(t) ? NameOf(Sp(t)) : IsOpaqueId(t) ? GuidKind : IsOpaqueElement(t) ? OpaqueKind : IsTypeParameter(t) ? BoxKindName : "Ref";
 
         public const string BoxKindName = "Box";
 
@@ -1329,6 +1334,12 @@ namespace CsVerify.Verifier.Boogie
 
         public const string OpaqueKind = "Value";
 
+        /// <summary>A Guid's kind: its id, an int of no range, in maps of its own (so that what they hold are Guids, GuidThere).</summary>
+        public const string GuidKind = "Guid";
+
+        /// <summary>A kind of integers that are no numbers (an id, ticks): an array of them has no element map.</summary>
+        public static bool IsOpaqueKind(string kind) => kind is OpaqueKind or GuidKind;
+
         /// <summary>A kind's Boogie type.</summary>
         public static string BoogieOf(string kind) => KindNamed(kind).Type;
 
@@ -1343,6 +1354,8 @@ namespace CsVerify.Verifier.Boogie
         public sealed class HeapMap
         {
             public string Name, Range;
+            /// <summary>The kind of its key, where its rows are by a collection's values (a set's members, a dictionary's keys).</summary>
+            public string KeyKind;
             public MapKind Kind;
             public string[] Keys = new string[0];
             /// <summary>A field's symbol.</summary>
@@ -1429,13 +1442,14 @@ namespace CsVerify.Verifier.Boogie
         {
             // (elements, keys and values kept as boxes: of a type parameter, of a shared kind)
             var args = collection.TypeArguments.Select(a => BoxStored(a) ? BoxKindName : Kind(a)).ToArray();
-            HeapMap Model(string name, string value, string key = null, string range = null) => Declared(new HeapMap
+            HeapMap Model(string name, string value, string key = null, string range = null, string keyKind = null) => Declared(new HeapMap
             {
                 Name = name,
                 Kind = MapKind.Model,
                 Keys = key == null ? new string[0] : new[] { key },
                 Value = value,
                 Range = range,
+                KeyKind = keyKind,
             });
             return model switch
             {
@@ -1444,9 +1458,9 @@ namespace CsVerify.Verifier.Boogie
                 "Size" => MapOf(SizeMap),
                 "Version" => MapOf(VersionMap),
                 "Items" => Model("$F.$M.Items." + args[0], BoogieOf(args[0]), "int", args[0]),
-                "Members" => Model("$F.$M.Members." + args[0], "bool", BoogieOf(args[0])),
-                "Domain" => Model("$F.$M.Domain." + args[0], "bool", BoogieOf(args[0])),
-                "Entries" => Model($"$F.$M.Entries.{args[0]}.{args[1]}", BoogieOf(args[1]), BoogieOf(args[0]), args[1]),
+                "Members" => Model("$F.$M.Members." + args[0], "bool", BoogieOf(args[0]), keyKind: args[0]),
+                "Domain" => Model("$F.$M.Domain." + args[0], "bool", BoogieOf(args[0]), keyKind: args[0]),
+                "Entries" => Model($"$F.$M.Entries.{args[0]}.{args[1]}", BoogieOf(args[1]), BoogieOf(args[0]), args[1], args[0]),
                 _ => null,
             };
         }

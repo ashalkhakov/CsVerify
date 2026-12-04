@@ -512,6 +512,10 @@ namespace CsVerify.Verifier.Boogie
             m.Parameters.All(x => (x.RefKind == RefKind.None || x.RefKind == RefKind.Out && c.IsStub) && InSubset(x.Type)) && (m.ReturnsVoid || InSubset(m.ReturnType)) &&
             (m.IsStatic || IsString(m.ContainingType) || IsLibraryObject(m.ContainingType) || IsLibraryInterface(m.ContainingType) || IsToken(m.ContainingType));
 
+        /// <summary>A collection of the library's that the kernel has no model of (Collection&lt;T&gt;, ObservableCollection&lt;T&gt;): a library object that can be enumerated.</summary>
+        private static bool UnmodeledCollection(ITypeSymbol t) =>
+            t != null && IsLibraryObject(t) && t.AllInterfaces.Any(i => i.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_IEnumerable_T);
+
         /// <summary>A library's method or getter, not a collection's, not a [Pure] stub's, not generic, not async.</summary>
         private bool PlainLibraryMember(IMethodSymbol m) =>
             m.DeclaringSyntaxReferences.Length == 0 && !IsCollection(m.ContainingType) && !IsStub(m) && !m.IsGenericMethod &&
@@ -609,9 +613,15 @@ namespace CsVerify.Verifier.Boogie
             }
             // (the arrays it's handed, under cell permissions)
             var cellArrays = new List<(KExpr array, ITypeSymbol type)>();
+            // (the library's collections it's handed, which the kernel has no model of)
+            var unmodeled = new List<KExpr>();
             if (call.Instance != null && !lockObject)
             {
                 var receiver = Expr(call.Instance);
+                if (UnmodeledCollection(Unconverted(call.Instance).Type))
+                {
+                    unmodeled.Add(receiver);
+                }
                 if (!m.IsStatic && !call.Instance.Type.IsValueType)
                 {
                     Emit(KCheck.Of(NotNull(receiver), "CSV1013", call.Instance.Syntax, $"'{call.Instance.Syntax}' might be null in '{call.Syntax}'"));
@@ -635,6 +645,10 @@ namespace CsVerify.Verifier.Boogie
                 if (IsArray(Unconverted(a.Value).Type))
                 {
                     cellArrays.Add((av, Unconverted(a.Value).Type));
+                }
+                if (UnmodeledCollection(Unconverted(a.Value).Type))
+                {
+                    unmodeled.Add(av);
                 }
                 // (a parameter not nullable: the caller proves its argument isn't null, CSV1014)
                 if (a.Parameter.RefKind == RefKind.None && IsNullable(a.Value.Type) && StaticChecks.IsNonNullable(a.Parameter))
@@ -723,6 +737,19 @@ namespace CsVerify.Verifier.Boogie
                     la.AddArray((array, Elements(type), arrays ? LinqMap("[int]" + ElementValue(Elements(type))) : null));
                 }
                 Emit(la);
+            }
+            // (a collection of the library's it's handed, which the kernel has no model of: what a collection interface
+            // reads of it is a value of the state ($oitem), and a method of the library's may change it. Its version, a
+            // part of the state, is another after: so is every such value, as one may be a view of another)
+            if (!fields && m.MethodKind == MethodKind.Ordinary)
+            {
+                foreach (var given in unmodeled)
+                {
+                    _p.Models[VersionMap] = MapOf(VersionMap);
+                    var version = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Int32));
+                    Emit(KHavoc.Of(version));
+                    Emit(KRow.Of(VersionMap, given, new KVar(version)));
+                }
             }
             // (the library's nullability: a non-nullable out is not null, a [MaybeNullWhen(b)]
             // one not where it returns !b; a [NotNull] argument is not null after, a [NotNullWhen(b)] one where it returns b)
@@ -962,7 +989,7 @@ namespace CsVerify.Verifier.Boogie
             var listOf = (INamedTypeSymbol)KernelTypes.Compilation.GetTypeByMetadataName("System.Collections.Generic.List`1").Construct(element);
             // (the maps the object's elements may be in: an array's, a list's; behind an interface, either)
             bool array = known is IArrayTypeSymbol, list0 = !array && CollectionKind(known) == "List";
-            string cells = Kind(element) == OpaqueKind || list0 ? null : Elements(array ? known : KernelTypes.Compilation.CreateArrayTypeSymbol(element));
+            string cells = IsOpaqueKind(Kind(element)) || list0 ? null : Elements(array ? known : KernelTypes.Compilation.CreateArrayTypeSymbol(element));
             string items = array ? null : ModelOf("Items", listOf).Name;
             if (items != null)
             {

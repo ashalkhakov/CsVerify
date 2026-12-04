@@ -887,6 +887,7 @@ namespace CsVerify.Verifier.Boogie
                 .Concat(models.Select(m => m.Name)).Concat(KernelTypes.Trees ? new[] { "$root" } : new string[0]).ToHashSet();
             var writes = Closed(p => p.Source.CallsDelegates ? new HashSet<string>(p.Source.Modifies.Concat(_allMaps)) : p.Source.Modifies, selfWrites: true);
             var any = Closed(p => p.Source.CallsDelegates ? new HashSet<string>(p.Source.AnyWrites.Concat(_allMaps)) : p.Source.AnyWrites, atExisting: true);
+            _printer.MayAllocate = m => !(writes.TryGetValue(m, out var written) || writes.TryGetValue(m.OriginalDefinition, out written)) || written.Contains("$Alloc");
             _printer.UsesState |= _pending.Any(p => p.Source.UsesState);
             _printer.Delegates(_pending.SelectMany(p => p.Source.DelegateKeys).Concat(_signatures.Values.SelectMany(s => s.DelegateKeys)), _allMaps);
             if (_pending.Any(p => p.Source.HavocsAll))

@@ -723,12 +723,29 @@ not translated (CSV1902). A `DateOnly` and a `TimeOnly` are kept so too (a day's
 all there is: `Guid.Empty` and `default(Guid)` are 0. `Guid.NewGuid()` gives a Guid there wasn't, as `new` gives an
 object there wasn't: every Guid `g` has an object, `$guid.obj(g)`, a Guid there is is 0 or has its object allocated,
 and `NewGuid` gives one that isn't 0 whose object it allocates. A Guid in a parameter, in a variable (its `where`
-clause, as Dafny's `$IsAlloc`), in a field of an allocated object (a `free requires` and `free ensures`, as a
-reference's), in a static readonly field, in a call's result or in a column EF reads or generates is one there is, so
-a new one is none of them; a struct's, a tuple's and a nullable's Guids are read the same. These facts are stated
-only in a program that names `NewGuid`. `Spec.Fresh(g)` in a postcondition is
-`g != 0 && !old($Alloc)[$guid.obj(g)]`: the method made it. Of a collection's elements it isn't said, so a new Guid
-may be one a `List<Guid>` holds. `x.CompareTo(y)`
+clause, as Dafny's `$IsAlloc`), in a static field (a `free requires` and `free ensures`), in a call's result or in a
+column EF reads or generates is one there is, so a new one is none of them; a struct's, a tuple's and a nullable's
+Guids are read the same, and an object such a part is, is null or allocated. What the heap holds is there too, by its
+kind (Dafny's `$IsAlloc`, of each type constructor), in every state, as Dafny's heap is a good one wherever it is
+forgotten: a `where` clause of each map, which Boogie assumes at a procedure's entry, after a call that modifies the
+map and at the head of a loop that does. An allocated object's field (the field's map), an allocated collection's
+elements, members, keys and values, and an allocated array's cells (each model's map): a Guid is one there is, a
+reference null or allocated, a box either. What a context tracks is allocated (the tracker's map). The parts of a
+struct's, a tuple's or a nullable's value that is allocated, which one a collection holds is: `$there($Alloc)`, said
+where `$Alloc` is declared and after each write of it (`$there(a) && a[t]` gives each part of `t` there in `a`). So a
+new Guid is in no list, set, dictionary or array, bare or in a typed id, at any depth. What a collection interface
+reads of an object that is neither an array nor a modeled collection (`$oitem`) is a value of the state: before each
+allocation and each call that may allocate (`$Alloc` among what the callee modifies), `$there.state(s, $Alloc)` says
+that the state then holds what is allocated then, so what is made next is none of it (a nonce is fresh where it isn't
+among those used so far). It is said of a state an item is read in, `forall s, r, i :: { $oitem.K(r, i, s) } s ==
+$st(...) ==> $there.state(s, $Alloc)`: the state's term is an application to every map of the program, which the
+solver would otherwise have to consider on every path, read or not. After a write the state is another, and what it
+holds may be what was written. An `IEnumerable` that is no collection is code: what it yields is
+a call's results. A loop that allocates forgets `$Alloc` at its head, where the objects the procedure's variables
+hold are still allocated; a Guid's object is too, `forall g :: { $Alloc[$guid.obj(g)] } before[$guid.obj(g)] ==>
+$Alloc[$guid.obj(g)]`, so a Guid made in an iteration is none there was when the loop was entered, and, by the maps'
+`where` clauses, none an earlier iteration left in the heap. These facts are stated only in a program that names `NewGuid`. `Spec.Fresh(g)` in a postcondition
+is `g != 0 && !old($Alloc)[$guid.obj(g)]`: the method made it. `x.CompareTo(y)`
 of integers, decimals, `DateTime`s and `TimeSpan`s is the sign of `x - y`, and `char`'s ASCII tests
 (`char.IsAsciiDigit`, `IsAsciiLetter`, `IsAsciiLetterUpper`, ...) are ranges of the code. Its tests of a Unicode
 category (`char.IsWhiteSpace`, `IsLetter`, `IsDigit`, `IsUpper`, ...) are `[Pure]` stubs: functions of the character,
@@ -1143,9 +1160,10 @@ per kind of value `$F.$M.Items.`*T*`: [Ref][int]`*T* (a list's, stack's or queue
 type's values in its range, so frames, modifies clauses and delegates' states take them in as they do fields, and a
 function that may read a collection takes its models as it takes the fields it reads (`public int Count =>
 items.Count` is a function of `items` and of `$F.$M.Size`). A
-`Guid`, a `DateTime`, a `TimeSpan`, a `DateOnly` or a `TimeOnly` in a collection is the integer the kernel keeps for
-it (an id, its ticks, its day's number), of kind `Value`, an `int` of no range: `$F.$M.Items.Value`, a dictionary's
-keys compared as the integers are. A struct is an element as a data value is (a list's, a dictionary's value), and a
+`DateTime`, a `TimeSpan`, a `DateOnly` or a `TimeOnly` in a collection is the integer the kernel keeps for
+it (its ticks, its day's number), of kind `Value`, an `int` of no range: `$F.$M.Items.Value`, a dictionary's
+keys compared as the integers are. A `Guid` is its id, of a kind of its own, `$F.$M.Items.Guid`: what those maps
+hold are Guids there are (above). A struct is an element as a data value is (a list's, a dictionary's value), and a
 record struct whose equality is its value's (a typed id, `ItemId(Guid Value)`) is a key or a set's member too: a
 struct's value is one reference, which the collection compares. In
 specifications the models read them, `Count` is `Size`, `l[i]` is `Items[l][i]` (well-defined where `0 <= i < Size`,
@@ -1175,7 +1193,10 @@ or a modeled collection's type is one wherever it comes from: one made, a parame
 `where`), so a getter that gives a list field as `IReadOnlyList<T>` reads that list in a specification too. `Count` is
 `if $arr(x) then len(x) else if $coll(x) then Size[x] else $ocount(x, $st(...))`, and `x[i]` the array's cell, the
 list's `Items`, or `$oitem(x, i, $st(...))`: a value of the whole state, so the same until something changes (an
-`l.Clear()` of a list that `x` may be changes `x.Count`). An array of `Guid`s has no element map (it is outside the
+`l.Clear()` of a list that `x` may be changes `x.Count`). A collection of the library's that has no model
+(`Collection<T>`, `ObservableCollection<T>`) is "anything else" too, and a method of the library's that is handed one,
+as its object or an argument, may change it: its `Version`, a map of the state, is another after, so every such value
+is (one may be a view of another); a getter changes nothing. An array of `Guid`s has no element map (it is outside the
 subset), so behind an interface it is "anything else": its elements the state's, a write to one a library call. `$st` takes every map of the program, so an expression
 that reads the state more than once names it once, `(var $stNow := $st(...); ...)`: a contract's well-definedness
 repeats each read in what guards the later ones, and written out the state would be most of the program's text

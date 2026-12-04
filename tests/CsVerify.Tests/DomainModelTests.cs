@@ -105,8 +105,7 @@ public static class Ids
         public void ANewGuid_IsOneThereWasNot()
         {
             // (Guid.NewGuid gives a Guid no parameter, variable, field or result held before, as new gives an object
-            // none did: not Guid.Empty, not one made earlier. Spec.Fresh says a result is one the method made. Of a
-            // collection's elements it isn't known)
+            // none did: not Guid.Empty, not one made earlier. Spec.Fresh says a result is one the method made)
             var r = Harness.Verify(@"using System.Collections.Generic;
 public readonly record struct OrderId(Guid Value);
 public sealed class Order
@@ -132,18 +131,179 @@ public static class Ids
     public static Guid NotFresh(Guid p) { Spec.Ensures<Guid>(r => Spec.Fresh(r)); return p; }
     public static void SameIsSame() { var g = Guid.NewGuid(); var h = g; Spec.Assert(h != g); }
     public static void StillSound(Order o, Guid p) { var g = Guid.NewGuid(); var h = Make(); var a = new Order(); Spec.Assert(false); }
-    public static void OfAList(List<Guid> gs) { Spec.Requires(gs.Count > 0); var g = Guid.NewGuid(); Spec.Assert(gs[0] != g); }
 }");
             foreach (var ok in new[] { "NotAParameter", "TwoDiffer", "NotAField", "NotParsed", "NotDefault", "InAStruct", "NewOrder", "EachDiffers", "Make", "UsesMake", "Unsaid" })
             {
                 Assert.True(r.Errors(ok).Length == 0, r.Explain(ok));
             }
             // (a result not said to be new may be any Guid; a Guid is itself; nothing false follows)
-            foreach (var wrong in new[] { "UsesUnsaid", "SameIsSame", "StillSound", "OfAList" })
+            foreach (var wrong in new[] { "UsesUnsaid", "SameIsSame", "StillSound" })
             {
                 Assert.Equal(new[] { "CSV1004" }, r.Errors(wrong));
             }
             Assert.Equal(new[] { "CSV1002" }, r.Errors("NotFresh"));
+        }
+
+        [Fact]
+        public void ANewGuid_IsInNoCollection()
+        {
+            // (what the state holds is there, by its type: a collection's elements, members, keys and values, an
+            // array's cells, a struct's or a tuple's parts at any depth, an object's fields, what a collection
+            // interface reads. So a new Guid is none of them, in a typed id or bare)
+            var r = Harness.Verify(@"using System.Collections.Generic;
+using System.Linq;
+public readonly record struct Tag(Guid Value);
+public readonly record struct Link(Tag From, Guid To, int Weight);
+public sealed class Crate
+{
+    public Guid Id { get; set; }
+    public Tag Tag { get; set; }
+    public Crate Next { get; set; }
+}
+public readonly record struct Slot(Crate Held);
+public static class Store
+{
+    public static void OfAList(List<Guid> xs) { Spec.Requires(xs != null); var g = Guid.NewGuid(); Spec.Assert(!xs.Contains(g)); }
+    public static void OfASet(HashSet<Guid> xs) { Spec.Requires(xs != null); var g = Guid.NewGuid(); Spec.Assert(!xs.Contains(g)); }
+    public static void OfKeys(Dictionary<Guid, int> xs) { Spec.Requires(xs != null); var g = Guid.NewGuid(); Spec.Assert(!xs.ContainsKey(g)); }
+    public static void OfValues(Dictionary<int, Guid> xs, int k) { Spec.Requires(xs != null && xs.ContainsKey(k)); var g = Guid.NewGuid(); Spec.Assert(xs[k] != g); }
+    public static void OfTags(List<Tag> xs) { Spec.Requires(xs != null); var t = new Tag(Guid.NewGuid()); Spec.Assert(!xs.Contains(t)); }
+    public static void OfATagSet(HashSet<Tag> xs) { Spec.Requires(xs != null); var t = new Tag(Guid.NewGuid()); Spec.Assert(!xs.Contains(t)); }
+    public static void OfTagKeys(Dictionary<Tag, string> xs) { Spec.Requires(xs != null); var t = new Tag(Guid.NewGuid()); Spec.Assert(!xs.ContainsKey(t)); }
+    public static void OfLinks(List<Link> xs, int i)
+    {
+        Spec.Requires(xs != null && 0 <= i && i < xs.Count);
+        var g = Guid.NewGuid();
+        Spec.Assert(xs[i].To != g && xs[i].From.Value != g);
+    }
+    public static void OfTuples(List<(Guid Id, string Name)> xs, int i) { Spec.Requires(xs != null && 0 <= i && i < xs.Count); var g = Guid.NewGuid(); Spec.Assert(xs[i].Id != g); }
+    public static void OfCrates(List<Crate> xs, int i)
+    {
+        Spec.Requires(xs != null && 0 <= i && i < xs.Count && xs[i] != null && xs[i].Next != null);
+        var g = Guid.NewGuid();
+        Spec.Assert(xs[i].Id != g && xs[i].Tag.Value != g && xs[i].Next.Id != g);
+    }
+    public static void OfAQuery(List<Crate> xs)
+    {
+        Spec.Requires(xs != null && Spec.Forall(0, xs.Count, i => xs[i] != null));
+        var g = Guid.NewGuid();
+        bool any = xs.Any(x => x.Id == g);
+        Spec.Assert(!any);
+    }
+    public static void OfASlot(Slot s, List<Slot> xs, int i)
+    {
+        Spec.Requires(s.Held != null && xs != null && 0 <= i && i < xs.Count && xs[i].Held != null);
+        var g = Guid.NewGuid();
+        Spec.Assert(s.Held.Id != g && xs[i].Held.Id != g);
+    }
+    public static void OfAnArray(Tag[] xs, int i) { Spec.Requires(xs != null && 0 <= i && i < xs.Length); var g = Guid.NewGuid(); Spec.Assert(xs[i].Value != g); }
+    public static void BehindAnInterface(IReadOnlyList<Guid> xs, int i) { Spec.Requires(xs != null && 0 <= i && i < xs.Count); var g = Guid.NewGuid(); Spec.Assert(xs[i] != g); }
+    public static void TagsBehindOne(IReadOnlyCollection<Tag> xs) { Spec.Requires(xs != null); var t = new Tag(Guid.NewGuid()); bool has = xs.Contains(t); Spec.Assert(!has); }
+    public static Guid Make() { Spec.Ensures<Guid>(r => Spec.Fresh(r)); return Guid.NewGuid(); }
+    public static void MadeInACall(IReadOnlyList<Guid> xs, int i) { Spec.Requires(xs != null && 0 <= i && i < xs.Count); var g = Make(); Spec.Assert(xs[i] != g); }
+    public static void MadeInALoop(IReadOnlyList<Guid> xs)
+    {
+        Spec.Requires(xs != null);
+        for (int i = 0; i < xs.Count; i++)
+        {
+            var g = Make();
+            Spec.Assert(xs[i] != g);
+        }
+    }
+    public static void FieldInALoop(Crate c, int n)
+    {
+        Spec.Requires(c != null);
+        for (int i = 0; i < n; i++)
+        {
+            var g = Guid.NewGuid();
+            Spec.Assert(c.Id != g);
+        }
+    }
+    public static void AddedInALoop(List<Guid> xs, int n)
+    {
+        Spec.Requires(xs != null);
+        var last = Guid.Empty;
+        for (int i = 0; i < n; i++)
+        {
+            var g = Make();
+            Spec.Assert(!xs.Contains(g) && last != g);
+            xs.Add(g);
+            last = g;
+        }
+        var h = Guid.NewGuid();
+        Spec.Assert(!xs.Contains(h));
+    }
+    public static void TagsInLoops(List<Tag> xs, Dictionary<Guid, Tag> d, int n)
+    {
+        Spec.Requires(xs != null && d != null);
+        for (int i = 0; i < n; i++)
+        {
+            var t = new Tag(Guid.NewGuid());
+            Spec.Assert(!xs.Contains(t) && !d.ContainsKey(t.Value));
+            for (int j = 0; j < xs.Count; j++)
+            {
+                var h = Guid.NewGuid();
+                Spec.Assert(xs[j].Value != h && t.Value != h);
+            }
+        }
+    }
+    public static void AddedInALoopIsThere(List<Guid> xs, int n)
+    {
+        Spec.Requires(xs != null);
+        for (int i = 0; i < n; i++)
+        {
+            var g = Guid.NewGuid();
+            xs.Add(g);
+            Spec.Assert(!xs.Contains(g));
+        }
+    }
+    public static void Each(List<Guid> xs) { Spec.Requires(xs != null); var g = Guid.NewGuid(); foreach (var x in xs) { Spec.Assert(x != g); } }
+    public static void AfterAdding(List<Guid> xs, Guid p)
+    {
+        Spec.Requires(xs != null);
+        xs.Add(p);
+        var g = Guid.NewGuid();
+        xs.Add(g);
+        var h = Guid.NewGuid();
+        Spec.Assert(!xs.Contains(h));
+    }
+    public static void Added(List<Guid> xs) { Spec.Requires(xs != null); var g = Guid.NewGuid(); xs.Add(g); Spec.Assert(!xs.Contains(g)); }
+    public static void AfterAWrite(IReadOnlyList<Guid> xs, Crate c)
+    {
+        Spec.Requires(xs != null && c != null);
+        var g = Guid.NewGuid();
+        c.Id = g;
+        Spec.Assert(xs.Count == 0 || xs[0] != g);
+    }
+    public static void OfAnEnumerable(IEnumerable<Guid> xs) { Spec.Requires(xs != null); var g = Guid.NewGuid(); bool has = xs.Contains(g); Spec.Assert(!has); }
+    public static void StillSound(List<Guid> xs, HashSet<Tag> ts, Dictionary<Tag, Guid> d, List<Link> ls, Tag[] a, IReadOnlyList<Tag> r)
+    {
+        Spec.Requires(xs != null && ts != null && d != null && ls != null && a != null && a.Length > 0 && r != null && r.Count > 0);
+        var first = r[0];
+        var g = Guid.NewGuid();
+        xs.Add(g);
+        ts.Add(new Tag(g));
+        d[new Tag(g)] = g;
+        ls.Add(new Link(new Tag(g), g, 1));
+        a[0] = new Tag(g);
+        var c = new Crate { Id = g, Tag = first };
+        var h = Guid.NewGuid();
+        Spec.Assert(false);
+    }
+}");
+            foreach (var ok in new[] { "OfAList", "OfASet", "OfKeys", "OfValues", "OfTags", "OfATagSet", "OfTagKeys", "OfLinks", "OfTuples", "OfCrates", "OfAQuery", "OfASlot", "OfAnArray",
+                         "BehindAnInterface", "TagsBehindOne", "MadeInACall", "MadeInALoop", "FieldInALoop", "AddedInALoop", "TagsInLoops", "Each", "AfterAdding" })
+            {
+                Assert.True(r.Errors(ok).Length == 0, r.Explain(ok));
+            }
+            // (one a call made, too: what the state held before a call that may allocate was there then. And one made
+            // in a loop: what was there when the loop was entered is there at its head)
+            // (one that was added is there; what an interface reads after a write may be what was written; an
+            // IEnumerable that is no collection is code, and what it yields a call's results; nothing false follows)
+            foreach (var wrong in new[] { "Added", "AddedInALoopIsThere", "AfterAWrite", "OfAnEnumerable", "StillSound" })
+            {
+                Assert.Equal(new[] { "CSV1004" }, r.Errors(wrong));
+            }
         }
 
         [Fact]

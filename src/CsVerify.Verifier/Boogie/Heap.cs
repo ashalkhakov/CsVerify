@@ -424,6 +424,10 @@ namespace CsVerify.Verifier.Boogie
                             case MFieldStore fs:
                                 frame.Stores.Add((FieldMap(fs.Field), There(fs.Instance)));
                                 break;
+                            // (a Guid's object, allocated as a new object is)
+                            case MRow { Map: AllocMap }:
+                                frame.Allocates = true;
+                                break;
                             case MRow row:
                                 frame.Stores.Add((row.Map, There(row.Ref)));
                                 break;

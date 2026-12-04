@@ -47,7 +47,9 @@ is assumed, never in what is reported.
   handed) describe the library. They are checked against the real library by tests (`StubConformanceTests`,
   `QueryConformanceTests`), not proved. So is the model of Entity Framework Core: what a query's rows are, what the
   change tracker and transactions do, and what EF translates (checked against EF on SQLite and SQL Server by
-  `EfConformanceTests`; see [Entity Framework Core](entity-framework.md)). `Guid.NewGuid()` is taken to give a Guid
+  `EfConformanceTests`; see [Entity Framework Core](entity-framework.md)). A library collection without a model
+  is changed only by a method that is handed it (not by one handed another object it is a view of, unless that is a
+  collection too). `Guid.NewGuid()` is taken to give a Guid
   that no value of the program's, and no row of the database, held before: a collision of two random Guids is taken
   for impossible. See N3.
 - **A6. Explicit trust.** `[Trusted]` bodies, `Spec.Assume`, the `Ieee` lemmas, `[TakesOwnership]` and
