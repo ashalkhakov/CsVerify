@@ -1,3 +1,5 @@
+using System.Linq;
+using CsVerify.Verifier;
 using Xunit;
 
 namespace CsVerify.Tests
@@ -109,6 +111,100 @@ public sealed class Other { public int X; public void Bump() { X++; } }
                 return c.Count; }"));
 
         [Fact]
+        public void ALoop_WritingObjectsItMade_KeepsThoseThatWereThere()
+        {
+            // (a store through a variable the loop assigns: where the variable holds, whatever the path, an object
+            // made since the loop was entered, the store writes none that was there then; Dafny's fresh)
+            var r = Harness.Verify(@"
+using System.Collections.Generic;
+public sealed class Node { public int Size; public Node Next; public void Grow() { Spec.Modifies(ObjSet.Of(this)); Size = Size < 100 ? Size + 1 : Size; } }
+public static class T
+{
+    public static void Made(Node old, int n)
+    {
+        Spec.Requires(old.Size == 7 && n >= 0);
+        for (int i = 0; i < n; i++) { Spec.Invariant(0 <= i); var made = new Node(); made.Size = i; var same = made; same.Size = i; made.Grow(); }
+        Spec.Assert(old.Size == 7);
+    }
+    public static void EitherBranch(Node old, int n)
+    {
+        Spec.Requires(old.Size == 7 && n >= 0);
+        for (int i = 0; i < n; i++)
+        {
+            Spec.Invariant(0 <= i);
+            Node x;
+            if (i % 2 == 0) { x = new Node(); } else { x = new Node(); x.Next = old; }
+            x.Size = i;
+        }
+        Spec.Assert(old.Size == 7);
+    }
+    public static void Arrays(int[] old, int n)
+    {
+        Spec.Requires(old.Length == 1 && old[0] == 7 && n >= 0);
+        for (int i = 0; i < n; i++) { Spec.Invariant(0 <= i); var made = new int[2]; made[0] = i; }
+        Spec.Assert(old[0] == 7);
+    }
+    public static void Collections(List<int> old, Dictionary<int, int> map, int n)
+    {
+        Spec.Requires(old.Count == 1 && old[0] == 7 && map.Count == 0 && n >= 0);
+        for (int i = 0; i < n; i++)
+        {
+            Spec.Invariant(0 <= i);
+            var list = new List<int>(); list.Add(i);
+            var made = new Dictionary<int, int>(); made[i] = i;
+        }
+        Spec.Assert(old.Count == 1 && old[0] == 7 && map.Count == 0);
+    }
+    // (made in the outer loop, written in the inner: there when the inner was entered, where it is its own frame)
+    public static void Nested(Node old, int n)
+    {
+        Spec.Requires(old.Size == 7 && n >= 0);
+        for (int i = 0; i < n; i++)
+        {
+            Spec.Invariant(0 <= i);
+            var made = new Node();
+            for (int j = 0; j < 3; j++) { Spec.Invariant(0 <= j); made.Size = j; }
+        }
+        Spec.Assert(old.Size == 7);
+    }
+    // (the variable holds the old object at the first store)
+    public static void First(Node old, int n)
+    {
+        Spec.Requires(old.Size == 7 && n >= 0);
+        var cur = old;
+        for (int i = 0; i < n; i++) { Spec.Invariant(0 <= i && cur != null); cur.Size = i; cur = new Node(); }
+        Spec.Assert(old.Size == 7);
+    }
+    public static void OnOnePath(Node old, int n)
+    {
+        Spec.Requires(old.Size == 7 && n >= 0);
+        for (int i = 0; i < n; i++) { Spec.Invariant(0 <= i); var x = i % 2 == 0 ? new Node() : old; x.Size = i; }
+        Spec.Assert(old.Size == 7);
+    }
+    public static void Through(Node old, int n)
+    {
+        Spec.Requires(old.Size == 7 && n >= 0);
+        for (int i = 0; i < n; i++) { Spec.Invariant(0 <= i); var x = new Node(); x.Next = old; x.Next.Size = i; }
+        Spec.Assert(old.Size == 7);
+    }
+    public static void OldList(List<int> old, int n)
+    {
+        Spec.Requires(old.Count == 1 && n >= 0);
+        for (int i = 0; i < n; i++) { Spec.Invariant(0 <= i); var x = i == 0 ? old : new List<int>(); x.Add(i); }
+        Spec.Assert(old.Count == 1);
+    }
+}");
+            foreach (var m in new[] { "T.Made", "T.EitherBranch", "T.Arrays", "T.Collections", "T.Nested" })
+            {
+                Assert.True(r.Errors(m).Length == 0, r.Explain(m));
+            }
+            foreach (var m in new[] { "T.First", "T.OnOnePath", "T.Through", "T.OldList" })
+            {
+                Assert.Equal(new[] { "CSV1004" }, r.Errors(m));
+            }
+        }
+
+        [Fact]
         public void FieldsAreMaybeNull_AndDereferencesAreChecked()
         {
             const string node = "public sealed class Node { public Node? Next; public int V; } public static class C { BODY }";
@@ -141,9 +237,104 @@ public static class C {
         }
 
         [Fact]
+        public void WhatAMethodWritesOfACollectionItMade_IsNoWriteOfItsCallers()
+        {
+            // (a list or an array made here, filled and handed back: no collection a caller had is written, and no
+            // Spec.Modifies is needed to say so)
+            const string made = @"using System.Collections.Generic;
+public sealed class Holder { public List<int> L = new List<int>(); }
+public static class C
+{
+    static List<int> Make() { var l = new List<int>(); l.Add(1); var same = l; same.Add(2); return l; }
+    static int[] MakeArray() { var a = new int[3]; a[0] = 1; return a; }
+    static void Push(List<int> l) { l.Add(1); }
+    static void Through(List<int> xs) { var l = xs; l.Add(1); }
+    static void Swap(Holder h) { var l = new List<int>(); l.Add(1); h.L = l; }
+    static void Kept(List<int> xs, int[] ys) { Spec.Requires(xs.Count > 0 && xs[0] == 5 && ys.Length > 0 && ys[0] == 6); var m = Make(); var n = MakeArray(); Spec.Assert(xs[0] == 5 && ys[0] == 6 && xs.Count > 0); }
+    static void Given(List<int> xs, List<int> other) { Spec.Requires(xs.Count == 1); Push(other); Spec.Assert(xs.Count == 1); }
+    static void Copied(List<int> xs, List<int> other) { Spec.Requires(xs.Count == 1); Through(other); Spec.Assert(xs.Count == 1); }
+    static void Stored(Holder h) { Spec.Requires(h.L.Count == 0); Swap(h); Spec.Assert(h.L.Count == 0); }
+}";
+            var r = Harness.Verify(made);
+            Assert.Empty(r.Errors("Kept"));
+            Assert.Contains("CSV1004", r.Errors("Given"));
+            Assert.Contains("CSV1004", r.Errors("Copied"));
+            Assert.Contains("CSV1004", r.Errors("Stored"));
+        }
+
+        [Fact]
         public void VirtualCalls_MayWriteAnything() =>
             Assert.Equal(new[] { "CSV1004" }, Harness.Verify(Classes + @"
 public interface IAction { void Run(); }
 public static class C { static void M(Counter a, IAction act) { int old = a.Count; act.Run(); Spec.Assert(a.Count == old); } }").Errors("M"));
+        /// <summary>The Boogie program of sources that all verify.</summary>
+        private static string Boogie(string source)
+        {
+            var file = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "csverify-heap-" + System.Guid.NewGuid().ToString("N") + ".bpl");
+            try
+            {
+                var r = Engine.VerifySources(new[] { ("Test.cs", Harness.Usings + source) }, new VerifierOptions { BoogieOut = file });
+                Assert.True(r.CompilationErrors.Count == 0, string.Join("\n", r.CompilationErrors));
+                Assert.True(r.Methods.All(m => m.Verified), string.Join(", ", r.Methods.Where(m => !m.Verified).Select(m => m.Name)));
+                return System.IO.File.ReadAllText(file);
+            }
+            finally
+            {
+                System.IO.File.Delete(file);
+            }
+        }
+
+        [Fact]
+        public void WhatACallLeavesAsItWas_IsAskedWhereItIsRead()
+        {
+            // (a frame's fact has the read of its map for its trigger. One the solver chooses has $Alloc[o] too: then every
+            // object known allocated has every field read, each read gives another object known allocated, and so on)
+            var text = Boogie(@"
+public sealed class Node { public Node? Next; public int V; public Node(int v) { Spec.Ensures(V == v); V = v; } }
+public static class T
+{
+    public static void Set(Node a, int v) { Spec.Modifies(ObjSet.Of(a)); Spec.Ensures(a.V == v); a.V = v; }
+    public static int[] Made(int n) { Spec.Requires(n >= 0); var xs = new int[n]; for (int i = 0; i < n; i++) { Spec.Invariant(0 <= i && i <= n); xs[i] = i; } return xs; }
+    public static void Use(Node a, Node b)
+    {
+        Spec.Requires(a != b);
+        int was = b.V;
+        var n = new Node(1);
+        Set(a, 2);
+        var xs = Made(3);
+        Spec.Assert(b.V == was && n.V == 1 && a.V == 2);
+    }
+}");
+            Assert.Contains("free ensures (forall o: Ref :: { $F.Node.V[o] } ", text);
+            // (no quantifier of a frame's without a trigger: its variables, then what it says, with no { .. } between)
+            Assert.DoesNotMatch(@"free ensures \(forall \w+: Ref(, \w+: int)? :: [^{][^\n]*old\(\$Alloc\[\w+\]\)[^\n]*==> [^\n]*== old\(", text);
+        }
+
+        [Fact]
+        public void WhatMakesAQuantifierWellDefined_IsAskedWhereItsBodyReads()
+        {
+            // (a postcondition is promised well-defined: over its quantifier's range, 0 <= 2 * k + 1 < r.Length. The read
+            // that asks it is its trigger; it has no other term of k but the index's arithmetic)
+            var text = Boogie(@"
+public static class T
+{
+    public static int[] Odds(int n)
+    {
+        Spec.Requires(0 <= n && n <= 1000);
+        Spec.Ensures<int[]>(r => r.Length == 2 * n);
+        Spec.Ensures<int[]>(r => Spec.Forall(0, n, k => r[2 * k + 1] == k));
+        var r = new int[2 * n];
+        for (int k = 0; k < n; k++)
+        {
+            Spec.Invariant(0 <= k && k <= n);
+            Spec.Invariant(Spec.Forall(0, k, j => r[2 * j + 1] == j));
+            r[2 * k + 1] = k;
+        }
+        return r;
+    }
+    public static int Use(int n, int i) { Spec.Requires(0 <= i && i < n && n <= 1000); Spec.Ensures<int>(x => x == i); return Odds(n)[2 * i + 1]; }
+}");
+            Assert.Contains("(forall bv$0: int :: { $E.Int32[result][((2 * bv$0) + 1)] } ", text);
+        }
     }
 }

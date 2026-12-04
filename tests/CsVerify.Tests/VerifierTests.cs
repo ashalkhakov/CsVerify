@@ -291,7 +291,7 @@ namespace CsVerify.Tests
 
         private const string Tri =
             "[Pure] static int Tri(int n) { Spec.Requires(n >= 0); Spec.Decreases(n); return n == 0 ? 0 : n + Tri(n - 1); } " +
-            "[Lemma, Conditional(\"CSVERIFY_SPEC\")] static void TriFormula(int n) { Spec.Requires(n >= 0); Spec.Ensures(2 * Tri(n) == n * (n + 1)); Spec.Decreases(n); if (n > 0) TriFormula(n - 1); } ";
+            "[Lemma, Conditional(\"CSVERIFY_SPEC\")] static void TriFormula(int n) { Spec.Requires(n >= 0); Spec.Ensures(2 * Tri(n) == n * (n + 1)); Spec.Decreases(n); if (n > 0) { TriFormula(n - 1); Arith.MulDistributes(n, n - 1, 2); } } ";
 
         [Fact]
         public void PureFunction_WithStatements_IsDefined()

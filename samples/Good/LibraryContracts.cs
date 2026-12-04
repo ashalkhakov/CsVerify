@@ -24,6 +24,8 @@ namespace Samples.Library
             {
                 Spec.Invariant(0 <= i && i <= n && squares.Count == i);
                 Spec.Invariant(Spec.Forall(0, i, j => squares[j] == j * j));
+                // (i * i is no more than 1000 * 1000: it fits)
+                Arith.MulMonotone(i, i, 1000, 1000);
                 squares.Add(i * i);
             }
             return squares;

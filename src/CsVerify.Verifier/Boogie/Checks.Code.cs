@@ -56,7 +56,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     var (l, r) = (Code(cat.Args[0]), Code(cat.Args[1]));
                     // (a concatenation too long for a string throws: the path ends)
-                    Assume(Le(Plus(new MOp("sl", l), new MOp("sl", r)), new MLit("2147483647")));
+                    Assume(Le(Plus(new MOp("sl", l), new MOp("sl", r)), MLit.Of(int.MaxValue)));
                     return new MOp("scat", l, r);
                 }
                 case KOp { Op: "streq" } eq:
@@ -100,12 +100,8 @@ namespace CsVerify.Verifier.Boogie
                     var n = Code(ms.Count);
                     Assert(NotNull(a), At("CSV1013", ms.At, $"'{ms.At}' might dereference null"));
                     Assert(AndAlso(Le(MLit.Zero, n), Le(n, Length(a))), At("CSV1003", ms.At, $"'{ms.At}' might not be within the array"));
-                    MExpr fuel = new MLit("$LZ");
-                    for (int k = 0; k < ms.Levels; k++)
-                    {
-                        fuel = new MOp("$LS", fuel);
-                    }
-                    return new MOp("$bag", fuel, Sel(Elements(ms.ArrayType), a), n);
+                    MExpr fuel = new MOp("$LS", new MLit("$LZ"));
+                    return new MOp("$bag", fuel, MathTypes.FromRow(Sel(Elements(ms.ArrayType), a), ((IArrayTypeSymbol)ms.ArrayType).ElementType), n);
                 }
                 case KElem { String: true } sc: return StringChar(sc, Code(sc.Array), Code(sc.Index));
                 case KElem el:
@@ -252,10 +248,14 @@ namespace CsVerify.Verifier.Boogie
                 Assert(Implication(Code(alongside), Gt(Cell(a, i), MLit.NoPermission)),
                     At("CSV1016", el.At, $"'{el.At}' reads a cell this code has no Spec.Acc or Spec.AccRead for, and it runs alongside other code that could be writing it"));
             }
-            var ev = Sel(Elements(el.ArrayType), a, i);
+            var ev = MathTypes.FromItem(Sel(Elements(el.ArrayType), a, i), ((IArrayTypeSymbol)el.ArrayType).ElementType);
             // (an allocated array's element is an allocated object, as a field's value is; of its class's invariant)
             if (IsRefArray(el.ArrayType))
             {
+                if (MathTypes.OfElementKind(ev, ((IArrayTypeSymbol)el.ArrayType).ElementType) is MExpr kind)
+                {
+                    Assume(kind);
+                }
                 Assume(Allocated(a, ev));
                 ObjectInvariant(ev, ((IArrayTypeSymbol)el.ArrayType).ElementType);
             }
@@ -315,7 +315,7 @@ namespace CsVerify.Verifier.Boogie
             // (a readonly array only its initializer sets: of the initializer's length, in a built object)
             if (InitializedLength(fd.Field) is int length && !(_p.IsCtor && fd.OnThis))
             {
-                Emit(MAssume.Of(Implies(NotNull(o), AndAlso(NotNull(v), Eq(Length(v), new MLit(length.ToString())))), always: true));
+                Emit(MAssume.Of(Implies(NotNull(o), AndAlso(NotNull(v), Eq(Length(v), MLit.Of(length)))), always: true));
             }
             // (a field of an allocated object refers to an allocated object)
             if (IsRef(FieldType(fd.Field)))

@@ -28,7 +28,7 @@ namespace CsVerify.Verifier.Boogie
             public KExpr Length;
             public KAbs Elem;
             public ITypeSymbol Type;
-            /// <summary>A filter's (and a projection of one): the source index of its element i (a term over i).</summary>
+            /// <summary>A filter's: the source index of its element i (a term over i).</summary>
             public KAbs Index;
             /// <summary>A GroupBy's groups: the call (its source, key and counts in _groupsOf).</summary>
             public IInvocationOperation Groups;
@@ -45,15 +45,15 @@ namespace CsVerify.Verifier.Boogie
         }
 
         /// <summary>A GroupBy's: its source as read, its key, and how many of the source have each element's key.</summary>
-        private readonly Dictionary<IInvocationOperation, (LSeq src, (IOperation, IParameterSymbol, IParameterSymbol) key, KVar count)> _groupsOf =
-            new Dictionary<IInvocationOperation, (LSeq, (IOperation, IParameterSymbol, IParameterSymbol), KVar)>();
+        private readonly Dictionary<IInvocationOperation, (LSeq src, (IOperation, IParameterSymbol, IParameterSymbol) key, KExpr count)> _groupsOf =
+            new Dictionary<IInvocationOperation, (LSeq, (IOperation, IParameterSymbol, IParameterSymbol), KExpr)>();
 
         /// <summary>
         /// A selector's parameter that is a group (q$name its value): a GroupBy's (its first element's index; its key, its
         /// count) or a GroupJoin's matches (the outer element's index; their count).
         /// </summary>
-        private readonly Dictionary<IParameterSymbol, (LSeq src, (IOperation, IParameterSymbol, IParameterSymbol)? key, KVar count)> _groupParams =
-            new Dictionary<IParameterSymbol, (LSeq, (IOperation, IParameterSymbol, IParameterSymbol)?, KVar)>(SymbolEqualityComparer.Default);
+        private readonly Dictionary<IParameterSymbol, (LSeq src, (IOperation, IParameterSymbol, IParameterSymbol)? key, KExpr count)> _groupParams =
+            new Dictionary<IParameterSymbol, (LSeq, (IOperation, IParameterSymbol, IParameterSymbol)?, KExpr)>(SymbolEqualityComparer.Default);
 
         /// <summary>A group's Key, Count(): their values (null for anything else; another use of a group isn't translated).</summary>
         private KExpr GroupValue(IOperation e)
@@ -78,6 +78,59 @@ namespace CsVerify.Verifier.Boogie
 
         private static bool IsEnumerableCall(IMethodSymbol m) => m?.ContainingType?.ToDisplayString() == "System.Linq.Enumerable";
 
+        // A group as a value (IGrouping): a value with a key, a length and elements, each a function of it. A group a
+        // definition makes (Q.Group) is such a value, with what the definition says of it (Lowering.Queries'
+        // GroupValue); one a method is given is one nothing more is known of.
+
+        private KExpr GroupLength(KExpr group)
+        {
+            _p.AddFunction("function $grp.len(g: int): int;");
+            return new KOp("$grp.len", group);
+        }
+
+        private KExpr GroupKey(KExpr group, ITypeSymbol key)
+        {
+            var name = "$grp.key." + KindName(key);
+            _p.AddFunction($"function {name}(g: int): {TypeOf(key)};");
+            return new KOp(name, group);
+        }
+
+        private KExpr GroupElement(KExpr group, KExpr index, ITypeSymbol element)
+        {
+            var name = "$grp.elem." + KindName(element);
+            _p.AddFunction($"function {name}(g: int, i: int): {TypeOf(element)};");
+            return new KOp(name, group, index);
+        }
+
+        // A comprehension as a value (an IEnumerable a lambda is given): an object with a length and elements, each a
+        // function of it, and marked as one made so ($seq.made): what a sequence one is given is known to be, if it is.
+
+        private KExpr SequenceMade(KExpr sequence)
+        {
+            _p.AddFunction("function $seq.made(s: Ref): bool;");
+            return new KOp("$seq.made", sequence);
+        }
+
+        private KExpr SequenceLength(KExpr sequence)
+        {
+            _p.AddFunction("function $seq.len(s: Ref): int;");
+            return new KOp("$seq.len", sequence);
+        }
+
+        private KExpr SequenceElement(KExpr sequence, KExpr index, ITypeSymbol element)
+        {
+            var name = "$seq.elem." + KindName(element);
+            _p.AddFunction($"function {name}(s: Ref, i: int): {TypeOf(element)};");
+            return new KOp(name, sequence, index);
+        }
+
+        /// <summary>A type's values' Boogie type, as part of a name.</summary>
+        private static string KindName(ITypeSymbol t) =>
+            InSubset(t) ? new string(TypeOf(t).Select(c => char.IsLetterOrDigit(c) || c == '$' || c == '.' ? c : '_').ToArray()) : throw new NotTranslated("a group of " + t);
+
+        /// <summary>Is a query one a database runs (its groups are read as the database's, Lowering.Linq's cases)?</summary>
+        private bool OfDatabase(IOperation query) => KernelTypes.Ef != null && Unconverted(query) is IInvocationOperation call && DatabaseRoot(call, out _) != null;
+
         private int _linq;
 
         /// <summary>A fact of the library's, assumed as mathematics where the call is.</summary>
@@ -88,17 +141,159 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         private void LinqFact(KExpr fact, SyntaxNode at)
         {
-            var named = Named(fact);
+            var named = Named(Lifted(Leaving(fact)));
             Emit(KSpecStmt.AssumedFree(_known == null ? named : Implies(_known, named), at, argumentAt: at));
         }
 
         /// <summary>A fact of what a query's result is (a definition, the bounds of a count or an index), whatever the rows hold.</summary>
-        private void ShapeFact(KExpr fact, SyntaxNode at) => Emit(KSpecStmt.AssumedFree(Named(fact), at, argumentAt: at));
+        private void ShapeFact(KExpr fact, SyntaxNode at, KExpr where = null) => Emit(KSpecStmt.AssumedFree(Named(Lifted(Leaving(fact), where)), at, argumentAt: at));
 
-        private string LinqMap(string type)
+        /// <summary>
+        /// The bound indices a comprehension is compiled under, the outermost first, each with its range: a
+        /// comprehension that is one for each element of another (a group's elements, a join's matches, a query in a
+        /// lambda) is compiled once, for every such element. Each map made for it has an index more for each (the row
+        /// at them is the map), and each fact said of it is said of every index in range.
+        /// </summary>
+        private List<(KVar atom, KExpr lo, KExpr hi)> _lift = new List<(KVar, KExpr, KExpr)>();
+
+        /// <summary>
+        /// A fact, of every bound index it is said under. A map made under the indices is a function of them and of
+        /// its own index together (LinqMapTerm), and the fact is one quantifier of the bound index and of its own
+        /// variable, used of the applications of the map the proof names: as Dafny has a function of several arguments
+        /// and a quantifier of them all. (A map of rows, and a quantifier of the row with one of the index inside it,
+        /// make each row an array of its own: the solver compares two rows as arrays, reads them where they differ,
+        /// and those reads are elements no proof named, of which every fact is then an instance, without end.)
+        /// </summary>
+        /// <param name="where">Said of a value made for each index (a group): used where this term of it is read.</param>
+        private KExpr Lifted(KExpr fact, KExpr where = null)
         {
+            for (int k = _lift.Count - 1; k >= 0; k--)
+            {
+                var (atom, lo, hi) = _lift[k];
+                if (where != null && k == _lift.Count - 1)
+                {
+                    fact = Over(lo, hi, atom, fact, trigger: new[] { where });
+                }
+                else if (fact is KQuant { Forall: true } of && UsedOf(of, atom.Name))
+                {
+                    fact = KQuant.BlockWith(atom.Name, "int", Within(of, Between(lo, atom, hi)));
+                }
+                else
+                {
+                    var read = new Applications(this, k + 1);
+                    read.Visit(fact);
+                    fact = Over(lo, hi, atom, fact, trigger: read.Found.Count > 0 ? read.Found.ToArray() : null);
+                }
+            }
+            return fact;
+        }
+
+        /// <summary>Is a quantifier used of terms that name this bound index (its triggers do, or the solver chooses them)?</summary>
+        private bool UsedOf(KQuant q, string index)
+        {
+            if (q.Block)
+            {
+                return q.OpenedAt("u$" + _atoms++).body is KQuant inner && UsedOf(inner, index);
+            }
+            return q.Trigger == null || q.Trigger.All(t => new Names(index).In(t));
+        }
+
+        /// <summary>A quantifier (of one variable, or a block of several) with this said to hold of its body: range ==> body.</summary>
+        private KQuant Within(KQuant q, KExpr range)
+        {
+            if (q.Block)
+            {
+                var name = "u$" + _atoms++;
+                return KQuant.BlockWith(name, q.Type, Within((KQuant)q.OpenedAt(name).body, range));
+            }
+            return q.WithParts(q.Range, Implies(range, q.Body), q.Trigger);
+        }
+
+        /// <summary>Does a term name this variable?</summary>
+        private sealed class Names : KRewriter
+        {
+            private readonly string _name;
+            private bool _found;
+
+            public Names(string name)
+            {
+                _name = name;
+            }
+
+            public bool In(KExpr e)
+            {
+                Visit(e);
+                return _found;
+            }
+
+            protected override KExpr VisitVar(KVar v)
+            {
+                _found |= v.Name == _name;
+                return v;
+            }
+        }
+
+        /// <summary>The maps made under bound indices (LinqMapTerm), by name: how many indices of its own each has.</summary>
+        private readonly Dictionary<string, int> _liftedMaps = new Dictionary<string, int>();
+
+        /// <summary>
+        /// The applications a fact makes, outside its quantifiers, of the maps made under the first bound indices, at
+        /// those indices: what a fact that is no quantifier is used of.
+        /// </summary>
+        private sealed class Applications : KRewriter
+        {
+            private readonly Lowering _lowering;
+            private readonly int _indices;
+            public readonly List<KExpr> Found = new List<KExpr>();
+
+            public Applications(Lowering lowering, int indices)
+            {
+                (_lowering, _indices) = (lowering, indices);
+            }
+
+            /// <summary>Is a term a map made under bound indices, at the first of them (whole: one with no index of its own)?</summary>
+            private bool AtTheIndices(KExpr part, bool whole) =>
+                part is KOp { Op: "part", Args: var at } && at.Length == _indices + 1 && at[0] is KVar map && _lowering._liftedMaps.TryGetValue(map.Name, out int own) &&
+                (!whole || own == 0) && Enumerable.Range(0, _indices).All(k => at[k + 1] is KVar index && index.Name == _lowering._lift[k].atom.Name);
+
+            protected override KExpr Rebuild(KExpr e)
+            {
+                if (Depth == 0 && (e is KOp { Op: "sel" or "sel2" } read && AtTheIndices(read.Args[0], false) || AtTheIndices(e, true)))
+                {
+                    Found.Add(e);
+                }
+                return base.Rebuild(e);
+            }
+        }
+
+        /// <summary>
+        /// A map of the kernel's for a query, as a term: of these values, by the indices of its own (none: one value).
+        /// Made under bound indices (one for each element of another comprehension), it is one map of those indices
+        /// and of its own together, m[r, j], and the term is the map at the bound indices ("part"), its own index to
+        /// come (Sel of it, At of it); the map's declaration has the types of them all (KLocal.Indices).
+        /// </summary>
+        private KExpr LinqMapTerm(string value, params string[] own)
+        {
+            if (_lift.Count == 0)
+            {
+                return new KVar(LinqMap(own.Length == 0 ? value : $"[{string.Join(",", own)}]{value}"));
+            }
+            var indices = Enumerable.Repeat("int", _lift.Count).Concat(own).ToArray();
+            var map = LinqMap($"[{string.Join(",", indices)}]{value}", lifted: true, indices: indices);
+            _liftedMaps.Add(map, own.Length);
+            return new KOp("part", _lift.Select(l => (KExpr)l.atom).Prepend(new KVar(map)).ToArray());
+        }
+
+        private string LinqMap(string type, bool lifted = false, string[] indices = null)
+        {
+            if (_lift.Count > 0 && !lifted)
+            {
+                throw new NotTranslated("LINQ: this, of each element of a comprehension");
+            }
             var name = "lq$" + _linq++;
-            _p.AddLocal(KLocal.Of(name, type));
+            var local = KLocal.Of(name, type);
+            local.Indices = indices;
+            _p.AddLocal(local);
             Emit(KHavoc.Of(name));
             return name;
         }
@@ -109,20 +304,30 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         private string ValueMap(ITypeSymbol t)
         {
-            var name = LinqMap("[Ref]" + TypeOf(t));
-            var v = Sel(new KVar(name), new KVar("o$"));
-            if (ColumnClass(t))
+            // (one for each object, whichever element of a comprehension reads it: of no bound index)
+            var lift = _lift;
+            _lift = new List<(KVar, KExpr, KExpr)>();
+            try
             {
-                _p.AddClassType(t.OriginalDefinition);
+                var name = LinqMap("[Ref]" + TypeOf(t));
+                var v = Sel(new KVar(name), new KVar("o$"));
+                if (ColumnClass(t))
+                {
+                    _p.AddClassType(t.OriginalDefinition);
+                }
+                var of = ValueOfType(v, t) ?? (ColumnClass(t)
+                    ? OrElse(Eq(v, KLit.Null), AndAlso(Sel("$Alloc", v), new KOp("sub", new KOp("dtype", v), new KLit(TypeConst(t.WithNullableAnnotation(NullableAnnotation.None))))))
+                    : null);
+                if (of != null)
+                {
+                    Emit(KSpecStmt.AssumedFree(KQuant.ForAll("o$", "Ref", of), _decl, argumentAt: _decl));
+                }
+                return name;
             }
-            var of = ValueOfType(v, t) ?? (ColumnClass(t)
-                ? OrElse(Eq(v, KLit.Null), AndAlso(Sel("$Alloc", v), new KOp("sub", new KOp("dtype", v), new KLit(TypeConst(t.WithNullableAnnotation(NullableAnnotation.None))))))
-                : null);
-            if (of != null)
+            finally
             {
-                Emit(KSpecStmt.AssumedFree(KQuant.ForAll("o$", "Ref", of), _decl, argumentAt: _decl));
+                _lift = lift;
             }
-            return name;
         }
 
         /// <summary>
@@ -148,23 +353,29 @@ namespace CsVerify.Verifier.Boogie
         private int _atoms;
 
         /// <summary>A fresh atom: a name a binder's body is made of, then closed over (Nameless).</summary>
-        private KVar Atom() => new KVar(Nameless.AtomPrefix + _atoms++);
+        private KVar Atom() => new KVar(Nameless.AtomPrefix + _atoms++) { Atom = true };
 
         /// <summary>forall (or exists) i in [lo, hi): body, i an atom in it (and in the triggers').</summary>
-        private static KQuant Over(KExpr lo, KExpr hi, KVar i, KExpr body, bool forall = true, KExpr[] trigger = null) =>
-            new KQuant(forall, "int", Nameless.Close(Between(lo, i, hi), i), Nameless.Close(body, i), trigger?.Select(t => Nameless.Close(t, i)).ToArray());
+        private static KQuant Over(KExpr lo, KExpr hi, KVar i, KExpr body, bool forall = true, KExpr[] trigger = null, int weight = 0) =>
+            new KQuant(forall, "int", Nameless.Close(Between(lo, i, hi), i), Nameless.Close(body, i), trigger?.Select(t => Nameless.Close(t, i)).ToArray()) { Weight = weight };
 
         /// <summary>A term as it leaves the lowering of queries: no index dangling, no atom free in it.</summary>
         private static KExpr Named(KExpr e) => Nameless.Leaving(e);
 
-        /// <summary>A pure lambda's body (one expression, writing nothing, calling only functions), and its parameters.</summary>
-        private (IOperation body, IParameterSymbol p1, IParameterSymbol p2)? PureLambda(IOperation arg)
+        /// <summary>
+        /// A pure lambda's body (one expression, writing nothing, calling only functions), and its parameters. With a
+        /// contract (Spec.Requires and the like before its value): for the reader, which calls the lambda where it
+        /// applies it, so its precondition is checked of each element it is given.
+        /// </summary>
+        private (IOperation body, IParameterSymbol p1, IParameterSymbol p2)? PureLambda(IOperation arg, bool contract = false)
         {
             // (a lambda made a delegate, or quoted as an expression tree, Queryable's)
             var fn = Unconverted(arg) is IDelegateCreationOperation dc ? dc.Target as IAnonymousFunctionOperation ?? LambdaOf(dc.Target) ?? LambdaBySymbol(dc.Target) ?? MethodGroupLambda(dc.Target)
                    : Unconverted(arg) is IAnonymousFunctionOperation quoted ? quoted
                    : Unconverted(arg) is IFlowAnonymousFunctionOperation fq ? LambdaBySymbol(fq) : null;
-            if (fn == null || fn.Body.Operations.Length != 1 || !(fn.Body.Operations[0] is IReturnOperation { ReturnedValue: { } body }))
+            if (fn == null || fn.Body.Operations.Length == 0 || !(fn.Body.Operations[^1] is IReturnOperation { ReturnedValue: { } body }) ||
+                fn.Body.Operations.Length > 1 && !(contract && fn.Body.Operations.Take(fn.Body.Operations.Length - 1).All(s =>
+                    s is IExpressionStatementOperation { Operation: IInvocationOperation { TargetMethod: { Name: "Requires" or "Ensures" or "Reads" or "Modifies" } clause } } && SpecSymbols.IsSpecClass(clause.ContainingType))))
             {
                 return null;
             }
@@ -176,6 +387,159 @@ namespace CsVerify.Verifier.Boogie
         }
 
         /// <summary>
+        /// The stages a lambda's element came through, the nearest first, where this method is a lambda LINQ to Objects
+        /// applies to its source's elements: the filters, maps and operators that pass elements on before the operator
+        /// it is given to, as far as the first that is none of those. Each with its lambda (null where it has none).
+        /// </summary>
+        private List<(IInvocationOperation stage, IOperation lambda)> StagesBefore() => StagesBefore(out _, out _);
+
+        /// <param name="element">The lambda's parameter that is the source's element; null where none is.</param>
+        /// <param name="index">Its parameter that is that element's index (the operator counts from 0); null where none is.</param>
+        private List<(IInvocationOperation stage, IOperation lambda)> StagesBefore(out IParameterSymbol element, out IParameterSymbol index)
+        {
+            element = null;
+            index = null;
+            var stages = new List<(IInvocationOperation, IOperation)>();
+            var decl = _decl ?? _m.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax();
+            var model = decl == null ? _model : ModelAt(decl);
+            if (_m.MethodKind != MethodKind.AnonymousFunction || _m.Parameters.Length == 0 || model == null ||
+                !(decl?.Parent is Microsoft.CodeAnalysis.CSharp.Syntax.ArgumentSyntax { Parent: Microsoft.CodeAnalysis.CSharp.Syntax.ArgumentListSyntax { Parent: Microsoft.CodeAnalysis.CSharp.Syntax.InvocationExpressionSyntax applied } }) ||
+                !(model.GetOperation(applied) is IInvocationOperation call) || !IsEnumerableCall(call.TargetMethod) || call.Arguments.Length < 2)
+            {
+                return stages;
+            }
+            // (which of its parameters is an element of the source: the one of the source's element type; a fold's
+            // step has two where its accumulator is of that type, and its element is the second)
+            var given = call.Arguments.FirstOrDefault(x => x.Value.Syntax == decl)?.Parameter?.OriginalDefinition.Type as INamedTypeSymbol;
+            var from = call.TargetMethod.OriginalDefinition.Parameters[0].Type as INamedTypeSymbol;
+            if (given?.DelegateInvokeMethod is not { Parameters.Length: >= 1 } invoke || from is not { TypeArguments.Length: 1 })
+            {
+                return stages;
+            }
+            var typed = invoke.Parameters.Where(x => SymbolEqualityComparer.Default.Equals(x.Type, from.TypeArguments[0])).ToList();
+            int which = typed.Count == 1 ? typed[0].Ordinal : typed.Count == 2 && call.TargetMethod.Name == "Aggregate" ? typed[1].Ordinal : -1;
+            if (which < 0 || which >= _m.Parameters.Length)
+            {
+                return stages;
+            }
+            element = _m.Parameters[which];
+            // (an operator's lambda of an element and an int: the int is the element's index)
+            if (which == 0 && invoke.Parameters.Length == 2 && invoke.Parameters[1].Type.SpecialType == SpecialType.System_Int32 && _m.Parameters.Length == 2)
+            {
+                index = _m.Parameters[1];
+            }
+            IOperation source = Unconverted(call.Arguments.OrderBy(x => x.Parameter.Ordinal).First().Value);
+            while (source is IInvocationOperation stage && IsEnumerableCall(stage.TargetMethod) && stage.Arguments.Length >= 1)
+            {
+                var ordered = stage.Arguments.OrderBy(x => x.Parameter.Ordinal).ToList();
+                switch (stage.TargetMethod.Name)
+                {
+                    case "Where" or "TakeWhile" or "Select" when ordered.Count == 2:
+                        stages.Add((stage, ordered[1].Value));
+                        break;
+                    case "Skip" or "Take" or "SkipWhile" or "AsEnumerable" or "OrderBy" or "OrderByDescending" or "ThenBy" or "ThenByDescending" or "Reverse" or "Distinct" or "ToList" or "ToArray":
+                        stages.Add((stage, null));
+                        break;
+                    default:
+                        return stages;
+                }
+                source = Unconverted(ordered[0].Value);
+            }
+            return stages;
+        }
+
+        /// <summary>
+        /// A lambda LINQ to Objects applies is verified on its own, of any element; but its element is one its source
+        /// gives, and its index, where it takes one, is one the operator counts. Past a filter, it met the predicate: the stages run one after another for each element, and a
+        /// predicate that is pure changed nothing, so it holds here. Past a map, it is what the selector gave of some
+        /// element of the map's source. Past a stage that reads its whole source first (a sort), the program may have
+        /// run between the predicate and here: only what is of the element alone is still so.
+        /// </summary>
+        private void SourceFacts()
+        {
+            var stages = StagesBefore(out var given, out var counted);
+            KExpr element = given == null ? null : new KVar(Local(given));
+            // (its index is one of a sequence: from 0, and below the most elements there can be)
+            if (counted != null)
+            {
+                Emit(KAssume.Of(AndAlso(Le(KLit.Zero, new KVar(Local(counted))), Lt(new KVar(Local(counted)), KLit.Of(int.MaxValue)))));
+            }
+            bool atOnce = true;
+            foreach (var (stage, lambda) in stages)
+            {
+                if (lambda == null)
+                {
+                    atOnce &= stage.TargetMethod.Name is "Skip" or "Take" or "SkipWhile" or "AsEnumerable";
+                    continue;
+                }
+                bool map = stage.TargetMethod.Name == "Select";
+                try
+                {
+                    if (PureLambda(lambda) is not { } f)
+                    {
+                        if (map)
+                        {
+                            return;
+                        }
+                        continue;
+                    }
+                    _applying++;
+                    KExpr read;
+                    try
+                    {
+                        read = Spec(f.body, null);
+                    }
+                    finally
+                    {
+                        _applying--;
+                    }
+                    bool kept = atOnce || OfAlone(read, "q$" + f.p1.Name, f.p2 == null ? null : "q$" + f.p2.Name);
+                    if (!kept && map)
+                    {
+                        return;
+                    }
+                    if (!kept)
+                    {
+                        continue;
+                    }
+                    // (a lambda of the element and its index: of the element at some index)
+                    if (f.p2 != null)
+                    {
+                        var index = new KVar(Declare("t$" + _temps++, f.p2.Type));
+                        Emit(KHavoc.Of(index.Name));
+                        Emit(KAssume.Of(AndAlso(Le(KLit.Zero, index), Lt(index, KLit.Of(int.MaxValue)))));
+                        read = KLet.Of("q$" + f.p2.Name, index, read);
+                    }
+                    if (!map)
+                    {
+                        LinqFact(KLet.Of("q$" + f.p1.Name, element, read), lambda.Syntax);
+                        continue;
+                    }
+                    var before = new KVar(Declare("t$" + _temps++, f.p1.Type));
+                    Emit(KHavoc.Of(before.Name));
+                    LinqFact(Eq(element, KLet.Of("q$" + f.p1.Name, before, read)), lambda.Syntax);
+                    element = before;
+                }
+                catch (NotTranslated)
+                {
+                    return;
+                }
+            }
+        }
+
+        /// <summary>Is a term of an element (and its index) alone: no memory read, no other variable (a captured one may change)?</summary>
+        private static bool OfAlone(KExpr e, string name, string index = null) => e switch
+        {
+            KLit or KBound => true,
+            KVar v => v.Name == name || v.Name == index,
+            KOp op => op.Args.All(x => OfAlone(x, name, index)),
+            KArith a => OfAlone(a.Left, name, index) && OfAlone(a.Right, name, index),
+            KConv c => OfAlone(c.Value, name, index),
+            KLet l => OfAlone(l.Value, name, index) && OfAlone(l.Body, name, index),
+            _ => false,
+        };
+
+        /// <summary>
         /// Does an expression write nothing and call only functions: of a lambda's body (fn), or of a method of the
         /// program read where a lambda calls it (fn null; InlinedBody), depth calls deep.
         /// </summary>
@@ -185,16 +549,28 @@ namespace CsVerify.Verifier.Boogie
             var subqueries = fn == null ? new List<IInvocationOperation>() : body.DescendantsAndSelf().OfType<IInvocationOperation>().Where(s => Subquery(s, fn) || GivenContains(s, fn)).ToList();
             // (an EF entry read, Lowering.EfEntries': the lambda naming its column is an expression tree EF reads)
             var columns = body.DescendantsAndSelf().OfType<IAnonymousFunctionOperation>().Where(ColumnLambda).ToList();
-            foreach (var op in body.DescendantsAndSelf().Where(o => !subqueries.Any(s => s == o || s.Descendants().Contains(o)) && !columns.Any(c => c == o || c.Descendants().Contains(o))))
+            // (a lambda given to a member the reader reads that makes an object: the reader's, where it applies it, MadeOfEach)
+            var makers = _nestedReads == 0 ? new List<IAnonymousFunctionOperation>()
+                : body.Descendants().OfType<IAnonymousFunctionOperation>().Where(g => GivenToDefinition(g) && MadeBy(g) != null).ToList();
+            foreach (var op in body.DescendantsAndSelf().Where(o => !subqueries.Any(s => s == o || s.Descendants().Contains(o)) && !columns.Any(c => c == o || c.Descendants().Contains(o)) &&
+                                                                    !makers.Any(g => g.Descendants().Contains(o))))
             {
                 switch (op)
                 {
                     case IAssignmentOperation a when a.Parent is IAnonymousObjectCreationOperation: break; // (new { x, y = e }: its members, not writes)
                     // (a data value made, a record's: a value, as a specification makes it, #129)
                     case IObjectCreationOperation dv when IsData(dv.Type) && dv.Constructor != null && dv.Initializer == null: break;
+                    // (a call of a member with a definition, and a lambda it is given: read by the definition, where the
+                    // reader applies this one, Lowering.Queries' NestedValue)
+                    case IAnonymousFunctionOperation given when _nestedReads > 0 && GivenToDefinition(given):
+                        _nestedReads++;
+                        break;
                     case IAssignmentOperation _: case IIncrementOrDecrementOperation _: case IObjectCreationOperation _: case IArrayCreationOperation _:
                     case IAnonymousFunctionOperation _: case IAwaitOperation _:
                         return false;
+                    case IInvocationOperation defined when _nestedReads > 0 && DefinitionOf(defined.TargetMethod) is IMethodSymbol definition && Readable(definition):
+                        _nestedReads++;
+                        break;
                     // (a group's count, of a parameter: GroupValue's)
                     case IInvocationOperation gc when IsEnumerableCall(gc.TargetMethod) && gc.TargetMethod.Name is "Count" or "LongCount" && gc.Arguments.Length == 1 &&
                                                       Unconverted(gc.Arguments[0].Value) is IParameterReferenceOperation gp && fn != null && fn.Symbol.Parameters.Contains(gp.Parameter, SymbolEqualityComparer.Default):
@@ -209,15 +585,34 @@ namespace CsVerify.Verifier.Boogie
                                                       locals.All(l => Pure(l.value, null, depth + 1)) && Pure(result, null, depth + 1):
                         break;
                     case IInvocationOperation inv when !(_isFunction(inv.TargetMethod.OriginalDefinition) || inv.TargetMethod.ContainingType?.ToDisplayString() == "System.Math" ||
-                                                        AsciiTest(inv.TargetMethod) ||
+                                                        BuiltIn(inv) ||
                                                         SpecSymbols.IsSpecClass(inv.TargetMethod.ContainingType) ||
                                                         // (a string's [Pure] member with a stub, a list's Contains: as a specification reads them)
                                                         IsStub(inv.TargetMethod.OriginalDefinition) || StringEquals(inv) != null || DatabaseFunction(inv) || EfProperty(inv) != null ||
+                                                        // (a collection's [Pure] member: a set's Contains, a dictionary's ContainsKey, a stack's Peek)
+                                                        inv.Instance != null && _inDatabase == 0 && CollectionFunction(inv.TargetMethod) != null ||
                                                         inv.Instance != null && CollectionKind(CollectionOf(inv.Instance.Type)) == "List" && inv.TargetMethod.Name == "Contains" && inv.Arguments.Length == 1):
                         return false;
                 }
             }
             return true;
+        }
+
+        /// <summary>
+        /// A lambda is being tested for the reader (Lowering.Queries' DefinitionValue): calls in it of members with
+        /// definitions are functions too, read by their definitions. More than 1: it has such calls.
+        /// </summary>
+        private int _nestedReads;
+
+        /// <summary>Is a lambda an argument of a call of a member with a definition the reader reads?</summary>
+        private static bool GivenToDefinition(IAnonymousFunctionOperation fn)
+        {
+            IOperation up = fn.Parent;
+            while (up is IDelegateCreationOperation or IConversionOperation)
+            {
+                up = up.Parent;
+            }
+            return up is IArgumentOperation { Parent: IInvocationOperation call } && DefinitionOf(call.TargetMethod) is IMethodSymbol definition && Readable(definition);
         }
 
         /// <summary>Selectors being read whose library calls of scalars may be values not known (QuietLibraryCall).</summary>
@@ -227,15 +622,23 @@ namespace CsVerify.Verifier.Boogie
         private KExpr _applyIndex;
 
         /// <summary>
-        /// A library's method the program has no contract of, static or of a value or a string, given only values,
-        /// strings and the library's own objects (a TimeZoneInfo): it reaches none of the program's objects, so it
-        /// changes nothing the program reads. What it gives isn't known, nor that it gives the same again; it may throw.
+        /// A library's method the verifier has the meaning of with no contract: Math's Min, Max and Abs, a string's
+        /// Equals, char's ASCII tests, the floats' members. A specification reads it by that meaning, in a lambda too.
+        /// </summary>
+        private bool BuiltIn(IInvocationOperation inv) =>
+            IntegerMath(inv) || StringEquals(inv) != null || AsciiTest(inv.TargetMethod) && inv.Arguments.Length == 1 || FloatMember(inv.TargetMethod) != null;
+
+        /// <summary>
+        /// A library's method the program has no contract of and the verifier no meaning (BuiltIn), static or of a
+        /// value or a string, given only values, strings and the library's own objects (a TimeZoneInfo): it reaches
+        /// none of the program's objects, so it changes nothing the program reads. What it gives isn't known, nor that
+        /// it gives the same again; it may throw.
         /// </summary>
         private bool QuietLibraryCall(IInvocationOperation inv)
         {
             var m = inv.TargetMethod;
             return m.DeclaringSyntaxReferences.Length == 0 && m.MethodKind == MethodKind.Ordinary && !m.ReturnsVoid && InSubset(m.ReturnType) &&
-                   (m.ReturnType.IsValueType || IsString(m.ReturnType)) &&
+                   (m.ReturnType.IsValueType || IsString(m.ReturnType)) && !BuiltIn(inv) &&
                    !_isFunction(m.OriginalDefinition) && !IsStub(m.OriginalDefinition) && !SpecSymbols.IsSpecClass(m.ContainingType) &&
                    !IsEnumerableCall(m) && !IsQueryableMethod(m) && !(KernelTypes.Ef != null && IsEfMethod(m)) &&
                    (inv.Instance == null || inv.Instance.Type is { IsValueType: true } || IsString(inv.Instance.Type)) &&
@@ -271,7 +674,7 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         private KExpr QuietValue(IInvocationOperation inv, IParameterSymbol result)
         {
-            KExpr value = Sel(new KVar(LinqMap("[int]" + TypeOf(inv.Type))), _applyIndex);
+            KExpr value = Sel(LinqMapTerm(TypeOf(inv.Type), "int"), _applyIndex);
             foreach (var read in new[] { inv.Instance }.Concat(inv.Arguments.Select(a => a.Value)).Where(x => x != null))
             {
                 value = KLet.Of("q$u" + _temps++, Spec(read, result), value);
@@ -453,12 +856,19 @@ namespace CsVerify.Verifier.Boogie
         /// does nothing else, read as its body (InlinedBody). The creation, the parameter, each property with its
         /// value, and that call; else null.
         /// </summary>
-        private (IObjectCreationOperation made, IParameterSymbol p, List<(IPropertySymbol member, IOperation value)> members, IInvocationOperation through)? MadeSelector(IOperation arg)
+        private (IObjectCreationOperation made, IParameterSymbol p, List<(IPropertySymbol member, IOperation value)> members, IInvocationOperation through)? MadeSelector(IOperation arg) =>
+            GivenLambda(arg) is { Symbol.Parameters: [var p] } fn && MadeBy(fn) is var (made, members, through) ? (made, p, members, through) : null;
+
+        /// <summary>The lambda an argument is: written there, held by a variable, a query clause's, or a method group's.</summary>
+        private IAnonymousFunctionOperation GivenLambda(IOperation arg) =>
+            Unconverted(arg) is IDelegateCreationOperation dc ? dc.Target as IAnonymousFunctionOperation ?? LambdaOf(dc.Target) ?? LambdaBySymbol(dc.Target) ?? MethodGroupLambda(dc.Target)
+            : Unconverted(arg) is IAnonymousFunctionOperation quoted ? quoted
+            : Unconverted(arg) is IFlowAnonymousFunctionOperation fq ? LambdaBySymbol(fq) : null;
+
+        /// <summary>The object a lambda makes (MadeSelector's, of any parameters): the creation, each property with its value, and the call it is made through.</summary>
+        private (IObjectCreationOperation made, List<(IPropertySymbol member, IOperation value)> members, IInvocationOperation through)? MadeBy(IAnonymousFunctionOperation fn)
         {
-            var fn = Unconverted(arg) is IDelegateCreationOperation dc ? dc.Target as IAnonymousFunctionOperation ?? LambdaOf(dc.Target) ?? LambdaBySymbol(dc.Target) ?? MethodGroupLambda(dc.Target)
-                   : Unconverted(arg) is IAnonymousFunctionOperation quoted ? quoted
-                   : Unconverted(arg) is IFlowAnonymousFunctionOperation fq ? LambdaBySymbol(fq) : null;
-            if (fn == null || fn.Symbol.Parameters.Length != 1 || fn.Body.Operations.Length != 1 || fn.Body.Operations[0] is not IReturnOperation { ReturnedValue: { } body })
+            if (fn == null || fn.Body.Operations.Length != 1 || fn.Body.Operations[0] is not IReturnOperation { ReturnedValue: { } body })
             {
                 return null;
             }
@@ -486,12 +896,13 @@ namespace CsVerify.Verifier.Boogie
                     }
                 }
             }
-            else if (oc.Initializer != null && ctor.Parameters.Length == 0 && (ctor.IsImplicitlyDeclared ||
+            else if (ctor.Parameters.Length == 0 && (ctor.IsImplicitlyDeclared ||
                      ctor.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is Microsoft.CodeAnalysis.CSharp.Syntax.ConstructorDeclarationSyntax { Body.Statements.Count: 0, Initializer: null }) &&
                      !oc.Type.GetMembers().Any(m => m.DeclaringSyntaxReferences.Any(r => r.GetSyntax() is Microsoft.CodeAnalysis.CSharp.Syntax.PropertyDeclarationSyntax { Initializer: not null } or
                                                                                            Microsoft.CodeAnalysis.CSharp.Syntax.VariableDeclaratorSyntax { Initializer: not null })))
             {
-                foreach (var init in oc.Initializer.Initializers)
+                // (with an initializer, or none: new Cell())
+                foreach (var init in oc.Initializer?.Initializers ?? System.Collections.Immutable.ImmutableArray<IOperation>.Empty)
                 {
                     if (init is not ISimpleAssignmentOperation { Target: IPropertyReferenceOperation { Property: var ip, Instance: IInstanceReferenceOperation }, Value: var v } || !IsField(ip))
                     {
@@ -519,7 +930,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 _quietCalls -= _inDatabase == 0 ? 1 : 0;
             }
-            return (oc, fn.Symbol.Parameters[0], members, through);
+            return (oc, members, through);
         }
 
         /// <summary>Do the constructors of a class and of its bases, each without parameters, run nothing: no body, no initializer of a member?</summary>
@@ -550,8 +961,8 @@ namespace CsVerify.Verifier.Boogie
             {
                 MayThrow();
             }
-            var objs = new KVar(LinqMap("[int]Ref"));
-            var index = new KVar(LinqMap("[Ref]int"));
+            var objs = LinqMapTerm("Ref", "int");
+            var index = LinqMapTerm("int", "Ref");
             var n = src.Length;
             var i = Atom();
             ShapeFact(Over(KLit.Zero, n, i, AndAlso(AndAlso(NotNull(Sel(objs, i)), Not(Sel("$Alloc", Sel(objs, i)))), Eq(Sel(index, Sel(objs, i)), i))), at);
@@ -567,7 +978,7 @@ namespace CsVerify.Verifier.Boogie
                 ShapeFact(Over(KLit.Zero, n, j, Eq(Column(m, Sel(objs, j)), Apply((v, p, null), src.Elem.At(j), j, through))), at);
             }
             // (a constructor that runs nothing: each field the initializer doesn't set is its type's default)
-            if (made.Initializer != null && RunsNothing(made.Type.BaseType))
+            if (!(made.Initializer == null && PositionalRecord(made.Constructor)) && RunsNothing(made.Type.BaseType))
             {
                 foreach (var f in InstanceFields(made.Type).Where(f => !IsTypeParameter(FieldType(f)) && !members.Any(m => SymbolEqualityComparer.Default.Equals(m.member.OriginalDefinition, f))))
                 {
@@ -580,7 +991,7 @@ namespace CsVerify.Verifier.Boogie
             _p.AddModifies("$Alloc");
             _p.AddAnyWrite("$Alloc");
             var r = new KVar("r$");
-            var after = new KVar(LinqMap("[Ref]bool"));
+            var after = LinqMapTerm("bool", "Ref");
             ShapeFact(KQuant.ForAll("r$", "Ref", Eq(Sel(after, r), OrElse(Sel("$Alloc", r), AndAlso(AndAlso(Ne(r, KLit.Null), Between(KLit.Zero, Sel(index, r), n)), Eq(Sel(objs, Sel(index, r)), r))))), at);
             Emit(KRow.Of("$Alloc", null, after));
             var e = Atom();
@@ -608,7 +1019,7 @@ namespace CsVerify.Verifier.Boogie
             var ps = string.Join(", ", m.Parameters.Select((p, i) => p.Type.ToDisplayString(format) + " x" + i));
             var call = (m.IsStatic ? m.ContainingType.ToDisplayString(format) + "." : "this.") + m.Name + "(" + string.Join(", ", m.Parameters.Select((_, i) => "x" + i)) + ")";
             var statement = Microsoft.CodeAnalysis.CSharp.SyntaxFactory.ParseStatement("var f = (" + ps + ") => " + call + ";");
-            if (!Microsoft.CodeAnalysis.CSharp.CSharpExtensions.TryGetSpeculativeSemanticModel(_model, target.Syntax.SpanStart, statement, out var speculative))
+            if (!Microsoft.CodeAnalysis.CSharp.CSharpExtensions.TryGetSpeculativeSemanticModel(ModelAt(target.Syntax), target.Syntax.SpanStart, statement, out var speculative))
             {
                 return null;
             }
@@ -624,7 +1035,7 @@ namespace CsVerify.Verifier.Boogie
                 return null;
             }
             var statement = Microsoft.CodeAnalysis.CSharp.SyntaxFactory.ParseStatement("var f = (" + type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) + " x0) => x0;");
-            if (!Microsoft.CodeAnalysis.CSharp.CSharpExtensions.TryGetSpeculativeSemanticModel(_model, at.SpanStart, statement, out var speculative))
+            if (!Microsoft.CodeAnalysis.CSharp.CSharpExtensions.TryGetSpeculativeSemanticModel(ModelAt(at), at.SpanStart, statement, out var speculative))
             {
                 return null;
             }
@@ -639,7 +1050,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 return null;
             }
-            return _model.GetOperation(_decl)?.DescendantsAndSelf().OfType<IAnonymousFunctionOperation>().FirstOrDefault(a => SymbolEqualityComparer.Default.Equals(a.Symbol, ff.Symbol));
+            return OperationAt(_decl)?.DescendantsAndSelf().OfType<IAnonymousFunctionOperation>().FirstOrDefault(a => SymbolEqualityComparer.Default.Equals(a.Symbol, ff.Symbol));
         }
 
         /// <summary>A lambda applied to an element (and its index): its body, its parameters bound.</summary>
@@ -671,6 +1082,11 @@ namespace CsVerify.Verifier.Boogie
         private KExpr Apply((IOperation body, IParameterSymbol p1, IParameterSymbol p2) f, KExpr x, KExpr i = null, IInvocationOperation through = null)
         {
             KExpr e;
+            // (a lambda a case of this file applies, not a definition (Lowering.Queries): verified on its own)
+            if (_fromDefinition == 0 && _inDatabase == 0 && f.p1?.ContainingSymbol is IMethodSymbol { MethodKind: MethodKind.AnonymousFunction } read)
+            {
+                _p.UncheckedLambdas.Add(read.OriginalDefinition);
+            }
             var outer = _applyIndex;
             _applying++;
             _applyIndex = i;
@@ -753,6 +1169,20 @@ namespace CsVerify.Verifier.Boogie
                     : src is ILocalReferenceOperation lazy ? Unconverted(_lazyQueries[lazy.Local])
                     : Unconverted(_captured[((IFlowCaptureReferenceOperation)src).Id]);
             }
+            // (a group, a value: its elements, as many as its length; one at least, as every group is)
+            if (IsLinqGroup(src.Type) && ElementOf(src.Type) is ITypeSymbol member && InSubset(member) &&
+                !(src is ILocalReferenceOperation looped && _groups.ContainsKey(looped.Local)) && _inDatabase == 0 && !OfDatabase(src))
+            {
+                var group = Expr(src);
+                ShapeFact(Lt(KLit.Zero, GroupLength(group)), src.Syntax);
+                var at = Atom();
+                return new LSeq
+                {
+                    Length = GroupLength(group),
+                    Elem = KAbs.Of(at, GroupElement(group, at, member)),
+                    Type = member,
+                };
+            }
             // (an EF operator of the whole query written past a filter, an order or a page, Include after Where: applied to
             // the table its query reads, as EF does)
             if (src is IInvocationOperation mod && IsEfMethod(mod.TargetMethod) && mod.Arguments.Length >= 1 && TableOf(src) == null &&
@@ -801,6 +1231,19 @@ namespace CsVerify.Verifier.Boogie
             {
                 return Query(q);
             }
+            // (a member defined as a comprehension, the program's own or a library's by its definition: what that gives)
+            if (src is IInvocationOperation dq && DefinitionOf(dq.TargetMethod) != null)
+            {
+                if (ReadByDefinition(dq, sequence: true) is LSeq read)
+                {
+                    return read;
+                }
+                // (the program's own has no other reading; a library's is read as it was before definitions were)
+                if (IsComprehension((dq.TargetMethod.ReducedFrom ?? dq.TargetMethod).OriginalDefinition))
+                {
+                    throw new NotTranslated(NotRead(dq));
+                }
+            }
             // (a dictionary's keys or its values, in some order: as many as its Size; each key one it has, no two the
             // same, never null; each value its key's)
             if (src is IPropertyReferenceOperation { Property.Name: "Keys" or "Values", Instance: { } whole } part && CollectionKind(whole.Type) == "Dictionary" && IsCollection(whole.Type) &&
@@ -814,9 +1257,10 @@ namespace CsVerify.Verifier.Boogie
                     _p.Models[m.Name] = m;
                 }
                 var count = Sel(SizeMap, new KVar(d));
-                var keys = new KVar(LinqMap("[int]" + TypeOf(kv[0])));
+                var keys = LinqMapTerm(TypeOf(kv[0]), "int");
+                OfItsType(keys, count, kv[0], src.Syntax);
                 var k1 = Atom();
-                ShapeFact(Over(KLit.Zero, count, k1, Sel(ModelOf("Domain", dictionary).Name, new KVar(d), Keyed(Sel(keys, k1), kv[0]))), src.Syntax);
+                ShapeFact(Over(KLit.Zero, count, k1, Sel(ModelOf("Domain", dictionary).Name, new KVar(d), Key(Sel(keys, k1), kv[0]))), src.Syntax);
                 var (k2, k3) = (Atom(), Atom());
                 ShapeFact(Over(KLit.Zero, count, k2, Over(KLit.Zero, k2, k3, Ne(Sel(keys, k3), Sel(keys, k2)))), src.Syntax);
                 if (IsNullable(kv[0]))
@@ -829,9 +1273,10 @@ namespace CsVerify.Verifier.Boogie
                 {
                     return new LSeq { Length = count, Elem = KAbs.Of(at, Sel(keys, at)), Type = kv[0] };
                 }
-                var values = new KVar(LinqMap("[int]" + TypeOf(kv[1])));
+                var values = LinqMapTerm(TypeOf(kv[1]), "int");
+                OfItsType(values, count, kv[1], src.Syntax);
                 var v1 = Atom();
-                ShapeFact(Over(KLit.Zero, count, v1, Eq(Sel(ModelOf("Entries", dictionary).Name, new KVar(d), Keyed(Sel(keys, v1), kv[0])), Sel(values, v1))), src.Syntax);
+                ShapeFact(Over(KLit.Zero, count, v1, Eq(FromItem(Sel(ModelOf("Entries", dictionary).Name, new KVar(d), Key(Sel(keys, v1), kv[0])), kv[1]), Sel(values, v1))), src.Syntax);
                 // (a value of a type not nullable isn't null, as what the dictionary was given wasn't)
                 if (IsNullable(kv[1]) && NotNullable(kv[1]))
                 {
@@ -846,7 +1291,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 var given = Expr(Unconverted(maybe));
                 var none = Sequence(otherwise);
-                var items = new KVar(LinqMap("[int]" + TypeOf(of)));
+                var items = LinqMapTerm(TypeOf(of), "int");
                 var n = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Int32));
                 Emit(KHavoc.Of(n));
                 ShapeFact(Le(KLit.Zero, new KVar(n)), src.Syntax);
@@ -874,9 +1319,10 @@ namespace CsVerify.Verifier.Boogie
                     _p.Models[m.Name] = m;
                 }
                 var n = Sel(SizeMap, new KVar(hs));
-                var order = new KVar(LinqMap("[int]" + TypeOf(elem)));
+                var order = LinqMapTerm(TypeOf(elem), "int");
+                OfItsType(order, n, elem, src.Syntax);
                 var i2 = Atom();
-                ShapeFact(Over(KLit.Zero, n, i2, Sel(ModelOf("Members", (INamedTypeSymbol)type).Name, new KVar(hs), Keyed(Sel(order, i2), elem))), src.Syntax);
+                ShapeFact(Over(KLit.Zero, n, i2, Sel(ModelOf("Members", (INamedTypeSymbol)type).Name, new KVar(hs), Key(Sel(order, i2), elem))), src.Syntax);
                 var i3 = Atom();
                 var j = Atom();
                 ShapeFact(Over(KLit.Zero, n, i3, Over(KLit.Zero, i3, j, Ne(Sel(order, j), Sel(order, i3)))), src.Syntax);
@@ -888,31 +1334,38 @@ namespace CsVerify.Verifier.Boogie
                     Type = elem,
                 };
             }
-            // (a sequence one is given, a lambda's group of a GroupJoin say: some elements, not known)
-            // (and a query passed in, #126: rows of which only what the caller's specification says is known)
-            // (and one of two, a ?? b, c ? a : b, as the flow graph keeps it: whichever it is)
-            if (elem != null && InSubset(elem) && (IsSequence(type) || IsLinqGroup(type) || IsQueryHandle(type) && src is IParameterReferenceOperation) &&
-                (src is IParameterReferenceOperation or ILocalReferenceOperation || src is IFlowCaptureReferenceOperation { Id: var either } && _branched.Contains(either) && IsSequence(type) ||
-                 // (the keys or the values of a dictionary behind its interface: what it maps isn't modeled)
-                 src is IPropertyReferenceOperation { Property.Name: "Keys" or "Values", Instance: { } behind } && IsReadOnlyDictionary(behind.Type) && IsSequence(type)))
+            // (a sequence that is some value, not a query read here: one this method is given, one another method
+            // returned, a field's, one of two as the flow graph keeps it. Some elements, not known)
+            // (a lambda's group of a GroupJoin; a query passed in, #126: rows of which only what the caller's
+            // specification says is known)
+            if (elem != null && InSubset(elem) && (IsSequence(type) || (IsLinqGroup(type) || IsQueryHandle(type) && src is IParameterReferenceOperation) &&
+                                                                       src is IParameterReferenceOperation or ILocalReferenceOperation))
             {
                 // (a dictionary's keys or values: the dictionary read, which mustn't be null; the view itself never is)
+                KExpr given = null;
                 if (src is IPropertyReferenceOperation { Instance: { } map } view && IsReadOnlyDictionary(map.Type))
                 {
                     Emit(KCheck.Of(NotNull(Expr(map)), "CSV1013", map.Syntax, $"'{map.Syntax}' might be null in '{view.Syntax}'"));
                 }
                 else
                 {
-                    var given = Expr(src);
+                    given = Expr(src);
                     if (IsSequence(type) || IsQueryHandle(type))
                     {
                         Emit(KCheck.Of(NotNull(given), "CSV1013", src.Syntax, $"'{src.Syntax}' might be null: LINQ would throw ArgumentNullException"));
                     }
                 }
-                var items = new KVar(LinqMap("[int]" + TypeOf(elem)));
+                var items = LinqMapTerm(TypeOf(elem), "int");
                 var n = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Int32));
                 Emit(KHavoc.Of(n));
                 ShapeFact(Le(KLit.Zero, new KVar(n)), src.Syntax);
+                // (one a comprehension was made a value for, where a lambda was given it: that one's length and elements)
+                if (given != null && IsSequence(type))
+                {
+                    ShapeFact(Implies(SequenceMade(given), Eq(new KVar(n), SequenceLength(given))), src.Syntax);
+                    var k = Atom();
+                    ShapeFact(Implies(SequenceMade(given), Over(KLit.Zero, new KVar(n), k, Eq(Sel(items, k), SequenceElement(given, k, elem)))), src.Syntax);
+                }
                 // (a group has one at least)
                 if (IsLinqGroup(type))
                 {
@@ -966,7 +1419,7 @@ namespace CsVerify.Verifier.Boogie
                 return new LSeq
                 {
                     Length = Length(x),
-                    Elem = KAbs.Of(i, Sel(Elements(type), x, i)),
+                    Elem = KAbs.Of(i, FromItem(Sel(Elements(type), x, i), elem)),
                     Type = elem,
                 };
             }
@@ -980,7 +1433,7 @@ namespace CsVerify.Verifier.Boogie
                 return new LSeq
                 {
                     Length = Sel(SizeMap, x),
-                    Elem = KAbs.Of(i, Sel(ModelOf("Items", (INamedTypeSymbol)type).Name, x, i)),
+                    Elem = KAbs.Of(i, FromItem(Sel(ModelOf("Items", (INamedTypeSymbol)type).Name, x, i), elem)),
                     Type = elem,
                 };
             }
@@ -1008,7 +1461,7 @@ namespace CsVerify.Verifier.Boogie
         private bool LazyQuery(ILocalSymbol local, IOperation value)
         {
             var q = Unconverted(value);
-            if (!(q is IInvocationOperation call && IsEnumerableCall(call.TargetMethod)) || !(IsSequence(local.Type) || local.Type is INamedTypeSymbol { Name: "IOrderedEnumerable" }))
+            if (!(q is IInvocationOperation call && (IsEnumerableCall(call.TargetMethod) || DefinitionOf(call.TargetMethod) != null)) || !(IsSequence(local.Type) || local.Type is INamedTypeSymbol { Name: "IOrderedEnumerable" }))
             {
                 return false;
             }
@@ -1031,7 +1484,7 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>Is the local assigned only where it is declared (by this value)?</summary>
         private bool NeverWrittenAfter(ILocalSymbol local, IOperation value) =>
-            !_decl.DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.AssignmentExpressionSyntax>().Any(a => SymbolEqualityComparer.Default.Equals(_model.GetSymbolInfo(a.Left).Symbol, local));
+            !_decl.DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.AssignmentExpressionSyntax>().Any(a => SymbolEqualityComparer.Default.Equals(SymbolAt(a.Left).Symbol, local));
 
         private (IOperation body, IParameterSymbol p1, IParameterSymbol p2) LambdaArg(IInvocationOperation q, int ordinal)
         {
@@ -1080,7 +1533,7 @@ namespace CsVerify.Verifier.Boogie
                     {
                         throw new NotTranslated("a database query's result of " + q.Type);
                     }
-                    var items = new KVar(LinqMap("[int]" + TypeOf(elem)));
+                    var items = LinqMapTerm(TypeOf(elem), "int");
                     var n = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Int32));
                     Emit(KHavoc.Of(n));
                     ShapeFact(Le(KLit.Zero, new KVar(n)), q.Syntax);
@@ -1116,7 +1569,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     throw new NotTranslated("a database query's result of " + q.Type);
                 }
-                var items = new KVar(LinqMap("[int]" + TypeOf(resultElem)));
+                var items = LinqMapTerm(TypeOf(resultElem), "int");
                 var n = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Int32));
                 Emit(KHavoc.Of(n));
                 ShapeFact(Le(KLit.Zero, new KVar(n)), q.Syntax);
@@ -1128,10 +1581,20 @@ namespace CsVerify.Verifier.Boogie
                     Type = resultElem,
                 };
             }
+            // (a member whose definition is read, Lowering.Queries: what its definition gives)
+            if (ReadByDefinition(q, sequence: true) is LSeq defined)
+            {
+                return defined;
+            }
+            // (CSVERIFY_TRACE=q: a call of LINQ to Objects that isn't read by a definition, and is read by a case here)
+            if (_inDatabase == 0 && Environment.GetEnvironmentVariable("CSVERIFY_TRACE") == "q")
+            {
+                Console.Error.WriteLine($"[by a case] {m.Name}/{args.Count} ({(DefinitionOf(m) == null ? "no definition" : "its definition isn't read here")}): {q.Syntax}");
+            }
             // (a lazy operator whose lambda isn't pure, of LINQ to Objects: the lambda must accept anything (it may change
             // what it is called with), what it may change changes, and what it gives isn't known)
             if (IsEnumerableCall(m) && args.Count == 2 && IsFunc(args[1].Parameter.Type) && !PureSelector(m, args[1].Value) &&
-                !(m.Name == "Select" && MadeSelector(args[1].Value) != null) &&
+                !(m.Name == "Select" && _inDatabase > 0 && MadeSelector(args[1].Value) != null) &&
                 m.Name is "Where" or "Select" or "TakeWhile" or "SkipWhile" or "OrderBy" or "OrderByDescending" && resultElem != null && InSubset(resultElem))
             {
                 var src = Sequence(args[0].Value);
@@ -1143,7 +1606,7 @@ namespace CsVerify.Verifier.Boogie
                 if (!free)
                 {
                     Emit(KCheck.Of(
-                        new KOp("$total." + key, d),
+                        new KOp(DelegateFunction(FunctionKind.DelegateTotal, key), d),
                         "CSV1029",
                         args[1].Syntax,
                         $"'{m.Name}' may call this with anything (its query runs later), but its precondition might not hold for them all"));
@@ -1155,7 +1618,7 @@ namespace CsVerify.Verifier.Boogie
                     Emit(new KHavocAll { Unless = new KOp("$nochange", d) });
                 }
                 ForgetCaptured();
-                var items = new KVar(LinqMap("[int]" + TypeOf(resultElem)));
+                var items = LinqMapTerm(TypeOf(resultElem), "int");
                 var n = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Int32));
                 Emit(KHavoc.Of(n));
                 ShapeFact(Le(KLit.Zero, new KVar(n)), q.Syntax);
@@ -1186,7 +1649,7 @@ namespace CsVerify.Verifier.Boogie
                     var given = Operands(args[0].Value, args[1].Value);
                     Emit(KAssign.Of(from, given[0]));
                     Emit(KAssign.Of(count, given[1]));
-                    CheckPrecondition(AndAlso(Ge(new KVar(count), KLit.Zero), Le(Plus(new KVar(from), new KVar(count)), new KLit("2147483648"))),
+                    CheckPrecondition(AndAlso(Ge(new KVar(count), KLit.Zero), Le(Plus(new KVar(from), new KVar(count)), KLit.Of(1L + int.MaxValue))),
                         "count >= 0 && start + count - 1 <= int.MaxValue", q.Syntax, "Range");
                     var at = Atom();
                     return new LSeq { Length = new KVar(count), Elem = KAbs.Of(at, Plus(new KVar(from), at)), Type = resultElem };
@@ -1206,7 +1669,7 @@ namespace CsVerify.Verifier.Boogie
                 case "Empty" when args.Count == 0 && resultElem != null && InSubset(resultElem):
                     return new LSeq { Length = KLit.Zero, Elem = KAbs.Of(Atom(), Default(resultElem)), Type = resultElem };
                 // (a selector that makes an object: a new object of each element, #129)
-                case "Select" when args.Count == 2 && MadeSelector(args[1].Value) is var (made, mp, members, through):
+                case "Select" when args.Count == 2 && _inDatabase > 0 && MadeSelector(args[1].Value) is var (made, mp, members, through):
                     return MadeSequence(Sequence(args[0].Value), made, mp, members, through, q.Syntax);
                 case "Select" when args.Count == 2:
                 {
@@ -1232,13 +1695,11 @@ namespace CsVerify.Verifier.Boogie
                         _groupParams[f.p1] = (gi.src, gi.key, gi.count);
                     }
                     var i = Atom();
-                    // (element i is the source's element i: of a filter, at the filter's source index, for AtMostOneHint)
                     return new LSeq
                     {
                         Length = src.Length,
                         Elem = KAbs.Of(i, Apply(f, src.Elem.At(i), i)),
                         Type = resultElem,
-                        Index = src.Index,
                     };
                 }
                 // (the first n, or all but them: n clamped to [0, Count], as their definitions have it)
@@ -1445,33 +1906,6 @@ namespace CsVerify.Verifier.Boogie
                         Elem = KAbs.Of(i, new KOp(TupleMaker(resultElem), a.Elem.At(i), b.Elem.At(i))),
                     };
                 }
-                // (the first group of a GroupBy: the source's elements of its first element's key, in order, as the element
-                // selector makes them, if it has one; none: it throws)
-                case "First" when args.Count == 1 && Unconverted(args[0].Value) is IInvocationOperation gb && IsEnumerableCall(gb.TargetMethod) && gb.TargetMethod.Name == "GroupBy" && _inDatabase == 0 &&
-                                  (gb.Arguments.Length == 2 || gb.Arguments.Length == 3 && LambdaArg(gb, 2).p2 == null):
-                {
-                    var gsrc = Sequence(gb.Arguments.First(a => a.Parameter.Ordinal == 0).Value);
-                    var gkey = LambdaArg(gb, 1);
-                    Emit(KCheck.Of(
-                        Gt(gsrc.Length, KLit.Zero),
-                        "CSV1001",
-                        q.Syntax,
-                        "precondition 'Q.Count(source) > 0' of 'First' might not hold"));
-                    var k = Atom();
-                    var members = FilterAt(gsrc, KAbs.Of(k, SameValue(Apply(gkey, gsrc.Elem.At(k)), Apply(gkey, gsrc.Elem.At(KLit.Zero)), gkey.body.Type)), q.Syntax);
-                    if (gb.Arguments.Length == 2)
-                    {
-                        return members;
-                    }
-                    var es = LambdaArg(gb, 2);
-                    var i = Atom();
-                    return new LSeq
-                    {
-                        Length = members.Length,
-                        Elem = KAbs.Of(i, Apply(es, members.Elem.At(i))),
-                        Type = resultElem,
-                    };
-                }
                 case "Zip" when args.Count == 3:
                 {
                     var a = Sequence(args[0].Value);
@@ -1513,7 +1947,7 @@ namespace CsVerify.Verifier.Boogie
                 case "SelectMany" when args.Count == 2 && _inDatabase > 0 && NavigatedTable(q) is DbTable held:
                 {
                     Sequence(args[0].Value);
-                    var keep = new KVar(LinqMap("[int]bool"));
+                    var keep = LinqMapTerm("bool", "int");
                     var j = Atom();
                     return FilterAt(ReadTable(held), KAbs.Of(j, Sel(keep, j)), q.Syntax);
                 }
@@ -1584,9 +2018,9 @@ namespace CsVerify.Verifier.Boogie
                     var union = FilterAt(both, Unseen(both.Length, same, q.Syntax), q.Syntax);
                     return _inDatabase > 0 ? Sort(union, new List<((IOperation, IParameterSymbol, IParameterSymbol), ITypeSymbol, bool)>(), q.Syntax) : union;
                 }
-                // (groups as values, of a selector that reads their key and count: GroupValue. A database's counts are
-                // bounds; LINQ to Objects' are exact: how many of the source have the key)
-                case "GroupBy" when args.Count == 2 || args.Count == 3 && _inDatabase == 0 && LambdaArg(q, 2).p2 != null:
+                // (a database's groups, of a selector that reads their key and count: GroupValue. Their counts are bounds.
+                // LINQ to Objects' groups are read from GroupBy's definition, Lowering.Queries)
+                case "GroupBy" when args.Count == 2 && _inDatabase > 0:
                 {
                     var src = Sequence(args[0].Value);
                     var key = LambdaArg(q, 1);
@@ -1596,21 +2030,9 @@ namespace CsVerify.Verifier.Boogie
                     var sameKey = KAbs.Of(earlier, later, SameValue(Apply(key, src.Elem.At(earlier)), Apply(key, src.Elem.At(later)), key.body.Type));
                     var firsts = FilterAt(src, Unseen(src.Length, sameKey, q.Syntax), q.Syntax);
                     // (how many of the source have its key: at least the one, at most all)
-                    var count = new KVar(LinqMap("[int]int"));
+                    var count = LinqMapTerm("int", "int");
                     var j2 = Atom();
                     ShapeFact(Over(KLit.Zero, src.Length, j2, AndAlso(Le(KLit.One, Sel(count, j2)), Le(Sel(count, j2), src.Length))), q.Syntax);
-                    if (_inDatabase == 0)
-                    {
-                        // (exactly: a running count of those with j's key, over the source)
-                        var rc = new KVar(LinqMap("[int][int]int"));
-                        var j3 = Atom();
-                        LinqFact(Over(KLit.Zero, src.Length, j3, Eq(Sel(rc, j3, KLit.Zero), KLit.Zero)), q.Syntax);
-                        var j4 = Atom();
-                        var k = Atom();
-                        LinqFact(Over(KLit.Zero, src.Length, j4, Over(KLit.Zero, src.Length, k, Eq(Sel(rc, j4, Plus(k, KLit.One)), Plus(Sel(rc, j4, k), Ite(SameValue(Apply(key, src.Elem.At(k)), Apply(key, src.Elem.At(j4)), key.body.Type), KLit.One, KLit.Zero))))), q.Syntax);
-                        var j = Atom();
-                        LinqFact(Over(KLit.Zero, src.Length, j, Eq(Sel(count, j), Sel(rc, j, src.Length))), q.Syntax);
-                    }
                     _groupsOf[q] = (src, key, count);
                     var groups = new LSeq
                     {
@@ -1619,23 +2041,6 @@ namespace CsVerify.Verifier.Boogie
                         Type = resultElem,
                         Groups = q,
                     };
-                    // (GroupBy(key, (k, g) => ...): each group's key and itself, to the selector)
-                    if (args.Count == 3)
-                    {
-                        var sel = LambdaArg(q, 2);
-                        _groupParams[sel.p2] = (src, key, count);
-                        var i = Atom();
-                        return new LSeq
-                        {
-                            Length = firsts.Length,
-                            Type = resultElem,
-                            Elem = KAbs.Of(i, Apply(sel, Apply(key, src.Elem.At(firsts.Index.At(i))), firsts.Index.At(i))),
-                        };
-                    }
-                    if (_inDatabase == 0)
-                    {
-                        return groups;
-                    }
                     var sorted = Sort(groups, new List<((IOperation, IParameterSymbol, IParameterSymbol), ITypeSymbol, bool)>(), q.Syntax);
                     sorted.Groups = q;
                     return sorted;
@@ -1646,7 +2051,7 @@ namespace CsVerify.Verifier.Boogie
                     var o = Sequence(args[0].Value);
                     var inner = Sequence(args[1].Value);
                     var sel = LambdaArg(q, 4);
-                    var count = new KVar(LinqMap("[int]int"));
+                    var count = LinqMapTerm("int", "int");
                     var j = Atom();
                     ShapeFact(Over(KLit.Zero, o.Length, j, AndAlso(Le(KLit.Zero, Sel(count, j)), Le(Sel(count, j), inner.Length))), q.Syntax);
                     _groupParams[sel.p2] = (inner, null, count);
@@ -1660,65 +2065,10 @@ namespace CsVerify.Verifier.Boogie
                     };
                     return _inDatabase > 0 ? Sort(joined, new List<((IOperation, IParameterSymbol, IParameterSymbol), ITypeSymbol, bool)>(), q.Syntax) : joined;
                 }
-                // (each outer element with its matches, in LINQ to Objects: how many, exactly, as the selector reads them)
-                case "GroupJoin" when args.Count == 5 && _inDatabase == 0:
-                {
-                    var o = Sequence(args[0].Value);
-                    var inner = Sequence(args[1].Value);
-                    var (okey, ikey, sel) = (LambdaArg(q, 2), LambdaArg(q, 3), LambdaArg(q, 4));
-                    var count = new KVar(LinqMap("[int]int"));
-                    var rc = new KVar(LinqMap("[int][int]int"));
-                    var j2 = Atom();
-                    LinqFact(Over(KLit.Zero, o.Length, j2, Eq(Sel(rc, j2, KLit.Zero), KLit.Zero)), q.Syntax);
-                    var j3 = Atom();
-                    var k = Atom();
-                    LinqFact(Over(KLit.Zero, o.Length, j3, Over(KLit.Zero, inner.Length, k, Eq(Sel(rc, j3, Plus(k, KLit.One)), Plus(Sel(rc, j3, k), Ite(JoinKeysEqual(Apply(okey, o.Elem.At(j3)), Apply(ikey, inner.Elem.At(k)), okey.body.Type), KLit.One, KLit.Zero))))), q.Syntax);
-                    var j4 = Atom();
-                    LinqFact(Over(KLit.Zero, o.Length, j4, Eq(Sel(count, j4), Sel(rc, j4, inner.Length))), q.Syntax);
-                    var j = Atom();
-                    ShapeFact(Over(KLit.Zero, o.Length, j, AndAlso(Le(KLit.Zero, Sel(count, j)), Le(Sel(count, j), inner.Length))), q.Syntax);
-                    _groupParams[sel.p2] = (inner, null, count);
-                    var i = Atom();
-                    return new LSeq
-                    {
-                        Length = o.Length,
-                        Elem = KAbs.Of(i, Apply(sel, o.Elem.At(i), i)),
-                        Type = resultElem,
-                    };
-                }
-                // (RightJoin: each inner element, in order, with its matches in the outer's order, or with none (the default)
-                // where it has none, as LeftJoin's the other way round)
-                case "RightJoin" when args.Count == 5 && _inDatabase == 0:
-                {
-                    var o = Sequence(args[0].Value);
-                    var inner = Sequence(args[1].Value);
-                    var (okey, ikey, sel) = (LambdaArg(q, 2), LambdaArg(q, 3), LambdaArg(q, 4));
-                    var none = IsNullable(sel.p1.Type) ? KLit.Null : Default(sel.p1.Type) ?? throw new NotTranslated("a RightJoin's default of " + sel.p1.Type);
-                    var j2 = Atom();
-                    var ext = new LSeq
-                    {
-                        Length = Plus(o.Length, KLit.One),
-                        Type = o.Type,
-                        Elem = KAbs.Of(j2, Ite(Lt(j2, o.Length), o.Elem.At(j2), none)),
-                    };
-                    var pairs = Flatten(inner, Atom(), ext, q.Syntax, out var byInner, out var within, whole: true);
-                    var i2 = Atom();
-                    var j = Atom();
-                    var kept = FilterAt(pairs, KAbs.Of(i2, Ite(Lt(within.At(i2), o.Length), KeysMatch(within.At(i2), byInner.At(i2), okey, o, ikey, inner),
-                        Not(Over(KLit.Zero, o.Length, j, KeysMatch(j, byInner.At(i2), okey, o, ikey, inner), forall: false)))), q.Syntax);
-                    var sx = (sel.body, sel.p1, (IParameterSymbol)null);
-                    var i = Atom();
-                    return new LSeq
-                    {
-                        Length = kept.Length,
-                        Type = resultElem,
-                        Elem = KAbs.Of(i, KLet.Of("q$" + sel.p2.Name, inner.Elem.At(byInner.At(kept.Index.At(i))), Apply(sx, ext.Elem.At(within.At(kept.Index.At(i)))))),
-                    };
-                }
                 // (LeftJoin: each outer element, in order, with its matches in the inner's order, or with none (the
                 // default) where it has none: the pairs of an outer element and an inner one, or the default after them,
                 // that are kept)
-                case "LeftJoin" when args.Count == 5:
+                case "LeftJoin" when args.Count == 5 && _inDatabase > 0:
                 {
                     var o = Sequence(args[0].Value);
                     var inner = Sequence(args[1].Value);
@@ -1769,34 +2119,18 @@ namespace CsVerify.Verifier.Boogie
                 src = Unconverted(tq.Operation);
             }
             ILocalSymbol groupOf = src is ILocalReferenceOperation gl && IsGrouping(gl.Type) ? gl.Local : null;
-            // (a GroupJoin's rows, and a row's group: row.os)
-            ILocalSymbol joinGroupOf = src is IPropertyReferenceOperation { Instance: ILocalReferenceOperation jr } jp && _joinRows.TryGetValue(jr.Local, out var jrow) &&
-                                       jrow.members.TryGetValue(jp.Property.Name, out var jm) && jm == "group" ? jr.Local : null;
-            bool joinRows = src is IInvocationOperation gjq && IsEnumerableCall(gjq.TargetMethod) && gjq.TargetMethod.Name == "GroupJoin";
             // (and a collection interface's, of any expression, a variable or a property: read where the loop starts, as a
             // query is)
-            if (groupOf == null && joinGroupOf == null && !(src is IInvocationOperation q && IsEnumerableCall(q.TargetMethod)) &&
-                !IsCollectionInterface(src.Type))
+            // (and a sequence a tuple or an anonymous object was made with, a GroupJoin row's matches: read as a value)
+            if (groupOf == null && !(src is IInvocationOperation q && IsEnumerableCall(q.TargetMethod)) &&
+                !IsCollectionInterface(src.Type) && !(src is IMemberReferenceOperation { Instance: { } madeOf } && IsTuple(madeOf.Type) && IsSequence(src.Type)))
             {
                 return false;
             }
             var element = fo.Locals.FirstOrDefault()?.Type;
-            if (element == null || !(InSubset(element) || IsGrouping(element) || joinRows))
+            if (element == null || !(InSubset(element) || IsGrouping(element)))
             {
                 return false;
-            }
-            if (joinRows)
-            {
-                var members = JoinRowMembers((IInvocationOperation)src);
-                foreach (var l in fo.Locals)
-                {
-                    _joinRows[l] = ((IInvocationOperation)src, members, null);
-                    // (a row is its outer element's index)
-                    if (!_p.Locals.Any(x => x.Name == Local(l)))
-                    {
-                        _p.AddLocal(KLocal.Of(Local(l), "int"));
-                    }
-                }
             }
             var capture = cfg.Blocks.SelectMany(b => b.Operations).OfType<IFlowCaptureOperation>()
                 .FirstOrDefault(c => c.Syntax == fs.Expression && c.Value is IInvocationOperation gi && gi.TargetMethod.Name == "GetEnumerator");
@@ -1814,13 +2148,12 @@ namespace CsVerify.Verifier.Boogie
                 Type = collection.Type,
                 Element = element,
                 At = fs.Expression,
-                Query = groupOf == null && joinGroupOf == null ? src : null,
+                Query = src,
                 GroupOf = groupOf,
-                JoinGroupOf = joinGroupOf,
                 Mat = "fe$" + n + "$m",
                 Count = Declare($"fe${n}$n", _model.Compilation.GetSpecialType(SpecialType.System_Int32)),
             };
-            _p.AddLocal(KLocal.Of(fe.Mat, "[int]" + (IsGrouping(element) || joinRows ? "int" : TypeOf(element))));
+            _p.AddLocal(KLocal.Of(fe.Mat, "[int]" + (IsGrouping(element) ? "int" : TypeOf(element))));
             _forEach[capture.Id] = fe;
             _forEachAt[head.Ordinal] = fe;
             foreach (var l in fo.Locals)
@@ -1843,13 +2176,9 @@ namespace CsVerify.Verifier.Boogie
         {
             var at = fe.At;
             LSeq seq;
-            if (fe.GroupOf != null)
+            if (fe.GroupOf != null && _groups.TryGetValue(fe.GroupOf, out var g))
             {
-                // (a group: the elements of its source, as read where the groups were, whose key is the group's)
-                if (!_groups.TryGetValue(fe.GroupOf, out var g))
-                {
-                    throw new NotTranslated("a group not of a GroupBy read here");
-                }
+                // (a database's group: the elements of its source, as read where the groups were, whose key is the group's)
                 var i = Atom();
                 var src = new LSeq
                 {
@@ -1857,51 +2186,11 @@ namespace CsVerify.Verifier.Boogie
                     Elem = KAbs.Of(i, Sel(g.map, i)),
                     Type = g.elem,
                 };
-                var gv = new KVar(Declare(Local(fe.GroupOf), fe.GroupOf.Type));
+                var gv = new KVar(Declare(fe.GroupOf, fe.GroupOf.Type));
                 var x = Atom();
                 seq = Filter(src, KAbs.Of(x, SameValue(Apply(g.key, x), Apply(g.key, src.Elem.At(gv)), g.key.Item1.Type)), at);
             }
-            else if (fe.JoinGroupOf != null)
-            {
-                // (a GroupJoin row's group: the inner elements, as read where the rows were, whose key is the row's outer element's)
-                var j = _joinRows[fe.JoinGroupOf].read ?? throw new NotTranslated("a GroupJoin's group not of its rows read here");
-                var rv = new KVar(Declare(Local(fe.JoinGroupOf), fe.JoinGroupOf.Type));
-                var i = Atom();
-                var inner = new LSeq
-                {
-                    Length = new KVar(j.innerCount),
-                    Elem = KAbs.Of(i, Sel(j.innerMap, i)),
-                    Type = j.innerType,
-                };
-                var outerElem = Sel(j.outerMap, rv);
-                var x = Atom();
-                seq = Filter(inner, KAbs.Of(x, SameValue(Apply(j.ikey, x), Apply(j.okey, outerElem), j.okey.Item1.Type)), at);
-            }
-            else if (Unconverted(fe.Query) is IInvocationOperation gj && gj.TargetMethod.Name == "GroupJoin" && gj.Arguments.Length == 5)
-            {
-                // (a GroupJoin: a row for each outer element, in order, its group the inner ones of its key; both read now)
-                var args = gj.Arguments.OrderBy(a => a.Parameter.Ordinal).ToList();
-                var outer = Sequence(args[0].Value);
-                var innerSrc = Sequence(args[1].Value);
-                var (okey, ikey) = (LambdaArg(gj, 2), LambdaArg(gj, 3));
-                var oc = Declare("t$" + _temps++, _model.Compilation.GetSpecialType(SpecialType.System_Int32));
-                Emit(KAssign.Of(oc, outer.Length));
-                var ic = Declare("t$" + _temps++, _model.Compilation.GetSpecialType(SpecialType.System_Int32));
-                Emit(KAssign.Of(ic, innerSrc.Length));
-                var read = (outerMap: ReadIntoMap(outer, at), outerCount: oc, innerMap: ReadIntoMap(innerSrc, at), innerCount: ic, okey, ikey, outerType: outer.Type, innerType: innerSrc.Type);
-                foreach (var l in _forEachOf.Where(kv => kv.Value == fe).Select(kv => kv.Key))
-                {
-                    _joinRows[l] = (_joinRows[l].join, _joinRows[l].members, read);
-                }
-                var i = Atom();
-                seq = new LSeq
-                {
-                    Length = new KVar(oc),
-                    Elem = KAbs.Of(i, i),
-                    Type = fe.Element,
-                };
-            }
-            else if (Unconverted(fe.Query) is IInvocationOperation gb && gb.TargetMethod.Name == "GroupBy" && gb.Arguments.Length == 2 && IsGrouping(fe.Element))
+            else if (Unconverted(fe.Query) is IInvocationOperation gb && gb.TargetMethod.Name == "GroupBy" && gb.Arguments.Length == 2 && IsGrouping(fe.Element) && OfDatabase(gb))
             {
                 var source = Sequence(gb.Arguments.First(a => a.Parameter.Ordinal == 0).Value);
                 var key = LambdaArg(gb, 1);
@@ -1944,62 +2233,6 @@ namespace CsVerify.Verifier.Boogie
             Emit(KAssign.Of(fe.Index, KLit.Zero));
         }
 
-        private string ReadIntoMap(LSeq sq, SyntaxNode at)
-        {
-            var map = LinqMap("[int]" + TypeOf(sq.Type));
-            var i = Atom();
-            LinqFact(Over(KLit.Zero, sq.Length, i, Eq(Sel(map, i), sq.Elem.At(i))), at);
-            return map;
-        }
-
-        /// <summary>A GroupJoin's rows by their variable: the query, what each member of a row is (the outer element, or the group), and what was read where the loop started.</summary>
-        private readonly Dictionary<ILocalSymbol, (IInvocationOperation join, Dictionary<string, string> members,
-            (string outerMap, string outerCount, string innerMap, string innerCount, (IOperation, IParameterSymbol, IParameterSymbol) okey, (IOperation, IParameterSymbol, IParameterSymbol) ikey, ITypeSymbol outerType, ITypeSymbol innerType)? read)> _joinRows =
-            new Dictionary<ILocalSymbol, (IInvocationOperation, Dictionary<string, string>, (string, string, string, string, (IOperation, IParameterSymbol, IParameterSymbol), (IOperation, IParameterSymbol, IParameterSymbol), ITypeSymbol, ITypeSymbol)?)>(SymbolEqualityComparer.Default);
-
-        /// <summary>A GroupJoin's result selector, (c, os) => new { c, os }: each member of the row, "outer" or "group".</summary>
-        private static Dictionary<string, string> JoinRowMembers(IInvocationOperation join)
-        {
-            var arg = Unconverted(join.Arguments.First(a => a.Parameter.Ordinal == 4).Value);
-            if (arg is IDelegateCreationOperation dc)
-            {
-                arg = Unconverted(dc.Target);
-            }
-            if (!(arg is IAnonymousFunctionOperation f) || f.Symbol.Parameters.Length != 2 || f.Body.Operations.Length != 1 ||
-                !(f.Body.Operations[0] is IReturnOperation { ReturnedValue: var rv } && Unconverted(rv) is IAnonymousObjectCreationOperation ao))
-            {
-                throw new NotTranslated("a GroupJoin whose result isn't an anonymous object of its row and its group");
-            }
-            var members = new Dictionary<string, string>();
-            foreach (var init in ao.Initializers)
-            {
-                if (!(init is ISimpleAssignmentOperation { Target: IPropertyReferenceOperation tp, Value: var v } && Unconverted(v) is IParameterReferenceOperation pr))
-                {
-                    throw new NotTranslated("a GroupJoin's result member that isn't its row or its group");
-                }
-                members[tp.Property.Name] = SymbolEqualityComparer.Default.Equals(pr.Parameter, f.Symbol.Parameters[0]) ? "outer" : "group";
-            }
-            return members;
-        }
-
-        /// <summary>A GroupJoin row's outer member (row.c): the outer element at the row's index; null for anything else.</summary>
-        private KExpr JoinRowMember(IPropertyReferenceOperation p)
-        {
-            if (!(p.Instance is ILocalReferenceOperation l) || !_joinRows.TryGetValue(l.Local, out var row) || !row.members.TryGetValue(p.Property.Name, out var kind))
-            {
-                return null;
-            }
-            if (kind != "outer")
-            {
-                throw new NotTranslated("a GroupJoin's group other than as a foreach's");
-            }
-            if (row.read == null)
-            {
-                throw new NotTranslated("a GroupJoin's row not read here");
-            }
-            return Sel(row.read.Value.outerMap, new KVar(Declare(Local(l.Local), l.Local.Type)));
-        }
-
         /// <summary>A group's Key: its first element's key.</summary>
         private KExpr GroupKey(ILocalSymbol g)
         {
@@ -2011,9 +2244,10 @@ namespace CsVerify.Verifier.Boogie
         }
 
         /// <summary>The sequence a lambda's value is (an array, a List): its length and elements.</summary>
-        private LSeq Inner(KExpr value, IOperation body)
+        private LSeq Inner(KExpr value, IOperation body) => Inner(value, Unconverted(body).Type);
+
+        private LSeq Inner(KExpr value, ITypeSymbol type)
         {
-            var type = Unconverted(body).Type;
             var elem = ElementOf(type);
             if (IsArray(type))
             {
@@ -2021,7 +2255,7 @@ namespace CsVerify.Verifier.Boogie
                 return new LSeq
                 {
                     Length = Length(value),
-                    Elem = KAbs.Of(i, Sel(Elements(type), value, i)),
+                    Elem = KAbs.Of(i, FromItem(Sel(Elements(type), value, i), elem)),
                     Type = elem,
                 };
             }
@@ -2035,7 +2269,7 @@ namespace CsVerify.Verifier.Boogie
                 return new LSeq
                 {
                     Length = Sel(SizeMap, value),
-                    Elem = KAbs.Of(i, Sel(ModelOf("Items", (INamedTypeSymbol)type).Name, value, i)),
+                    Elem = KAbs.Of(i, FromItem(Sel(ModelOf("Items", (INamedTypeSymbol)type).Name, value, i), elem)),
                     Type = elem,
                 };
             }
@@ -2049,8 +2283,8 @@ namespace CsVerify.Verifier.Boogie
         /// <param name="whole">each inner sequence the same, whatever the element (a join's): its offsets are what the result is</param>
         private LSeq Flatten(LSeq src, KVar outerIndex, LSeq inner, SyntaxNode at, out KAbs outer, out KAbs within, bool whole = false)
         {
-            var o = new KVar(LinqMap("[int]int"));
-            var ov = new KVar(LinqMap("[int]int"));
+            var o = LinqMapTerm("int", "int");
+            var ov = LinqMapTerm("int", "int");
             var n = src.Length;
             ShapeFact(Eq(Sel(o, KLit.Zero), KLit.Zero), at);
             var j = Atom();
@@ -2067,6 +2301,28 @@ namespace CsVerify.Verifier.Boogie
             var a = Atom();
             var b = Atom();
             ShapeFact(Over(KLit.Zero, Plus(n, KLit.One), a, Over(a, Plus(n, KLit.One), b, Le(Sel(o, a), Sel(o, b)))), at);
+            // (Dafny's literals, of the offsets: a function's call on literals is one. An offset is a literal where its
+            // index is and the lengths before it are, so the whole's length is where the outer sequence's and each inner
+            // one's are: at a literal index the one before is one too, down to the first, and from the first offset up
+            // each next one is, by a literal length)
+            var ln = LinqMapTerm("int", "int");
+            var k = Atom();
+            var named = Over(KLit.Zero, n, k, Eq(Sel(ln, k), inner.With(outerIndex, k).Length), trigger: new KExpr[] { Sel(o, k) });
+            if (whole)
+            {
+                ShapeFact(named, at);
+            } else
+            {
+                LinqFact(named, at);
+            }
+            ShapeFact(Eq(Literal(Sel(o, KLit.Zero)), Sel(o, KLit.Zero)), at);
+            var d = Atom();
+            var before = Minus(d, KLit.One);
+            ShapeFact(Over(KLit.One, Plus(n, KLit.One), d, AndAlso(Eq(Literal(before), before), Le(Sel(o, before), Sel(o, d))),
+                trigger: new KExpr[] { new KOp("$pattern", Sel(o, d), Literal(d)) }), at);
+            var u = Atom();
+            ShapeFact(Over(KLit.Zero, n, u, Eq(Literal(Sel(o, Plus(u, KLit.One))), Sel(o, Plus(u, KLit.One))),
+                trigger: new KExpr[] { new KOp("$pattern", Literal(Sel(o, u)), Literal(u), Literal(Sel(ln, u))) }), at);
             var i2 = Atom();
             ShapeFact(Over(KLit.Zero, Sel(o, n), i2, AndAlso(Between(KLit.Zero, Sel(ov, i2), n), AndAlso(Le(Sel(o, Sel(ov, i2)), i2), Lt(i2, Sel(o, Plus(Sel(ov, i2), KLit.One)))))), at);
             var i = Atom();
@@ -2110,6 +2366,19 @@ namespace CsVerify.Verifier.Boogie
             {
                 return new KOp("streq", a, b);
             }
+            // (a nullable scalar: one reference for each value, and null for none, so the same reference)
+            if (IsNullableValue(t) && Scalar(Underlying(t)))
+            {
+                return Eq(a, b);
+            }
+            // (a float's, as double.Equals has it: == but that NaN equals NaN, so equal but for a zero's sign. Said as
+            // the same magnitude, and the same value or a zero: that is the same relation, and one the solver decides
+            // from the values' equality, where "== or both NaN" has it compare two values it knows nothing of)
+            if (IsFloating(t))
+            {
+                var n = FloatSize(t);
+                return AndAlso(Eq(new KOp("$fp.abs" + n, a), new KOp("$fp.abs" + n, b)), OrElse(Eq(a, b), new KOp("$fp.isZero" + n, a)));
+            }
             throw new NotTranslated("LINQ's equality of " + t);
         }
 
@@ -2125,29 +2394,118 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         private KAbs Unseen(KExpr n, KAbs same, SyntaxNode at)
         {
-            var first = new KVar(LinqMap("[int]bool"));
-            var seen = new KVar(LinqMap("[int]int"));
+            var first = LinqMapTerm("bool", "int");
+            var seen = LinqMapTerm("int", "int");
             var j2 = Atom();
             var k = Atom();
             LinqFact(Over(KLit.Zero, n, j2, Implies(Sel(first, j2), Over(KLit.Zero, j2, k, Not(same.At(k, j2))))), at);
             var j3 = Atom();
-            LinqFact(Over(KLit.Zero, n, j3, Implies(Not(Sel(first, j3)), AndAlso(Between(KLit.Zero, Sel(seen, j3), j3), same.At(Sel(seen, j3), j3)))), at);
+            // (each use of this names an element the solver hadn't, seen[j], of which every fact of the source's elements
+            // is then an instance, this one too: used of the elements the program names and of few made from them, Late)
+            LinqFact(Over(KLit.Zero, n, j3, Implies(Not(Sel(first, j3)), AndAlso(Between(KLit.Zero, Sel(seen, j3), j3), same.At(Sel(seen, j3), j3))), weight: Late), at);
+            // (at a literal index of a sequence of literal length it is used at once: the one it names is before it, so
+            // over a sequence written out the first occurrences are computed, as far as its length; the length named,
+            // for the trigger)
+            var length = LinqMapTerm("int");
+            LinqFact(Eq(length, n), at);
+            var j4 = Atom();
+            LinqFact(Over(KLit.Zero, n, j4, Implies(Not(Sel(first, j4)), AndAlso(Between(KLit.Zero, Sel(seen, j4), j4), same.At(Sel(seen, j4), j4))),
+                trigger: new KExpr[] { new KOp("$pattern", Sel(first, j4), Literal(j4), Literal(length)) }), at);
             var j = Atom();
             return KAbs.Of(j, Sel(first, j));
         }
 
         /// <summary>
-        /// Of a filter, where at most one element matching is to be shown: two matches are at two indices, the first
-        /// before the second (what its facts say; said of indices 0 and 1, for the solver to find them).
+        /// For a fact that makes a new element of each one it is used of: the solver uses it late and not deep (a
+        /// quantifier's weight, which adds to the cost of each instance: only of terms made in few steps).
         /// </summary>
-        private void AtMostOneHint(LSeq s, SyntaxNode at)
+        private const int Late = 16;
+
+        /// <summary>
+        /// A running value over a sequence (a filter's count of matches, a sum's partial sums, a fold's accumulator),
+        /// as Dafny has a recursive function: with fuel. Its value at an index is of a layer: at `from` the seed, at
+        /// j + 1 the step of its value at j and element j, said of a layer $LS(ly) by the layer ly below it, and of
+        /// every layer what it is of the one below. So the recurrence unfolds back from an index only as many steps
+        /// as the term naming it has layers, however long the sequence is: a proof that fails ends. At: at the layer
+        /// the program reads it at; Kept: at the bottom one, for what is said of every index, which unfolds nothing.
+        /// The layer is the last index (map[j][ly]), as it is a function's argument in Dafny: two layers are two
+        /// index terms, never one array, which the solver would take two equal maps to be.
+        /// </summary>
+        private (Func<KExpr, KExpr> At, Func<KExpr, KExpr> Kept) Running(string type, KExpr from, KExpr seed, KExpr n, Func<KExpr, KExpr, KExpr> step, SyntaxNode at, bool length = false)
         {
-            if (s.Index == null)
-            {
-                return;
-            }
-            LinqFact(Implies(Ge(s.Length, new KLit("2")), Lt(s.Index.At(KLit.Zero), s.Index.At(KLit.One))), at);
+            var layers = RunningLayers(type);
+            Recurs(layers, from, seed, n, step, at, length);
+            return ReadsOf(layers);
         }
+
+        /// <summary>
+        /// A running value read in the step of another (a count in a sum's selector) is read at one layer there, as a
+        /// function called in another's body has fuel 1 in Dafny: each step of the outer one unfolds the inner one
+        /// once, not as far as the program's own reads do. (Every layer is one value: only what unfolds changes.)
+        /// </summary>
+        private sealed class InAStep : KRewriter
+        {
+            protected override KExpr Rebuild(KExpr e) =>
+                e is KOp { Op: "$LS", Args: [KOp { Op: "$LS" }] } ? new KOp("$LS", new KLit("$LZ")) : base.Rebuild(e);
+        }
+
+        /// <summary>A running value's map (Running), before its recurrence is said (Recurs).</summary>
+        private KExpr RunningLayers(string type) => LinqMapTerm(type, "int", "LayerType");
+
+        /// <summary>A running value at an index and a layer: one read of both.</summary>
+        private static KExpr At(KExpr layers, KExpr index, KExpr layer) => new KOp("sel2", layers, index, layer);
+
+        private static (Func<KExpr, KExpr> At, Func<KExpr, KExpr> Kept) ReadsOf(KExpr layers)
+        {
+            KExpr top = new KLit("$LZ");
+            for (int k = 0; k < Fuel; k++)
+            {
+                top = new KOp("$LS", top);
+            }
+            return (i => At(layers, i, top), i => At(layers, i, new KLit("$LZ")));
+        }
+
+        /// <summary>
+        /// A running value's recurrence (Running): a recursive function of the index. And Dafny's literal axiom of
+        /// one, which unfolds a function applied to literals without spending fuel: at an index that is a literal
+        /// ($lit), the step back is at the same layer, and the index before is a literal too (a literal less one).
+        /// So over a sequence whose length the program writes (an array's or a collection's initializer, a string,
+        /// a.Length == 3) the value unfolds whole, and over any other as far as its layers go. length: the value
+        /// is itself a length (a filter's count), a literal where its index is, as a function's call on literals.
+        /// </summary>
+        private void Recurs(KExpr layers, KExpr from, KExpr seed, KExpr n, Func<KExpr, KExpr, KExpr> step, SyntaxNode at, bool length = false)
+        {
+            var name = "ly$" + _atoms++;
+            var ly = new KVar(name);
+            KExpr Upper(KExpr index) => At(layers, index, new KOp("$LS", ly));
+            KQuant Layers(KExpr body, params KExpr[] triggers) => KQuant.Over(true, name, "LayerType", null, body, triggers);
+            ShapeFact(Layers(Eq(At(layers, from, ly), seed), At(layers, from, ly)), at);
+            var j = Atom();
+            // (of an index and a layer, one quantifier of both: one step back is one use of it)
+            KExpr Both(KVar index, KExpr body, params KExpr[] triggers) =>
+                KQuant.BlockWith(index.Name, "int", Layers(body, triggers.Length == 0 ? new[] { Upper(index) } : triggers));
+            ShapeFact(Both(j, Eq(Upper(j), At(layers, j, ly))), at);
+            var j2 = Atom();
+            var before = Minus(j2, KLit.One);
+            // (the step, made once: of the value before, whichever layer that is read at)
+            var prior = Atom();
+            var stepped = KAbs.Of(prior, new InAStep().Visit(step(prior, before)));
+            var within = Between(Plus(from, KLit.One), j2, Plus(n, KLit.One));
+            LinqFact(Both(j2, Implies(within, Eq(Upper(j2), stepped.At(At(layers, before, ly))))), at);
+            var unfolded = AndAlso(Eq(Upper(j2), stepped.At(Upper(before))), Eq(Literal(before), before));
+            LinqFact(Both(j2, Implies(within, length ? AndAlso(unfolded, Eq(Literal(Upper(j2)), Upper(j2))) : unfolded), new KOp("$pattern", Upper(j2), Literal(j2))), at);
+            // (its last value is named at the layer the program reads it at wherever it is spoken of, so that it unfolds
+            // there: of each of the indices a comprehension is compiled under, where the facts of that one are used)
+            var (read, kept) = ReadsOf(layers);
+            ShapeFact(Eq(read(n), kept(n)), at);
+        }
+
+        /// <summary>
+        /// The layers a running value is read at: how far back its recurrence unfolds from an index the program names.
+        /// Two, as Dafny reads a function where it is asserted of; up to an index that is a literal it unfolds whole
+        /// (Recurs), as a function of literals does there. CSVERIFY_FUEL: another number.
+        /// </summary>
+        private static readonly int Fuel = int.TryParse(Environment.GetEnvironmentVariable("CSVERIFY_FUEL"), out int fuel) ? fuel : 2;
 
         /// <summary>A filter by a predicate of the elements (a term over the element).</summary>
         private LSeq Filter(LSeq src, KAbs pred, SyntaxNode at)
@@ -2162,35 +2520,35 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         private LSeq FilterAt(LSeq src, KAbs keep, SyntaxNode at)
         {
-            var c = new KVar(LinqMap("[int]int"));
-            var ix = new KVar(LinqMap("[int]int"));
+            var ix = LinqMapTerm("int", "int");
             var n = src.Length;
-            ShapeFact(Eq(Sel(c, KLit.Zero), KLit.Zero), at);
-            var j2 = Atom();
-            LinqFact(Over(KLit.Zero, n, j2, Eq(Sel(c, Plus(j2, KLit.One)), Plus(Sel(c, j2), Ite(keep.At(j2), KLit.One, KLit.Zero)))), at);
+            var (count, c) = Running("int", KLit.Zero, KLit.Zero, n, (matches, at2) => Plus(matches, Ite(keep.At(at2), KLit.One, KLit.Zero)), at, length: true);
             var j3 = Atom();
-            ShapeFact(Over(KLit.Zero, Plus(n, KLit.One), j3, AndAlso(Le(KLit.Zero, Sel(c, j3)), Le(Sel(c, j3), j3))), at);
+            ShapeFact(Over(KLit.Zero, Plus(n, KLit.One), j3, AndAlso(Le(KLit.Zero, c(j3)), Le(c(j3), j3))), at);
             var j = Atom();
-            LinqFact(Over(KLit.Zero, n, j, Implies(keep.At(j), Eq(Sel(ix, Sel(c, j)), j))), at);
+            LinqFact(Over(KLit.Zero, n, j, Implies(keep.At(j), Eq(Sel(ix, c(j)), j))), at);
             var i2 = Atom();
-            LinqFact(Over(KLit.Zero, Sel(c, n), i2, AndAlso(AndAlso(Between(KLit.Zero, Sel(ix, i2), n), keep.At(Sel(ix, i2))), Eq(Sel(c, Sel(ix, i2)), i2))), at);
+            LinqFact(Over(KLit.Zero, c(n), i2, AndAlso(AndAlso(Between(KLit.Zero, Sel(ix, i2), n), keep.At(Sel(ix, i2))), Eq(c(Sel(ix, i2)), i2))), at);
             // (of a tracked query's, known only where the context tracked none: each match is one of the source's
             // elements, whatever the rows hold)
             if (_known != null)
             {
                 var i5 = Atom();
-                ShapeFact(Over(KLit.Zero, Sel(c, n), i5, Between(KLit.Zero, Sel(ix, i5), n)), at);
+                ShapeFact(Over(KLit.Zero, c(n), i5, Between(KLit.Zero, Sel(ix, i5), n)), at);
             }
+            // (ix is the Skolem function of "there is an i-th match", and its facts are used where a proof names ix[i].
+            // A proof of at most one match names none: it refutes "two match", so those two witnesses are named here)
+            LinqFact(Implies(Ge(count(n), KLit.Of(2)), Lt(Sel(ix, KLit.Zero), Sel(ix, KLit.One))), at);
             // (of two indices there are: one alone would make the next, and so on without end)
             var i3 = Atom();
             var pattern = new KOp("$pattern", Sel(ix, i3), Sel(ix, Plus(i3, KLit.One)));
-            var increasing = Over(KLit.Zero, Minus(Sel(c, n), KLit.One), i3, Lt(Sel(ix, i3), Sel(ix, Plus(i3, KLit.One))), trigger: new KExpr[] { pattern });
+            var increasing = Over(KLit.Zero, Minus(c(n), KLit.One), i3, Lt(Sel(ix, i3), Sel(ix, Plus(i3, KLit.One))), trigger: new KExpr[] { pattern });
             LinqFact(increasing, at);
             var i4 = Atom();
             var i = Atom();
             return new LSeq
             {
-                Length = Sel(c, n),
+                Length = count(n),
                 Elem = KAbs.Of(i4, src.Elem.At(Sel(ix, i4))),
                 Type = src.Type,
                 Index = KAbs.Of(i, Sel(ix, i)),
@@ -2204,8 +2562,8 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         private LSeq Sort(LSeq src, List<((IOperation, IParameterSymbol, IParameterSymbol) key, ITypeSymbol type, bool down)> keys, SyntaxNode at)
         {
-            var p = new KVar(LinqMap("[int]int"));
-            var qv = new KVar(LinqMap("[int]int"));
+            var p = LinqMapTerm("int", "int");
+            var qv = LinqMapTerm("int", "int");
             var n = src.Length;
             var i2 = Atom();
             ShapeFact(Over(KLit.Zero, n, i2, AndAlso(Between(KLit.Zero, Sel(p, i2), n), Eq(Sel(qv, Sel(p, i2)), i2))), at);
@@ -2327,6 +2685,16 @@ namespace CsVerify.Verifier.Boogie
         }
 
         /// <summary>A collection's model by name, declared with the collection's others.</summary>
+        /// <summary>The first elements of a sequence a collection gives (a set's members, a dictionary's keys or values) are values of their type: an integer type's within its range.</summary>
+        private void OfItsType(KExpr sequence, KExpr count, ITypeSymbol element, SyntaxNode at)
+        {
+            if (IsIntegral(element))
+            {
+                var i = Atom();
+                ShapeFact(Over(KLit.Zero, count, i, InRange(Sel(sequence, i), element)), at);
+            }
+        }
+
         private string Model(string model, ITypeSymbol collection)
         {
             foreach (var m in ModelsOf((INamedTypeSymbol)collection))
@@ -2336,6 +2704,9 @@ namespace CsVerify.Verifier.Boogie
             return ModelOf(model, (INamedTypeSymbol)collection).Name;
         }
 
+        /// <summary>A member's definition was read for where it throws: only its value is made here (LinqCore).</summary>
+        private bool _valueOnly;
+
         private KExpr LinqCore(IInvocationOperation call, string name, ITypeSymbol resultType)
         {
             var m = call.TargetMethod;
@@ -2344,6 +2715,27 @@ namespace CsVerify.Verifier.Boogie
             // (a CancellationToken an async form takes says nothing of what it gives)
             var args = call.Arguments.OrderBy(a => a.Parameter.Ordinal).Where(a => !IsToken(a.Parameter.Type)).ToList();
             var at = call.Syntax;
+            // (a member whose definition is read, Lowering.Queries: the value its definition gives)
+            if (name == m.Name && !_valueOnly && ReadByDefinition(call, sequence: false) is KExpr defined)
+            {
+                if (!ReferenceEquals(defined, Unspecified))
+                {
+                    return LinqValue(defined, callType, at);
+                }
+                // (its definition says where it throws, read above, and nothing of its value: the value is the kernel's
+                // construction below, of lambdas the definition applied and checked)
+                _valueOnly = true;
+                _fromDefinition++;
+                try
+                {
+                    return LinqCore(call, name, resultType);
+                }
+                finally
+                {
+                    _valueOnly = false;
+                    _fromDefinition--;
+                }
+            }
             switch (name)
             {
                 case "ToArray" when args.Count == 1 && IsArray(callType):
@@ -2353,7 +2745,7 @@ namespace CsVerify.Verifier.Boogie
                     DistinctKeys(args[0].Value, s, at);
                     var t = Declare("t$" + _temps++, callType);
                     Emit(KNew.Of(t, callType, s.Length, cells:
-                        MapLambda("j$", "int", Ite(Between(KLit.Zero, new KVar("j$"), s.Length), s.Elem.At(new KVar("j$")), new KLit(Default(s.Type) is KLit d ? d.Text : "0")))));
+                        MapLambda("j$", "int", Ite(Between(KLit.Zero, new KVar("j$"), s.Length), s.Elem.At(new KVar("j$")), Default(s.Type) as KLit ?? KLit.Zero))));
                     return new KVar(t);
                 }
                 case "ToList" when args.Count == 1 && IsList(callType):
@@ -2362,7 +2754,7 @@ namespace CsVerify.Verifier.Boogie
                     DistinctRows(args[0].Value, s, at);
                     DistinctKeys(args[0].Value, s, at);
                     var t = Declare("t$" + _temps++, callType);
-                    Emit(KNewCollection.Of(t, (Model("Items", callType), MapLambda("j$", "int", s.Elem.At(new KVar("j$")))), (SizeMap, s.Length)));
+                    Emit(KNewCollection.Of(t, (Model("Items", callType), MapLambda("j$", "int", ToItem(s.Elem.At(new KVar("j$")), ((INamedTypeSymbol)callType).TypeArguments[0]))), (SizeMap, s.Length)));
                     return new KVar(t);
                 }
                 // (a new set: its members are what some element is; as many as the elements where no two are the
@@ -2371,7 +2763,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     var s = Sequence(args[0].Value);
                     var elem = ((INamedTypeSymbol)callType).TypeArguments[0];
-                    var n = new KVar(LinqMap("int"));
+                    var n = LinqMapTerm("int");
                     ShapeFact(AndAlso(Le(KLit.Zero, n), Le(n, s.Length)), at);
                     ShapeFact(Implies(Gt(s.Length, KLit.Zero), Gt(n, KLit.Zero)), at);
                     var i2 = Atom();
@@ -2381,7 +2773,7 @@ namespace CsVerify.Verifier.Boogie
                     var i = Atom();
                     Emit(KNewCollection.Of(
                         t,
-                        (Model("Members", callType), MapLambda("k$", BoogieOf(Kind(elem)), Over(KLit.Zero, s.Length, i, Eq(Keyed(s.Elem.At(i), elem), new KVar("k$")), forall: false))),
+                        (Model("Members", callType), MapLambda("k$", StoredType(elem), Over(KLit.Zero, s.Length, i, Eq(Key(s.Elem.At(i), elem), new KVar("k$")), forall: false))),
                         (SizeMap, n)));
                     return new KVar(t);
                 }
@@ -2399,12 +2791,16 @@ namespace CsVerify.Verifier.Boogie
                 // (a dictionary, of the library's: only where it throws, a key that's null or an earlier one's, as its definition says)
                 case "ToDictionary" when args.Count is 2 or 3 && _inDatabase == 0 && IsCollection(callType) && LambdaArg(call, 1) is var kf && kf.p2 == null:
                 {
-                    var s = Sequence(args[0].Value);
-                    var keyType = kf.body.Type;
-                    var i = Atom();
-                    var j = Atom();
-                    CheckPrecondition(Over(KLit.Zero, s.Length, i, AndAlso(IsNullable(keyType) ? NotNull(Apply(kf, s.Elem.At(i))) : KLit.True,
-                                                                    Not(Over(KLit.Zero, i, j, SameValue(Apply(kf, s.Elem.At(j)), Apply(kf, s.Elem.At(i)), keyType), forall: false)))), "Spec.Forall(0, Q.Count(source), i => keySelector(Q.At(source, i)) != null && Q.Unseen(Select(source, keySelector), i))", at, name);
+                    // (where it throws: its definition's, where that was read)
+                    if (!_valueOnly)
+                    {
+                        var s = Sequence(args[0].Value);
+                        var keyType = kf.body.Type;
+                        var i = Atom();
+                        var j = Atom();
+                        CheckPrecondition(Over(KLit.Zero, s.Length, i, AndAlso(IsNullable(keyType) ? NotNull(Apply(kf, s.Elem.At(i))) : KLit.True,
+                                                                        Not(Over(KLit.Zero, i, j, SameValue(Apply(kf, s.Elem.At(j)), Apply(kf, s.Elem.At(i)), keyType), forall: false)))), "Spec.Forall(0, Q.Count(source), i => keySelector(Q.At(source, i)) != null && Q.Unseen(Select(source, keySelector), i))", at, name);
+                    }
                     var d = Declare("t$" + _temps++, callType);
                     Emit(KHavoc.Of(d));
                     ShapeFact(NotNull(new KVar(d)), at);
@@ -2428,7 +2824,6 @@ namespace CsVerify.Verifier.Boogie
                 case "First" or "Last" or "FirstOrDefault" or "LastOrDefault" when args.Count <= 2:
                 {
                     var s = FilteredSequence(true, args, call, at);
-                    ByKey(call, () => { AtMostOneHint(s, at); return 0; });
                     DatabaseOrder(call, args[0].Value, s.Length);
                     var pos = name.StartsWith("First") ? KLit.Zero : (KExpr)Minus(s.Length, KLit.One);
                     if (!name.EndsWith("OrDefault"))
@@ -2446,7 +2841,6 @@ namespace CsVerify.Verifier.Boogie
                 {
                     // (one, or with OrDefault none, else InvalidOperationException: its precondition)
                     var s = FilteredSequence(true, args, call, at);
-                    ByKey(call, () => { AtMostOneHint(s, at); return 0; });
                     var src = args.Count == 1 ? "Q.Count(source)" : "Q.Count(Where(source, predicate))";
                     if (name == "Single")
                     {
@@ -2529,14 +2923,11 @@ namespace CsVerify.Verifier.Boogie
                 {
                     var s = MappedSequence(args, call, callType);
                     // (every partial sum in range: .NET adds them checked)
-                    var acc = new KVar(LinqMap("[int]int"));
-                    LinqFact(Eq(Sel(acc, KLit.Zero), KLit.Zero), at);
-                    var j2 = Atom();
-                    LinqFact(Over(KLit.Zero, s.Length, j2, Eq(Sel(acc, Plus(j2, KLit.One)), Plus(Sel(acc, j2), s.Elem.At(j2)))), at);
+                    var (acc, _) = Running("int", KLit.Zero, KLit.Zero, s.Length, (sum, j2) => Plus(sum, s.Elem.At(j2)), at);
                     var (lo, hi) = Range(callType.SpecialType);
                     var j = Atom();
-                    CheckPrecondition(Over(KLit.Zero, Plus(s.Length, KLit.One), j, AndAlso(Le(Number(lo), Sel(acc, j)), Le(Sel(acc, j), Number(hi)))), "every partial sum in range", at, name);
-                    return LinqValue(Sel(acc, s.Length), callType, at);
+                    CheckPrecondition(Over(KLit.Zero, Plus(s.Length, KLit.One), j, AndAlso(Le(Number(lo), acc(j)), Le(acc(j), Number(hi)))), "every partial sum in range", at, name);
+                    return LinqValue(acc(s.Length), callType, at);
                 }
                 // (decimals: added in order from 0, each sum rounded where it isn't representable, as decimal + is;
                 // what it gives is a decimal, so one past MaxValue, which throws, isn't given)
@@ -2547,11 +2938,8 @@ namespace CsVerify.Verifier.Boogie
                     {
                         throw new NotTranslated("LINQ's Sum of " + s.Type);
                     }
-                    var acc = new KVar(LinqMap("[int]int"));
-                    LinqFact(Eq(Sel(acc, KLit.Zero), KLit.Zero), at);
-                    var j = Atom();
-                    LinqFact(Over(KLit.Zero, s.Length, j, Eq(Sel(acc, Plus(j, KLit.One)), new KOp("$dround", Plus(Sel(acc, j), s.Elem.At(j))))), at);
-                    return LinqValue(Sel(acc, s.Length), callType, at);
+                    var (acc, _) = Running("int", KLit.Zero, KLit.Zero, s.Length, (sum, j) => new KOp("$dround", Plus(sum, s.Elem.At(j))), at);
+                    return LinqValue(acc(s.Length), callType, at);
                 }
                 // (floating point: IEEE, added in order from 0.0, rounded at each step, as .NET adds them)
                 // (a fold, as its definition is: Q.Fold(Skip(source, 1), Q.At(source, 0), func) without a seed, which
@@ -2574,11 +2962,8 @@ namespace CsVerify.Verifier.Boogie
                     {
                         (seed, from) = (Expr(args[1].Value), KLit.Zero);
                     }
-                    var acc = new KVar(LinqMap("[int]" + TypeOf(callType)));
-                    LinqFact(Eq(Sel(acc, from), seed), at);
-                    var j = Atom();
-                    LinqFact(Over(from, s.Length, j, Eq(Sel(acc, Plus(j, KLit.One)), Apply(f, Sel(acc, j), s.Elem.At(j)))), at);
-                    return LinqValue(Sel(acc, s.Length), callType, at);
+                    var (acc, _) = Running(TypeOf(callType), from, seed, s.Length, (folded, j) => Apply(f, folded, s.Elem.At(j)), at);
+                    return LinqValue(acc(s.Length), callType, at);
                 }
                 case "Sum" or "Average" when args.Count <= 2 && callType.SpecialType == SpecialType.System_Double:
                 {
@@ -2590,22 +2975,16 @@ namespace CsVerify.Verifier.Boogie
                     var count = new KOp("$fp.ofReal64", new KOp("$toreal", s.Length));
                     if (s.Type.SpecialType == SpecialType.System_Double)
                     {
-                        var acc = new KVar(LinqMap("[int]float53e11"));
-                        LinqFact(Eq(Sel(acc, KLit.Zero), FloatLiteral(0.0, callType)), at);
-                        var j = Atom();
-                        LinqFact(Over(KLit.Zero, s.Length, j, Eq(Sel(acc, Plus(j, KLit.One)), new KOp("$fp.add64", Sel(acc, j), s.Elem.At(j)))), at);
-                        return LinqValue(name == "Sum" ? Sel(acc, s.Length) : new KOp("$fp.div64", Sel(acc, s.Length), count), callType, at);
+                        var (acc, _) = Running("float53e11", KLit.Zero, FloatLiteral(0.0, callType), s.Length, (added, j) => new KOp("$fp.add64", added, s.Elem.At(j)), at);
+                        return LinqValue(name == "Sum" ? acc(s.Length) : new KOp("$fp.div64", acc(s.Length), count), callType, at);
                     }
                     if (name == "Sum" || !IsIntegral(s.Type))
                     {
                         throw new NotTranslated("LINQ's " + name + " of " + s.Type);
                     }
                     // (an integer average: summed as long, exactly, then divided as doubles)
-                    var sum = new KVar(LinqMap("[int]int"));
-                    LinqFact(Eq(Sel(sum, KLit.Zero), KLit.Zero), at);
-                    var j2 = Atom();
-                    LinqFact(Over(KLit.Zero, s.Length, j2, Eq(Sel(sum, Plus(j2, KLit.One)), Plus(Sel(sum, j2), s.Elem.At(j2)))), at);
-                    return LinqValue(new KOp("$fp.div64", new KOp("$fp.ofReal64", new KOp("$toreal", Sel(sum, s.Length))), count), callType, at);
+                    var (sum, _) = Running("int", KLit.Zero, KLit.Zero, s.Length, (added, j2) => Plus(added, s.Elem.At(j2)), at);
+                    return LinqValue(new KOp("$fp.div64", new KOp("$fp.ofReal64", new KOp("$toreal", sum(s.Length))), count), callType, at);
                 }
                 // (a fold over an accumulator that is no scalar, a string built up: its step runs once for each element,
                 // changes nothing and takes whatever it is given; what the fold gives isn't known, but of its type)
@@ -2681,20 +3060,32 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>
         /// A query of LINQ to Objects as a value (returned, handed to a method): some sequence, not null, which reads its
         /// source and runs its lambdas when it is enumerated, wherever that is. So its lambdas are pure, and take any
-        /// element (none states a precondition); what it gives then isn't known here. Null where the call is no such query.
+        /// element: each is verified on its own, not of what the source holds here, and none states a precondition
+        /// (CSV1029). What it gives then isn't known here. Null where the call is no such query.
         /// </summary>
         private KExpr QueryAsValue(IInvocationOperation call, ITypeSymbol type)
         {
-            if (_inDatabase > 0 || !IsSequence(type) || !IsEnumerableCall(call.TargetMethod))
+            if (_inDatabase > 0 || !IsSequence(type) || !IsEnumerableCall(call.TargetMethod) && DefinitionOf(call.TargetMethod) == null)
             {
                 return null;
             }
-            if (call.DescendantsAndSelf().OfType<IAnonymousFunctionOperation>().Any(fn => _contractOf?.Invoke(fn.Symbol)?.Requires.Count > 0))
-            {
-                throw new NotTranslated("a query kept as a value whose lambda states a precondition: what it is called with, later, isn't known");
-            }
             // (as it reads now: its source evaluated, each lambda one a query can read)
             Sequence(call);
+            // (it runs when the query is enumerated, in whatever state that is: verified on its own, of any element,
+            // not of what the source holds here; a precondition it states isn't known to hold then)
+            foreach (var fn in call.DescendantsAndSelf().Select(o => o as IAnonymousFunctionOperation ?? (o is IFlowAnonymousFunctionOperation flow ? LambdaBySymbol(flow) : null)).Where(o => o != null).ToList())
+            {
+                if (fn.Body.Operations.Any(s => s is IExpressionStatementOperation { Operation: IInvocationOperation { TargetMethod: { Name: "Requires" } clause } } && SpecSymbols.IsSpecClass(clause.ContainingType)))
+                {
+                    Emit(KCheck.Of(KLit.False, "CSV1029", fn.Syntax,
+                        $"'{call.TargetMethod.Name}' may call this with anything (its query runs later), but its precondition might not hold for them all"));
+                }
+                // (a query a lambda gives is its caller's: a member that enumerates it there reads it where it applies the lambda)
+                if (_m.MethodKind != MethodKind.AnonymousFunction)
+                {
+                    _p.UncheckedLambdas.Add(fn.Symbol.OriginalDefinition);
+                }
+            }
             var q = Declare("t$" + _temps++, type);
             Emit(KHavoc.Of(q));
             Emit(KAssume.Of(NotNull(new KVar(q))));
@@ -2819,12 +3210,17 @@ namespace CsVerify.Verifier.Boogie
 
         private KExpr LinqValue(KExpr v, ITypeSymbol callType, SyntaxNode at)
         {
+            // (of each element of a comprehension: the term itself, no variable holds a value for each)
+            if (_lift.Count > 0)
+            {
+                return v;
+            }
             var t = Declare("t$" + _temps++, callType);
             Emit(KHavoc.Of(t));
             ShapeFact(Eq(new KVar(t), v), at);
             return new KVar(t);
         }
 
-        private void CheckPrecondition(KExpr cond, string text, SyntaxNode at, string name) => Emit(KCheck.Of(Named(cond), "CSV1001", at, $"precondition '{text}' of '{name}' might not hold"));
+        private void CheckPrecondition(KExpr cond, string text, SyntaxNode at, string name) => Emit(KCheck.Of(Named(Lifted(Leaving(cond))), "CSV1001", at, $"precondition '{text}' of '{name}' might not hold"));
     }
 }

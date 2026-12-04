@@ -288,6 +288,10 @@ namespace CsVerify
     {
         public static Ghost<T> Of<T>(T v) => new Ghost<T>(v);
     }
+
+    // (what Q says of its members: functions, whose code here is no part of a proof)
+    public sealed class PureAttribute : Attribute { }
+    public sealed class TrustedAttribute : Attribute { }
 }
 
 namespace CsVerify.Conformance

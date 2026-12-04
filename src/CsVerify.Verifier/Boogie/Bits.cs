@@ -1,5 +1,4 @@
 using System.Collections.Generic;
-using System.Globalization;
 using System.Linq;
 using System.Numerics;
 using Microsoft.CodeAnalysis;
@@ -24,15 +23,7 @@ namespace CsVerify.Verifier.Boogie
 
         private static BigInteger Pow2(int k) => BigInteger.One << k;
 
-        private static BigInteger? ConstOf(KExpr e)
-        {
-            if (!(e is KLit l))
-            {
-                return null;
-            }
-            var s = l.Text.Trim('(', ')');
-            return BigInteger.TryParse(s, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var v) ? v : (BigInteger?)null;
-        }
+        private static BigInteger? ConstOf(KExpr e) => (e as KLit)?.Number;
 
         private static (int width, bool signed) WidthOf(ITypeSymbol type) => (Widths[Sp(type)].bits, Widths[Sp(type)].signed);
 
@@ -211,9 +202,15 @@ namespace CsVerify.Verifier.Boogie
             }
         }
 
-        private static bool Bound(KExpr e) => e switch
+        /// <summary>
+        /// Does the term read a variable that isn't the procedure's own (a local, a parameter, one it captures, this,
+        /// the result): one that a quantifier, a let or a lambda around the term binds, which no statement before it
+        /// can speak of. What isn't arithmetic of variables counts as one.
+        /// </summary>
+        private bool Bound(KExpr e) => e switch
         {
-            KVar v => v.Name.StartsWith("q$"),
+            KVar v => !(v.Name is "this" or "result" || _p.Locals.Any(l => l.Name == v.Name) || _p.Captured.Any(c => c.input == v.Name) ||
+                        _m.Parameters.Any(p => Local(p) == v.Name)),
             KOp op => op.Args.Any(Bound),
             KLit => false,
             _ => true,

@@ -21,7 +21,7 @@ public static class A
         Spec.Requires(0 <= n && n <= 1000);
         Spec.Ensures<int>(r => r == n * (n + 1) / 2);
         int s = 0, i = 0;
-        while (i < n) { Spec.Invariant(0 <= i && i <= n && s == i * (i + 1) / 2); i++; s += i; }
+        while (i < n) { Spec.Invariant(0 <= i && i <= n && s == i * (i + 1) / 2); Arith.MulDistributes(i + 1, i, 2); Arith.MulMonotone(i, i + 1, 1000, 1001); i++; s += i; }
         return s;
     }
     public static long Wide(int x) { Spec.Ensures<long>(r => r == 2L * x); long y = x; return y + y; }
@@ -56,7 +56,7 @@ public static class A
     [Pure] public static int Max(int a, int b) => a > b ? a : b;
     [GhostFunction] public static int Fact(int n) { Spec.Requires(n >= 0); Spec.Decreases(n); return n == 0 ? 1 : n * Fact(n - 1); }
     public static int UseMax(int x) { Spec.Ensures<int>(r => r == Max(x, 0)); return x > 0 ? x : 0; }
-    public static void UnfoldsOnce() { Spec.Assert(Fact(3) == 6); }
+    public static void UnfoldsOnce(int n) { Spec.Requires(n >= 3); Spec.Assert(Fact(n) >= 6); } public static void Computes() { Spec.Assert(Fact(3) == 6); }
     public static void OutsideTheDomain() { Spec.Assert(Fact(-1) == 1); }
     [GhostFunction] public static int Up(int n) { Spec.Decreases(n); return n <= 0 ? 0 : Up(n + 1); }
     [Pure] public static int NoMeasure(int n) => n <= 0 ? 0 : NoMeasure(n - 1);
@@ -229,7 +229,7 @@ public class Square : Shape
 {
     public int Side;
     public Square(int side) : base(4) { Spec.Requires(0 <= side && side <= 1000); Spec.Ensures(Side == side && Sides == 4); Side = side; }
-    public override int Area() { return 0 <= Side && Side <= 1000 ? Side * Side : 0; }
+    public override int Area() { if (0 <= Side && Side <= 1000) { Arith.MulMonotone(Side, Side, 1000, 1000); return Side * Side; } return 0; }
 }
 public class Hole : Shape
 {
@@ -802,7 +802,7 @@ public static class Pw
                                         "Low", "TwiceU", "Neg", "UnfoldsOnce", "OutsideTheDomain", "Up", "NoMeasure", "Stuck" })
                 Assert.False(b["A." + bug].Verified, bug);
             foreach (var good in new[] { "Abs", "Sum", "Wide", "Twice", "UseAbsSafely", "Between", "Checked", "Truncates", "Remainder", "Fill", "First", "Wraps", "Read", "Make", "Has",
-                                         "Digit", "LowChecked", "LowWraps", "Max", "Fact", "UseMax", "CountDown" })
+                                         "Digit", "LowChecked", "LowWraps", "Max", "Fact", "UseMax", "CountDown", "Computes" })
                 Assert.True(b["A." + good].Verified, good);
         }
 

@@ -40,6 +40,15 @@ namespace CsVerify.Tests
         public void WrongFacts_AreRejected(string type, string fact) => Assert.Equal(new[] { Rejected }, Errors($"static void M({type} x) {{ Spec.Assert({fact}); }}"));
 
         [Fact]
+        public void TwoVariables_TheMethodsOwn_AreReadInAnAssert() =>
+            Assert.Empty(Errors("static void M(int x, int y) { int z = y; Spec.Assert((x & z) == (x & z)); }"));
+
+        [Fact]
+        public void TwoVariables_OneAQuantifiers_AreNotTranslated() => Assert.Contains(
+            Harness.Verify("using CsVerify; using System; public static class C { static void M(int x) { Spec.Assert(Spec.Forall(0, 8, k => (x & k) == (x & k))); } }").Diagnostics,
+            d => d.Message.Contains("a bitwise operator of two variables in a specification"));
+
+        [Fact]
         public void Shifts_DoNotOverflow_EvenChecked() => Assert.Empty(Errors("static int M(int x) { return checked(x << 8); }"));
 
         [Fact]

@@ -1,5 +1,4 @@
 using System.Collections.Generic;
-using System.Globalization;
 using System.Linq;
 using System.Numerics;
 using Microsoft.CodeAnalysis;
@@ -14,11 +13,11 @@ namespace CsVerify.Verifier.Boogie
     /// </summary>
     internal static class MathTypes
     {
-        public static MExpr Number(BigInteger n) => new MLit(n < 0 ? $"({n.ToString(CultureInfo.InvariantCulture)})" : n.ToString(CultureInfo.InvariantCulture));
+        public static MExpr Number(BigInteger n) => MLit.Of(n);
 
         public static MExpr Default(ITypeSymbol t) =>
-            IsGhost(t) ? Default(GhostOf(t)) : IsStruct(t) ? StructDefault(t) : IsObjSet(t) ? new MLit("(lambda r$: Ref :: false)") : IsFloating(t) ? FloatLiteral(0.0, t)
-            : new MLit(IsNullable(t) || TypeOf(t) == "Ref" ? "null" : t.SpecialType == SpecialType.System_Boolean ? "false" : "0");
+            IsGhost(t) ? Default(GhostOf(t)) : IsStruct(t) ? StructDefault(t) : IsObjSet(t) ? MLit.NoObjects : IsFloating(t) ? FloatLiteral(0.0, t)
+            : IsNullable(t) || TypeOf(t) == "Ref" ? MLit.Null : t.SpecialType == SpecialType.System_Boolean ? MLit.False : MLit.Zero;
 
         /// <summary>A struct's default value: each element its type's.</summary>
         /// <summary>A struct's or a tuple's parts, at any depth (a struct's struct's fields too), each with its type.</summary>
@@ -27,7 +26,7 @@ namespace CsVerify.Verifier.Boogie
             // (a nullable struct's: its value's, whatever it is where it has none)
             if (depth <= 8 && IsNullableStruct(t))
             {
-                foreach (var inner in Parts(new MOp("$nv." + NullableKey(t), v), Underlying(t), depth + 1))
+                foreach (var inner in Parts(new MOp(NullableValueFunction(t), v), Underlying(t), depth + 1))
                 {
                     yield return inner;
                 }
@@ -95,7 +94,7 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>A tuple's element i.</summary>
         public static MExpr TupleItem(MExpr v, ITypeSymbol tuple, int i) =>
-            Unbox(new MOp($"$tup.{i}.{TypeOf(LayoutOf(tuple)[i]).Replace("[", "_").Replace("]", "_")}", v), LayoutOf(tuple)[i], PartsOf(tuple)[i]);
+            Unbox(new MOp(TuplePart(i, TypeOf(LayoutOf(tuple)[i])), v), LayoutOf(tuple)[i], PartsOf(tuple)[i]);
 
         /// <summary>A data value is of this type: not null, and its tag one of the type's cases'.</summary>
         public static MExpr IsCase(MExpr v, ITypeSymbol type)
@@ -105,7 +104,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 return NotNull(v);
             }
-            var tags = Data.Cases(DataTypes.Def(type)).Select(c => (MExpr)new MOp("$is." + CaseName(c).Substring(3), v)).ToList();
+            var tags = Data.Cases(DataTypes.Def(type)).Select(c => (MExpr)new MOp(CaseTest(c), v)).ToList();
             var any = tags.Count == 0 ? MLit.False : OrAny(tags);
             return AndAlso(NotNull(v), any);
         }
@@ -138,7 +137,7 @@ namespace CsVerify.Verifier.Boogie
             }
             if (IsNullableStruct(t))
             {
-                var inner = PartsWithin(new MOp("$nv." + NullableKey(t), v), Underlying(t), depth + 1).ToList();
+                var inner = PartsWithin(new MOp(NullableValueFunction(t), v), Underlying(t), depth + 1).ToList();
                 if (inner.Count > 0)
                 {
                     yield return Implies(NotNull(v), AndAll(inner));
@@ -168,7 +167,67 @@ namespace CsVerify.Verifier.Boogie
         public static MExpr Box(MExpr v, ITypeSymbol def, ITypeSymbol actual) =>
             IsTypeParameter(def) && !IsTypeParameter(actual) && actual != null ? new MOp("$box." + BoxKind(actual), v) : v;
         public static MExpr Unbox(MExpr v, ITypeSymbol def, ITypeSymbol actual) =>
-            IsTypeParameter(def) && !IsTypeParameter(actual) && actual != null ? new MOp("$unbox." + BoxKind(actual), v) : v;
+            IsTypeParameter(def) && !IsTypeParameter(actual) && actual != null ? new MOp("$unbox." + UnboxKind(actual), v) : v;
+
+        /// <summary>A reference of a collection type kept as boxes is null or a collection of its element kind (KernelTypes.ElementKind).</summary>
+        public static MExpr OfElementKind(MExpr v, ITypeSymbol type) =>
+            ElementKind(type) is int kind ? OrElse(IsNull(v), Eq(new MOp("$ek", v), MLit.Of(kind))) : null;
+
+        /// <summary>
+        /// A field declared as a collection of its class's own type parameter holds null or a collection of the kind
+        /// the object's type argument is ($targ, KernelTypes.TypeArgumentKind): of the field's value at an object.
+        /// </summary>
+        public static MExpr OfOwnersKind(MExpr value, MExpr owner, ISymbol field)
+        {
+            if (!(SharedKinds is { Count: > 0 }) || !(CollectionShape(FieldType(field)) is var (elements, sort)) || !elements.Any(IsBoxElement))
+            {
+                return null;
+            }
+            // (the tag KernelTypes.KindTag gives the collection's type at the owner's type arguments)
+            MExpr tag = MLit.Of(sort);
+            foreach (var element in elements)
+            {
+                bool owned = element is ITypeParameterSymbol { TypeParameterKind: TypeParameterKind.Type } p && SymbolEqualityComparer.Default.Equals(p.ContainingSymbol, field.ContainingType?.OriginalDefinition);
+                if (IsBoxElement(element) && !owned)
+                {
+                    return null;
+                }
+                tag = Plus(new MOp("*", tag, MLit.Of(100)), owned ? new MOp(TypeArgumentKind((ITypeParameterSymbol)element), owner) : MLit.Of(KindNumber(element)));
+            }
+            return OrElse(IsNull(value), Eq(new MOp("$ek", value), tag));
+        }
+
+        /// <summary>
+        /// An object of a generic class at type arguments the code knows: each one's kind ($targ), where collections
+        /// of that kind are kept as boxes. Of the class and of the generic classes it derives from.
+        /// </summary>
+        public static IEnumerable<MExpr> OfTypeArguments(MExpr v, ITypeSymbol type)
+        {
+            if (!(SharedKinds is { Count: > 0 }) || !IsClass(type))
+            {
+                yield break;
+            }
+            for (var c = type as INamedTypeSymbol; c != null && c.SpecialType != SpecialType.System_Object; c = c.BaseType)
+            {
+                for (int k = 0; k < c.TypeArguments.Length; k++)
+                {
+                    if (c.DeclaringSyntaxReferences.Length > 0 && IsTypeParameter(c.OriginalDefinition.TypeParameters[k]) && SharedKind(c.TypeArguments[k]) is string kind && SharedKinds.Contains(kind))
+                    {
+                        yield return OrElse(IsNull(v), Eq(new MOp(TypeArgumentKind(c.OriginalDefinition.TypeParameters[k]), v), MLit.Of(KindNumber(c.TypeArguments[k]))));
+                    }
+                }
+            }
+        }
+
+        /// <summary>KernelTypes.FromItem and ToItem, of this level's terms.</summary>
+        public static MExpr FromItem(MExpr stored, ITypeSymbol element) =>
+            BoxStored(element) && !IsBoxElement(element) ? new MOp("$unbox." + UnboxKind(element), stored) : stored;
+        public static MExpr ToItem(MExpr value, ITypeSymbol element) =>
+            BoxStored(element) && !IsBoxElement(element) ? new MOp("$box." + BoxKind(element), value) : value;
+        public static MExpr FromRow(MExpr stored, ITypeSymbol element) =>
+            BoxStored(element) && !IsBoxElement(element) ? new MOp("$unrow." + UnboxKind(element), stored) : stored;
+        public static MExpr ToRow(MExpr row, ITypeSymbol element) =>
+            BoxStored(element) && !IsBoxElement(element) ? new MOp("$row." + BoxKind(element), row) : row;
 
         /// <summary>A collection interface's Count or element, as an expression: an array's, a modeled collection's (Size, Items), or the state's.</summary>
         public static MExpr IfcRead(MExpr x, MExpr index, ITypeSymbol element)
@@ -179,9 +238,9 @@ namespace CsVerify.Verifier.Boogie
             {
                 return Ite(new MOp("$arr", x), Length(x), Ite(new MOp("$coll", x), Sel(SizeMap, x), new MOp("$ocount", x, new MOp("$state"))));
             }
-            var other = Ite(new MOp("$coll", x), Sel(ModelOf("Items", list).Name, x, index), new MOp("$oitem." + kind, x, index, new MOp("$state")));
+            var other = Ite(new MOp("$coll", x), FromItem(Sel(ModelOf("Items", list).Name, x, index), element), new MOp("$oitem." + kind, x, index, new MOp("$state")));
             // (an array of Guids has no element map: what it holds is the state's, as any other object's)
-            return kind == OpaqueKind ? other : Ite(new MOp("$arr", x), Sel(Elements((IArrayTypeSymbol)KernelTypes.Compilation.CreateArrayTypeSymbol(element)), x, index), other);
+            return KernelTypes.IsOpaqueKind(kind) ? other : Ite(new MOp("$arr", x), FromItem(Sel(Elements((IArrayTypeSymbol)KernelTypes.Compilation.CreateArrayTypeSymbol(element)), x, index), element), other);
         }
     }
 }

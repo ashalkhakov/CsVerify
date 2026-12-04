@@ -209,6 +209,27 @@ namespace CsVerify.Bcl
         public static IEnumerable<(int Index, T Item)> Index<T>(IEnumerable<T> source) =>
             Q.For(Q.Range(0, Q.Count(source)), i => Q.Yield((i, Q.At(source, i))));
 
+        // count integers from start
+        public static IEnumerable<int> Range(int start, int count)
+        {
+            Spec.Requires(count >= 0 && (long)start + count - 1 <= int.MaxValue); // (else ArgumentOutOfRangeException)
+            return Q.For(Q.Range(0, count), i => Q.Yield(start + i));
+        }
+
+        // the element, count times
+        public static IEnumerable<T> Repeat<T>(T element, int count)
+        {
+            Spec.Requires(count >= 0); // (else ArgumentOutOfRangeException)
+            return Q.For(Q.Range(0, count), i => Q.Yield(element));
+        }
+
+        public static IEnumerable<T> Empty<T>() => Q.Empty<T>();
+
+        // a stable sort by the elements themselves
+        public static IOrderedEnumerable<T> Order<T>(IEnumerable<T> source) => Q.Sort(source, x => x, false);
+
+        public static IOrderedEnumerable<T> OrderDescending<T>(IEnumerable<T> source) => Q.Sort(source, x => x, true);
+
         // ------------------------------------------------------------------ values
 
         public static int Count<T>(IEnumerable<T> source) => Q.Count(source);
@@ -312,6 +333,8 @@ namespace CsVerify.Bcl
         public static Dictionary<K, E> ToDictionary<T, K, E>(IEnumerable<T> source, Func<T, K> keySelector, Func<T, E> elementSelector) where K : notnull
         {
             Spec.Requires(Spec.Forall(0, Q.Count(source), i => keySelector(Q.At(source, i)) != null && Q.Unseen(Select(source, keySelector), i)));
+            // (each element's value is computed: the selector is applied to every element)
+            Spec.Requires(Q.Count(Select(source, elementSelector)) == Q.Count(source));
             throw null!;
         }
 

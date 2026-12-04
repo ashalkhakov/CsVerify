@@ -54,7 +54,7 @@ namespace CsVerify.Verifier.Boogie
         private static MExpr Whole(MExpr o) => AndAlso(Held(o), Ge(Sel("pk", o), MLit.Zero));
 
         private void Shares(MExpr o, int by) =>
-            Emit(MMapUpdate.Of("pk", o, new MOp(by > 0 ? "+" : "-", Sel("pk", o), new MLit(System.Math.Abs(by).ToString()))));
+            Emit(MMapUpdate.Of("pk", o, new MOp(by > 0 ? "+" : "-", Sel("pk", o), MLit.Of(System.Math.Abs(by)))));
 
         /// <summary>A view received: nobody else has it (views are linear), so it isn't one in hand already; now it is.</summary>
         private void Receive(MExpr o)

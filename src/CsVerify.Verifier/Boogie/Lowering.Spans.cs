@@ -186,9 +186,9 @@ AndAlso(Eq(SBase(s), a), AndAlso(Eq(SOff(s), KLit.Zero), Eq(Length(s), Length(a)
                         }
                         var v = Lower(ordered[1].Value, mode);
                         Emit(KAssume.Of(AndAlso(Le(KLit.MinusOne, rv), Lt(rv, Length(sp)))));
-                        Emit(KAssume.Of(Implies(Ge(rv, KLit.Zero), Eq(SpanElementAt(sp, rv, map), v))));
+                        Emit(KAssume.Of(Implies(Ge(rv, KLit.Zero), Eq(SpanElementAt(sp, rv, map, st), v))));
                         Emit(KSpecStmt.AssumedFree(
-                            Within(KLit.Zero, Ite(Lt(rv, KLit.Zero), Length(sp), rv), Ne(SpanElementAt(sp, i, map), v), i),
+                            Within(KLit.Zero, Ite(Lt(rv, KLit.Zero), Length(sp), rv), Ne(SpanElementAt(sp, i, map, st), v), i),
                             se.Syntax,
                             argumentAt: se.Syntax));
                     }
@@ -200,7 +200,7 @@ AndAlso(Eq(SBase(s), a), AndAlso(Eq(SOff(s), KLit.Zero), Eq(Length(s), Length(a)
                         }
                         var pre = Lower(Unconverted(ordered[1].Value), mode);
                         Emit(KSpecStmt.AssumedFree(
-                            Eq(rv, AndAlso(Le(Length(pre), Length(sp)), Within(KLit.Zero, Length(pre), Eq(SpanElementAt(sp, i, map), SpanElementAt(pre, i, map)), i))),
+                            Eq(rv, AndAlso(Le(Length(pre), Length(sp)), Within(KLit.Zero, Length(pre), Eq(SpanElementAt(sp, i, map, st), SpanElementAt(pre, i, map, st)), i))),
                             se.Syntax,
                             argumentAt: se.Syntax));
                     }
@@ -212,7 +212,7 @@ AndAlso(Eq(SBase(s), a), AndAlso(Eq(SOff(s), KLit.Zero), Eq(Length(s), Length(a)
                     var v = fl.TargetMethod.Name == "Fill" ? Lower(fl.Arguments[0].Value, mode) : Default(SpanElement(fl.Instance.Type));
                     var map = Elements(CellsOf(fl.Instance.Type));
                     var y = new KVar("y$");
-                    var row = Ite(AndAlso(Le(SOff(s), y), Lt(y, Plus(SOff(s), Length(s)))), v, Sel(map, SBase(s), y));
+                    var row = Ite(AndAlso(Le(SOff(s), y), Lt(y, Plus(SOff(s), Length(s)))), ToItem(v, SpanElement(fl.Instance.Type)), Sel(map, SBase(s), y));
                     Emit(KRow.Of(map, SBase(s), MapLambda("y$", "int", row), at: fl.Syntax));
                     return KLit.True;
                 }
@@ -224,13 +224,13 @@ AndAlso(Eq(SBase(s), a), AndAlso(Eq(SOff(s), KLit.Zero), Eq(Length(s), Length(a)
             "i$m",
             Implies(AndAlso(Le(lo, i), Lt(i, hi)), body));
 
-        private KExpr SpanElementAt(KExpr span, KExpr i, string map) => Sel(map, SBase(span), Plus(SOff(span), i));
+        private KExpr SpanElementAt(KExpr span, KExpr i, string map, ITypeSymbol spanType) => FromItem(Sel(map, SBase(span), Plus(SOff(span), i)), SpanElement(spanType));
 
         private KExpr StackAlloc(IOperation op, ITypeSymbol spanType)
         {
             var sa = (Microsoft.CodeAnalysis.CSharp.Syntax.StackAllocArrayCreationExpressionSyntax)op.Syntax;
             var rank = sa.Type is Microsoft.CodeAnalysis.CSharp.Syntax.ArrayTypeSyntax at ? at.RankSpecifiers.FirstOrDefault()?.Sizes.FirstOrDefault() : null;
-            if (rank == null || !(_model.GetOperation(rank) is IOperation n) || sa.Initializer != null)
+            if (rank == null || !(OperationAt(rank) is IOperation n) || sa.Initializer != null)
             {
                 throw new NotTranslated("a stackalloc of no size, or with an initializer");
             }

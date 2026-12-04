@@ -143,7 +143,7 @@ grep -F -- "--nullable enable" Layered/Layered.Model/obj/Debug/net10.0/csverify.
 # read from the sources instead, they fail
 cp -R "$repo/samples/EfSqlite" EfSqlite
 dotnet build EfSqlite -p:CsVerifyEnabled=true 2>&1 | tee efsqlite.txt
-grep -F "csverify: 21 of 21 methods verified" efsqlite.txt
+grep -F "csverify: 22 of 22 methods verified" efsqlite.txt
 if grep -F "couldn't be built" efsqlite.txt; then
     echo "error: EF's model of the SQLite sample wasn't built" >&2
     exit 1

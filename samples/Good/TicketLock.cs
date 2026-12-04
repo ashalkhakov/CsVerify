@@ -121,7 +121,7 @@ namespace Samples.Good
         }
 
         /// <summary>More windows are at least as long.</summary>
-        [Lemma, Conditional(Spec.Symbol)]
+        [Lemma, Nonlinear, Conditional(Spec.Symbol)]
         private static void Longer(int a, int b, int w)
         {
             Spec.Requires(a <= b && w >= 0);

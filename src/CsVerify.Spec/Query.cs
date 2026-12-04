@@ -14,11 +14,14 @@ namespace CsVerify
     /// <c>Q.For(s, x => Q.If(p(x), Q.Yield(x)))</c> is s's elements that p holds of, in order. Besides these:
     /// sequences' lengths and elements (<see cref="Count"/>, <see cref="At"/>), ranges of indices, folds, stable sorts
     /// and groups. These run (written without System.Linq, so that running them tests the stubs against LINQ); the
-    /// verifier reads them instead.
+    /// verifier reads them instead. Each is a function of its arguments ([Pure]: a specification may call it); how it
+    /// runs here is not part of any proof ([Trusted]).
     /// </summary>
+    [Trusted]
     public static class Q
     {
         /// <summary>For each element x of the source, in order: the body's sequence for x.</summary>
+        [Pure]
         public static IEnumerable<R> For<T, R>(IEnumerable<T> source, Func<T, IEnumerable<R>> body)
         {
             var r = new List<R>();
@@ -27,15 +30,19 @@ namespace CsVerify
         }
 
         /// <summary>The sequence where the condition holds, else nothing.</summary>
+        [Pure]
         public static IEnumerable<T> If<T>(bool condition, IEnumerable<T> then) => condition ? then : new List<T>();
 
         /// <summary>The one value.</summary>
+        [Pure]
         public static IEnumerable<T> Yield<T>(T value) => new List<T> { value };
 
         /// <summary>Nothing.</summary>
+        [Pure]
         public static IEnumerable<T> Empty<T>() => new List<T>();
 
         /// <summary>from, from + 1, ..., to - 1 (nothing if to &lt;= from).</summary>
+        [Pure]
         public static IEnumerable<int> Range(int from, int to)
         {
             var r = new List<int>();
@@ -44,6 +51,7 @@ namespace CsVerify
         }
 
         /// <summary>How many elements the sequence has.</summary>
+        [Pure]
         public static int Count<T>(IEnumerable<T> source)
         {
             int n = 0;
@@ -52,6 +60,7 @@ namespace CsVerify
         }
 
         /// <summary>The element at an index (0 &lt;= index &lt; Count).</summary>
+        [Pure]
         public static T At<T>(IEnumerable<T> source, int index)
         {
             int i = 0;
@@ -64,6 +73,7 @@ namespace CsVerify
         }
 
         /// <summary>Is the element at the index equal (EqualityComparer&lt;T&gt;.Default) to none before it?</summary>
+        [Pure]
         public static bool Unseen<T>(IEnumerable<T> source, int index)
         {
             var c = EqualityComparer<T>.Default;
@@ -79,6 +89,7 @@ namespace CsVerify
         }
 
         /// <summary>The seed, stepped by each element in order.</summary>
+        [Pure]
         public static A Fold<T, A>(IEnumerable<T> source, A seed, Func<A, T, A> step)
         {
             var a = seed;
@@ -87,6 +98,7 @@ namespace CsVerify
         }
 
         /// <summary>The fold's values after each element: as many as the source has.</summary>
+        [Pure]
         public static IEnumerable<A> Scan<T, A>(IEnumerable<T> source, A seed, Func<A, T, A> step)
         {
             var r = new List<A>();
@@ -100,16 +112,26 @@ namespace CsVerify
         }
 
         /// <summary>The source in its key's order (Comparer&lt;K&gt;.Default), stable: equal keys keep their order.</summary>
+        [Pure]
         public static IOrderedEnumerable<T> Sort<T, K>(IEnumerable<T> source, Func<T, K> key, bool descending) =>
             new Sorted<T>(source, new List<Comparison<T>> { By(key, descending) });
 
         /// <summary>A sort with one more key, ordering what its keys so far leave equal.</summary>
+        [Pure]
         public static IOrderedEnumerable<T> ThenSort<T, K>(IOrderedEnumerable<T> source, Func<T, K> key, bool descending) =>
             source is Sorted<T> s ? new Sorted<T>(s.Source, new List<Comparison<T>>(s.Keys) { By(key, descending) })
                                   : throw new ArgumentException("not a Q.Sort", nameof(source));
 
-        /// <summary>A group: its key and its elements, which are what the function gives for the key.</summary>
-        public static IGrouping<K, T> Group<K, T>(K key, Func<K, IEnumerable<T>> elementsOf) => new Grouping<K, T>(key, elementsOf(key));
+        /// <summary>
+        /// A group: its key and its elements, which are what the function gives for the key. One element at least, as
+        /// every group LINQ gives has (and as the verifier takes any group to have): of none, it throws.
+        /// </summary>
+        [Pure]
+        public static IGrouping<K, T> Group<K, T>(K key, Func<K, IEnumerable<T>> elementsOf)
+        {
+            var elements = elementsOf(key).ToList();
+            return elements.Count > 0 ? new Grouping<K, T>(key, elements) : throw new ArgumentException("a group of no elements", nameof(elementsOf));
+        }
 
         private static Comparison<T> By<T, K>(Func<T, K> key, bool descending)
         {

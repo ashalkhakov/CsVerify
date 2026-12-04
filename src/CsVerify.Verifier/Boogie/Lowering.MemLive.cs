@@ -25,7 +25,7 @@ namespace CsVerify.Verifier.Boogie
         private void MemLiveEntry()
         {
             var views = _m.Parameters.Where(x => IsMemView(x.Type) && x.RefKind != RefKind.Out).ToList();
-            bool uses = views.Count > 0 || _model.GetOperation(_decl) is IOperation root &&
+            bool uses = views.Count > 0 || OperationAt(_decl) is IOperation root &&
                         root.DescendantsAndSelf().OfType<IInvocationOperation>().Any(i => SpecSymbols.IsCsVerifyType(i.TargetMethod.ContainingType, "Mem"));
             if (!uses)
             {

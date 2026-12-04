@@ -69,6 +69,12 @@ namespace CsVerify
         [Conditional(Symbol)] public static void Assume(bool condition) { }
 
         /// <summary>
+        /// From this point on, the definition of an <see cref="OpaqueAttribute">[Opaque]</see> function is known (Dafny's
+        /// <c>reveal</c>): <c>Spec.Reveal(F)</c>, of the function by name.
+        /// </summary>
+        [Conditional(Symbol)] public static void Reveal(Delegate function) { }
+
+        /// <summary>
         /// What <c>EqualityComparer&lt;T&gt;.Default.Equals(a, b)</c> gives: equal values for numbers, enums, strings
         /// and classes that do not override Equals; whatever T's Equals says otherwise (which the verifier does not know).
         /// For library contracts over any T (List&lt;T&gt;.IndexOf). Ghost.
@@ -217,7 +223,10 @@ namespace CsVerify
         /// <summary>The multiset of <c>items[0..count)</c> (Dafny's <c>multiset(a[..n])</c>).</summary>
         public static Bag Multiset(int[] items, int count) => throw GhostException.Instance;
 
-        /// <summary>In a postcondition: the object was allocated by the method (Dafny's <c>fresh</c>).</summary>
+        /// <summary>
+        /// In a postcondition: the object was allocated by the method (Dafny's <c>fresh</c>). Of a <c>Guid</c>: the
+        /// method made it with <c>Guid.NewGuid()</c>, so it is none there was before.
+        /// </summary>
         public static bool Fresh(object item) => throw GhostException.Instance;
 
         /// <summary>In a postcondition: every object in the set was allocated by the method.</summary>

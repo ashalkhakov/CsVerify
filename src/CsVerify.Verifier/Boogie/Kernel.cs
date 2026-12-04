@@ -1,5 +1,7 @@
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
+using System.Numerics;
 using Microsoft.CodeAnalysis;
 
 namespace CsVerify.Verifier.Boogie
@@ -35,23 +37,38 @@ namespace CsVerify.Verifier.Boogie
     internal sealed class KLit : KExpr
     {
         public string Text;
+
+        /// <summary>Of an integer literal: its value.</summary>
+        public BigInteger? Number;
+
+        /// <summary>A number the program writes (a C# constant): Dafny's Lit, which the printer marks it with ($lit).</summary>
+        public bool Written;
         public KLit(string text)
         {
             Text = text;
         }
 
+        /// <summary>An integer literal.</summary>
+        public static KLit Of(BigInteger n, bool written = false) =>
+            new KLit(n < 0 ? $"({n.ToString(CultureInfo.InvariantCulture)})" : n.ToString(CultureInfo.InvariantCulture)) { Number = n, Written = written };
+
         public static KLit True => new KLit("true");
         public static KLit False => new KLit("false");
         public static KLit Null => new KLit("null");
-        public static KLit Zero => new KLit("0");
-        public static KLit One => new KLit("1");
-        public static KLit MinusOne => new KLit("(-1)");
+        public static KLit Zero => Of(0);
+        public static KLit One => Of(1);
+        public static KLit MinusOne => Of(-1);
+
+        /// <summary>The empty set of objects.</summary>
+        public static KLit NoObjects => new KLit(MLit.NoObjectsText);
     }
 
     /// <summary>A variable: a parameter, a local, a quantifier's variable, "result".</summary>
     internal sealed class KVar : KExpr
     {
         public string Name;
+        /// <summary>An atom: a fresh variable of the lowering's, which a binder closes over (Nameless.Close); none leaves the lowering.</summary>
+        public bool Atom;
         public KVar(string name)
         {
             Name = name;
@@ -168,6 +185,13 @@ namespace CsVerify.Verifier.Boogie
         public KExpr Range, Body;
         /// <summary>Its triggers, each one on its own (null: the solver's choice).</summary>
         public KExpr[] Trigger;
+        /// <summary>
+        /// One quantifier block with the universal quantifier that is its body (forall x, y :: ...): of both
+        /// variables at once, the triggers the inner one's. It has no range and no triggers of its own.
+        /// </summary>
+        public bool Block;
+        /// <summary>Its weight for the solver, which adds to the cost of each instance (0: the solver's own).</summary>
+        public int Weight;
 
         /// <summary>A quantifier of these parts, each already of its variable as index 0.</summary>
         public KQuant(bool forall, string type, KExpr range, KExpr body, KExpr[] trigger = null)
@@ -198,7 +222,10 @@ namespace CsVerify.Verifier.Boogie
         private static KQuant Quant(bool forall, string var, string type, KExpr body, KExpr range) => Over(forall, var, type, range, body);
 
         /// <summary>Of the same kind and type as this, of these parts (each already of the variable as index 0).</summary>
-        public KQuant WithParts(KExpr range, KExpr body, KExpr[] trigger = null) => new KQuant(Forall, Type, range, body, trigger);
+        public KQuant WithParts(KExpr range, KExpr body, KExpr[] trigger = null) => new KQuant(Forall, Type, range, body, trigger) { Block = Block, Weight = Weight };
+
+        /// <summary>forall var: type and the variables of this universal quantifier, in one block (Block).</summary>
+        public static KQuant BlockWith(string var, string type, KQuant inner) => new KQuant(true, type, null, Nameless.CloseName(inner, var)) { Block = true };
 
         /// <summary>Its parts of its variable as this name (opened at it): range (or null), body, triggers (or null).</summary>
         public (KExpr range, KExpr body, KExpr[] trigger) OpenedAt(string var)
@@ -332,12 +359,11 @@ namespace CsVerify.Verifier.Boogie
         public KExpr BodyAt(string var) => Nameless.Open(Body, new KExpr[] { new KVar(var) });
     }
 
-    /// <summary>Spec.Multiset(a, n): the multiset of an integer array's a[0..n), unfolded Levels elements where it's used.</summary>
+    /// <summary>Spec.Multiset(a, n): the multiset of an integer array's a[0..n), unfolded one element where it's used (and whole where n is a literal).</summary>
     internal sealed class KMultiset : KExpr
     {
         public KExpr Array, Count;
         public ITypeSymbol ArrayType;
-        public int Levels;
         public SyntaxNode At;
     }
 
@@ -765,8 +791,36 @@ namespace CsVerify.Verifier.Boogie
     internal sealed class KFactUse : KStmt
     {
         public KExpr Cond;
-        public string Key;
+        public Fact Key;
         public SyntaxNode At;
+    }
+
+    /// <summary>
+    /// An inferred fact of a method's results, which the method proves and its callers assume: whose it is (by the
+    /// method's qualified name, the same in every project that sees it) and which of its facts.
+    /// </summary>
+    internal sealed class Fact : System.IEquatable<Fact>
+    {
+        public readonly string Owner, Name;
+
+        public Fact(IMethodSymbol method, string name)
+        {
+            Owner = NameOf(method);
+            Name = name;
+        }
+
+        private static string NameOf(IMethodSymbol method) => method.OriginalDefinition.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+
+        /// <summary>Is it one this method would prove?</summary>
+        public bool Of(IMethodSymbol method) => Owner == NameOf(method);
+
+        public bool Equals(Fact other) => other != null && Owner == other.Owner && Name == other.Name;
+
+        public override bool Equals(object other) => Equals(other as Fact);
+
+        public override int GetHashCode() => unchecked(System.StringComparer.Ordinal.GetHashCode(Owner) * 31 + System.StringComparer.Ordinal.GetHashCode(Name));
+
+        public override string ToString() => Owner + "#" + Name;
     }
 
     internal sealed class KCheck : KStmt
@@ -776,8 +830,8 @@ namespace CsVerify.Verifier.Boogie
         public SyntaxNode At;
         /// <summary>Not assumed after it: a report, not a fact.</summary>
         public bool NotAssumedAfter;
-        /// <summary>Of an inferred fact (Id Checks.Candidate) other procedures use (KFactUse): what names it.</summary>
-        public string Key;
+        /// <summary>Of an inferred fact (Id Checks.Candidate) other procedures use (KFactUse): which.</summary>
+        public Fact Key;
 
         public static KCheck Of(KExpr cond, string id, SyntaxNode at, string message, bool notAssumedAfter = false) => new KCheck
         {
@@ -824,6 +878,15 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>The loop head whose entry took a snapshot of these maps (as{Head}map, as{Head}$Alloc), the steps since then; -1: since the method's entry.</summary>
         public int Head = -1;
         public List<string> Maps = new List<string>();
+    }
+
+    /// <summary>
+    /// A path of its own: what follows, up to its end, runs on a branch that ends there. What a comprehension's
+    /// lambdas must show is shown on one, of an arbitrary element (Lowering.Queries); nothing it does is kept.
+    /// </summary>
+    internal sealed class KSide : KStmt
+    {
+        public bool End;
     }
 
     /// <summary>An await: other code may run, changing anything but the objects of these (confined) locals.</summary>
@@ -974,6 +1037,12 @@ namespace CsVerify.Verifier.Boogie
 
         public void InsertStmt(int index, KStmt stmt) => Stmts.Insert(index, stmt);
 
+        /// <summary>The label the control-flow graph's block of this ordinal begins at.</summary>
+        public static string Start(int ordinal) => "b" + ordinal;
+
+        /// <summary>Is it where its graph's block begins: not a branch of it, nor a block made within it?</summary>
+        public bool Starts => Label == Start(Ordinal);
+
         public static KBlock Of(string label, int ordinal, KJump jump = null) => new KBlock
         {
             Label = label,
@@ -988,6 +1057,10 @@ namespace CsVerify.Verifier.Boogie
         public ITypeSymbol Type;
         /// <summary>A Boogie type of its own (a snapshot of a map), in place of Type's.</summary>
         public string Raw;
+        /// <summary>A map's index types, where it is declared by them (Raw is [Indices]value).</summary>
+        public string[] Indices;
+        /// <summary>The program's variable it is (a local; a parameter the body assigns or captures); null: one the translation made.</summary>
+        public ISymbol Symbol;
 
         public static KLocal Of(string name, string raw, ITypeSymbol type = null) => new KLocal
         {
@@ -1022,7 +1095,7 @@ namespace CsVerify.Verifier.Boogie
     internal sealed class KConfinedFrame : KStmt
     {
         public int Head;
-        /// <summary>Each local (its Boogie name), with the maps the loop writes through it ("$M." for any of a collection's models).</summary>
+        /// <summary>Each local (its Boogie name), with the maps the loop writes through it (AnyModel for any of a collection's models).</summary>
         public Dictionary<string, HashSet<string>> Locals = new Dictionary<string, HashSet<string>>();
     }
 
@@ -1156,6 +1229,8 @@ namespace CsVerify.Verifier.Boogie
         // ---- its effects: by Lowering (Calls), and Heap (Modifies, AnyWrites); BoogieTranslator closes them over calls
 
         public HashSet<IMethodSymbol> Calls = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+        /// <summary>After Heap: the collections' members it calls only on collections it made (Heap.MadeHere): what they write, no caller had.</summary>
+        public HashSet<IMethodSymbol> CallsOnItsOwn = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
         /// <summary>It calls code whose contract isn't known ($havoc).</summary>
         public bool HavocsAll;
         /// <summary>It calls a delegate, which may change anything.</summary>
@@ -1189,7 +1264,7 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>The library's members it calls (list members, by their stub contracts).</summary>
         public HashSet<IMethodSymbol> LibCalls = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
         /// <summary>The collections' models it names.</summary>
-        public Dictionary<string, KernelTypes.ModelMap> Models = new Dictionary<string, KernelTypes.ModelMap>();
+        public Dictionary<string, KernelTypes.HeapMap> Models = new Dictionary<string, KernelTypes.HeapMap>();
         /// <summary>The kinds of the dictionaries' pairs it reads (key kind, value kind).</summary>
         public HashSet<(string key, string value)> Pairs = new HashSet<(string, string)>();
         /// <summary>The predicates it names.</summary>
@@ -1200,6 +1275,8 @@ namespace CsVerify.Verifier.Boogie
         public HashSet<string> DelegateKeys = new HashSet<string>();
         /// <summary>Uninterpreted functions it names: their declarations.</summary>
         public HashSet<string> Functions = new HashSet<string>();
+        /// <summary>The prelude's functions those declarations apply (the printer declares them).</summary>
+        public HashSet<string> Applied = new HashSet<string>();
         /// <summary>The primary constructor parameters it reads (each a function of this), or, a primary constructor, sets.</summary>
         public HashSet<IParameterSymbol> PrimaryParameters = new HashSet<IParameterSymbol>(SymbolEqualityComparer.Default);
 
@@ -1221,6 +1298,14 @@ namespace CsVerify.Verifier.Boogie
 
         public bool AddCall(IMethodSymbol call) => Calls.Add(call);
 
+        /// <summary>
+        /// The lambdas a LINQ member's definition applies here, each checked where the comprehension binds its element
+        /// (its procedure called there, on an arbitrary one); and those applied somewhere without that, which are
+        /// verified on their own, for every argument, as any lambda is.
+        /// </summary>
+        public HashSet<IMethodSymbol> AppliedLambdas = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+        public HashSet<IMethodSymbol> UncheckedLambdas = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+
         public void AddCaptured((string input, ITypeSymbol type, bool notNull) captured) => Captured.Add(captured);
 
         public void AddCapturedSymbol(ISymbol capturedSymbol) => CapturedSymbols.Add(capturedSymbol);
@@ -1233,11 +1318,19 @@ namespace CsVerify.Verifier.Boogie
 
         public void AddEnsures(KSpec ensures) => Ensures.Add(ensures);
 
+        /// <summary>The graph's block that begins at this label, a jump's target (its ordinal); none where a branch of one does.</summary>
+        public int? BlockAt(string label) => Blocks.FirstOrDefault(b => b.Label == label) is { Starts: true } b ? b.Ordinal : (int?)null;
+
         public bool AddExceptionType(ITypeSymbol exceptionType) => ExceptionTypes.Add(exceptionType);
 
         public bool AddField(ISymbol field) => Fields.Add(field);
 
-        public bool AddFunction(string function) => Functions.Add(function);
+        /// <summary>A declaration of the program's, and the prelude's functions it applies.</summary>
+        public bool AddFunction(string function, params string[] applies)
+        {
+            Applied.UnionWith(applies);
+            return Functions.Add(function);
+        }
 
         public void AddLentRoot(KExpr lentRoot) => LentRoots.Add(lentRoot);
 

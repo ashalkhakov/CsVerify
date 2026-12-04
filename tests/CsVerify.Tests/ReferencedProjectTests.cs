@@ -63,6 +63,86 @@ public static class Takes
         }
 
         [Fact]
+        public void AContractClassOfAReferencedProject_ThatCalls_IsRead()
+        {
+            // (a call in a contract class's specification is syntax of the other project's tree: asked of that tree's
+            // model, not of the implementing method's. A function of the library's, one of .NET's, a lambda's body,
+            // a measure, a postcondition's. And what a referenced project's specifications name is part of the
+            // program, though nothing of the project verified names it: a function, and the functions its body calls;
+            // not what a method's body calls, which is called by its contract)
+            var r = Harness.VerifyWithLibrary(@"using System;
+using System.Collections.Generic;
+using CsVerify;
+namespace Lib
+{
+    public static class Rules
+    {
+        [Pure] public static bool Small(int amount) => amount <= 100;
+        [Pure] public static bool Fits(int amount) => 0 < amount && Small(amount);
+        public static int Clamp(int x) { Spec.Ensures<int>(r => Fits(r)); return Unverified(x) < 1 ? 1 : x > 100 ? 100 : x; }
+        public static int Unverified(int x) { Spec.Ensures<int>(r => r == x); return x; }
+    }
+    public interface IStore
+    {
+        int Take(int amount);
+        int Sum(List<int> xs);
+        int Down(int n);
+    }
+    [ContractClassFor(typeof(IStore))]
+    internal abstract class StoreContract : IStore
+    {
+        public int Take(int amount)
+        {
+            Spec.Requires(Rules.Fits(amount) && Math.Abs(amount) == amount);
+            Spec.Ensures(Rules.Fits(Spec.Result<int>()));
+            return 0;
+        }
+        public int Sum(List<int> xs)
+        {
+            Spec.Requires(xs != null && Spec.Forall(0, xs.Count, i => Rules.Fits(xs[i])));
+            Spec.Ensures(Spec.Result<int>() >= 0);
+            return 0;
+        }
+        public int Down(int n)
+        {
+            Spec.Requires(n >= 0);
+            Spec.Decreases(Math.Max(n, 0));
+            return 0;
+        }
+    }
+}", @"using System.Collections.Generic;
+using Lib;
+public sealed class Store : IStore
+{
+    public int Take(int amount) { Spec.Assert(amount > 0); return amount; }
+    public int Sum(List<int> xs)
+    {
+        int s = 0;
+        for (int i = 0; i < xs.Count && s < 1000; i++)
+        {
+            Spec.Invariant(0 <= i && s >= 0);
+            s += xs[i];
+        }
+        return s;
+    }
+    public int Down(int n) => n == 0 ? 0 : Down(n - 1);
+}
+public static class Takes
+{
+    public static int One(IStore s) => s.Take(1);
+    public static int None(IStore s) => s.Take(0);
+    public static int Wrong(IStore s) { int r = s.Take(5); Spec.Assert(r > 100); return r; }
+    public static int Clamped(int x) { int c = Rules.Clamp(x); Spec.Assert(0 < c && c <= 100); return c; }
+}", sources: true);
+            foreach (var ok in new[] { "Store.Take", "Store.Sum", "Store.Down", "One", "Clamped" })
+            {
+                Assert.True(r.Errors(ok).Length == 0, r.Explain(ok));
+            }
+            Assert.Equal(new[] { "CSV1001" }, r.Errors("None"));
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("Wrong"));
+        }
+
+        [Fact]
         public void AReferencedProjectsCode_IsCalledByItsContract_NotVerified()
         {
             var r = Harness.VerifyWithLibrary(@"using CsVerify;

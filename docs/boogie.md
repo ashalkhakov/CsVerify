@@ -12,6 +12,11 @@ Neither side is designed here: the source is Roslyn's own lowering of C#, its co
 dotnet csverify src/                          # every method, by Boogie
 dotnet csverify --boogie-out out.bpl src/     # and the Boogie program it verified
 CSVERIFY_TRACE=1 dotnet csverify src/         # and why each method left out was
+CSVERIFY_TRACE=q dotnet csverify src/         # and how each LINQ call was read: by its definition, or by a case
+CSVERIFY_TRACE_BPL=bad.bpl dotnet csverify src/   # the program as it was where Boogie didn't type check it
+CSVERIFY_SHARE_ALL=1 dotnet csverify src/     # every collection's elements kept as boxes (a test of that storage)
+CSVERIFY_FUEL=4 dotnet csverify src/          # how far back a running count or sum unfolds (2, unless said)
+CSVERIFY_BOOGIE_OUT=out.bpl dotnet test ...   # the Boogie program of a run that has no --boogie-out (a test's)
 ```
 
 ## The pipeline
@@ -77,8 +82,20 @@ the field's map (`KMapUpdate`); an array allocation is a reference not allocated
 allocated, with its elements the default or the initializer's; `new C(...)` allocates an object the same way, sets its
 fields to their defaults and calls the constructor on it. What a procedure writes is what it modifies; a field it
 writes only at the object its constructor builds, or at objects it allocates, keeps its value at every other object.
-It also gives each loop that writes arrays only through variables it doesn't change a frame: the other arrays are as
-they were when the loop was entered.
+It also gives each loop its frame: what none of its statements may write is as it was when the loop was entered
+(below, "A loop keeps what it doesn't write").
+
+**What the heap holds is allocated.** A reference held in a field, an array's cell or a collection's model, of an
+allocated object, is null or allocated, in every state: a field's by `GoodField` (a `free requires` at entry, a
+`free ensures` of whatever modifies its map); a cell's and a model's row by `$held.K(map, $Alloc)`, a predicate an
+axiom unfolds (`$held.int(m, a) && a[o] ==> m[o][j] == null || a[m[o][j]]`). The second is said where a delegate's
+frame may ask it: in a procedure that speaks of a delegate in a state (`$preS`, `$postS`, `$readsS`, `$frame`,
+itself or in the contract of what it calls), at entry, after each call and at each loop head. So what a list held
+before a call was allocated then, and the call's frame says what became of it. A procedure that only hands a
+delegate on (a comparison to a sort) has neither this nor its state's name (`$named`): both give the solver the
+state's maps as a function's arguments, and it then tries which maps of one type are equal, so that each map's
+facts are used of every other map's reads (CsLemon's `ResortStates` took 16 s for that one line, 0.3 s without). It is said of allocated
+objects only: a new list's row is assumed where the list is made, of objects that may be made with it.
 
 **Printer** writes the [prelude](#the-prelude), each function's axioms (in a function, the maps are its parameters and
 the layer is `ly`), and each procedure: the header (ranges, allocation, the contract, what it modifies), the locals
@@ -178,12 +195,19 @@ procedure Example.Max$int__(p$a: Ref) returns (result: int)
 | Declaration | What it is |
 |---|---|
 | `cs#div`, `cs#divI`, `cs#remI` | C#'s `/` and `%`, which truncate toward zero (Boogie's `div` and `mod` are Euclidean): a quotient of index arithmetic (variables and literals: a heap's parent `(j - 1) / 2`) the function `cs#div` (declared where it's used), which keeps the triggers of quantifiers over indices simple; other quotients and every remainder `cs#divI`, `cs#remI`, inlined, so the solver reasons on `div` and `mod` themselves (`i % 4 == o % 4` gives `(i - o) % 4 == 0`) |
+| `cs#mulU`, `cs#divU`, `cs#remU`, `$lit` | linear arithmetic (the default): a product of two that are no constants, and a quotient and a remainder by what is no constant, are functions the solver isn't given the definitions of. Axioms give what is linear of them: a product's sign, that two 32-bit factors make a 64-bit product, `cs#mulU(a, b) == cs#mulU(b, a)`; a quotient's and a remainder's signs and bounds; a dividend nearer zero than the divisor; and `a == cs#mulU(b, cs#divU(a, b)) + cs#remU(a, b)`, triggered on the quotient and the remainder together (on every quotient, it made a failing proof run until its time was up). A number the program writes is a literal, as Dafny's `LitInt`, by Dafny's rule: kept as one where it is assigned, passed, stored, returned or compared with `==`, `!=`, `<=`, `>=`, not where it is an operand of arithmetic, `<` or `>` (arithmetic of literals alone is a literal), and never in a trigger; a conditional's branches keep it too, where Dafny's lose it. In an axiom (a function's definition, a library contract) it is marked where it stands, `$lit(k)`, with `axiom (forall k: int :: { $lit(k) } $lit(k) == k)`. In a procedure the number stays as written, which the solver simplifies with, and `$lit(k) == k` is assumed where the body starts, of the literals of the body, of its contract and of the contracts it calls (marked in place there, the same program took a quarter to a half longer to solve). They are assumed only where something in the procedure can ask for a literal: a product or a quotient not by a number, a running value, or a term an axiom elsewhere defines (a function's application, a map made for a comprehension). In a method of floats alone each was one more integer term for the solver to tell from the others, and a cast's proof that took 2 s no longer ended. So `{ cs#divU(a, b), $lit(b) }` gives the definition where the divisor's term is such a number (`int y = 2; x / y`), as Dafny unfolds a function of `Lit` arguments; likewise a product. A `[Nonlinear]` method's body starts with the three definitions assumed, so the solver's own nonlinear reasoning proves it. With `--nonlinear-arithmetic` none of this is printed: `*`, `cs#divI`, `cs#remI` |
 | `$bit.and32`, `$bit.or64`, …, `$pow32`, `$pow64` | bitwise operators of two variables; a shift count's power of two |
 | `LayerType`, `$LZ`, `$LS` | fuel, as Dafny's: how many times a function's definition may unfold |
 | `Ref`, `null`, `$Alloc` | references, and the allocated ones |
 | `len(a)` | an array's length: a function (it never changes), between 0 and `int.MaxValue` |
 | `$E.Int32`, `$E.Char`, `$E.Boolean`, … | the elements of the arrays of each element type: `[Ref][int]int` (or `bool`) |
 | `$InRange(…)` | every element of each map is in its type's range |
+
+A section of the prelude that not every program needs (multisets, what a collection behind an interface is, string
+keys, floats, manual memory) is written only in a program that applies one of its functions. The printer notes each
+such function where it writes an application of it (`BoogiePrinter.Apply`), a declaration the lowering wrote says
+which it applies (`KProgram.AddFunction`), and once the program is printed each of the section's lines is its text or
+a blank line (`BoogiePrinter.Optional`): the lines' numbers, which the checks are found by, are the same either way.
 
 ## The translation, construct by construct
 
@@ -254,7 +278,8 @@ complement bits, which Boogie's Euclidean `div` and `mod` by a power of two read
   it: if one operand has no bits where the other may (a value shifted by k, and one below 2^k, as when a word is
   packed), their sum (or 0 for `&`); otherwise bit by bit, each bit of the result from the operands', and the value
   they add up to. In a specification it is translated only where it stands in a statement (`Spec.Assert`), whose
-  facts are assumed just before it; not in a contract, nor of a quantifier's variable.
+  facts are assumed just before it; not in a contract, nor of a variable that isn't the method's own (a quantifier's,
+  a lambda's).
 - Types narrower than `int` are computed as `int` and narrowed, as `x op= y` is.
 
 **Arrays.** Dafny's encoding: an array is a `Ref`; `a.Length` is `len(a)`; `a[i]` is `$E.T[a][i]`. A read or a write
@@ -290,6 +315,9 @@ no locks or atomics) is a `Ref`, as an array is. Each of its fields and auto-pro
 of a field whose type has a range (an integer; a decimal; a `DateTime`'s or a `TimeSpan`'s ticks), or is a struct
 with such a part (a nullable struct's value's too), has a `where` clause keeping every value in it; one of a data
 type's says each value is null or one of the type's cases, by its tag.
+Each map of the heap has a declaration in the engine (`HeapMap`: what it is of, a field, arrays' cells, a collection's
+model, EF's tracker; the types of its indices after the object; its values' type), made where the map is named. A pass
+that asks whether a name is a field's map or the cells', or what a model's row is, asks the declaration.
 - `o.f` reads `$F.C.f[o]`, and `o.f = v` writes it, each asserting `o != null` first (CSV1013; `this` needs none).
 - A field of non-nullable type is never null once its object is built: each write asserts it (CSV1014), each read
   assumes it (but `this`'s, in its constructor; and but an EF entity's reference navigation, which EF sets, to the
@@ -498,7 +526,7 @@ struct value's integer fields, at any depth, are in their types' ranges. A prope
 
 A generic struct (`Wrap<T>`, of type parameters whose values are boxes) is one struct for all its instantiations, as a
 generic data type is: its values are of its definition's elements, a `T`'s a box, so `$tupmk.Box` for `Wrap<int>` as
-for `Wrap<T>`; a read unboxes (`$unbox.int($tup.0.Box(w))`), and making one or writing a member boxes. A box whose
+for `Wrap<T>`; a read unboxes (`$unbox.Int32($tup.0.Box(w))`), and making one or writing a member boxes. A box whose
 class of equals is an integer's or a bool's box is that box (`$eqk`), so a value that comes back through generic code
 (`Get(Of(x))`, of `EqualityComparer<T>` postconditions) is the value.
 
@@ -552,14 +580,70 @@ is enumerated enumerated where it is made. A double `Sum` adds in order from 0.0
 each sum as decimal `+` gives it (`$dround`). A `foreach` over a query, or over a list interface of any
 expression (a parameter, a property, a call's result), reads it into a map where the loop starts; `GroupBy` (with a result selector of the key and the group too) gives each key's first element's index, a
 selector reading its `Key` and `Count()` (exact: a running count of the source's elements of that key; a database's
-are bounds); over a `GroupBy`, each group is its key's first element's index, its `Key` that element's key, and a `foreach`
-over it the source's elements of that key, as read when the groups were. Lambdas are inlined where they are pure
+are bounds); over a database's `GroupBy`, each group is its key's first element's index, its `Key` that element's key, and a `foreach`
+over it the source's elements of that key, as read when the groups were (LINQ to Objects' groups are values, below). Lambdas are inlined where they are pure
 expressions (anonymous objects and tuples in them are tuples, made by a function of their parts); the running counts
 and permutations are maps havocked where the call is, their definitions assumed, so a call in a loop gets new ones each
-time round. Query syntax (`from s in xs let b = ... where ... select b`) is the calls it is. A `GroupJoin` looped over
-(`from c in cs join o in os on k(c) equals k'(o) into g select new { c, g }`) is a row for each outer element, its
-index, both sequences read where the loop starts; `row.c` is the outer element, and a loop over `row.g` runs over the
-inner elements whose key is the row's. The members not named here are not translated (CSV1902).
+time round. Query syntax (`from s in xs let b = ... where ... select b`) is the calls it is. A `GroupJoin` whose rows
+keep their matches (`from c in cs join o in os on k(c) equals k'(o) into g select new { c, g }`) is read like any
+other: each row a tuple whose part is the sequence made for that row's matches (below), which a loop over `row.g`
+or a member called on it reads. The members not named here are not translated (CSV1902).
+
+**A comprehension for each element.** A definition's body may yield a comprehension or a group for each element
+it binds (`GroupBy`'s groups, `GroupJoin`'s matches), and a lambda's body may call a member on its element's own
+list (`r => r.Parts.Count(p => p > 5)`, read by the member's definition where the reader applies the lambda,
+`NestedValue`). Such a comprehension is compiled once, for every element: the bound indices it is under are a
+list (`_lift`), each map made for it is one map of those indices and of its own together (`LinqMapTerm`:
+`ix[r, i]`, not `ix[r][i]`), and each fact said of it is one quantifier of the bound indices and of its own
+variable (`Lifted`: `forall r, i :: ...`), used of the applications of the map a proof names. That is Dafny's
+shape, a function of several arguments and a quantifier of them all. In the terms, the quantifier of `r` is
+marked one block with the one of `i` (`KQuant.Block`), whose triggers are the block's; the map at the bound
+indices is `part(ix, r)`, and the types of the indices it has yet to be given are those its declaration has past
+the bound ones (`KLocal.Indices`): read at one, it is `ix[r, i]`, and where it is a value, the map
+`(lambda i: int :: ix[r, i])`. A map of rows makes each row an array of
+its own: the solver compares two rows as arrays, reads both where they differ (`array-ext(ix[r1], ix[r2])` in
+its trace), and those reads are elements no proof named, of which every fact of the comprehension is then an
+instance. A failing proof over a count for each outer element ran until its time was up that way. The comprehension's term carries the indices
+(`qry$N(a)`, `grp$N(a)`), so reading it at another element is a substitution (`QryWith`), and a comprehension's
+body is read once at a bound index and carried to a filter's or a flattening's index the same way
+(`CompileShape`); nothing is read twice. Nothing is checked in a lambda's body read as a term (`TermOnly`): its
+own procedure shows what the body must, called at an arbitrary element (above), which reads the yielded group's
+or comprehension's lambdas there too (`CheckRest`). What a carried comprehension reads later (a `For`'s body, read
+when it is compiled) is read under the indices it was first read under, so that a lambda in it that reads the
+outer lambda's parameter (`xs.SelectMany(x => ys.Select(y => x * y))`) makes a term of those indices, which the
+substitution then carries too. And what a definition's `Spec.Forall` says of no index (a `Q.Scan` of the whole
+source, in `Sum`'s "every partial sum is in range") is read once, before the index is bound: read under it, it
+would be one of each index.
+
+**Objects made for each element.** A lambda whose body makes an object (`MadeBy`: a positional record's
+constructor, or a constructor that runs nothing with an initializer of auto-properties, each value pure) is read as
+any lambda the reader applies, and where it is applied under bound indices it gives a map of objects, one of each
+(`MadeOfEach`): not null, not allocated before, each the object of its indices alone (a map from an object back to
+each index), with the properties the lambda gives them, of that element. What is allocated afterwards is what was
+and these objects, written once the comprehension has been read (`MadeAreAllocated`); two lambdas' objects, and
+two readings', are apart because each is made outside what the one before it allocated. Where a lambda's
+applications are checked, at an arbitrary element on a path of its own, the lambda's own procedure makes the
+object, so what its body must show is shown of the element it was given. The hand-written case for `Select` is a
+database query's only.
+
+**Groups and sequences as values.** A group (`IGrouping`, Boogie's `int`) is a value with a key, a length and
+elements: `$grp.key.T(g)`, `$grp.len(g)`, `$grp.elem.T(g, i)`. One `Q.Group` makes (`GroupValue`, where its term
+leaves the reader: `Leaving`) is a value of its own for each index it was made under, with those three said of it,
+each used where it is read (its own term the trigger); one a method is given is a value nothing more is known of,
+with one element at least (`Q.Group` throws on none). So `g.Key`, `g.Count()`, a `foreach` over a group and a
+lambda's procedure called with a group all read the same functions. A comprehension a lambda takes as an
+`IEnumerable<T>` (`(k, g) => g.Sum()`, `(x, ys) => ys.Count()`), or that a row keeps (`new { c, os }`), is
+likewise an object made for it, marked `$seq.made(s)`, with `$seq.len(s)` and `$seq.elem.T(s, i)`
+(`SequenceValue`); a sequence a method is given, or a tuple's part, has those where it is one made. Where a call
+has what only the reader reads and the reader can't finish (a lambda's body it has no term for), the call is read
+as it was before definitions were (`_declinable`, what was written for it taken back). The cases of
+`Lowering.Linq` for groups and joins are a database's now; LINQ to Objects has none of its own for them.
+
+**Quantifier weights.** A fact that names a new element of each element it is used of (`Unseen`'s witness: where
+an element isn't the first of its value, `seen[j]` is an earlier one that is) is an instance generator: each
+element it names is one every fact of the source's elements is then used of, this one too. It carries a weight
+(`{:weight 16}`, `Late`: the quantifier's `Weight`), so the solver uses it late and only of terms made in few steps: a failing proof over a loop of groups
+then ends in under a second, not in the time limit.
 
 A member of one expression that makes a list (`public IReadOnlyList<Guid> Items => lines.Select(l => l.Item).ToList();`)
 is no function, as each call makes a new list, and can state no contract. Of each collection its expression names (a
@@ -606,7 +690,7 @@ query filters, navigations, tokens; Lowering.Ef, Lowering.EfTracker):
   `Attach`, `Update`, `Remove`, `Entry(e).State =`, `SaveChanges`, `Find`, `Entry(e).Reload`, `Database.BeginTransaction`,
   `CurrentTransaction`, a transaction's `Commit`, `Rollback` and `Dispose`, `ChangeTracker.Clear`, `ExecuteUpdate` and
   `ExecuteDelete`, a write of an entity's column, and what a call of the program's may do (break a context, save, bulk
-  update: read from its code) are checked (`Lowering.EfTracker`): CSV1033 (another tracked instance with the key,
+  update: read from its code) are checked (`Lowering.EfTracker`): CSV1033 (another tracked instance with the key or an alternate key's value,
   an `Update` of a graph, a context done with, a stale row written), CSV1034 (a token changed since read), CSV1035 (two
   saves outside a transaction, a transaction begun with one open, a commit with changes not saved).
 - A database query's lambdas are checked translatable (CSV1032: a call of the
@@ -636,7 +720,32 @@ which nothing more is known: the value is all there is to it, so `d.Year == d.Ye
 one, as its ticks don't say it: it is unknown at each read (CSV1900). Their other operators and methods are
 not translated (CSV1902). A `DateOnly` and a `TimeOnly` are kept so too (a day's number, a time's ticks, within
 `DateTime`'s range): held, handed on and compared, nothing more. A `Guid` is an `int` too, of which `==` and `!=` are
-all there is: `Guid.Empty` is 0, and `Guid.NewGuid()` gives one nothing is known of (0 too, maybe). `x.CompareTo(y)`
+all there is: `Guid.Empty` and `default(Guid)` are 0. `Guid.NewGuid()` gives a Guid there wasn't, as `new` gives an
+object there wasn't: every Guid `g` has an object, `$guid.obj(g)`, a Guid there is is 0 or has its object allocated,
+and `NewGuid` gives one that isn't 0 whose object it allocates. A Guid in a parameter, in a variable (its `where`
+clause, as Dafny's `$IsAlloc`), in a static field (a `free requires` and `free ensures`), in a call's result or in a
+column EF reads or generates is one there is, so a new one is none of them; a struct's, a tuple's and a nullable's
+Guids are read the same, and an object such a part is, is null or allocated. What the heap holds is there too, by its
+kind (Dafny's `$IsAlloc`, of each type constructor), in every state, as Dafny's heap is a good one wherever it is
+forgotten: a `where` clause of each map, which Boogie assumes at a procedure's entry, after a call that modifies the
+map and at the head of a loop that does. An allocated object's field (the field's map), an allocated collection's
+elements, members, keys and values, and an allocated array's cells (each model's map): a Guid is one there is, a
+reference null or allocated, a box either. What a context tracks is allocated (the tracker's map). The parts of a
+struct's, a tuple's or a nullable's value that is allocated, which one a collection holds is: `$there($Alloc)`, said
+where `$Alloc` is declared and after each write of it (`$there(a) && a[t]` gives each part of `t` there in `a`). So a
+new Guid is in no list, set, dictionary or array, bare or in a typed id, at any depth. What a collection interface
+reads of an object that is neither an array nor a modeled collection (`$oitem`) is a value of the state: before each
+allocation and each call that may allocate (`$Alloc` among what the callee modifies), `$there.state(s, $Alloc)` says
+that the state then holds what is allocated then, so what is made next is none of it (a nonce is fresh where it isn't
+among those used so far). It is said of a state an item is read in, `forall s, r, i :: { $oitem.K(r, i, s) } s ==
+$st(...) ==> $there.state(s, $Alloc)`: the state's term is an application to every map of the program, which the
+solver would otherwise have to consider on every path, read or not. After a write the state is another, and what it
+holds may be what was written. An `IEnumerable` that is no collection is code: what it yields is
+a call's results. A loop that allocates forgets `$Alloc` at its head, where the objects the procedure's variables
+hold are still allocated; a Guid's object is too, `forall g :: { $Alloc[$guid.obj(g)] } before[$guid.obj(g)] ==>
+$Alloc[$guid.obj(g)]`, so a Guid made in an iteration is none there was when the loop was entered, and, by the maps'
+`where` clauses, none an earlier iteration left in the heap. These facts are stated only in a program that names `NewGuid`. `Spec.Fresh(g)` in a postcondition
+is `g != 0 && !old($Alloc)[$guid.obj(g)]`: the method made it. `x.CompareTo(y)`
 of integers, decimals, `DateTime`s and `TimeSpan`s is the sign of `x - y`, and `char`'s ASCII tests
 (`char.IsAsciiDigit`, `IsAsciiLetter`, `IsAsciiLetterUpper`, ...) are ranges of the code. Its tests of a Unicode
 category (`char.IsWhiteSpace`, `IsLetter`, `IsDigit`, `IsUpper`, ...) are `[Pure]` stubs: functions of the character,
@@ -799,7 +908,7 @@ given objects of different classes, or one made elsewhere too, is not translated
 
 **Generic classes.** A class with type parameters (`Cell<T>`) is one class: its procedures and field maps are the
 definition's, and a field of `T` holds a `Box`, as generic data's do. Where it's used at a type (`Cell<int>`), a read
-of that field unboxes (`$unbox.int`), a write, an argument and a constructor's argument box, a result unboxes; the
+of that field unboxes (`$unbox.Int32`), a write, an argument and a constructor's argument box, a result unboxes; the
 arguments must be values that box (scalars, references, data, type parameters). A new object's field of `T` is the
 default of a `T` the class doesn't know: a box nothing is known of, so a caller learns its value only from contracts.
 
@@ -827,7 +936,13 @@ or a delegate) have the exceptions' `dtype` and `sub`: `o is C` is `o != null &&
 sub(dtype(o), T#C)`; `new C(...)` is exactly a C (`dtype(o) == T#C`); in code, a value of a static type is an instance
 of it where it's tested (a fact assumed there; in a specification none is needed). `sub` is C#'s derivation, base
 types and interfaces; unrelated classes have no instance in common, nor have a sealed type and one not above it, and a
-sealed type's instances are of it exactly. Type tests (`is C`, `is C x`, `is not C`, `switch` on them), `as` (`o`
+sealed type's instances are of it exactly. Which named types derive from which is said of each pair
+(`sub(T#D, T#B)`, `!sub(T#B, T#D)`), and a type below one is below what that one derives from, one axiom for each
+such pair (`sub(t, T#D) ==> sub(t, T#B)`, asked at `sub(t, T#D)`). There is no transitivity axiom: with every pair
+stated, the solver would instantiate it for every three types named, in every procedure of the program. Unrelated
+classes are apart by the class a type is under at their nearest common ancestor, Boogie's own encoding of its partial
+orders: `sub(t, T#C) ==> $under(T#B, t) == T#C` for each class `C`, with `B` the nearest class named above it (or
+`T$top`); one axiom a class, where one for each pair would again be instantiated for every third. Type tests (`is C`, `is C x`, `is not C`, `switch` on them), `as` (`o`
 where it's an instance, else null; a data value where it's of the case, by its tag, else null) and casts (`(C)o`: in code it throws unless `o` is null or an instance;
 an upcast written as a cast, `(object)o`, is `o`). A `[Pure]` virtual or abstract member
 called on another object is its function, which each `[Pure]` override defines for objects of exactly its class
@@ -873,10 +988,17 @@ writes (an element map, a field map, or `$Alloc` when it allocates), and those o
 what the callee modifies is unknown. Allocation
 only grows: `free ensures (forall r: Ref :: old($Alloc[r]) ==> $Alloc[r])`. A field written only at objects allocated
 since the call began (a constructor's own object, or a new one's defaults) is unchanged at every other:
-`free ensures (forall o: Ref :: old($Alloc[o]) ==> $F.C.f[o] == old($F.C.f[o]))`: a constructor's writes to its own
-object aren't the caller's. A method without `Spec.Modifies` that writes only arrays it
+`free ensures (forall o: Ref :: { $F.C.f[o] } old($Alloc[o]) ==> $F.C.f[o] == old($F.C.f[o]))`: a constructor's writes to its own
+object aren't the caller's. Every such fact (this one, an `[Owned]` field's, `Spec.Modifies`'s, an atomic field's
+steps) has the map's read after the call as its trigger, as Dafny's frame axiom has `read($Heap, o, f)`: it is asked
+where the caller reads the field. Left to the solver, `$Alloc[o]` is a trigger too, and then every object known
+allocated has every field read, each read gives an object known allocated (the good heap below), and so on. A method without `Spec.Modifies` that writes only arrays it
 makes (`MayWriteHeap` infers it) leaves every array allocated before as it was (a free
-postcondition), and so may be called under a caller's `Spec.Modifies`. Dafny's good heap: a reference in a field of an
+postcondition), and so may be called under a caller's `Spec.Modifies`. The same holds of any collection a method
+makes (`Heap.MadeHere`): a local that is only ever assigned an allocation (a new array, a new object, a
+collection's constructor) or another such local holds an object no caller had, so a store through it, and a
+collection's member called only on such locals (`l.Add(x)` of `var l = new List<int>()`), is none of the
+procedure's writes at objects allocated before the call: the map is as it was at every one of those. Dafny's good heap: a reference in a field of an
 allocated object is to an allocated object (`free requires`, and `free ensures` of the fields a procedure modifies), so
 a new object is none of them.
 
@@ -906,10 +1028,43 @@ collection, or an object of a class of the program's that implements it. Anythin
 `object` or a delegate may run anything. A translated body's frame is what it writes: a library call handed a lambda
 that writes nothing, and a collection comparing elements whose `Equals` changes nothing, write nothing.
 
-**Loops and arrays.** Boogie forgets at a loop head every map the loop modifies. A loop frame keeps the rest: only the
-arrays the loop writes through a variable it doesn't change are forgotten (and all of them where it writes through
-anything else, or calls what writes arrays). So the translation snapshots the maps on the way into the loop (`s$`*h*`$E.T`) and assumes at
-its head that every array allocated then, other than those, is as it was. A confined local's object (one the method
+**A loop keeps what it doesn't write.** Boogie forgets at a loop head every map the loop modifies. The loop's frame
+gives back what no statement of the loop may write (Dafny's rule for a loop's frame). Each statement has a frame of
+its own: a store writes the object it stores to (a field's, an array's cell); a call writes what its callee's header
+says it may (the objects of its `Spec.Modifies`, as a set over the arguments; nothing allocated before, where the
+callee writes a map only at the objects it makes); a delegate's call writes what its `$frame` holds, for any
+arguments, which is nothing where `Spec.ChangesNothing` is known of it. So the translation snapshots, on the way in,
+each map the loop writes (`s$`*h*`$F.C.f`, `s$`*h*`$E.T`, a collection's models) and what is allocated
+(`s$`*h*`$Alloc`), and assumes at the head, for each such map, that every object allocated then and outside those
+frames is as it was:
+
+```boogie
+assume (forall r: Ref :: { $F.$M.Size[r] } s$3$Alloc[r] && !(lambda r$: Ref :: r$ == l$ys)[r] &&
+        (forall x0: int :: { $frame.Int32.Int32(p$f, x0)[r] } !$frame.Int32.Int32(p$f, x0)[r]) ==> $F.$M.Size[r] == s$3$F.$M.Size[r]);
+```
+
+Where the loop writes a map only by stores at objects it doesn't reassign (no call or delegate may write it, and no
+object made in the loop has it written), the same is said without a quantifier: the map is the entry's but for those
+rows, `assume $F.C.f == s$3$F.C.f[l$x := $F.C.f[l$x]];`. The solver then has nothing to satisfy when it refutes an
+inferred loop fact that doesn't hold.
+
+A frame counts only where it is the same at every iteration: said of variables the loop doesn't assign, and reading
+no state. A store through a variable the loop assigns counts where the variable holds, whatever the path from the
+head, an object made since the loop was entered (it was assigned a new object, a collection's constructor's, or such
+a variable): that object wasn't there then, so the store writes none that was, as a new object's own fields
+(Dafny's `fresh`; `Heap.MadeSinceEntry`, a forward analysis of the loop's blocks, nothing made at its head). So is
+a call on such an object. Where a statement's frame isn't the same (a store through a variable that may hold an
+object from before, a callee without a frame, a delegate held in a variable the loop assigns, an await), the map is
+kept nowhere, as before. What was allocated when the loop
+was entered still is: said of the objects the procedure's variables hold (`assume s$3$Alloc[l$ys] ==> $Alloc[l$ys];`),
+each an instance of it, not of every object, which the solver would carry through every later state and every
+frame. And a map's frame is said only where the procedure reads the map, itself or in the contract of what it
+calls: a method with six loops and calls that may write any array has thirty facts of arrays it never reads
+otherwise. The printer notes the maps each line names as it writes the line (a map as it is now: not a snapshot,
+not a frame, not the ranges of what the memory holds), and whom the procedure calls; once the program is printed,
+a procedure's reads are its own lines' and its callees' contracts' (the body too of a lambda inlined where it is
+applied), and each frame's line is its text or a blank line (`BoogiePrinter.WhereRead`). So a field the loop
+changes only through a call, and the method reads only through a contract, is still kept through the loop. A confined local's object (one the method
 made and never hands on) that the loop doesn't reassign is as it was on the way in, but for what the loop writes
 through that local, even where the loop awaits or calls what may change anything (`c$`*h* snapshots of every map).
 
@@ -923,7 +1078,7 @@ are what's reported. (Houdini's `/contractInfer` does the same, but which failur
 **Exceptions.** A method is verified for partial correctness on its exceptional paths too: they are checked only
 where something sees them, a `catch` or a `Spec.EnsuresOnThrow`. Exceptions are references, of a type given by
 `dtype(r): Ty`; each exception type named is a `const unique T#…: Ty`, `sub` is C#'s derivation between them (axioms
-from Roslyn's base types, reflexive and transitive), and every type derives from `System.Exception` (every
+from Roslyn's base types: reflexive, each pair's, and what is below a type is below its bases), and every type derives from `System.Exception` (every
 exception type, where classes have dynamic types too: see "Dynamic types").
 - `throw e` checks `e` isn't null (CSV1013), puts it in `ex$`, and jumps to the innermost handler; `new E(...)` of an
   exception type is a fresh reference with `dtype` `T#E` (its arguments evaluated, nothing else of it known).
@@ -1005,9 +1160,10 @@ per kind of value `$F.$M.Items.`*T*`: [Ref][int]`*T* (a list's, stack's or queue
 type's values in its range, so frames, modifies clauses and delegates' states take them in as they do fields, and a
 function that may read a collection takes its models as it takes the fields it reads (`public int Count =>
 items.Count` is a function of `items` and of `$F.$M.Size`). A
-`Guid`, a `DateTime`, a `TimeSpan`, a `DateOnly` or a `TimeOnly` in a collection is the integer the kernel keeps for
-it (an id, its ticks, its day's number), of kind `Value`, an `int` of no range: `$F.$M.Items.Value`, a dictionary's
-keys compared as the integers are. A struct is an element as a data value is (a list's, a dictionary's value), and a
+`DateTime`, a `TimeSpan`, a `DateOnly` or a `TimeOnly` in a collection is the integer the kernel keeps for
+it (its ticks, its day's number), of kind `Value`, an `int` of no range: `$F.$M.Items.Value`, a dictionary's
+keys compared as the integers are. A `Guid` is its id, of a kind of its own, `$F.$M.Items.Guid`: what those maps
+hold are Guids there are (above). A struct is an element as a data value is (a list's, a dictionary's value), and a
 record struct whose equality is its value's (a typed id, `ItemId(Guid Value)`) is a key or a set's member too: a
 struct's value is one reference, which the collection compares. In
 specifications the models read them, `Count` is `Size`, `l[i]` is `Items[l][i]` (well-defined where `0 <= i < Size`,
@@ -1037,7 +1193,10 @@ or a modeled collection's type is one wherever it comes from: one made, a parame
 `where`), so a getter that gives a list field as `IReadOnlyList<T>` reads that list in a specification too. `Count` is
 `if $arr(x) then len(x) else if $coll(x) then Size[x] else $ocount(x, $st(...))`, and `x[i]` the array's cell, the
 list's `Items`, or `$oitem(x, i, $st(...))`: a value of the whole state, so the same until something changes (an
-`l.Clear()` of a list that `x` may be changes `x.Count`). An array of `Guid`s has no element map (it is outside the
+`l.Clear()` of a list that `x` may be changes `x.Count`). A collection of the library's that has no model
+(`Collection<T>`, `ObservableCollection<T>`) is "anything else" too, and a method of the library's that is handed one,
+as its object or an argument, may change it: its `Version`, a map of the state, is another after, so every such value
+is (one may be a view of another); a getter changes nothing. An array of `Guid`s has no element map (it is outside the
 subset), so behind an interface it is "anything else": its elements the state's, a write to one a library call. `$st` takes every map of the program, so an expression
 that reads the state more than once names it once, `(var $stNow := $st(...); ...)`: a contract's well-definedness
 repeats each read in what guards the later ones, and written out the state would be most of the program's text
@@ -1053,8 +1212,9 @@ calls: values not known.
 integer array is `$bag(ly, $E.T[a], n)`, well-defined where `a` isn't null and `0 <= n <= a.Length` (CSV1012; in ghost
 code CSV1013 and CSV1003), with axioms: the empty prefix is the empty bag, and a write inside the
 prefix trades the old element for the new one, outside it changes nothing. Each is triggered only by the multiset of
-a written array. A use unfolds one element (`$LS($LZ)`, Dafny's fuel), and every element where `n` is a small
-constant (a concrete array). So a swap keeps the multiset with no lemma, and the sorts prove they permute.
+a written array. A use unfolds one element (`$LS($LZ)`, Dafny's fuel), and every element where `n` is a literal
+(a concrete array), by Dafny's literal axiom: `{ $bag($LS(ly), r, $lit(n)) }` unfolds on the same layer, to
+`$lit(n - 1)`. So a swap keeps the multiset with no lemma, and the sorts prove they permute.
 
 A `Seq<T>` is an `[int]` map:
 `s[i]`, `s.Update(i, v)` (a store), `s.Drop(k)` and `s.Concat(k, t)` (lambdas), `Seq.Const(v)`, `==`; `Ghost.Of(x)`
@@ -1076,8 +1236,83 @@ functions of it and the arguments, per signature (`Int32.Int32` for `Func<int, i
   (an axiom makes it `$pre.K(f, x)` for every `x`), and `Spec.ChangesNothing(f)` is `$nochange(f)`.
 - A call `f(x)` checks `f` isn't null (CSV1013) and `$pre.K(f, x)` (CSV1001), then is `call r := $call.K(f, x)`: a
   procedure that may modify everything, ensures `$post.K(f, x, r)`, `r` in its type's range, and every map as it was
-  where `$nochange(f)`. A method that calls one modifies everything (its callers' frames too), and a loop that does
-  keeps no arrays.
+  where `$nochange(f)`, and at every object outside `$frame.K(f, x)` otherwise. A method that calls one modifies
+  everything (its callers' frames too, unless its `Spec.Modifies` says less); a loop that does keeps what is outside
+  the delegate's frame (above).
+- **Through a type parameter.** A `Func<T, R>`'s signature has `Box` where its type has a type parameter
+  (`Box.Box`), and its `$pre`, `$post`, `$frame` and the rest are functions of boxes. A delegate has one signature of
+  its own; `$has.K(f)` says `f` is of signature `K`, which the type of a value says where it is handed to code that
+  takes it by another (a call of a generic method). For each signature `K` and each view `G` of it (the same but for
+  boxes), axioms say the view is the delegate's own of the values unboxed:
+  `$has.K(d) ==> $pre.G(d, bx) == $pre.K(d, $unbox.Int32(bx))`, and so for `$post`, `$preS`, `$postS`, `$readsS`,
+  `$frame` and `$total`. A generic method is verified once, of boxes; no axiom is needed inside it.
+- **A collection of a type parameter's values** (`List<T>`, `T[]`, a collection's interface or a sequence, `T` a
+  method's) is read in generic code as boxes: one map, `$F.$M.Items.Box`, holds a list's items and an array's cells
+  (each an object of its own), and a list has one stub for every such list (the list's own, `List<T>.Add`). Behind an
+  interface it is read by what the object is, as any is (`IfcRead`), the boxes' row for a list or an array. Where a
+  collection whose element type the caller knows is handed to a generic method, its boxes' row is its own, boxed
+  (`Items.Box[xs] := (lambda j :: $box.int(Items.Int32[xs][j]))`, stated through an auxiliary map, before the call's
+  other arguments are made where it is a variable); after the call its own row is its boxes', unboxed, where the
+  method could write it, and so is the row of a collection the method returns. One collection, two views of its
+  elements, made the same at the only place both are in use: the call. A signature that nests such a collection in
+  another value is refused (`NestsBoxCollection`): no call would hand its view over. Its length is one, for both.
+- **One storage where a generic type holds collections.** A generic class's code reads a collection of its own
+  type parameter as boxes too, but the collection may be one that code which knows `T` also holds (a field's list,
+  an array given to a constructor), with no call between the two to hand a view over. So for the kinds of element
+  such a type parameter is given, every list's items and every array's cells are in the boxes' map, for the code
+  that knows the type as well, as Dafny keeps every collection: that code reads
+  `$unbox.Int32($F.$M.Items.Box[xs][i])` and writes `$box.int(v)`.
+  - Which kinds (`SharedItems`, `KernelTypes.SharedKinds`): a type parameter's collections are read as boxes where
+    an expression that is one (a collection of it, or a member declared as a collection of its class's: a field
+    `T[]` of `G<T>` read as `U[]` through `G<U>`) is used for more than its reference: indexed, enumerated, given
+    to a member or to code without sources, made with elements. One that is only assigned, returned, compared,
+    asked its length, or given to a method of the program's hands the reference on, and reads no element: a
+    record that only carries an `IReadOnlyList<T>` shares nothing. Such a type parameter shares its kinds if it
+    is a type's, or is given a type's `T` (a generic method a generic class calls). The kinds are those of the
+    type arguments the program constructs the type with, and of the type parameters it is constructed with, in
+    turn (`Int32`, `Boolean`, `Ref`, ...). A program with no such type parameter is translated as before.
+    `CSVERIFY_TRACE` prints the kinds, and the first expression that reads each type parameter's collections.
+  - `$unbox.Int32(b)` is within `int`'s range whatever the box, and is `x` for `$box.int(x)` with `x` in range: what
+    is read of an `int[]` is an `int`, whoever wrote the cell. Every unboxing of an integer type's value is its own
+    (`$unbox.Byte`, `$unbox.Int64`), a field of `T` read at `Cell<int>` too.
+  - A list's stub is still its element type's (`List<int>.Add`); its `Items()` model is the row unboxed,
+    `$unrow.Int32(Items.Box[xs])`, with `$unrow.K(r)[i] == $unbox.K(r[i])` and
+    `$unrow.K(r[i := b]) == $unrow.K(r)[i := $unbox.K(b)]`. A multiset of an array (`Spec.Multiset`) is of that row.
+  - Collections of two kinds are in one map, so they are told apart as objects of two types are. `$ek(o)` is a
+    collection's element kind, stated of a reference by its type (a parameter, a local, a field's value, a new
+    array). A field declared as a collection of its class's `T` holds one of the kind the object's type argument
+    is: `$ek(Items[o]) == 100 + $targ.Bag_T_.0(o)`, and the code that has the object at `Bag<int>` knows
+    `$targ.Bag_T_.0(b)`. Two `int[]` may still be one array.
+  - A call of a generic method hands nothing over for these kinds. The caller assumes, of the collection it
+    passes, that each element is a box of its type's value (`Items.Box[xs][i] == $box.int($unbox.Int32(...))`), which
+    the method's equality and order laws read.
+  - Sets and dictionaries, as Dafny's (`Set` is of `Box`, `Map#Elements` is `[Box]Box`): a model's map is boxed at
+    each type argument that is a type parameter or of a shared kind. `HashSet<int>`'s is
+    `$F.$M.Members.Box: [Ref][Box]bool`; a `Dictionary<string, T>`'s entries are `$F.$M.Entries.Ref.Box` where
+    references aren't shared and `$F.$M.Entries.Box.Box` where they are. The code that knows the type boxes the key
+    at each index and unboxes the value: `Members.Box[s][$box.int(x)]`,
+    `$unbox.Int32(Entries.Box.Box[d][$box.Ref(k)])`. A model in a contract (`Members()`, `Domain()`, `Entries()`,
+    at `Spec.Old`, with `Update`, compared with `Map.Const`) is the storage's map itself, so what a stub says of
+    a set is said of every box: a new `HashSet<int>` has no member, of any kind.
+  - A key is its class of equals. Generic code indexes by `$eqk(b)`, what the type parameter's `Equals` compares.
+    `$eqk($box.int(x)) == $box.int(x)`, and `$eqk($box.Ref(r)) == $box.Ref($eqc(r))`, with `$eqc` a class's own
+    `Equals` (not known). The code that knows the key's type says what the type says: `$refkey(o)` of an object
+    compared by reference and `$keyed(s)` of a string are the reference itself and its own class
+    (`$eqc(o) == o`), so `$eqk` of its box is the box.
+  - A stack, a queue, a set or a dictionary is handed over by no call, so a method's type parameter shares its
+    kinds for them as a type's does. Their tags: `$ek` is `sort * 100 + kind` of one element type (List 1,
+    Stack 2, Queue 3, HashSet 4) and `(5 * 100 + key's) * 100 + value's` of a dictionary.
+  - A variable given by `ref` or `out` through a type parameter is a box at the call: boxed before it (`ref`),
+    unboxed into the variable after it.
+- **A quantified fact of a delegate** (`Spec.Forall(0, n, i => Spec.Post(f, xs[i], r[i]))`) is triggered by its
+  indexed reads (`xs[i]`, `r[i]`), each alone, not by the delegate's term, which nothing has until the fact is used:
+  a caller reads `r[0]`, and the fact gives `$post` of it.
+- **In a state.** One that reads state has `$preS.K(f, s, x)` and `$postS.K(f, s, x, r)`, of the state `s` (`$st` of
+  the maps), and `$readsS.K(f, s, x)`, the objects those depend on; in two states that agree on those objects they are
+  the same (the frame axiom). A fact of one state is carried to another by that axiom, which the solver instantiates
+  for a term in one state and a state the procedure has named (`$named(s)`: the state at entry, and wherever an
+  assertion or an assumption speaks of a delegate in it). So `Spec.Forall(0, i, j => Spec.Post(f, xs[j], ys[j]))`,
+  known before a write that touches nothing `f` reads, is known after it.
 - A lambda made one is a new reference (allocated, so no other delegate's facts are its) with, for every argument,
   `$pre` its `Spec.Requires` (or `true`), `$post` (with `$pre`) implying its postconditions and an expression's value,
   and `$nochange` if it writes no field, cell or object and calls only what's `[Pure]`. They count only as far as they
@@ -1163,9 +1398,9 @@ and a record's `==` (where its fields compare as values: integers, booleans, enu
   failing proof never saturates), and not null where its type says so (each construction checks its arguments,
   CSV1014); an integer one is in its type's range, and one of a non-nullable reference type is not null. A
   parameter, `this` and a result are of their type's cases.
-- An array or collection interface of a type parameter (a `params T[]`, an `IReadOnlyList<T>` field) is a
-  reference that generic code passes on and stores, and reads only the `Count` of (its elements' map is its type
-  argument's); where the type argument is known, it is read as that type's collection. A static method that makes a case (`Grant(params T[] xs) => new Granted(xs)`) tells its
+- An array or collection interface of a type parameter (a `params T[]`, an `IReadOnlyList<T>` field) is read in
+  generic code as boxes (above: one storage where a generic type holds collections); where the type argument is
+  known, it is read as that type's collection. A static method that makes a case (`Grant(params T[] xs) => new Granted(xs)`) tells its
   callers which case it gives only if it is `[Pure]` (its body is then its function) or says so in a postcondition.
   `Array.Empty<T>()` is `$aempty()`, an array of none: the same each time, so its contract is `[Pure]` (a call that
   reaches it runs nothing of `T`'s, and writes no field).
@@ -1316,7 +1551,11 @@ assumes at entry), each under those before it; at each return for the postcondit
 invariant, where an assertion is. Well-defined means an array read is in bounds and of an array that isn't null, a
 divisor isn't zero, and a function's precondition holds where it's called; each under what `&&`, `||` and `?:` make
 hold there, and over a quantifier's range. The check is `assert {:subsumption 0}`: not assumed after it, so what an
-ill-defined specification says stays unknown.
+ill-defined specification says stays unknown. Over a quantifier's range the condition is a quantifier too
+(`forall k :: 0 <= k < n ==> 0 <= 4 * k + 1 < len(r)` for a body that reads `r[4 * k + 1]`), and where it is assumed
+(a callee's postcondition, promised well-defined; an invariant, in the loop) its trigger is the read it is the
+condition of (`{ $E.Char[r][4 * k + 1] }`). It names no other term of `k`, so the solver's own choice would be
+the index's arithmetic, which every product by 4 in the proof matches.
 
 **Quantifiers.** `Spec.Forall(lo, hi, k => P)` is `(forall q$k: int :: lo <= q$k && q$k < hi ==> P)`, and
 `Spec.Exists` is the `exists` of `lo <= q$k && q$k < hi && P`.
@@ -1329,13 +1568,47 @@ another array leaves its value as it was. Its definition is an
 axiom: where its precondition holds, its value on layer `$LS(ly)` is its body, whose calls are on layer `ly`. Another
 axiom makes every layer's value the same. A specification calls it on `$LS($LZ)`, so each use unfolds the definition
 once; only a call back into its recursion group is on the layer below (Dafny's rule), any
-other has a specification's fuel. Under a quantifier, of its variable, an application's definition is unfolded once
+other has a specification's fuel. A recursive function that reads no memory (or only its own array parameters)
+has Dafny's literal axioms too: applied to literals it unfolds on the layer it is on, spending no fuel, and its
+parameters are literals in the body, so what it is applied to there is literals again (`e - 1` of a literal `e`):
+
+```boogie
+axiom (forall ly: LayerType, b: int, e: int :: { Pow($LS(ly), $lit(b), $lit(e)) }
+  $lit(e) >= $lit(0) ==> Pow($LS(ly), b, e) == (if $lit(e) == $lit(0) then $lit(1) else cs#mulU(b, Pow($LS(ly), $lit(b), $lit(e - 1)))));
+```
+
+One axiom is of the parameters its `Spec.Decreases` names (`Sum(a, 5)` of any `a`), one of them all; of integers,
+which are what `$lit` marks. An application to literals alone is itself a literal (`Fib(Fib(5))`). So
+`Pow(2, 10) == 1024` and `Fib(10) == 55` are computed, with no lemma. How far is the solver's: each instance costs
+one more than the term it is of, and it stops near twenty steps (Dafny sets the same limit at 44 and gives these
+axioms weight 3: about fourteen). Under a quantifier, of its variable, an application's definition is unfolded once
 for every value in the quantifier's range (an assumption where the specification is read, and at a call for the
 callee's preconditions); that equation applies again to the applications in its
 body, so recursion over a range unfolds as far as it needs to. Its postcondition is an axiom of every value where its precondition holds, and a
 run-time `[Pure]` function's value is in its type's range. The method stays a procedure, which verifies the body and
 says its result is the function's value on `$LS($LZ)` (so a call in code knows its body too). A `[GhostFunction]`, and a lemma, is ghost code: its arithmetic is
 mathematical.
+
+**Opaque functions.** An `[Opaque]` function's applications, outside its own recursion group, are not on `$LS($LZ)`
+but on a fuel of its own, a constant. The definition and the literal axioms are of applications on `$LS(ly)`, which
+the constant isn't known to be, so they say nothing of them; the postconditions and the range are axioms of every
+layer, so the contract is known. `Spec.Reveal(F)` assumes a boolean that makes the fuel one layer, from that
+statement on. (Dafny's `reveal F();` assumes such a constant too, `reveal_F`; there it is an argument of the
+function, and the definition is of applications where it is true. Here the fuel has that argument's part.)
+
+```boogie
+const $fuel.f$V: LayerType;
+const $reveal.f$V: bool;
+axiom $reveal.f$V ==> $fuel.f$V == $LS($LZ);
+// an application, anywhere:    f$V($fuel.f$V, c)
+// Spec.Reveal(V):              assume $reveal.f$V;
+```
+
+The assumption is of constants nothing else constrains, so it adds no fact but the definition's. In another
+function's definition the application has the same fuel, so it is as hidden there, and as revealed; and a call in
+code says its result is the function's value on that fuel, so it knows no more of the body than a specification does. `[Opaque]` on a
+method that isn't a function, and `Spec.Reveal` of other than an opaque function by its name, leave the method not
+verified (CSV1902).
 
 **Termination.** Ordinary methods are verified for partial correctness, so only what
 `Spec.Decreases` gives is checked:
@@ -1519,11 +1792,64 @@ Not yet (such a method is not verified, CSV1902, with why): what the sweep's tra
 A filter (`Where`; and `Distinct`, `GroupBy`, `Union`, `Intersect`, `Except`, `DistinctBy` over each first
 occurrence) is a count, `c[j + 1] == c[j] + (keep(j) ? 1 : 0)`, and the indices of its matches, `ix`, increasing:
 that fact, `ix[i] < ix[i + 1]`, is triggered on the two indices together, as one alone would make the next and so on
-without end. A first occurrence (no element before it the same) is a map of its own: where it is one, none before is
+without end.
+
+**Fuel.** The count, a `Sum`'s partial sums and a fold's accumulator (`Aggregate`, `Q.Fold`, `Q.Scan`) are running
+values, encoded as Dafny encodes a recursive function (`Lowering.Linq`'s `Running`). The value is a function of an
+index and a layer together, `c[j, ly]`:
+
+```boogie
+assume (forall ly: LayerType :: { c[0, ly] } c[0, ly] == 0);
+assume (forall j: int, ly: LayerType :: { c[j, $LS(ly)] } c[j, $LS(ly)] == c[j, ly]);
+assume (forall j: int, ly: LayerType :: { c[j, $LS(ly)] }
+  1 <= j && j < n + 1 ==> c[j, $LS(ly)] == c[j - 1, ly] + (if keep(j - 1) then 1 else 0));
+```
+
+The step is said of a layer `$LS(ly)` by the layer below it, so it unfolds back from an index only as many steps as
+the term naming it has layers. The program reads the value at `$LS($LS($LZ))`, as Dafny reads a function where it
+is asserted of (`CSVERIFY_FUEL`: another number); what is said of every
+index (`0 <= c[j] <= j`, the matches' indices) is said at `$LZ`, which unfolds nothing, and
+`c[n, $LS($LS($LZ))] == c[n, $LZ]` names the last value at the read layer wherever the count is spoken of. So a proof
+that fails ends: an unprovable `xs.Where(p).Sum(f)` is reported in a second, where the recurrence without layers
+(`c[j + 1]` of `c[j]`, which the solver used of each `c[j]` it made) ran until the time was up.
+- One map of the two indices, one quantifier of the two variables, as a function of two arguments in Dafny. A
+  map of maps (`c[ly][j]`, `c[j][ly]`, or a map for each layer) has rows that are arrays: two layers are equal
+  arrays, and two indices' rows are where a step adds nothing, so the solver takes them for one and the bottom
+  layer unfolds too.
+- A running value read in the step of another (a count in a sum's selector) is read at one layer there, as a
+  function called in another's body has fuel 1 in Dafny.
+- Over a sequence written out the value is computed, as a function of a sequence display is in Dafny (`Lit`). The
+  running value is a function of the index, and it has Dafny's literal axiom: at an index that is a literal the step
+  is on the same layer, and the index before is a literal too.
+
+  ```boogie
+  assume (forall j: int, ly: LayerType :: { c[j, $LS(ly)], $lit(j) }
+    1 <= j && j < n + 1 ==> c[j, $LS(ly)] == c[j - 1, $LS(ly)] + (if keep(j - 1) then 1 else 0) && $lit(j - 1) == j - 1);
+  ```
+
+  A sequence is a length and its elements' function here, so what makes it a display is its length being a
+  literal: an array's or a collection's initializer (`$lit(8) == 8` is assumed where it is made), a string the
+  program writes, and a length a contract gives (`a.Length == 3`, a literal under `==`). A length made from
+  literal ones is one, as a function's application to literals is: a filter's count at a literal index, and a
+  flattening's offsets (a `SelectMany`'s, a join's pairs) where the outer index and each inner length are. A
+  first occurrence's fact (`Distinct`, a group's key: where an element is none, one before it is the same) is used
+  at once at a literal index of a sequence of literal length, where otherwise it is used late. A length
+  that is arithmetic of others (a concatenation's) is a literal where the program writes that number, as `Fib(n + 1)`
+  is in Dafny. It stops near twenty steps, as a function's does (**Functions**): a sum over thirty elements written
+  out isn't computed.
+- A filter's `ix` is the Skolem function of "there is an i-th match": what is said of `ix[i]` (it is an index
+  of the source, the predicate holds there, `i` matches are before it) is used where a proof names `ix[i]`, and
+  that the indices increase where it names two neighbours. A proof that at most one element matches names none:
+  it refutes "two match" (two rows of one key), and the two are its witnesses. They are named once, where the
+  filter is: `c[n] >= 2 ==> ix[0] < ix[1]`. Every such proof downstream has them, whatever it is of: the filter's
+  own `Single`, a join of it on keys, the first row of it in a key's order.
+- What is left to the solver: a predicate that divides by a variable (`y / x > 1`) is nonlinear, and a failing
+  proof over it takes a fraction of a second or the whole time limit, with or without an outer comprehension.
+
+A first occurrence (no element before it the same) is a map of its own: where it is one, none before is
 the same; where it isn't, `seen[j]`, one before, is. Not the `exists` itself inside the count's facts: each instance
 of that made an element the solver hadn't, whose own instances made more, and a failing group query was undecided.
-(A trigger on the count, `c[j + 1]`, was tried: it doesn't match `c[len(a)]`, so a count of a known length isn't
-proved.) The group queries' failing assertions are decided whole, in seconds.
+The group queries' failing assertions are decided whole, in seconds.
 
 ## How it's checked
 

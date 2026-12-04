@@ -222,6 +222,9 @@ namespace CsVerify.Verifier.Boogie
                     Lambda(lam);
                     return;
                 }
+                case KSide side:
+                    Emit(new MSide { End = side.End });
+                    return;
                 case KAwait aw:
                     Emit(new MAwait
                     {
@@ -588,7 +591,7 @@ namespace CsVerify.Verifier.Boogie
             var d = Code(iv.Delegate);
             var args = iv.Args.Select(Code).ToArray();
             Assert(NotNull(d), NullAt(iv.At, iv.DelegateAt, $"'{iv.DelegateAt}' might be null in '{iv.At}'"));
-            Assert(new MOp("$preS." + iv.Key, new[] { d, new MOp("$state") }.Concat(args).ToArray()),
+            Assert(new MOp(DelegateFunction(FunctionKind.DelegatePreIn, iv.Key), new[] { d, new MOp("$state") }.Concat(args).ToArray()),
                 At("CSV1001", iv.At, $"'{iv.DelegateAt}' might not accept these arguments: say what it accepts with Spec.Requires(Spec.Pre({iv.DelegateAt}, ...))"));
             Emit(MInvoke.Of(iv, d, args));
             return;
@@ -597,7 +600,7 @@ namespace CsVerify.Verifier.Boogie
         private void Lambda(KLambda lam)
         {
             // (its facts are mathematics of its parameters and of what never changes)
-            var r = new Dictionary<string, MExpr> { ["result"] = new MVar("q$r") };
+            var r = new Dictionary<string, MExpr> { ["result"] = new MVar("r$q") };
             foreach (var kv in lam.Rename)
             {
                 r[kv.Key] = MathTerms.Math(kv.Value);
@@ -719,6 +722,11 @@ namespace CsVerify.Verifier.Boogie
             return;
         }
 
+        /// <summary>A map after a library call that may write any array: anything; of the boxes' map, anything at the arrays (a list's items are in it too).</summary>
+        private static MExpr AnyArray(string map, string fresh) =>
+            map != BoxItems ? new MVar(fresh)
+            : MapLambda("o$", "Ref", Ite(new MOp("$arr", new MVar("o$")), Sel(fresh, new MVar("o$")), Sel(map, new MVar("o$"))));
+
         private void LibraryArrays(KLibraryArrays la)
         {
             if (!_p.UsesCells)
@@ -727,7 +735,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     foreach (var (map, fresh) in la.Fresh)
                     {
-                        Emit(MRow.Of(map, null, new MVar(fresh)));
+                        Emit(MRow.Of(map, null, AnyArray(map, fresh)));
                     }
                 }
                 return;
@@ -739,7 +747,7 @@ namespace CsVerify.Verifier.Boogie
                 Assert(MLit.False, At("CSV1016", la.At, $"'{la.At}' may write arrays it reaches through the objects it's handed, whose cells this method can't hold"), notAssumedAfter: true);
                 foreach (var (map, fresh) in la.Fresh)
                 {
-                    Emit(MRow.Of(map, null, new MVar(fresh)));
+                    Emit(MRow.Of(map, null, AnyArray(map, fresh)));
                 }
                 return;
             }

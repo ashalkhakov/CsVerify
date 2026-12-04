@@ -144,7 +144,6 @@ namespace CsVerify.Verifier.Boogie
                 Array = Visit(ms.Array),
                 Count = Visit(ms.Count),
                 ArrayType = ms.ArrayType,
-                Levels = ms.Levels,
                 At = ms.At,
             },
             KElem el => new KElem
@@ -256,7 +255,7 @@ namespace CsVerify.Verifier.Boogie
         {
             foreach (var a in atoms)
             {
-                if (!a.Name.StartsWith(AtomPrefix))
+                if (!a.Atom)
                 {
                     throw new InvalidOperationException("closing over a name that is no atom: " + a.Name);
                 }
@@ -356,7 +355,7 @@ namespace CsVerify.Verifier.Boogie
                 b.Index >= Depth ? throw new InvalidOperationException($"a dangling index where a term leaves the lowering: {b.Index} at depth {Depth}") : b;
 
             protected override KExpr VisitVar(KVar v) =>
-                v.Name.StartsWith(AtomPrefix) ? throw new InvalidOperationException("an atom where a term leaves the lowering: " + v.Name) : v;
+                v.Atom ? throw new InvalidOperationException("an atom where a term leaves the lowering: " + v.Name) : v;
         }
     }
 }

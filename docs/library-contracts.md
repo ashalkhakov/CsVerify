@@ -222,7 +222,8 @@ public static T First<T>(IEnumerable<T> source, Func<T, bool> predicate)
 
 `Q.For(s, x => body)` is the body's elements for each x of s, one after another, `Q.If(c, q)` is q where c holds and
 nothing otherwise, and `Q.Yield(v)` is v alone; `Q.Count`, `Q.At`, `Q.Range`, `Q.Fold`, `Q.Scan`, `Q.Sort`/`Q.ThenSort`
-(stable) and `Q.Group` are the rest. A definition's Spec.Requires is where the member throws (proved at each call), and
+(stable) and `Q.Group(key, k => elements)` (a group: its key and its elements, one at least) are the rest. What a
+body yields may itself be a comprehension or a group, one for each x (`GroupBy`'s groups, `GroupJoin`'s matches). A definition's Spec.Requires is where the member throws (proved at each call), and
 its Spec.Ensures are facts of its result (Min and Max are no larger, and no smaller, than every element: induction the
 solver would not do). The verifier reads a definition at what the call is given (Lowering.Linq): it puts the comprehension
 into the normal form of Cheney, Lindley and Wadler's "A Practical Theory of Language-Integrated Query" (ICFP 2013),
@@ -232,15 +233,73 @@ one after another for each nested For. The definitions are code that runs (`Q` i
 `QueryConformanceTests` runs each against the member it defines on random inputs: the same elements in the same order,
 a throw exactly where its precondition fails, its Ensures holding. Adding a member is adding its definition there.
 
+A lambda a definition applies is checked where it is applied: on the element the comprehension binds, under the
+conditions before it. So `rows.Where(r => r.N != null).Select(r => r.N!.Value)` needs no precondition (what the
+filter kept is what the selector is given), a lambda over a list's elements uses what is known of them, and one that
+divides by a captured variable is checked with that variable's value there. Such a lambda is not verified on its own
+for every argument; a failure in it is reported at the lambda.
+
+**Your own operators, as definitions.** A static class of the program's marked `[Comprehensions]` holds operators
+that are their own definitions, as a function is in Dafny: read where they are called, by the same reader, with the
+call's types (so generic ones need nothing more), and with the lambdas they are given checked on what they apply them
+to there:
+
+```csharp
+[Comprehensions]
+public static class Ops
+{
+    public static IEnumerable<R> Each<T, R>(this IEnumerable<T> xs, Func<T, R> f) => Q.For(xs, x => Q.Yield(f(x)));
+    public static IEnumerable<R> KeepThen<T, R>(this IEnumerable<T> xs, Func<T, bool> p, Func<T, R> f) => xs.Where(p).Select(f);
+    public static T Nth<T>(this IEnumerable<T> xs, int n)
+    {
+        Spec.Requires(0 <= n && n < Q.Count(xs));
+        return Q.At(xs, n);
+    }
+}
+
+rows.KeepThen(r => r.D != 0, r => 10 / r.D)   // verified: the filter's condition is known in the selector
+```
+
+A member's body is statements `Spec.Requires`, locals and one `return`, of `Q`'s constructs, other definitions
+(LINQ's members and the program's), and the lambdas it is given, applied; a lambda of its own only binds an element
+(`Q.For`'s, a fold's step). Its `Spec.Requires` is proved at each call. It states no `Spec.Ensures`: what it gives is
+what its body gives. A method outside such a class whose body calls `Q` is one too. A class marked
+`[ContractsFor(typeof(X)), Comprehensions]` defines a library's members the same way, and is trusted, as stubs are.
+The other way to write an operator is a method with a contract over its delegate (see
+[Delegates](specifications.md#delegates)): its body is hidden from its callers, and verified against the contract.
+
 **LINQ.** Over a `List`, an array, an `IReadOnlyList<T>` or an `IList<T>` (read as above), `Count`, `Any`, `All`,
 `Contains`, `First`, `FirstOrDefault`, `Last`, `LastOrDefault`, `ElementAt`, `ToList` and `ToArray`, and `List`'s `Find`,
 `FindIndex`, `Exists` and `TrueForAll`, are exact. A predicate that is a pure lambda (an expression with no assignments,
 calling only `[Pure]` members: `x => x > k`, `s => s.Length == 3`) is inlined as a condition on each element, so
 `a.First(x => x > 5)` is the first element above 5 and `a.All(x => x > 0)` a quantifier. What would throw (`First` of a
 sequence with no match, `ElementAt` past the end) is reported (CSV1001). The lambda's own obligations are checked where
-it is verified, as a unit of its own, given what passed the filters before it: in `xs.Where(t => t.Owner != null)
-.Select(t => t.Owner!.Value)`, the selector's `t` passed the filter (a predicate that reads only its element, through
-orders and pages). With another lambda, or another source, the call is a library call as before.
+the member's definition applies it, of the element it is given there: in `xs.Where(t => t.Owner != null)
+.Select(t => t.Owner!.Value)`, the selector's `t` passed the filter. A lambda that makes an object
+(`x => new Dto { V = x }`, a constructor that runs nothing and an initializer of auto-properties) makes a new object
+of each element it is applied to, in any member read so: `Select`, a `Zip`'s or a `Join`'s result selector, a
+`Select` inside a `SelectMany`'s lambda. The objects are different, none is one there was before, and each has the
+values the lambda gave it. With another lambda, or another source, the call is a library call as before.
+
+A lambda may ask a collection (`x => known.Contains(x)`, `x => names.ContainsKey(x)`: a function of the collection
+and the value) and may state a precondition (`x => { Spec.Requires(x > 0); return 10 / x; }`), which is checked
+of each element the definition applies it to (CSV1001). `Enumerable.Range`, `Repeat` and `Empty` are their
+definitions too, and `Order` and `OrderDescending` are sorts by the element itself.
+
+A query that isn't enumerated where it is made (returned, handed to a method) runs its lambdas later, on whatever
+its source then holds. So each of its lambdas is verified on its own, of any element: `return a.Select(x => 10 / x);`
+reports the division (CSV1009) whatever is known of `a` there, and a lambda that states a precondition is refused
+(CSV1029). Its element is still one its source gives: past a filter it met the predicate (the stages run one after
+another for each element, and a pure predicate changes nothing in between), and past a map it is what the selector
+gave of some element. So `Where(t => t.Owner != null).Select(t => t.Owner.Name)` verifies, returned. Past a stage
+that reads its whole source first (`OrderBy`, `Reverse`, `Distinct`, `ToList`) the program may have run between the
+predicate and the lambda, so only what is of the element alone is still known (`x != 0`), not what reads an object
+or a captured variable. An index a lambda takes (`Select((x, i) => ...)`) is from 0 and below `int.MaxValue`; a
+filter of the element and its index held of the element at some index; and a fold's step is given an element of its
+source, its accumulator anything. A sort kept as a value is such a query, as `IEnumerable<T>` or as the `IOrderedEnumerable<T>`
+it is (`return a.OrderBy(x => x);`). A query kept in a local and enumerated later in the same method is read where
+it is enumerated, of what its source holds then. A sequence that is some other value (a call's result, a field's,
+a property's: `Sorted(a).Count()`) is some elements of its type, how many and which not known.
 
 `Sum`, `Min`, `Max` and `Average` of `int`, `long` or `double` elements (or of a pure selector's values of those
 types), `LongCount` and `Aggregate` (with a seed, a result selector, or neither) are exact too: a running total,
@@ -275,17 +334,23 @@ These make views too, read the same way:
   key (by `EqualityComparer<TKey>.Default`; a null key matches none), in order. It is a filter over all the pairs, the
   normal form of a join comprehension in Cheney, Lindley and Wadler's "A Practical Theory of Language-Integrated Query"
   (ICFP 2013).
-- `LeftJoin` and `RightJoin`: the same, with each element that matches none paired with default, in its place.
+- `LeftJoin` and `RightJoin`: the same, with each element that matches none paired with default, in its place. The
+  result selector is given both kinds of pair: `(r, t) => t.W` is reported (a row with no match has `t` null),
+  `(r, t) => t == null ? 0 : r.D / t.W` is checked of the matches.
 - `SelectMany(x => x.Items)`, where the inner sequence is a List, an array or a list interface: the inner sequences one
   after another; `SelectMany(x => ..., (x, y) => ...)` the result selector's values on each pair.
 - `GroupBy(x => key)`: the groups in the order their keys first appear, each with its key (`g.Key`) and its elements,
-  the source's with that key, in order. A group can be enumerated, counted and read like a view, and a `foreach`
-  over the groups may contain one over each group. With an element selector, a group's elements are its values;
-  with a result selector, `(k, g) => ...` is applied to each key and group, and may read the group (`g.Count()`).
-  Where a group comes from elsewhere (a lambda's `IGrouping<TKey, T>` parameter), its `Key` is some value, not null
-  where `TKey` isn't nullable: the key selector's return is checked against it.
+  the source's with that key, in order. With an element selector, a group's elements are its values; with a result
+  selector, `(k, g) => ...` is applied to each key and its elements. A group is a value like any other: the first
+  one (`First().Key`), each one of a `foreach` (which may contain a `foreach` over the group), one a lambda is
+  given (`Select(g => g.Sum())`, `ToDictionary(g => g.Key, g => g.Count())`). What a lambda does with a group is
+  checked of the groups it is given, so `g.First()` needs no check (a group has an element) and `100 / g.Key` is a
+  division by what the key selector gave. Where a group comes from elsewhere (a method's `IGrouping<TKey, T>`
+  parameter), it has one element at least, and its `Key` is some value, not null where `TKey` isn't nullable: the
+  key selector's return is checked against it.
 - `GroupJoin(inner, x => key, y => key, (x, ys) => ...)`: for each outer element in order, the selector applied to it
-  and its matches, the inner elements with an equal key (not null), in order.
+  and its matches, the inner elements with an equal key (not null), in order. The selector is checked of the
+  matches it is given (`ys.First()` where each outer element has one).
 - A `HashSet<T>` as a source (and in a `foreach` that changes nothing): its `Count` elements, each a member and none
   twice, in the order its enumerator gives, of which nothing else is known.
 - `Concat`, `Reverse`, `Append`, `Prepend`, `DefaultIfEmpty`, `TakeLast`, `SkipLast`, `TakeWhile`, `SkipWhile`,
@@ -301,10 +366,11 @@ no key is null, and none repeats (else it throws); the dictionary is a library v
 `HashSet<T>` whose members are the elements: `Contains` is whether some element is that value, and `Count` is the
 number of elements where no two are the same, at most that otherwise.
 
-A lambda the verifier inlines may call these members, as long as they cannot throw: `(k, g) => g.Count()` is read,
-`(x, ys) => ys.First()` is not (the call is a library call). Which lambdas .NET runs, and when, depends on the
-operator (`Count()` of a `GroupJoin` runs its selector, of an array's `Select` not); the definitions do not say, so a
-lambda's precondition could not be checked where it applies.
+A lambda may call these members itself, on a list or an array of its element or on the group it is given:
+`rows.Select(r => r.Parts.Count(p => p > 5))`, `rows.Where(r => r.Parts.Any())`, `(k, g) => g.Sum()`. The call is
+read by its definition there, one comprehension for each element, and what it requires is the lambda's to show:
+`rows.Select(r => r.Parts.First())` reports that `First` may find no element, in the lambda, unless every row is
+known to have a part (a `Where(r => r.Parts.Count > 0)` before it is enough).
 
 **Query syntax** is the method calls it stands for (C#'s translation): `from x in a from y in b select e` is
 `SelectMany` with a result selector, `join ... into` a `GroupJoin`, `group ... by ... into g` a `GroupBy`. A `let`, or

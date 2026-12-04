@@ -58,6 +58,23 @@ namespace CsVerify.Verifier.Boogie
         public static List<(MethodResult method, VerificationDiagnostic diagnostic)> Verify(BoogieTranslator program, string z3Path, int timeoutMs, int cores = 0, List<string> only = null,
             Dictionary<MethodResult, long> times = null)
         {
+            var failures = VerifyProcedures(program, z3Path, timeoutMs, cores, only, times);
+            // (a lambda checked where it is applied is proved by its caller's procedure: where that wasn't decided, neither was it)
+            var undecided = failures.Where(f => f.diagnostic.Id == "CSV1900").Select(f => f.method).ToHashSet();
+            var withIt = program.AppliedIn.Where(kv => kv.Value.Any(undecided.Contains) && !undecided.Contains(kv.Key))
+                .Select(kv => (kv.Key, new VerificationDiagnostic("CSV1900", false, "Boogie couldn't decide the method it is applied in, where it is checked",
+                    program.Lines.Values.FirstOrDefault(c => c.Method == kv.Key)?.Span ?? default))).ToList();
+            return failures.Select(f => (Attributed.TryGetValue(f.diagnostic, out var of) ? of : f.method, f.diagnostic)).Concat(withIt).ToList();
+        }
+
+        /// <summary>The method a failed check is of, where it isn't the method whose procedure it failed in (a lambda inlined in its caller's).</summary>
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<VerificationDiagnostic, MethodResult> Attributed =
+            new System.Runtime.CompilerServices.ConditionalWeakTable<VerificationDiagnostic, MethodResult>();
+
+        /// <summary>Verify's failures, each with the method whose procedure it failed in.</summary>
+        private static List<(MethodResult method, VerificationDiagnostic diagnostic)> VerifyProcedures(BoogieTranslator program, string z3Path, int timeoutMs, int cores = 0, List<string> only = null,
+            Dictionary<MethodResult, long> times = null)
+        {
             // (loops' inferred facts: one that doesn't hold on entry or at a back edge is left
             // out, and the program verified again, until those assumed all held; what that run says is what's reported)
             // (again, of only the procedures whose facts failed: the others' results stand)
@@ -70,7 +87,7 @@ namespace CsVerify.Verifier.Boogie
             // all of it verified again; it was assumed of everything after it)
             bool Late(List<(MethodResult method, VerificationDiagnostic diagnostic)> found)
             {
-                var late = found.Where(f => f.diagnostic.Id == Checks.Candidate).Select(f => int.Parse(f.diagnostic.Message)).Where(l => !program.Disabled.Contains(l)).ToList();
+                var late = found.Where(f => f.diagnostic.Id == Checks.Candidate).Select(f => f.diagnostic.FactLine).Where(l => !program.Disabled.Contains(l)).ToList();
                 foreach (var line in late)
                 {
                     program.AddDisabled(line);
@@ -82,7 +99,7 @@ namespace CsVerify.Verifier.Boogie
             var (failures, undecided, factsIn) = Run(cores, program, z3Path, quick, null, only, names, times);
             for (int round = 1; factsIn.Count > 0; round++)
             {
-                var facts = failures.Where(f => f.diagnostic.Id == Checks.Candidate).Select(f => int.Parse(f.diagnostic.Message)).ToList();
+                var facts = failures.Where(f => f.diagnostic.Id == Checks.Candidate).Select(f => f.diagnostic.FactLine).ToList();
                 var redo = new HashSet<MethodResult>(failures.Where(f => f.diagnostic.Id == Checks.Candidate).Select(f => f.method));
                 if (round > 5)
                 {
@@ -124,7 +141,7 @@ namespace CsVerify.Verifier.Boogie
             var (again, _, _) = Run(cores, program, z3Path, timeoutMs, splitProcs, times: times);
             if (Late(again))
             {
-                return Verify(program, z3Path, given, cores, only, times);
+                return VerifyProcedures(program, z3Path, given, cores, only, times);
             }
             // (a failure split finds that the whole didn't: Boogie reports the solver's unknown, where it gives up, as a
             // failure, and split, without what it learned from the others, it gives up more. So the method is verified
@@ -142,7 +159,7 @@ namespace CsVerify.Verifier.Boogie
                 var (confirm, _, _) = Run(cores, program, z3Path, timeoutMs * 4, null, recheck.Select(m => names[m]).ToList(), times: times);
                 if (Late(confirm))
                 {
-                    return Verify(program, z3Path, given, cores, only, times);
+                    return VerifyProcedures(program, z3Path, given, cores, only, times);
                 }
                 var kept = confirm.Where(f => f.diagnostic.Id != "CSV1900").Select(f => (f.method, DiagnosticKey(f))).ToHashSet();
                 var timedOut = confirm.Where(f => f.diagnostic.Id == "CSV1900" && recheck.Contains(f.method)).ToList();
@@ -191,7 +208,7 @@ namespace CsVerify.Verifier.Boogie
                 var (whole, _, _) = Run(cores, program, z3Path, timeoutMs, null, stillOpen.Select(m => names[m]).ToList(), times: times);
                 if (Late(whole))
                 {
-                    return Verify(program, z3Path, given, cores, only, times);
+                    return VerifyProcedures(program, z3Path, given, cores, only, times);
                 }
                 var proved = stillOpen.Where(m => !whole.Any(f => f.method == m)).ToHashSet();
                 undecidedAgain = undecidedAgain.Where(u => !proved.Contains(u.Item1)).ToList();
@@ -324,15 +341,26 @@ namespace CsVerify.Verifier.Boogie
                 var first = TypeErrors(program.Text).FirstOrDefault();
                 throw new InvalidOperationException(($"the translated program doesn't type check: {first.message} (line {first.line})\n" + output).TrimEnd());
             }
+            // (a lambda checked where a comprehension applies it: its procedure, {:inline 1}, in place of each call of it)
+            engine.Inline(parsed);
             var failures = new List<(MethodResult, VerificationDiagnostic)>();
             var lines = new Dictionary<VerificationDiagnostic, int>();
             var undecided = new List<string>();
             var facts = new List<string>();
             var stats = new PipelineStatistics();
             var progress = 0;
+            var procedureAt = parsed.Implementations.GroupBy(i => i.Name).ToDictionary(g => g.Key, g => g.First().tok.line, StringComparer.Ordinal);
             var running = engine.InferAndVerify(output, parsed, stats, "csverify", info =>
             {
                 var d = Diagnostic(program, info);
+                // (a failure is its procedure's, for what is verified again and what a later run replaces; the check that
+                // failed may be another method's, a lambda's inlined where it is applied: reported as that one's, Verify)
+                if (d.Item1 != null && d.Item2 != null && info.ImplementationName != null && procedureAt.TryGetValue(info.ImplementationName, out int head) &&
+                    program.Lines.TryGetValue(head, out var procedure) && procedure.Method != null && procedure.Method != d.Item1)
+                {
+                    Attributed.AddOrUpdate(d.Item2, d.Item1);
+                    d = (procedure.Method, d.Item2);
+                }
                 if (Environment.GetEnvironmentVariable("CSVERIFY_TRACE") == "2")
                 {
                     Console.Error.WriteLine($"[boogie] {info.ImplementationName} {(split == null ? "whole" : "split")} {info.Kind} line {info.Tok.line}: {d.Item2?.Id} {d.Item2?.Message}");
@@ -341,6 +369,7 @@ namespace CsVerify.Verifier.Boogie
                 lock (failures)
                 {
                     failures.Add(d);
+
                     if (d.Item2 != null)
                     {
                         lines[d.Item2] = info.Tok.line;
@@ -439,7 +468,7 @@ namespace CsVerify.Verifier.Boogie
             // (a loop's inferred fact that doesn't hold: its line, for the next run to leave it out)
             if (at.Id == Checks.Candidate)
             {
-                return (at.Method, new VerificationDiagnostic(Checks.Candidate, false, info.Tok.line.ToString(), at.Span));
+                return (at.Method, new VerificationDiagnostic(Checks.Candidate, false, "an inferred fact that doesn't hold", at.Span) { FactLine = info.Tok.line });
             }
             // (a timeout, or running out of memory or resources: nothing was decided, which isn't verified)
             if (at.Id == BoogieTranslator.Undecided)

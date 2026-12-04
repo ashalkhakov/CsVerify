@@ -25,14 +25,14 @@ namespace CsVerify.Verifier.Boogie
         private static bool IsPropertyEntry(ITypeSymbol t) => t is INamedTypeSymbol { Name: "PropertyEntry" } && IsEntryType(t);
 
         /// <summary>A column's number, the same in every run: of its entity's and its own name.</summary>
-        private static string ColumnId(EfModel.Entity e, string name)
+        private static uint ColumnId(EfModel.Entity e, string name)
         {
             uint h = 2166136261;
             foreach (char c in e?.Type.ToDisplayString() + "." + name)
             {
                 h = (h ^ c) * 16777619;
             }
-            return (h & 0x7fffffff).ToString();
+            return h & 0x7fffffff;
         }
 
         /// <summary>
@@ -64,10 +64,10 @@ namespace CsVerify.Verifier.Boogie
                     // (of a type parameter's entity: the column its name says, of whichever entity it is called with)
                     if ((of.Type as INamedTypeSymbol)?.TypeArguments.FirstOrDefault() is ITypeParameterSymbol && prop.Arguments[0].Value.ConstantValue is { HasValue: true, Value: string named })
                     {
-                        return new KOp("$pentry", EntryTerm(of, result, spec), new KLit(ColumnId(null, named)));
+                        return new KOp("$pentry", EntryTerm(of, result, spec), KLit.Of(ColumnId(null, named)));
                     }
                     var (e, p, shadow, _) = ColumnOfEntry(prop) ?? throw new NotTranslated("EF's entry, of a column the model hasn't");
-                    return new KOp("$pentry", EntryTerm(of, result, spec), new KLit(ColumnId(e, p?.Name ?? shadow)));
+                    return new KOp("$pentry", EntryTerm(of, result, spec), KLit.Of(ColumnId(e, p?.Name ?? shadow)));
                 }
                 // (a method of the program that gives an entry of its arguments and does nothing else, an extension naming a
                 // column say: the entry its body is, of the arguments)

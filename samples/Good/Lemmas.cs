@@ -24,7 +24,12 @@ namespace Samples
             Spec.Requires(n >= 0);
             Spec.Ensures(2 * Tri(n) == n * (n + 1));
             Spec.Decreases(n);
-            if (n > 0) TriFormula(n - 1);
+            if (n > 0)
+            {
+                TriFormula(n - 1);
+                // (the step: n (n + 1) = n (n - 1) + 2 n. A product of two variables is what a proof states of it)
+                Arith.MulDistributes(n, n - 1, 2);
+            }
         }
 
         /// <summary>Uses the lemma: without the TriFormula call the assertion cannot be proved.</summary>
@@ -33,6 +38,8 @@ namespace Samples
             Spec.Requires(n >= 0 && n <= 1000);
             Spec.Ensures<int>(r => r == Tri(n));
             TriFormula(n);
+            // (n (n + 1) is no more than 1000 * 1001: it fits)
+            Arith.MulMonotone(n, n + 1, 1000, 1001);
             return n * (n + 1) / 2;
         }
 

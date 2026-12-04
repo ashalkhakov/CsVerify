@@ -79,7 +79,7 @@ construct; in outline:
 5. **Calls are modular**: the callee's preconditions are checked and its postconditions assumed; what it may change
    is its `Spec.Modifies` frame, or what an effects analysis says it writes (the fields it and its callees write, the
    arrays it is handed). A library member with a `[ContractsFor]` stub is called with the stub's contract (trusted,
-   and counted in the summary line); `[Pure]` methods are Boogie functions, unfolded one level per use.
+   and counted in the summary line); `[Pure]` methods are Boogie functions, unfolded one level per use, and a recursive one applied to numbers the program writes as far as it computes (`Pow(2, 10)`).
 6. **Trusted bodies** are skipped. Their contracts are still used.
 7. **Proofs are total** (CSV1011): a lemma or a `[Pure]`/`[GhostFunction]` definition must terminate, so recursion
    and loops in proof code need `Spec.Decreases`, and a `throw` there is an error. Ordinary methods are verified for

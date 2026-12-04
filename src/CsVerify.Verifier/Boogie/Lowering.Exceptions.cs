@@ -201,7 +201,7 @@ namespace CsVerify.Verifier.Boogie
                     Label = take,
                     Ordinal = tryRegion.FirstBlockOrdinal,
                     Stmts = { KAssume.Of(test) },
-                    Jump = new KGoto($"b{h.FirstBlockOrdinal}"),
+                    Jump = new KGoto(KBlock.Start(h.FirstBlockOrdinal)),
                 });
                 var next = new KBlock
                 {
@@ -277,9 +277,9 @@ namespace CsVerify.Verifier.Boogie
                 Ordinal = ordinal,
                 Stmts =
                 {
-                    KAssign.Of(Continuation(fin), new KLit(id.ToString())),
+                    KAssign.Of(Continuation(fin), KLit.Of(id)),
                 },
-                Jump = new KGoto($"b{fin.FirstBlockOrdinal}"),
+                Jump = new KGoto(KBlock.Start(fin.FirstBlockOrdinal)),
             });
             return new KGoto(label);
         }
@@ -327,7 +327,7 @@ namespace CsVerify.Verifier.Boogie
                     {
                         Label = label,
                         Ordinal = end.Ordinal,
-                        Stmts = { KAssume.Of(Eq(new KVar(v), new KLit(id.ToString()))) },
+                        Stmts = { KAssume.Of(Eq(new KVar(v), KLit.Of(id))) },
                         Jump = then,
                     };
                     // (a return through the finally: the tasks are awaited by now, CSV1026)
@@ -356,7 +356,7 @@ namespace CsVerify.Verifier.Boogie
                          (from.FallThroughSuccessor?.Semantics == ControlFlowBranchSemantics.Return ? from.Operations.LastOrDefault()?.Syntax : null) ?? _decl;
                 return KReturn.Of(at);
             }
-            return new KGoto($"b{to.Ordinal}");
+            return new KGoto(KBlock.Start(to.Ordinal));
         }
     }
 }

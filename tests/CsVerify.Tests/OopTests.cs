@@ -1,4 +1,5 @@
 using System.Linq;
+using CsVerify.Verifier;
 using Xunit;
 
 namespace CsVerify.Tests
@@ -205,6 +206,74 @@ public sealed class Counter(int x)
             Assert.Equal(new[] { "CSV1004" }, r.Errors("Pair.Wrong"));
             Assert.NotEmpty(r.Errors("Pair.Null"));
             Assert.Contains(r.Methods.Single(m => m.Name == "Counter.Set").Diagnostics, d => d.Message.Contains("assigned after construction"));
+        }
+        /// <summary>The Boogie program of sources that all verify.</summary>
+        private static string Boogie(string source)
+        {
+            var file = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "csverify-oop-" + System.Guid.NewGuid().ToString("N") + ".bpl");
+            try
+            {
+                var r = Engine.VerifySources(new[] { ("Test.cs", Harness.Usings + source) }, new VerifierOptions { BoogieOut = file });
+                Assert.True(r.CompilationErrors.Count == 0, string.Join("\n", r.CompilationErrors));
+                Assert.True(r.Methods.All(m => m.Verified), string.Join(", ", r.Methods.Where(m => !m.Verified).Select(m => m.Name)));
+                return System.IO.File.ReadAllText(file);
+            }
+            finally
+            {
+                System.IO.File.Delete(file);
+            }
+        }
+
+        private const string Animals = @"
+public class Animal { }
+public class Mammal : Animal { }
+public class Dog : Mammal { }
+public class Cat : Mammal { }
+public class Bird : Animal { }
+public class Robin : Bird { }
+public class Stone { }
+public interface IPet { }
+";
+
+        [Fact]
+        public void ATreeOfClasses_KeepsUnrelatedOnesApart_AndWhatIsBelowAClassBelowItsBases()
+        {
+            var r = Harness.Verify(Animals + @"public static class T
+{
+    // (below a class: below every class that one derives from)
+    public static void Up(IPet p) { if (p is Dog) Spec.Assert(p is Mammal && p is Animal); }
+    // (unrelated classes, at any depth: siblings, cousins, an aunt, and one of another tree)
+    public static void Apart(IPet p) { if (p is Dog) Spec.Assert(!(p is Cat) && !(p is Robin) && !(p is Bird) && !(p is Stone)); }
+    // (an object made is of its class exactly)
+    public static void Exact() { Animal a = new Mammal(); Spec.Assert(a is Mammal && !(a is Dog) && !(a is Bird) && !(a is IPet)); }
+    // (a class that isn't sealed may have a subclass that implements the interface)
+    public static void WrongPet(Animal a) { if (a is Dog) Spec.Assert(!(a is IPet)); }
+    // (an instance of a base needn't be one of a class derived from it, nor is it none of them)
+    public static void WrongDown(Animal a) { if (a is Mammal) Spec.Assert(a is Dog); }
+    public static void WrongNone(Animal a) { Spec.Assert(!(a is Robin)); }
+}");
+            foreach (var m in new[] { "T.Up", "T.Apart", "T.Exact" })
+            {
+                Assert.True(r.Errors(m).Length == 0, r.Explain(m));
+            }
+            foreach (var m in new[] { "T.WrongPet", "T.WrongDown", "T.WrongNone" })
+            {
+                Assert.Equal(new[] { "CSV1004" }, r.Errors(m));
+            }
+        }
+
+        [Fact]
+        public void TheTypesNamed_InstantiateNoAxiomInThrees()
+        {
+            // (how the named types derive is said of each pair; an axiom with two sub(..) terms for its trigger, as
+            // transitivity's, or as one for each pair of unrelated classes, would then match every three of them)
+            var text = Boogie(Animals + @"public static class T
+{
+    public static void Apart(IPet p) { if (p is Dog) Spec.Assert(p is Mammal && p is Animal && !(p is Cat) && !(p is Stone)); }
+}");
+            Assert.Contains("sub(t, T#Dog) ==> sub(t, T#Animal)", text);
+            Assert.Contains("$under(T#Mammal, t) == T#Dog", text);
+            Assert.DoesNotMatch(@"\{ sub\([^}]*\), sub\(", text);
         }
     }
 }

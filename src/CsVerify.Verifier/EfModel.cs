@@ -36,6 +36,11 @@ namespace CsVerify.Verifier
             public HashSet<IPropertySymbol> Required = new HashSet<IPropertySymbol>(SymbolEqualityComparer.Default);
             /// <summary>The columns stored by a value converter (HasConversion): compared by their stored values, as scalars are.</summary>
             public HashSet<IPropertySymbol> Converted = new HashSet<IPropertySymbol>(SymbolEqualityComparer.Default);
+            /// <summary>
+            /// The key's and the alternate keys' properties EF gives a value when an entity is added with them left at
+            /// their type's default, as EF's model has them (null where it wasn't read).
+            /// </summary>
+            public HashSet<IPropertySymbol> Generated;
             /// <summary>Shadow columns (Property&lt;T&gt;("Name") of no property of the class): their names and types.</summary>
             public Dictionary<string, ITypeSymbol> Shadow = new Dictionary<string, ITypeSymbol>();
             /// <summary>
@@ -49,8 +54,8 @@ namespace CsVerify.Verifier
             /// must not hold in a column to be one of those (a filter's [C] &lt;&gt; v: the column, and the value of its
             /// type stored as v, as EfRuntimeModel.Index.Excluded has it).
             /// </summary>
-            public List<(List<string> columns, List<(string column, string value)> unless, bool whereFiltered)> KeysUnless =
-                new List<(List<string>, List<(string, string)>, bool)>();
+            public List<(List<string> columns, List<(string column, EfRuntimeModel.StoredValue value)> unless, bool whereFiltered)> KeysUnless =
+                new List<(List<string>, List<(string, EfRuntimeModel.StoredValue)>, bool)>();
             /// <summary>The properties EF's model maps to columns, as read from it: one kept in a field written by hand too.</summary>
             public HashSet<IPropertySymbol> Columns = new HashSet<IPropertySymbol>(SymbolEqualityComparer.Default);
             /// <summary>The shadow columns that are NOT NULL, as EF's model has them.</summary>
@@ -102,9 +107,15 @@ namespace CsVerify.Verifier
 
             public void AddUnique(List<IPropertySymbol> unique) => Unique.Add(unique);
 
+            /// <summary>
+            /// The keys a context tracks one instance of, as EF's identity maps have them: the key, then each alternate
+            /// key. (Not a unique index: the database checks that one, when the context saves.)
+            /// </summary>
+            public IEnumerable<List<IPropertySymbol>> Keys => (Key.Count > 0 ? new[] { Key } : Array.Empty<List<IPropertySymbol>>()).Concat(Alternate);
+
             /// <summary>A property of the key or of an alternate key: a tracked entity's is its row's (EF throws where one changes).</summary>
             public bool IsKeyProperty(IPropertySymbol p) =>
-                Key.Concat(Alternate.SelectMany(k => k)).Any(k => SymbolEqualityComparer.Default.Equals(k.OriginalDefinition, p.OriginalDefinition));
+                Keys.SelectMany(k => k).Any(k => SymbolEqualityComparer.Default.Equals(k.OriginalDefinition, p.OriginalDefinition));
 
             /// <summary>Every set of properties that identifies a row: the key, then the unique ones.</summary>
             public IEnumerable<List<IPropertySymbol>> Identifying => (Key.Count > 0 ? new[] { Key } : Array.Empty<List<IPropertySymbol>>()).Concat(Unique);
