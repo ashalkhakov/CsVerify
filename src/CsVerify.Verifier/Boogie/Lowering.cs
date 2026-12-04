@@ -142,7 +142,7 @@ namespace CsVerify.Verifier.Boogie
         private void Captures(ControlFlowGraph cfg)
         {
             var decl = _decl ?? _m.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax();
-            var model = _model ?? (decl == null ? null : KernelTypes.Compilation?.ModelOf(decl.SyntaxTree));
+            var model = decl == null ? _model : ModelAt(decl);
             var ops = cfg.Blocks.SelectMany(b => b.Operations.Concat(b.BranchValue == null ? new IOperation[0] : new[] { b.BranchValue })).SelectMany(o => o.DescendantsAndSelf()).ToList();
             // (and what its contract names)
             var named = _contract.Requires.Concat(_contract.Ensures.Select(e => e.Expr)).Concat(new[] { _contract.Reads, _contract.Modifies })
@@ -295,7 +295,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 throw new NotTranslated("an iterator's postcondition");
             }
-            var cfg = _graph ?? _model.GetOperation(_decl) switch
+            var cfg = _graph ?? OperationAt(_decl) switch
             {
                 IMethodBodyOperation body => ControlFlowGraph.Create(body),
                 IConstructorBodyOperation body => ControlFlowGraph.Create(body),
@@ -625,7 +625,7 @@ namespace CsVerify.Verifier.Boogie
         /// specification is one formula.
         /// </summary>
         private IOperation SpecArgument(IInvocationOperation inv) =>
-            (_model.GetOperation(inv.Syntax) as IInvocationOperation)?.Arguments[0].Value ?? throw new NotTranslated("a specification without its operation");
+            (OperationAt(inv.Syntax) as IInvocationOperation)?.Arguments[0].Value ?? throw new NotTranslated("a specification without its operation");
 
         private static IInvocationOperation SpecCall(IOperation op, string name) =>
             (op is IExpressionStatementOperation es ? es.Operation : op) is IInvocationOperation inv &&
@@ -637,7 +637,31 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         private bool InSpec(SyntaxNode at) =>
             at != null && at.AncestorsAndSelf().OfType<ArgumentSyntax>().Any(arg => arg.Parent?.Parent is InvocationExpressionSyntax call &&
-                _model.GetSymbolInfo(call).Symbol is IMethodSymbol m && SpecSymbols.IsSpecClass(m.ContainingType));
+                SymbolAt(call).Symbol is IMethodSymbol m && SpecSymbols.IsSpecClass(m.ContainingType));
+
+        /// <summary>
+        /// The semantic model of a node's tree. A method's own syntax is in its model's tree; a contract class's, a
+        /// field's initializer's and a callee's may be in another, of this compilation or of a referenced project's,
+        /// and a model answers only for its own tree. (Syntax of no tree of the program, parsed here to be bound
+        /// speculatively, is asked of the model it was bound with, not of this.)
+        /// </summary>
+        private SemanticModel ModelAt(SyntaxNode at)
+        {
+            if (_model != null && at.SyntaxTree == _model.SyntaxTree)
+            {
+                return _model;
+            }
+            var program = KernelTypes.Compilation ?? _model?.Compilation;
+            return program != null && program.HoldsTree(at.SyntaxTree) ? KernelTypes.TreeModel?.Invoke(at.SyntaxTree) ?? program.ModelOf(at.SyntaxTree) : _model;
+        }
+
+        private IOperation OperationAt(SyntaxNode at) => ModelAt(at).GetOperation(at);
+
+        private SymbolInfo SymbolAt(SyntaxNode at) => ModelAt(at).GetSymbolInfo(at);
+
+        private TypeInfo TypeAt(SyntaxNode at) => ModelAt(at).GetTypeInfo(at);
+
+        private ISymbol DeclaredAt(SyntaxNode at) => ModelAt(at).GetDeclaredSymbol(at);
 
         /// <summary>The method a call in the source calls, by its symbol; null where it calls none (nameof).</summary>
         internal static IMethodSymbol Called(InvocationExpressionSyntax call) =>

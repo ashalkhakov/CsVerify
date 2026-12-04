@@ -56,7 +56,7 @@ namespace CsVerify.Verifier.Boogie
                     continue;
                 }
                 var condition = loop switch { ForStatementSyntax f => f.Condition, WhileStatementSyntax w => w.Condition, DoStatementSyntax d => d.Condition, _ => null };
-                if (condition == null || !(_model.GetOperation(condition) is IOperation cond))
+                if (condition == null || !(OperationAt(condition) is IOperation cond))
                 {
                     continue;
                 }
@@ -134,7 +134,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     if (SpecCall(op, "Decreases") is IInvocationOperation dec && HeadOf(cfg, heads, b) is int h && h >= 0)
                     {
-                        var whole = _model.GetOperation(dec.Syntax) as IInvocationOperation ?? throw new NotTranslated("a measure without its operation");
+                        var whole = OperationAt(dec.Syntax) as IInvocationOperation ?? throw new NotTranslated("a measure without its operation");
                         var measure = new List<KSpec>();
                         for (int k = 0; k < whole.Arguments.Length; k++)
                         {

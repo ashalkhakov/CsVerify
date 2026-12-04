@@ -170,7 +170,7 @@ namespace CsVerify.Verifier.Boogie
                     {
                         throw new NotTranslated("an initializer in another file");
                     }
-                    if (!(_model.GetOperation(init) is ISymbolInitializerOperation op))
+                    if (!(OperationAt(init) is ISymbolInitializerOperation op))
                     {
                         throw new NotTranslated("the initializer of " + member.Name);
                     }
@@ -901,7 +901,7 @@ namespace CsVerify.Verifier.Boogie
             try
             {
                 _model = init.SyntaxTree == model.SyntaxTree ? model : KernelTypes.TreeModel?.Invoke(init.SyntaxTree) ?? model.Compilation.GetSemanticModel(init.SyntaxTree);
-                if (_model.GetOperation(init) is ISymbolInitializerOperation op)
+                if (OperationAt(init) is ISymbolInitializerOperation op)
                 {
                     return Expr(op.Value);
                 }

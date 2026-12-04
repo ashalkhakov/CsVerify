@@ -527,7 +527,7 @@ namespace CsVerify.Verifier.Boogie
                     var member = Pair(Expr(kp.Instance), kp.Instance.Type, kp.Property.Name);
                     // (a pair's Key and Value are of its type arguments: not null where those aren't nullable, as C#'s
                     // nullable analysis has them where they're read, as a field's value is of its type)
-                    if (IsNullable(kp.Type) && kp.Syntax.SyntaxTree == _model.SyntaxTree && _model.GetTypeInfo(kp.Syntax).Nullability.FlowState == NullableFlowState.NotNull)
+                    if (IsNullable(kp.Type) && kp.Syntax.SyntaxTree == _model.SyntaxTree && TypeAt(kp.Syntax).Nullability.FlowState == NullableFlowState.NotNull)
                     {
                         Emit(KAssume.Of(NotNull(member)));
                     }
@@ -663,7 +663,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                 // (a quantifier in code, a [Pure] or ghost function's body: mathematics, its reads checked over its range)
                 case IInvocationOperation q when SpecSymbols.IsSpecClass(q.TargetMethod.ContainingType) && q.TargetMethod.Name is "Forall" or "Exists" && q.Arguments.Length == 3:
                     // (read as the source has it: the graph lowers its lambda)
-                    return Spec(_model.GetOperation(q.Syntax) as IInvocationOperation ?? q, null);
+                    return Spec(OperationAt(q.Syntax) as IInvocationOperation ?? q, null);
                 case IInvocationOperation mv when mv.TargetMethod.Name == "MoveNext" && mv.Instance is IFlowCaptureReferenceOperation ev && _forEach.TryGetValue(ev.Id, out ForEach fv) && fv.Version != null:
                     return MoveNextOfEnumerator(fv);
                 // (an enumerator the kernel doesn't look into: its MoveNext may run the program's code, which may change

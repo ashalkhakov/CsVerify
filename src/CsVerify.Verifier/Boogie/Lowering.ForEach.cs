@@ -65,7 +65,7 @@ namespace CsVerify.Verifier.Boogie
         {
             foreach (var fs in _decl.DescendantNodes().OfType<CommonForEachStatementSyntax>())
             {
-                if (!(_model.GetOperation(fs) is IForEachLoopOperation fo))
+                if (!(OperationAt(fs) is IForEachLoopOperation fo))
                 {
                     continue;
                 }
@@ -112,7 +112,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     throw new NotTranslated("a foreach over a dictionary not by its pairs");
                 }
-                var conv = Microsoft.CodeAnalysis.CSharp.CSharpExtensions.GetForEachStatementInfo(_model, fs).ElementConversion;
+                var conv = Microsoft.CodeAnalysis.CSharp.CSharpExtensions.GetForEachStatementInfo(ModelAt(fs), fs).ElementConversion;
                 var target = fo.Locals.FirstOrDefault()?.Type;
                 if (!(conv.IsIdentity || conv.IsImplicit && conv.IsNumeric && IsIntegral(element) && target != null && IsIntegral(target)))
                 {
@@ -242,7 +242,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 throw new NotTranslated("an await foreach without its enumerator");
             }
-            var info = Microsoft.CodeAnalysis.CSharp.CSharpExtensions.GetForEachStatementInfo(_model, fs);
+            var info = Microsoft.CodeAnalysis.CSharp.CSharpExtensions.GetForEachStatementInfo(ModelAt(fs), fs);
             if (!info.ElementConversion.IsIdentity || !InSubset(info.ElementType))
             {
                 throw new NotTranslated("an await foreach of " + info.ElementType);
@@ -426,7 +426,7 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         private bool ChangesNoList(SyntaxNode body, bool trackerToo = false, CommonForEachStatementSyntax loop = null)
         {
-            var ops = body.DescendantNodesAndSelf().Select(n => _model.GetOperation(n)).Where(o => o != null && !InSpec(o.Syntax)).ToList();
+            var ops = body.DescendantNodesAndSelf().Select(n => OperationAt(n)).Where(o => o != null && !InSpec(o.Syntax)).ToList();
             return ops.All(o => ChangesNoList(o, trackerToo, loop));
         }
 
@@ -458,7 +458,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 return false;
             }
-            foreach (var id in root.DescendantNodes().OfType<IdentifierNameSyntax>().Where(i => i.Identifier.Text == l.Name && SymbolEqualityComparer.Default.Equals(_model.GetSymbolInfo(i).Symbol, l)))
+            foreach (var id in root.DescendantNodes().OfType<IdentifierNameSyntax>().Where(i => i.Identifier.Text == l.Name && SymbolEqualityComparer.Default.Equals(SymbolAt(i).Symbol, l)))
             {
                 bool inLoop = loop.Statement.Span.Contains(id.Span);
                 bool after = id.SpanStart >= loop.Span.End;
@@ -493,7 +493,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     continue;
                 }
-                var built = loop.Statement.DescendantNodes().OfType<IdentifierNameSyntax>().Select(i => _model.GetSymbolInfo(i).Symbol).OfType<ILocalSymbol>()
+                var built = loop.Statement.DescendantNodes().OfType<IdentifierNameSyntax>().Select(i => SymbolAt(i).Symbol).OfType<ILocalSymbol>()
                     .Distinct<ILocalSymbol>(SymbolEqualityComparer.Default).Where(l => BuiltList(l, loop, _decl)).ToList();
                 // (and the collection, which they aren't, as many as where it began)
                 if (built.Count > 0)
@@ -515,7 +515,7 @@ namespace CsVerify.Verifier.Boogie
                     {
                         _p.Models[m.Name] = m;
                     }
-                    var k = AddsTo(l, loop.Statement, _model);
+                    var k = AddsTo(l, loop.Statement, ModelAt(loop.Statement));
                     var fact = Le(Sel(SizeMap, list), Plus(new KVar(entry), k == 1 ? new KVar(fe.Index) : Times(KLit.Of(k), new KVar(fe.Index))));
                     if (!_p.Candidates.TryGetValue(fe.Head, out var cands))
                     {

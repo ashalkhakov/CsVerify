@@ -84,7 +84,7 @@ namespace CsVerify.Verifier.Boogie
             var seen = new HashSet<string>();
             if (call.Syntax is InvocationExpressionSyntax syntax)
             {
-                AddCallEffects(call.TargetMethod, syntax, _model, ScopeHere(capturing), e, seen);
+                AddCallEffects(call.TargetMethod, syntax, ModelAt(syntax), ScopeHere(capturing), e, seen);
             }
             else
             {
@@ -97,7 +97,7 @@ namespace CsVerify.Verifier.Boogie
         private Effects EffectsOfCode(SyntaxNode code, bool capturing, SyntaxNode except = null)
         {
             var e = new Effects { Name = "this method" };
-            AddEffects(code, _model, e, new HashSet<string>(), except, ScopeHere(capturing));
+            AddEffects(code, ModelAt(code), e, new HashSet<string>(), except, ScopeHere(capturing));
             return e;
         }
 
@@ -110,7 +110,7 @@ namespace CsVerify.Verifier.Boogie
                 e.Name = "the delegate";
                 return e;
             }
-            if (d != null && _model.GetOperation(d) is IOperation op)
+            if (d != null && OperationAt(d) is IOperation op)
             {
                 var u = Unconverted(op);
                 if (u is IDelegateCreationOperation dc)
@@ -137,7 +137,7 @@ namespace CsVerify.Verifier.Boogie
             var scope = ScopeHere(capturing: false);
             foreach (var code in StartedDelegates.CodeAlongside(start, task, _decl, _model))
             {
-                AddEffects(code, _model, e, seen, except, scope);
+                AddEffects(code, ModelAt(code), e, seen, except, scope);
             }
             return e;
         }

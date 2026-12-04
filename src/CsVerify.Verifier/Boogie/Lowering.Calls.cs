@@ -1908,14 +1908,14 @@ namespace CsVerify.Verifier.Boogie
             {
                 switch (n)
                 {
-                    case VariableDeclaratorSyntax v when v.Initializer != null && SymbolEqualityComparer.Default.Equals(_model.GetDeclaredSymbol(v), local):
+                    case VariableDeclaratorSyntax v when v.Initializer != null && SymbolEqualityComparer.Default.Equals(DeclaredAt(v), local):
                         writes.Add(v.Initializer.Value);
                         break;
-                    case AssignmentExpressionSyntax asg when SymbolEqualityComparer.Default.Equals(_model.GetSymbolInfo(asg.Left).Symbol, local):
+                    case AssignmentExpressionSyntax asg when SymbolEqualityComparer.Default.Equals(SymbolAt(asg.Left).Symbol, local):
                         writes.Add(asg.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.SimpleAssignmentExpression) ? asg.Right : null);
                         break;
                     case ArgumentSyntax arg when !arg.RefKindKeyword.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.None) && arg.Expression is IdentifierNameSyntax or DeclarationExpressionSyntax &&
-                                                 SymbolEqualityComparer.Default.Equals(arg.Expression is DeclarationExpressionSyntax { Designation: SingleVariableDesignationSyntax d } ? _model.GetDeclaredSymbol(d) : _model.GetSymbolInfo(arg.Expression).Symbol, local):
+                                                 SymbolEqualityComparer.Default.Equals(arg.Expression is DeclarationExpressionSyntax { Designation: SingleVariableDesignationSyntax d } ? DeclaredAt(d) : SymbolAt(arg.Expression).Symbol, local):
                         writes.Add(null);
                         break;
                 }
@@ -1924,7 +1924,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 return new List<ITypeSymbol>();
             }
-            return writes.Select(w => w != null && Unwrapped(w) is BaseObjectCreationExpressionSyntax oc ? _model.GetTypeInfo(oc).Type : null).ToList();
+            return writes.Select(w => w != null && Unwrapped(w) is BaseObjectCreationExpressionSyntax oc ? TypeAt(oc).Type : null).ToList();
         }
 
         private ExpressionSyntax Unwrapped(ExpressionSyntax e) => e is ParenthesizedExpressionSyntax p ? Unwrapped(p.Expression) : e is CastExpressionSyntax c ? Unwrapped(c.Expression) : e;

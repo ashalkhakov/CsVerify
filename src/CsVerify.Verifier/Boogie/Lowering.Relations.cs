@@ -625,7 +625,7 @@ namespace CsVerify.Verifier.Boogie
             var v = Unconverted(value);
             bool notNull = v.Type is { IsValueType: true } vt && vt.OriginalDefinition.SpecialType != SpecialType.System_Nullable_T ||
                            v.Type is { IsReferenceType: true } && v.Syntax != null && v.Syntax.SyntaxTree == _model.SyntaxTree &&
-                           _model.GetTypeInfo(v.Syntax).Nullability.FlowState == NullableFlowState.NotNull;
+                           TypeAt(v.Syntax).Nullability.FlowState == NullableFlowState.NotNull;
             // (through a navigation, a column is null where the navigation is: only a value not null fixes it there)
             return path.Names.Count == 1 && col.NotNull || notNull ? path : null;
         }

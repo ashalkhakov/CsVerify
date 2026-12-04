@@ -230,7 +230,7 @@ AndAlso(Eq(SBase(s), a), AndAlso(Eq(SOff(s), KLit.Zero), Eq(Length(s), Length(a)
         {
             var sa = (Microsoft.CodeAnalysis.CSharp.Syntax.StackAllocArrayCreationExpressionSyntax)op.Syntax;
             var rank = sa.Type is Microsoft.CodeAnalysis.CSharp.Syntax.ArrayTypeSyntax at ? at.RankSpecifiers.FirstOrDefault()?.Sizes.FirstOrDefault() : null;
-            if (rank == null || !(_model.GetOperation(rank) is IOperation n) || sa.Initializer != null)
+            if (rank == null || !(OperationAt(rank) is IOperation n) || sa.Initializer != null)
             {
                 throw new NotTranslated("a stackalloc of no size, or with an initializer");
             }

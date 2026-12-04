@@ -76,6 +76,67 @@ public sealed class Shop : IdentityDbContext<User, IdentityRole<long>, long>
         }
 
         [Fact]
+        public void AContractClassOfAReferencedProject_SaysWhatAnyContextTracks()
+        {
+            // (the interface, its contract class and the entity in a project of their own, which has no context: the
+            // contract's Tracked.Any and its lambda are that project's syntax, read for the program's class that
+            // implements the interface with its context, and for the interface's callers)
+            var r = VerifyEfWithProjects(@"using Club;
+public sealed class Db(DbContextOptions<Db> options) : DbContext(options)
+{
+    protected override void OnModelCreating(ModelBuilder b) => b.Entity<Member>().HasAlternateKey(m => m.Code);
+}
+public sealed class Members : IMembers
+{
+    private readonly Db _db;
+    public Members(Db db) { _db = db; }
+    public void Add(Member member) { _db.Set<Member>().Add(member); }
+}
+public sealed class Careless
+{
+    private readonly Db _db;
+    public Careless(Db db) { _db = db; }
+    public void Add(Member member) { Spec.Requires(member != null && member.Id == 0); _db.Set<Member>().Add(member); }
+}
+public static class C
+{
+    public static void New(IMembers members) { Spec.Requires(members != null); members.Add(new Member { Code = Guid.NewGuid() }); }
+    public static void Given(IMembers members, Guid code) { Spec.Requires(members != null); members.Add(new Member { Code = code }); }
+    public static void Twice(IMembers members)
+    {
+        Spec.Requires(members != null);
+        var code = Guid.NewGuid();
+        members.Add(new Member { Code = code });
+        members.Add(new Member { Code = code });
+    }
+    public static void StillSound(IMembers members) { Spec.Requires(members != null); members.Add(new Member { Code = Guid.NewGuid() }); Spec.Assert(false); }
+}",
+                new Project("Club", @"using CsVerify;
+using CsVerify.Ef;
+namespace Club
+{
+    public sealed class Member { public long Id { get; set; } public Guid Code { get; set; } }
+    public interface IMembers { void Add(Member member); }
+    [ContractClassFor(typeof(IMembers))]
+    internal abstract class MembersContract : IMembers
+    {
+        public void Add(Member member)
+        {
+            Spec.Requires(member != null && member.Id == 0 && !Tracked.Any<Member>(m => m.Code == member.Code));
+        }
+    }
+}", new string[0], Ef: false, Spec: true));
+            foreach (var ok in new[] { "Members.Add", "C.New" })
+            {
+                Assert.True(r.Errors(ok).Length == 0, r.Explain(ok));
+            }
+            Assert.Equal(new[] { "CSV1033" }, r.Errors("Careless.Add"));
+            Assert.Equal(new[] { "CSV1001" }, r.Errors("C.Given"));
+            Assert.Equal(new[] { "CSV1001" }, r.Errors("C.Twice"));
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("C.StillSound"));
+        }
+
+        [Fact]
         public void AnEntityOfOneProject_ConfiguredInAnother_IsOneType()
         {
             // (#119: each type, field and procedure declared once)

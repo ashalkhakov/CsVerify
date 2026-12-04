@@ -103,8 +103,8 @@ namespace CsVerify.Tests
             finally { try { Directory.Delete(dir, true); } catch (IOException) { } }
         }
 
-        /// <summary>A project the program references: its name, its source, the projects it references, and whether it references EF Core.</summary>
-        public sealed record Project(string Name, string Source, string[] Projects, bool Ef = true);
+        /// <summary>A project the program references: its name, its source, the projects it references, and whether it references EF Core and the Spec library.</summary>
+        public sealed record Project(string Name, string Source, string[] Projects, bool Ef = true, bool Spec = false);
 
         /// <summary>
         /// Projects the program references, each compiled to an assembly of its own (in order: a project's references
@@ -129,7 +129,8 @@ namespace CsVerify.Tests
                     var files = (p.Ef ? EfReferences() : new List<string>()).Concat(p.Projects.Select(r => dlls[r])).ToList();
                     var lib = Microsoft.CodeAnalysis.CSharp.CSharpCompilation.Create(p.Name,
                         new[] { Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(File.ReadAllText(file), path: file) },
-                        Engine.FrameworkReferences().Concat(files.Select(r => MetadataReference.CreateFromFile(r))),
+                        Engine.FrameworkReferences().Concat(files.Select(r => MetadataReference.CreateFromFile(r)))
+                            .Concat(p.Spec ? new[] { MetadataReference.CreateFromFile(typeof(CsVerify.Spec).Assembly.Location) } : new MetadataReference[0]),
                         new Microsoft.CodeAnalysis.CSharp.CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
                     var path = Path.Combine(dir, p.Name + ".dll");
                     var emit = lib.Emit(path);

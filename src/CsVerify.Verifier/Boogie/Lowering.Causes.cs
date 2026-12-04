@@ -141,7 +141,7 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>The library's members the method's code calls, for the report.</summary>
         private void LibraryCalls()
         {
-            if (_p.Result == null || _decl == null || _model == null || !(_model.GetOperation(_decl) is IOperation root))
+            if (_p.Result == null || _decl == null || _model == null || !(OperationAt(_decl) is IOperation root))
             {
                 return;
             }

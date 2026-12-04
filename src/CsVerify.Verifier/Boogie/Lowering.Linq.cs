@@ -401,7 +401,7 @@ namespace CsVerify.Verifier.Boogie
             index = null;
             var stages = new List<(IInvocationOperation, IOperation)>();
             var decl = _decl ?? _m.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax();
-            var model = _model ?? (decl == null ? null : KernelTypes.Compilation?.ModelOf(decl.SyntaxTree));
+            var model = decl == null ? _model : ModelAt(decl);
             if (_m.MethodKind != MethodKind.AnonymousFunction || _m.Parameters.Length == 0 || model == null ||
                 !(decl?.Parent is Microsoft.CodeAnalysis.CSharp.Syntax.ArgumentSyntax { Parent: Microsoft.CodeAnalysis.CSharp.Syntax.ArgumentListSyntax { Parent: Microsoft.CodeAnalysis.CSharp.Syntax.InvocationExpressionSyntax applied } }) ||
                 !(model.GetOperation(applied) is IInvocationOperation call) || !IsEnumerableCall(call.TargetMethod) || call.Arguments.Length < 2)
@@ -1019,7 +1019,7 @@ namespace CsVerify.Verifier.Boogie
             var ps = string.Join(", ", m.Parameters.Select((p, i) => p.Type.ToDisplayString(format) + " x" + i));
             var call = (m.IsStatic ? m.ContainingType.ToDisplayString(format) + "." : "this.") + m.Name + "(" + string.Join(", ", m.Parameters.Select((_, i) => "x" + i)) + ")";
             var statement = Microsoft.CodeAnalysis.CSharp.SyntaxFactory.ParseStatement("var f = (" + ps + ") => " + call + ";");
-            if (!Microsoft.CodeAnalysis.CSharp.CSharpExtensions.TryGetSpeculativeSemanticModel(_model, target.Syntax.SpanStart, statement, out var speculative))
+            if (!Microsoft.CodeAnalysis.CSharp.CSharpExtensions.TryGetSpeculativeSemanticModel(ModelAt(target.Syntax), target.Syntax.SpanStart, statement, out var speculative))
             {
                 return null;
             }
@@ -1035,7 +1035,7 @@ namespace CsVerify.Verifier.Boogie
                 return null;
             }
             var statement = Microsoft.CodeAnalysis.CSharp.SyntaxFactory.ParseStatement("var f = (" + type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) + " x0) => x0;");
-            if (!Microsoft.CodeAnalysis.CSharp.CSharpExtensions.TryGetSpeculativeSemanticModel(_model, at.SpanStart, statement, out var speculative))
+            if (!Microsoft.CodeAnalysis.CSharp.CSharpExtensions.TryGetSpeculativeSemanticModel(ModelAt(at), at.SpanStart, statement, out var speculative))
             {
                 return null;
             }
@@ -1050,7 +1050,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 return null;
             }
-            return _model.GetOperation(_decl)?.DescendantsAndSelf().OfType<IAnonymousFunctionOperation>().FirstOrDefault(a => SymbolEqualityComparer.Default.Equals(a.Symbol, ff.Symbol));
+            return OperationAt(_decl)?.DescendantsAndSelf().OfType<IAnonymousFunctionOperation>().FirstOrDefault(a => SymbolEqualityComparer.Default.Equals(a.Symbol, ff.Symbol));
         }
 
         /// <summary>A lambda applied to an element (and its index): its body, its parameters bound.</summary>
@@ -1484,7 +1484,7 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>Is the local assigned only where it is declared (by this value)?</summary>
         private bool NeverWrittenAfter(ILocalSymbol local, IOperation value) =>
-            !_decl.DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.AssignmentExpressionSyntax>().Any(a => SymbolEqualityComparer.Default.Equals(_model.GetSymbolInfo(a.Left).Symbol, local));
+            !_decl.DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.AssignmentExpressionSyntax>().Any(a => SymbolEqualityComparer.Default.Equals(SymbolAt(a.Left).Symbol, local));
 
         private (IOperation body, IParameterSymbol p1, IParameterSymbol p2) LambdaArg(IInvocationOperation q, int ordinal)
         {

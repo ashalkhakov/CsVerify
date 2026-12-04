@@ -407,7 +407,9 @@ internal abstract class MembersContract : IMembers
 The class that implements `Add` with `_db.Set<Member>().Add(member)` has the precondition of its own context. A caller
 proves it of a member whose `Code` is a `Guid.NewGuid()` (no entity any context tracks has that one), or requires it
 of its own parameter; a second `Add` of the same value is reported at the call (CSV1001). After the call, what it
-tracked isn't known, in any context.
+tracked isn't known, in any context. The interface, its contract class and the entity may be a project of their
+own that has no context (a domain project the one with the context references): the contract is read from that
+project's sources, as [the build passes them](running.md).
 
 **Reported:**
 - **CSV1033**, the tracker misused:

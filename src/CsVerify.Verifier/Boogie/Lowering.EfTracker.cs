@@ -722,7 +722,7 @@ namespace CsVerify.Verifier.Boogie
             IOperation context = null;
             ISymbol of = null;
             bool ok = true;
-            var root = _model.GetOperation(_decl);
+            var root = OperationAt(_decl);
             foreach (var op in root.DescendantsAndSelf())
             {
                 if (op is IVariableDeclaratorOperation d && SymbolEqualityComparer.Default.Equals(d.Symbol, tx) && d.Initializer != null)

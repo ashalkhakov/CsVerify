@@ -145,7 +145,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 switch (p)
                 {
-                    case LockStatementSyntax l when l.Statement.Span.Contains(n.Span) && SymbolEqualityComparer.Default.Equals(LockGuards.LockOf(l.Expression, _model), guard):
+                    case LockStatementSyntax l when l.Statement.Span.Contains(n.Span) && SymbolEqualityComparer.Default.Equals(LockGuards.LockOf(l.Expression, ModelAt(l.Expression)), guard):
                         if (wanted == null)
                         {
                             return true;
@@ -191,8 +191,8 @@ namespace CsVerify.Verifier.Boogie
                     continue;
                 }
                 string index = oa.ArgumentList.Arguments[0].Expression.ToString();
-                var before = _model.GetOperation(oa.ArgumentList.Arguments[0].Expression);
-                var after = _model.GetOperation(ia.ArgumentList.Arguments[0].Expression);
+                var before = OperationAt(oa.ArgumentList.Arguments[0].Expression);
+                var after = OperationAt(ia.ArgumentList.Arguments[0].Expression);
                 if (before == null || after == null || !(before.ConstantValue.HasValue || StaysTheSame(index, outer.Statement)))
                 {
                     Emit(KCheck.Of(
@@ -290,7 +290,7 @@ namespace CsVerify.Verifier.Boogie
         }
 
         private bool OnlyDeclared(ILocalSymbol l) =>
-            !_decl.DescendantNodes().OfType<AssignmentExpressionSyntax>().Any(a => a.Left is IdentifierNameSyntax n && n.Identifier.Text == l.Name && SymbolEqualityComparer.Default.Equals(_model.GetSymbolInfo(n).Symbol, l));
+            !_decl.DescendantNodes().OfType<AssignmentExpressionSyntax>().Any(a => a.Left is IdentifierNameSyntax n && n.Identifier.Text == l.Name && SymbolEqualityComparer.Default.Equals(SymbolAt(n).Symbol, l));
 
         /// <summary>An owner as written (null: this), as a value in a specification.</summary>
         private KExpr OwnerValue(ExpressionSyntax owner)
@@ -299,7 +299,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 return new KVar("this");
             }
-            var op = _model.GetOperation(owner);
+            var op = OperationAt(owner);
             while (op is IConversionOperation { IsImplicit: true } c)
             {
                 op = c.Operand;
@@ -334,7 +334,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 return;
             }
-            var a = levels.AcquiredAt(stmt, _model);
+            var a = levels.AcquiredAt(stmt, ModelAt(stmt));
             if (a?.Lock == null || a.Element || a.Static || !(LockLevels.OrderedBy(a.Lock) is IFieldSymbol key))
             {
                 return;
@@ -410,11 +410,11 @@ namespace CsVerify.Verifier.Boogie
             {
                 if (n is UsingStatementSyntax u && (u == at || u.Expression?.Span.Contains(at.Span) == true || u.Declaration?.Span.Contains(at.Span) == true))
                 {
-                    return KernelTypes.Locks.GateOfUsing(u, _model);
+                    return KernelTypes.Locks.GateOfUsing(u, ModelAt(u));
                 }
                 if (n is LocalDeclarationStatementSyntax d && !d.UsingKeyword.IsKind(SyntaxKind.None))
                 {
-                    return KernelTypes.Locks.GateOfUsing(d, _model);
+                    return KernelTypes.Locks.GateOfUsing(d, ModelAt(d));
                 }
                 if (n is StatementSyntax)
                 {
@@ -437,11 +437,11 @@ namespace CsVerify.Verifier.Boogie
             {
                 return null;
             }
-            if (!(call.Syntax is InvocationExpressionSyntax inv) || !(KernelTypes.Locks.GateOfWrapper(inv, _model, acquiring) is IFieldSymbol gate))
+            if (!(call.Syntax is InvocationExpressionSyntax inv) || !(KernelTypes.Locks.GateOfWrapper(inv, ModelAt(inv), acquiring) is IFieldSymbol gate))
             {
                 throw new NotTranslated("a lock wrapper's call whose lock isn't known");
             }
-            if (!gate.IsStatic && KernelTypes.Locks.OwnerOf(inv, _model) != "this")
+            if (!gate.IsStatic && KernelTypes.Locks.OwnerOf(inv, ModelAt(inv)) != "this")
             {
                 throw new NotTranslated("another object's lock wrapper");
             }
@@ -565,8 +565,8 @@ namespace CsVerify.Verifier.Boogie
                 {
                     return false;
                 }
-                if (p is TryStatementSyntax pt && LockGuards.PrimitiveForm(pt, _model) is { } form && form.kind == "Flag" && form.held.Any(h => h.Span.Contains(at.Span)) &&
-                    SymbolEqualityComparer.Default.Equals(LockGuards.LockOf(form.lockExpr, _model), flag))
+                if (p is TryStatementSyntax pt && LockGuards.PrimitiveForm(pt, ModelAt(pt)) is { } form && form.kind == "Flag" && form.held.Any(h => h.Span.Contains(at.Span)) &&
+                    SymbolEqualityComparer.Default.Equals(LockGuards.LockOf(form.lockExpr, ModelAt(form.lockExpr)), flag))
                 {
                     if (flag.IsStatic)
                     {
@@ -585,11 +585,11 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>The edge of an if where a try-lock's flag was taken: it's held there, as a lock is once taken.</summary>
         private void FlagTakenOn(BasicBlock b, KBlock whenTrue, KBlock whenFalse)
         {
-            if (KernelTypes.Locks == null || !(b.BranchValue?.Syntax is ExpressionSyntax cond) || !(LockGuards.FlagTaken(cond, _model) is var (lockExpr, _, takenWhenTrue)))
+            if (KernelTypes.Locks == null || !(b.BranchValue?.Syntax is ExpressionSyntax cond) || !(LockGuards.FlagTaken(cond, ModelAt(cond)) is var (lockExpr, _, takenWhenTrue)))
             {
                 return;
             }
-            if (!(_model.GetSymbolInfo(lockExpr).Symbol is IFieldSymbol flag) || !KernelTypes.Locks.IsFlag(flag))
+            if (!(SymbolAt(lockExpr).Symbol is IFieldSymbol flag) || !KernelTypes.Locks.IsFlag(flag))
             {
                 return;
             }
@@ -598,7 +598,7 @@ namespace CsVerify.Verifier.Boogie
             try
             {
                 // (another object's: of that object, as the variable is)
-                var owner = !flag.IsStatic && _model.GetOperation(lockExpr) is IFieldReferenceOperation { Instance: { } fi } && !(fi is IInstanceReferenceOperation) ? Expr(Unconverted(fi)) : null;
+                var owner = !flag.IsStatic && OperationAt(lockExpr) is IFieldReferenceOperation { Instance: { } fi } && !(fi is IInstanceReferenceOperation) ? Expr(Unconverted(fi)) : null;
                 Take(flag, cond, owner);
             }
             finally
@@ -616,8 +616,8 @@ namespace CsVerify.Verifier.Boogie
             }
             foreach (var t in at.Ancestors().OfType<TryStatementSyntax>().Where(t => _decl.Span.Contains(t.Span) && t.Block.Span.Contains(at.Span)))
             {
-                if (KernelTypes.Locks.GateOfTry(t, _model) is IFieldSymbol g && !g.IsStatic && KernelTypes.Locks.TryOwner(t, g, _model) is string name && name != "this" &&
-                    _model.LookupSymbols(t.SpanStart, name: name).FirstOrDefault() is ISymbol owner && owner is IParameterSymbol or ILocalSymbol && NeverWritten(owner))
+                if (KernelTypes.Locks.GateOfTry(t, ModelAt(t)) is IFieldSymbol g && !g.IsStatic && KernelTypes.Locks.TryOwner(t, g, ModelAt(t)) is string name && name != "this" &&
+                    ModelAt(t).LookupSymbols(t.SpanStart, name: name).FirstOrDefault() is ISymbol owner && owner is IParameterSymbol or ILocalSymbol && NeverWritten(owner))
                 {
                     yield return (g, owner is IParameterSymbol op && _assigned.TryGetValue(op, out var av) ? new KVar(av) : new KVar(owner is IParameterSymbol ? Local(owner) : Declare(owner, ((ILocalSymbol)owner).Type)));
                 }
@@ -639,7 +639,7 @@ namespace CsVerify.Verifier.Boogie
             }
             foreach (var t in at.Ancestors().OfType<TryStatementSyntax>().Where(t => _decl.Span.Contains(t.Span) && t.Block.Span.Contains(at.Span)))
             {
-                if (KernelTypes.Locks.GateOfTry(t, _model) is IFieldSymbol g && (g.IsStatic || KernelTypes.Locks.TryOwner(t, g, _model) == "this"))
+                if (KernelTypes.Locks.GateOfTry(t, ModelAt(t)) is IFieldSymbol g && (g.IsStatic || KernelTypes.Locks.TryOwner(t, g, ModelAt(t)) == "this"))
                 {
                     yield return g;
                 }
@@ -647,14 +647,14 @@ namespace CsVerify.Verifier.Boogie
             // (a lock wrapper's using: its statement, or the rest of the block after its declaration)
             foreach (var u in at.Ancestors().OfType<UsingStatementSyntax>().Where(u => _decl.Span.Contains(u.Span) && u.Statement != null && u.Statement.Span.Contains(at.Span)))
             {
-                if (KernelTypes.Locks.GateOfUsing(u, _model) is IFieldSymbol ug)
+                if (KernelTypes.Locks.GateOfUsing(u, ModelAt(u)) is IFieldSymbol ug)
                 {
                     yield return ug;
                 }
             }
             foreach (var b in at.Ancestors().OfType<BlockSyntax>().Where(b => _decl.Span.Contains(b.Span)))
             {
-                foreach (var (dg, _) in KernelTypes.Locks.UsingsBefore(at, b, _model))
+                foreach (var (dg, _) in KernelTypes.Locks.UsingsBefore(at, b, ModelAt(at)))
                 {
                     yield return dg;
                 }
@@ -748,7 +748,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     return;
                 }
-                if (!(p is LockStatementSyntax ls) || !(LockGuards.LockOf(ls.Expression, _model) is IFieldSymbol guard))
+                if (!(p is LockStatementSyntax ls) || !(LockGuards.LockOf(ls.Expression, ModelAt(ls.Expression)) is IFieldSymbol guard))
                 {
                     continue;
                 }
@@ -756,7 +756,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     continue;
                 }
-                KExpr owner = guard.IsStatic ? null : _model.GetOperation(ls.Expression) is IFieldReferenceOperation { Instance: { } li } && !(li is IInstanceReferenceOperation)
+                KExpr owner = guard.IsStatic ? null : OperationAt(ls.Expression) is IFieldReferenceOperation { Instance: { } li } && !(li is IInstanceReferenceOperation)
                     ? (Fixed(li) ? Spec(li, null) : throw new NotTranslated("a lock's owner that may change, at a call under it")) : new KVar("this");
                 foreach (var inv in KernelTypes.Locks.InvariantsOf(guard))
                 {
@@ -794,7 +794,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 return;
             }
-            foreach (var t in KernelTypes.Levels.OfCall(at, _model, _m).Taken)
+            foreach (var t in KernelTypes.Levels.OfCall(at, ModelAt(at), _m).Taken)
             {
                 foreach (var h in held)
                 {

@@ -1072,7 +1072,7 @@ namespace CsVerify.Verifier.Boogie
                 return _reachedEntities;
             }
             _reachedEntities = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
-            var model = _model ?? (_decl == null ? null : KernelTypes.Compilation?.ModelOf(_decl.SyntaxTree));
+            var model = _decl == null ? _model : ModelAt(_decl);
             if (model == null)
             {
                 foreach (var e in KernelTypes.Ef.Entities)
@@ -1168,18 +1168,18 @@ namespace CsVerify.Verifier.Boogie
         {
             switch (n)
             {
-                case Microsoft.CodeAnalysis.CSharp.Syntax.InvocationExpressionSyntax call when _model.GetSymbolInfo(call).Symbol is IMethodSymbol m && !EntitySafe(m):
+                case Microsoft.CodeAnalysis.CSharp.Syntax.InvocationExpressionSyntax call when SymbolAt(call).Symbol is IMethodSymbol m && !EntitySafe(m):
                     return CallLetsAnEntityOut(call, m);
                 case Microsoft.CodeAnalysis.CSharp.Syntax.BaseObjectCreationExpressionSyntax made when made.ArgumentList != null &&
-                        made.ArgumentList.Arguments.Any(a => IsEntityType(_model.GetTypeInfo(a.Expression).Type)):
+                        made.ArgumentList.Arguments.Any(a => IsEntityType(TypeAt(a.Expression).Type)):
                     return true;
-                case Microsoft.CodeAnalysis.CSharp.Syntax.AssignmentExpressionSyntax assign when IsEntityType(_model.GetTypeInfo(assign.Right).Type) &&
-                        !(_model.GetSymbolInfo(assign.Left).Symbol is ILocalSymbol):
+                case Microsoft.CodeAnalysis.CSharp.Syntax.AssignmentExpressionSyntax assign when IsEntityType(TypeAt(assign.Right).Type) &&
+                        !(SymbolAt(assign.Left).Symbol is ILocalSymbol):
                     return true;
-                case Microsoft.CodeAnalysis.CSharp.Syntax.YieldStatementSyntax y when y.Expression != null && IsEntityType(_model.GetTypeInfo(y.Expression).Type):
+                case Microsoft.CodeAnalysis.CSharp.Syntax.YieldStatementSyntax y when y.Expression != null && IsEntityType(TypeAt(y.Expression).Type):
                     return true;
                 case Microsoft.CodeAnalysis.CSharp.Syntax.AnonymousFunctionExpressionSyntax lambda when !(lambda.Parent is Microsoft.CodeAnalysis.CSharp.Syntax.ArgumentSyntax arg &&
-                        arg.Parent?.Parent is Microsoft.CodeAnalysis.CSharp.Syntax.InvocationExpressionSyntax q && _model.GetSymbolInfo(q).Symbol is IMethodSymbol qm && EntitySafe(qm)):
+                        arg.Parent?.Parent is Microsoft.CodeAnalysis.CSharp.Syntax.InvocationExpressionSyntax q && SymbolAt(q).Symbol is IMethodSymbol qm && EntitySafe(qm)):
                     return CapturesAnEntity(lambda);
                 default: return false;
             }
@@ -1189,15 +1189,15 @@ namespace CsVerify.Verifier.Boogie
         private bool CallLetsAnEntityOut(Microsoft.CodeAnalysis.CSharp.Syntax.InvocationExpressionSyntax call, IMethodSymbol m)
         {
             var receiver = call.Expression is Microsoft.CodeAnalysis.CSharp.Syntax.MemberAccessExpressionSyntax ma ? ma.Expression : null;
-            bool argOut = call.ArgumentList.Arguments.Any(a => IsEntityType(_model.GetTypeInfo(a.Expression).Type));
-            bool thisOut = receiver != null && !m.IsStatic && IsEntityType(_model.GetTypeInfo(receiver).Type) && !DotNets(m);
-            return thisOut || argOut && (!DotNets(m) || m.IsStatic || receiver == null || !(receiver is Microsoft.CodeAnalysis.CSharp.Syntax.IdentifierNameSyntax id && _model.GetSymbolInfo(id).Symbol is ILocalSymbol));
+            bool argOut = call.ArgumentList.Arguments.Any(a => IsEntityType(TypeAt(a.Expression).Type));
+            bool thisOut = receiver != null && !m.IsStatic && IsEntityType(TypeAt(receiver).Type) && !DotNets(m);
+            return thisOut || argOut && (!DotNets(m) || m.IsStatic || receiver == null || !(receiver is Microsoft.CodeAnalysis.CSharp.Syntax.IdentifierNameSyntax id && SymbolAt(id).Symbol is ILocalSymbol));
         }
 
         /// <summary>A lambda that reads an entity of a local or parameter declared outside it.</summary>
         private bool CapturesAnEntity(Microsoft.CodeAnalysis.CSharp.Syntax.AnonymousFunctionExpressionSyntax lambda) =>
             lambda.Body.DescendantNodesAndSelf().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.IdentifierNameSyntax>().Any(id =>
-                _model.GetSymbolInfo(id).Symbol is ISymbol s && (s is ILocalSymbol || s is IParameterSymbol) &&
+                SymbolAt(id).Symbol is ISymbol s && (s is ILocalSymbol || s is IParameterSymbol) &&
                 IsEntityType(s is ILocalSymbol l ? l.Type : ((IParameterSymbol)s).Type) && !s.DeclaringSyntaxReferences.Any(r => lambda.Span.Contains(r.Span)));
 
         /// <summary>A type that is, or holds, one of the model's entities.</summary>
@@ -1339,7 +1339,7 @@ namespace CsVerify.Verifier.Boogie
 
         private void EfNotYet()
         {
-            if (KernelTypes.Ef == null || _model.GetOperation(_decl) is not IOperation root)
+            if (KernelTypes.Ef == null || OperationAt(_decl) is not IOperation root)
             {
                 return;
             }
@@ -1829,7 +1829,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 return null;
             }
-            if (!(_model.GetOperation(init) is IInvocationOperation compile) || compile.TargetMethod.Name != "CompileQuery" || compile.TargetMethod.ContainingType?.Name != "EF" ||
+            if (!(OperationAt(init) is IInvocationOperation compile) || compile.TargetMethod.Name != "CompileQuery" || compile.TargetMethod.ContainingType?.Name != "EF" ||
                 !IsEfMethod(compile.TargetMethod) || compile.Arguments.Length != 1)
             {
                 return null;

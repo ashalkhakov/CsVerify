@@ -1999,7 +1999,8 @@ namespace CsVerify.Verifier
                 if (code.Count > 0)
                 {
                     var c = code.Pop();
-                    if (scanned.Add(c) && compilation.ContainsSyntaxTree(c.SyntaxTree))
+                    // (of any tree of the program: a referenced project's contract class names its project's functions)
+                    if (scanned.Add(c) && compilation.HoldsTree(c.SyntaxTree))
                     {
                         Scan(c, compilation.ModelOf(c.SyntaxTree));
                     }
@@ -2011,8 +2012,21 @@ namespace CsVerify.Verifier
                     continue;
                 }
                 Method(x.method);
-                code.Push(x.decl);
-                if (x.contract?.Declaration != null)
+                // (a referenced project's method is called by its contract: what its specifications name is reached,
+                // not what its body calls; a [Pure] one's body is its definition, read as the project's own is)
+                if (engine.Verifies(x.decl.SyntaxTree) || x.contract == null || x.contract.IsPure)
+                {
+                    code.Push(x.decl);
+                }
+                else
+                {
+                    foreach (var spec in x.contract.Requires.Concat(x.contract.Ensures.Select(e => e.Expr)).Concat(x.contract.ThrowEnsures.Select(e => e.condition))
+                                 .Concat(x.contract.Decreases ?? new IOperation[0]).Append(x.contract.Modifies).Append(x.contract.Reads).Where(o => o?.Syntax != null))
+                    {
+                        code.Push(spec.Syntax);
+                    }
+                }
+                if (x.contract?.Declaration != null && x.contract.Declaration != x.decl)
                 {
                     code.Push(x.contract.Declaration);
                 }
