@@ -326,6 +326,17 @@ element: every one added, none null, and none of a key or alternate key value th
 has (CSV1033), which keys still to be generated never are (`Spec.Forall(0, xs.Count, i => xs[i] != null && xs[i].Id == 0)`; elements a
 `Select` makes there, `xs.Select(x => new T { ... })`, are new, and what the initializer doesn't set is its default).
 
+**Generated keys.** Which properties EF generates is its model's to say: a property of the key or of an alternate key
+with `ValueGenerated.OnAdd` that is no foreign key's (an integer or `Guid` key by convention, one with
+`ValueGeneratedOnAdd()` or `HasDefaultValueSql(...)`; not one with `ValueGeneratedNever()`). Left at its type's
+default (`0`, `Guid.Empty`, `default` of a struct a column converts to), which EF takes for not set, it is given a
+value: an alternate key's where EF starts tracking the entity (`Add`, `Attach`, `Update`, `Entry(e).State = ...`), the
+key's where the entity is added. So such an entity is no second instance of another's key value, and after the call
+the property holds a value not known: the one a generator made, or the default still, where EF keeps a temporary
+value to itself until the database gives the real one. After `SaveChanges` (in the method, or in one it calls) an
+added entity's generated key holds the database's value, which isn't the default. Where the model wasn't read, a
+single integer key is taken for generated, EF's convention.
+
 An entry is a value: `ctx.Entry(o)` is its context and its entity, and `entry.Property(x => x.P)`, `Property("P")` or
 `Property<T>("Shadow")` of one is that and a column of the model (a property of the class, or a shadow column).
 Entries are kept in locals, passed to methods and returned like any reference; a method of the program that only
@@ -352,10 +363,12 @@ it is read from LINQ to Objects' definitions. So after `Add(o)` on a new context
 after `Remove(o)` of an added `o`, it is empty. No two of them have the same value of the key or of an alternate key,
 whatever the context was handed: EF tracks one instance of each, and throws where a second would be tracked or where
 it finds a tracked one's changed to another's (as reading `Local` does). So
-`ctx.Members.Local.SingleOrDefault(m => m.Code == code)`, of an alternate key `Code`, meets its precondition. Entities
-added whose key is still to be generated all have it unset (0), so a filter by the key says so of a key that is set
-(`Spec.Requires(id != 0)`). A unique index says nothing of what is tracked: the database checks it, when the context
-saves.
+`ctx.Members.Local.SingleOrDefault(m => m.Code == code)`, of an alternate key `Code`, meets its precondition. A key's
+values are compared as their type compares them: a string's by its content, and a record struct's that a column
+converts to (`HasConversion`, a typed id) by its fields, as its `==` does; a key that is a foreign key too is no
+different. Entities added whose key (or generated alternate key) is still to be generated may all have it unset, so
+a filter by it says so of a value that is set (`Spec.Requires(id != 0)`, `Spec.Requires(code != Guid.Empty)`). A
+unique index says nothing of what is tracked: the database checks it, when the context saves.
 
 **What a context tracks, in a contract.** `db.Tracks<T>(x => ...)` (`using CsVerify.Ef;`) says that the context tracks
 an entity of type `T`, in any state but detached, that the condition holds of. A method that is passed a context, or
@@ -378,11 +391,11 @@ entity type of the model (anything else leaves the method not verified, CSV1902)
 **Reported:**
 - **CSV1033**, the tracker misused:
   - `Attach`, `Update`, `Add`, `Remove` or `Entry(e).State = ...` where the context may track another instance with
-    the same value of the key or of an alternate key: EF throws. A key EF generates (an integer key still 0) never
-    clashes; of an entity passed in, the caller says so (`Spec.Requires(posting.Id == 0)`). An alternate key's value
-    is the program's, so it clashes where another tracked entity may have it: a context made in the method tracks
-    what the method put there; one passed in may track an entity with any value, and its caller says what it doesn't
-    (`Spec.Requires(!db.Tracks<Member>(m => m.Code == code))`, above).
+    the same value of the key or of an alternate key: EF throws. A key EF generates, the key or an alternate key,
+    left unset (Generated keys, above) never clashes; of an entity passed in, the caller says so
+    (`Spec.Requires(posting.Id == 0)`). A value the program sets clashes where another tracked entity may have it: a
+    context made in the method tracks what the method put there; one passed in may track an entity with any value,
+    and its caller says what it doesn't (`Spec.Requires(!db.Tracks<Member>(m => m.Code == code))`, above).
   - a write of a key's or an alternate key's property of an entity a context may track: EF throws where it detects
     the change. An added entity's may change, to a value no other the context tracks has. A new entity's, and a
     constructor's, are not tracked.

@@ -206,24 +206,44 @@ namespace CsVerify.Verifier.Boogie
         public static string IsaFunction(ITypeSymbol t) => "$isa." + Ident(t.OriginalDefinition.ToDisplayString());
 
 
-        /// <summary>Two entities' values of a key (the key, or an alternate key) are the same.</summary>
+        /// <summary>
+        /// Two entities' values of a key (the key, or an alternate key) are the same, as EF's identity map compares
+        /// them: each property by its type's equality (a string's content, a record struct's fields).
+        /// </summary>
         private KExpr KeyColumnsEqual(List<IPropertySymbol> key, KExpr a, KExpr b)
         {
             foreach (var p in key)
             {
                 _p.AddField(p.OriginalDefinition);
             }
-            return AndAll(key.Select(p => IsString(p.Type) ? new KOp("streq", Column(p, a), Column(p, b)) : (KExpr)Eq(Column(p, a), Column(p, b))));
+            return AndAll(key.Select(p => ValuesEqual(Column(p, a), Column(p, b), p.Type, _decl, 0) ?? Eq(Column(p, a), Column(p, b))));
         }
 
-        /// <summary>A key EF generates on insert, not set yet: a single integer key at 0.</summary>
-        private KExpr KeyUnset(EfModel.Entity e, KExpr o) =>
-            e.Key.Count == 1 && IsIntegral(e.Key[0].Type) && IsField(e.Key[0]) ? Eq(Column(e.Key[0], o), KLit.Zero) : KLit.False;
+        /// <summary>A key whose properties are fields of types whose equality the kernel has: two entities' values of it compare.</summary>
+        private bool Compared(List<IPropertySymbol> key) => key.All(p => IsField(p) && ValuesEqual(Null, Null, p.Type, _decl, 0) != null);
+
+        /// <summary>
+        /// A key's property EF gives a value when an entity is added with it left at its type's default: as EF's model
+        /// says; where that wasn't read, a single integer key, EF's convention.
+        /// </summary>
+        private static bool Generated(EfModel.Entity e, IPropertySymbol p) =>
+            e.Generated != null ? e.Generated.Contains(p.OriginalDefinition)
+            : e.Key.Count == 1 && IsIntegral(p.Type) && SymbolEqualityComparer.Default.Equals(e.Key[0].OriginalDefinition, p.OriginalDefinition);
+
+        /// <summary>A generated property not set: at its type's default, which EF takes for no value.</summary>
+        private KExpr NotSet(IPropertySymbol p, KExpr value) => ValuesEqual(value, Default(p.Type), p.Type, _decl, 0) ?? KLit.False;
+
+        /// <summary>A key (the key, or an alternate key) still to be generated: a property of it that EF generates isn't set.</summary>
+        private KExpr KeyUnset(EfModel.Entity e, List<IPropertySymbol> key, KExpr o) =>
+            OrAny(key.Where(p => Generated(e, p) && IsField(p)).Select(p => NotSet(p, Column(p, o))));
+
+        /// <summary>The key still to be generated: EF takes the entity for a new one (Attach and Update add it).</summary>
+        private KExpr KeyUnset(EfModel.Entity e, KExpr o) => KeyUnset(e, e.Key, o);
 
         /// <summary>No other instance of the type with o's value of this key is tracked by the context.</summary>
         private KExpr NoOtherWithKey(KExpr c, KExpr o, EfModel.Entity e, List<IPropertySymbol> key)
         {
-            if (!key.All(IsField))
+            if (!Compared(key))
             {
                 return KLit.False;
             }
@@ -234,10 +254,65 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>
         /// The context tracks no other instance of the type with a key of o's, the key or an alternate key: EF keeps an
-        /// identity map for each. A key still to be generated meets none (where that counts: Add, Attach, Update, Remove).
+        /// identity map for each. A key still to be generated meets none: an alternate key's is generated where EF
+        /// starts tracking the entity, the key's where it adds it (Add; Attach and Update, of one whose key isn't set).
         /// </summary>
         private KExpr NoOtherWithAKey(KExpr c, KExpr o, EfModel.Entity e, bool generated) =>
-            AndAll(e.Keys.Select(key => generated && key == e.Key ? OrElse(KeyUnset(e, o), NoOtherWithKey(c, o, e, key)) : NoOtherWithKey(c, o, e, key)));
+            AndAll(e.Keys.Select(key => generated || key != e.Key ? OrElse(KeyUnset(e, key, o), NoOtherWithKey(c, o, e, key)) : NoOtherWithKey(c, o, e, key)));
+
+        /// <summary>The entity types an entity's graph may hold: its own, and those its navigations lead to, at any depth.</summary>
+        private static List<EfModel.Entity> Graph(EfModel.Entity e)
+        {
+            var seen = new List<EfModel.Entity> { e };
+            for (int i = 0; i < seen.Count; i++)
+            {
+                foreach (var nav in seen[i].References.Concat(seen[i].Collections))
+                {
+                    var to = KernelTypes.Ef.EntityOf(nav.Type) ?? KernelTypes.Ef.EntityOf(nav.Type is IArrayTypeSymbol a ? a.ElementType : (nav.Type as INamedTypeSymbol)?.TypeArguments.FirstOrDefault());
+                    if (to != null && !seen.Contains(to))
+                    {
+                        seen.Add(to);
+                    }
+                }
+            }
+            return seen;
+        }
+
+        /// <summary>The properties of an entity's keys that EF generates, each once (as the entity has them: of its type, where its class is generic).</summary>
+        private static IEnumerable<IPropertySymbol> GeneratedProperties(EfModel.Entity e) =>
+            e.Keys.SelectMany(k => k).Where(p => Generated(e, p) && IsField(p)).GroupBy(p => p.OriginalDefinition, SymbolEqualityComparer.Default).Select(g => g.First());
+
+        /// <summary>
+        /// EF gives the generated properties of the entities it starts tracking their values. One not set (at its
+        /// type's default) holds a value not known from here on: the default still, where EF keeps a temporary value
+        /// to itself until the database gives the real one, or the one a generator made. An alternate key's is given
+        /// where the entity was not tracked and now is; the key's, where the entity is now added.
+        /// </summary>
+        private void Generate(KExpr c, string before, IEnumerable<EfModel.Entity> entities)
+        {
+            var y = new KVar("y$");
+            var was = Sel(new KVar(before), y);
+            foreach (var e in entities)
+            {
+                foreach (var p in GeneratedProperties(e))
+                {
+                    var map = FieldMap(p.OriginalDefinition);
+                    _p.AddField(p.OriginalDefinition);
+                    bool ofKey = e.Key.Any(k => SymbolEqualityComparer.Default.Equals(k.OriginalDefinition, p.OriginalDefinition));
+                    var given = ofKey ? AndAlso(Eq(State(c, y), I(Added)), Ne(was, I(Added))) : AndAlso(Eq(was, I(EfDetached)), Ne(State(c, y), I(EfDetached)));
+                    var value = new KVar(ValueMap(p.Type));
+                    Emit(KRow.Of(map, null, MapLambda("y$", "Ref", Ite(AndAlso(given, NotSet(p, Sel(map, y))), Sel(value, y), Sel(map, y)))));
+                }
+            }
+        }
+
+        /// <summary>What the context tracks, as it is now, kept for after a change of it.</summary>
+        private string StatesNow(KExpr c)
+        {
+            var before = LinqMap("[Ref]int");
+            Emit(KAssign.Of(before, States(c)));
+            return before;
+        }
 
         /// <summary>What o's navigations hold: nothing (each reference null, each collection null or empty)?</summary>
         private KExpr NavigationsEmpty(KExpr o, EfModel.Entity e)
@@ -707,8 +782,10 @@ namespace CsVerify.Verifier.Boogie
             Emit(KAssign.Of(unsetNow, unset));
             // what o's navigations lead to may be tracked now too (unless they hold nothing)
             var others = new KVar(LinqMap("[Ref]int"));
+            var before = StatesNow(c);
             SetStates(c, Store(Ite(new KVar(empty), States(c), others), o, next));
             SetUnsaved(c, how == "Attach" ? OrElse(OrElse(Unsaved(c), new KVar(unsetNow)), Not(new KVar(empty))) : KLit.True);
+            Generate(c, before, Graph(e));
         }
 
         /// <summary>
@@ -740,7 +817,7 @@ namespace CsVerify.Verifier.Boogie
                     return AndAlso(NoOtherWithKey(c, x, e, key), Over(KLit.Zero, n, j, OrElse(Eq(xs.Elem.At(j), x), Not(KeyColumnsEqual(key, xs.Elem.At(j), x)))));
                 }
                 var alone = AndAlso(Alone(e.Key), Over(KLit.Zero, n, k, NavigationsEmpty(xs.Elem.At(k), e)));
-                var others = AndAll(e.Alternate.Select(Alone));
+                var others = AndAll(e.Alternate.Select(key => OrElse(KeyUnset(e, key, x), Alone(key))));
                 TrackerCheck(Named(Over(KLit.Zero, n, i, OrElse(Ne(State(c, x), I(EfDetached)), AndAlso(OrElse(KeyUnset(e, x), alone), others)))), "CSV1033", at,
                     $"'{at}' may meet another {e.Type.Name} with the same key, one the context already tracks or another it is given, and EF throws: " +
                     "add ones whose keys are still to be generated, or to a context that tracks none");
@@ -757,7 +834,9 @@ namespace CsVerify.Verifier.Boogie
             Emit(KSpecStmt.AssumedFree(Named(Implies(new KVar(plain),
                 KQuant.ForAll("y$", "Ref", Implies(Over(KLit.Zero, n, q, Ne(xs.Elem.At(q), other)), Eq(Sel(next, other), State(c, other)))))), at, argumentAt: at));
             SetUnsaved(c, OrElse(Unsaved(c), Gt(n, KLit.Zero)));
+            var before = StatesNow(c);
             SetStates(c, next);
+            Generate(c, before, Graph(e));
         }
 
         /// <summary>Every concurrency token of o is the value the context read (where it read o) (CSV1034).</summary>
@@ -807,6 +886,16 @@ namespace CsVerify.Verifier.Boogie
                     FieldMap(p),
                     null,
                     MapLambda("y$", "Ref", Ite(Written(y, c), Sel(fresh, y), Sel(FieldMap(p), y)))));
+            }
+            // the database gives the generated keys of what it inserts their values: none the type's default, which
+            // EF takes for a key not set
+            foreach (var p in KernelTypes.Ef.Entities.SelectMany(GeneratedProperties).GroupBy(p => p.OriginalDefinition, SymbolEqualityComparer.Default).Select(g => g.First()))
+            {
+                var map = FieldMap(p.OriginalDefinition);
+                _p.AddField(p.OriginalDefinition);
+                var value = new KVar(ValueMap(p.Type));
+                Emit(KSpecStmt.AssumedFree(KQuant.ForAll("y$", "Ref", Not(NotSet(p, Sel(value, y)))), at, argumentAt: at));
+                Emit(KRow.Of(map, null, MapLambda("y$", "Ref", Ite(AndAlso(Eq(State(c, y), I(Added)), NotSet(p, Sel(map, y))), Sel(value, y), Sel(map, y)))));
             }
             SetLocal(_savedAlone, c, OrElse(Sel(_savedAlone, c), Not(InTx(c))));
             SetStates(c, MapLambda("y$", "Ref", Ite(Written(y, c), I(Unchanged), Ite(Eq(State(c, y), I(Deleted)), I(EfDetached), State(c, y)))));
@@ -944,11 +1033,11 @@ namespace CsVerify.Verifier.Boogie
                 "Ref",
                 Implies(AndAlso(Isa(y, e), IsLive(y, c)),
                 AndAll(new KExpr[] { Le(KLit.Zero, Sel(idx, y)), Lt(Sel(idx, y), len), Eq(Sel(el, Sel(idx, y)), y) }))), at);
-            foreach (var key in e.Keys.Where(k => k.All(IsField)))
+            foreach (var key in e.Keys.Where(Compared))
             {
                 var (a, b) = (Atom(), Atom());
                 var same = KeyColumnsEqual(key, Sel(el, a), Sel(el, b));
-                var apart = key == e.Key ? OrElse(Not(same), KeyUnset(e, Sel(el, a))) : Not(same);
+                var apart = OrElse(Not(same), KeyUnset(e, key, Sel(el, a)));
                 ShapeFact(Over(KLit.Zero, len, a, Over(KLit.Zero, len, b, OrElse(Eq(a, b), apart))), at);
             }
             _known = known;
@@ -1053,11 +1142,13 @@ namespace CsVerify.Verifier.Boogie
             {
                 TokensAsRead(c, o, e, at, "Mark it modified first, then change it");
             }
+            var before = StatesNow(c);
             SetStates(c, Store(States(c), o, I(state)));
             if (state == Modified)
             {
                 SetUnsaved(c, KLit.True);
             }
+            Generate(c, before, new[] { e });
         }
 
         /// <summary>

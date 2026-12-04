@@ -123,6 +123,7 @@ namespace CsVerify.Verifier
                 e.KeyColumns = new List<(List<string>, bool)>();
                 e.KeysUnless.Clear();
                 e.Columns.Clear();
+                e.Generated = new HashSet<IPropertySymbol>(SymbolEqualityComparer.Default);
                 if (r.Key is { Count: > 0 })
                 {
                     e.KeyColumns.Add((r.Key, false));
@@ -180,6 +181,10 @@ namespace CsVerify.Verifier
                     if (p.Converted)
                     {
                         e.Converted.Add(def);
+                    }
+                    if (p.Generated)
+                    {
+                        e.Generated.Add(def);
                     }
                     if (p.Token)
                     {

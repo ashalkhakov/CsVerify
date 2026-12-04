@@ -22,6 +22,11 @@ namespace CsVerify.Verifier
         {
             public string Name, Column, ClrType;
             public bool Shadow, Nullable, Converted, Token, RowVersion;
+            /// <summary>
+            /// A key's or an alternate key's property that EF gives a value when an entity is added with it left at its
+            /// type's default (ValueGenerated.OnAdd, of no foreign key: what EF asks a value generator for).
+            /// </summary>
+            public bool Generated;
         }
 
         /// <summary>The value of a property's type that the model stores as an SQL literal.</summary>
@@ -966,6 +971,7 @@ namespace CsVerify.Verifier
                         Converted = Call(p, "GetValueConverter") != null,
                         Token = token,
                         RowVersion = token && generated == "OnAddOrUpdate",
+                        Generated = generated is "OnAdd" or "OnAddOrUpdate" && (bool)Call(p, "IsKey") && !(bool)Call(p, "IsForeignKey"),
                     });
                 }
                 foreach (var k in Many(Call(et, "GetKeys")))

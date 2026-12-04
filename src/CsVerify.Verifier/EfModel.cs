@@ -36,6 +36,11 @@ namespace CsVerify.Verifier
             public HashSet<IPropertySymbol> Required = new HashSet<IPropertySymbol>(SymbolEqualityComparer.Default);
             /// <summary>The columns stored by a value converter (HasConversion): compared by their stored values, as scalars are.</summary>
             public HashSet<IPropertySymbol> Converted = new HashSet<IPropertySymbol>(SymbolEqualityComparer.Default);
+            /// <summary>
+            /// The key's and the alternate keys' properties EF gives a value when an entity is added with them left at
+            /// their type's default, as EF's model has them (null where it wasn't read).
+            /// </summary>
+            public HashSet<IPropertySymbol> Generated;
             /// <summary>Shadow columns (Property&lt;T&gt;("Name") of no property of the class): their names and types.</summary>
             public Dictionary<string, ITypeSymbol> Shadow = new Dictionary<string, ITypeSymbol>();
             /// <summary>

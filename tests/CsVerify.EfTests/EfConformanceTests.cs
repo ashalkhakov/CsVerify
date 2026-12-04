@@ -77,6 +77,18 @@ namespace CsVerify.Tests
             public int Serial { get; set; }
         }
 
+        public sealed class Ticket
+        {
+            public int Id { get; set; }
+            public Guid Code { get; set; }
+        }
+
+        public sealed class Stamp
+        {
+            public int Id { get; set; }
+            public int No { get; set; }
+        }
+
         public sealed class Shop : DbContext
         {
             private readonly Action<DbContextOptionsBuilder> _configure;
@@ -97,6 +109,9 @@ namespace CsVerify.Tests
                 b.Entity<Cat>();
                 b.Entity<Animal>().HasQueryFilter(a => !a.Gone).HasIndex(a => a.Name).IsUnique();
                 b.Entity<Badge>().HasAlternateKey(x => x.Serial);
+                b.Entity<Ticket>().HasAlternateKey(x => x.Code);
+                b.Entity<Ticket>().Property(x => x.Code).ValueGeneratedOnAdd();
+                b.Entity<Stamp>().Property(x => x.Id).ValueGeneratedNever();
             }
         }
 
@@ -419,6 +434,43 @@ namespace CsVerify.Tests
                 // (a unique index is the database's to check, when the context saves: two tracked share its value)
                 db.AddRange(new Customer { Email = "twice@example.com" }, new Customer { Email = "twice@example.com" });
                 Assert.Equal(2, db.Customers.Local.Count(c => c.Email == "twice@example.com"));
+            }
+        }
+
+        [Fact]
+        public void TheTracker_GivesAGeneratedKeyLeftUnsetItsValue()
+        {
+            // (an alternate key EF generates, left at its default: each entity EF starts tracking gets a value of its
+            // own, so none is a second instance of another's; the database's values are there after the save)
+            using (var db = New())
+            {
+                db.AddRange(new Ticket(), new Ticket());
+                db.Add(new Ticket());
+                Assert.Equal(3, db.Set<Ticket>().Local.Count);
+                db.SaveChanges();
+                Assert.DoesNotContain(0, db.Set<Ticket>().Local.Select(t => t.Id));
+                Assert.DoesNotContain(Guid.Empty, db.Set<Ticket>().Local.Select(t => t.Code));
+                Assert.Equal(3, db.Set<Ticket>().Local.Select(t => t.Code).Distinct().Count());
+            }
+            // (attached with its key set, it isn't added, and its alternate key is generated all the same)
+            using (var db = New())
+            {
+                db.Attach(new Ticket { Id = 50 });
+                db.Attach(new Ticket { Id = 51 });
+                db.Update(new Ticket { Id = 52 });
+                Assert.Equal(3, db.Set<Ticket>().Local.Count);
+            }
+            // (the key itself is generated only where the entity is added: two set unchanged with it unset are two of 0)
+            using (var db = New())
+            {
+                db.Entry(new Badge { Serial = 1 }).State = EntityState.Unchanged;
+                Assert.Throws<InvalidOperationException>(() => db.Entry(new Badge { Serial = 2 }).State = EntityState.Unchanged);
+            }
+            // (a key configured as never generated is the program's: a second at 0 is a second instance)
+            using (var db = New())
+            {
+                db.Add(new Stamp { No = 1 });
+                Assert.Throws<InvalidOperationException>(() => db.Add(new Stamp { No = 2 }));
             }
         }
 

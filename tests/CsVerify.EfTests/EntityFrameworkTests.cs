@@ -893,6 +893,152 @@ public static class C
         }
 
         [Fact]
+        public void Local_ByAnAlternateKeyOfAConvertedStruct_HoldsOne()
+        {
+            // (a key's values are compared as their type compares them: a record struct a column converts to, by its
+            // fields, as its == does. Whether the key is a foreign key too changes nothing)
+            var r = VerifyEf(@"
+public readonly record struct DepotId(Guid Value);
+public sealed class Depot { public long Key { get; set; } public DepotId Id { get; set; } }
+public sealed class Parcel { public long Id { get; set; } public DepotId DepotId { get; set; } public bool Gone { get; set; } }
+public sealed class Crate { public long Id { get; set; } public DepotId DepotId { get; set; } public bool Gone { get; set; } }
+public sealed class Db(DbContextOptions<Db> options) : DbContext(options)
+{
+    protected override void OnModelCreating(ModelBuilder b)
+    {
+        b.Entity<Depot>().HasKey(d => d.Key);
+        b.Entity<Depot>().Property(d => d.Id).HasConversion(id => id.Value, v => new DepotId(v));
+        b.Entity<Depot>().HasAlternateKey(d => d.Id);
+        b.Entity<Parcel>().HasOne<Depot>().WithMany().HasForeignKey(x => x.DepotId).HasPrincipalKey(d => d.Id);
+        b.Entity<Parcel>().Property(x => x.DepotId).HasConversion(id => id.Value, v => new DepotId(v));
+        b.Entity<Parcel>().HasAlternateKey(x => x.DepotId);
+        b.Entity<Crate>().Property(x => x.DepotId).HasConversion(id => id.Value, v => new DepotId(v));
+        b.Entity<Crate>().HasAlternateKey(x => x.DepotId);
+    }
+}
+public static class C
+{
+    public static Parcel? OfDepot(Db db, DepotId id) => db.Set<Parcel>().Local.SingleOrDefault(o => o.DepotId == id && !o.Gone);
+    public static Parcel? OfDepotByValue(Db db, Guid id) => db.Set<Parcel>().Local.SingleOrDefault(o => o.DepotId.Value == id && !o.Gone);
+    public static Crate? CrateOfDepot(Db db, DepotId id) => db.Set<Crate>().Local.SingleOrDefault(o => o.DepotId == id && !o.Gone);
+    public static void AddOfOneValue(DbContextOptions<Db> options, DepotId a, DepotId b)
+    {
+        Spec.Requires(a.Value == b.Value);
+        using var db = new Db(options);
+        db.Set<Crate>().Add(new Crate { DepotId = a });
+        db.Set<Crate>().Add(new Crate { DepotId = b });
+    }
+    public static void AddApart(DbContextOptions<Db> options, DepotId a, DepotId b)
+    {
+        Spec.Requires(a != b);
+        using var db = new Db(options);
+        db.Set<Crate>().Add(new Crate { DepotId = a });
+        db.Set<Crate>().Add(new Crate { DepotId = b });
+    }
+}");
+            foreach (var ok in new[] { "OfDepot", "OfDepotByValue", "CrateOfDepot", "AddApart" })
+            {
+                Assert.True(r.Errors(ok).Length == 0, r.Explain(ok));
+            }
+            // (two structs of one value are one key's value, whichever structs they are)
+            Assert.Equal(new[] { "CSV1033" }, r.Errors("AddOfOneValue"));
+        }
+
+        [Fact]
+        public void AKeyEfGenerates_LeftUnset_MeetsNone_AndIsGivenItsValue()
+        {
+            // (which properties EF generates is its model's to say: an alternate key's too, ValueGeneratedOnAdd; a key
+            // configured ValueGeneratedNever isn't. One left at its type's default is given a value where EF starts
+            // tracking the entity, so it is no second instance of another's; the database's is there after the save)
+            var r = VerifyEf(@"
+public sealed class Change { public long Id { get; set; } public Guid Code { get; set; } public int Action { get; set; } }
+public sealed class Stamp { public int Id { get; set; } public int No { get; set; } }
+public sealed class Db(DbContextOptions<Db> options) : DbContext(options)
+{
+    protected override void OnModelCreating(ModelBuilder b)
+    {
+        b.Entity<Change>().HasAlternateKey(x => x.Code);
+        b.Entity<Change>().Property(x => x.Code).ValueGeneratedOnAdd();
+        b.Entity<Stamp>().Property(x => x.Id).ValueGeneratedNever();
+    }
+}
+public static class C
+{
+    public static void AddNew(Db db, int action) => db.Set<Change>().Add(new Change { Action = action });
+    public static void AddGiven(Db db, Change change) => db.Set<Change>().Add(change);
+    public static void AddGivenUnset(Db db, Change change)
+    {
+        Spec.Requires(change.Id == 0 && change.Code == Guid.Empty);
+        db.Set<Change>().Add(change);
+    }
+    public static void AddSet(Db db, Guid code) => db.Set<Change>().Add(new Change { Code = code });
+    public static void AddEach(Db db) => db.Set<Change>().AddRange(new List<Change> { new Change(), new Change() });
+    public static void AttachKeyed(DbContextOptions<Db> options)
+    {
+        using var db = new Db(options);
+        db.Set<Change>().Attach(new Change { Id = 50 });
+        db.Set<Change>().Attach(new Change { Id = 51 });
+    }
+    public static void NeverGenerated(DbContextOptions<Db> options)
+    {
+        using var db = new Db(options);
+        db.Set<Stamp>().Add(new Stamp { No = 1 });
+        db.Set<Stamp>().Add(new Stamp { No = 2 });
+    }
+    public static void StillUnset(Db db)
+    {
+        var x = new Change();
+        db.Set<Change>().Add(x);
+        Spec.Assert(x.Code == Guid.Empty);
+    }
+    public static void KeyStillUnset(Db db)
+    {
+        var x = new Change();
+        db.Set<Change>().Add(x);
+        Spec.Assert(x.Id == 0);
+    }
+    public static void SavedIsSet(Db db)
+    {
+        var x = new Change();
+        db.Set<Change>().Add(x);
+        db.SaveChanges();
+        Spec.Assert(x.Code != Guid.Empty && x.Id != 0);
+    }
+    public static void Save(Db db) { db.SaveChanges(); }
+    public static void SavedElsewhere(Db db)
+    {
+        var x = new Change();
+        db.Set<Change>().Add(x);
+        Save(db);
+        Spec.Assert(x.Id == 0);
+    }
+    public static Change? ByCode(Db db, Guid code)
+    {
+        Spec.Requires(code != Guid.Empty);
+        return db.Set<Change>().Local.SingleOrDefault(x => x.Code == code);
+    }
+    public static Change? ByAnyCode(Db db, Guid code) => db.Set<Change>().Local.SingleOrDefault(x => x.Code == code);
+}");
+            foreach (var ok in new[] { "AddNew", "AddGivenUnset", "AddEach", "AttachKeyed", "SavedIsSet", "ByCode" })
+            {
+                Assert.True(r.Errors(ok).Length == 0, r.Explain(ok));
+            }
+            // (a value the program set may be another tracked entity's; a key never generated is the program's at 0 too)
+            foreach (var clash in new[] { "AddGiven", "AddSet", "NeverGenerated" })
+            {
+                Assert.Equal(new[] { "CSV1033" }, r.Errors(clash));
+            }
+            // (after Add the property holds a value not known: a generator's, or the default still while EF keeps a
+            // temporary one; after a save, here or in a method called, the database's)
+            foreach (var unknown in new[] { "StillUnset", "KeyStillUnset", "SavedElsewhere" })
+            {
+                Assert.Equal(new[] { "CSV1004" }, r.Errors(unknown));
+            }
+            // (entities added and not saved may all have the key unset)
+            Assert.Equal(new[] { "CSV1001" }, r.Errors("ByAnyCode"));
+        }
+
+        [Fact]
         public void WhatAContextPassedInTracks_IsItsCallersToSay()
         {
             // (Tracks, of the Spec library: the context tracks an entity of the type that the condition holds of. A
