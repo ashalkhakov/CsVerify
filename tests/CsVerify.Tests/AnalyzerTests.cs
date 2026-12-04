@@ -196,6 +196,9 @@ namespace CsVerify.Tests
         {
             Assert.Empty(Harness.Analyze("static class C { static void M(object db) { Spec.Requires(!CsVerify.Ef.Tracked.Tracks<string>(db, s => s.Length > 0)); } }"));
             Assert.Equal(new[] { "CSV0010" }, Harness.Analyze("static class C { static bool M(object db) => CsVerify.Ef.Tracked.Tracks<string>(db, s => s.Length > 0); }"));
+            // (and what any context tracks, which names none)
+            Assert.Empty(Harness.Analyze("static class C { static void M() { Spec.Requires(!CsVerify.Ef.Tracked.Any<string>(s => s.Length > 0)); } }"));
+            Assert.Equal(new[] { "CSV0010" }, Harness.Analyze("static class C { static bool M() => CsVerify.Ef.Tracked.Any<string>(s => s.Length > 0); }"));
         }
 
         [Fact]

@@ -38,12 +38,13 @@ namespace CsVerify.Tests
         {
             // (Tracks, of CsVerify.Ef, in the library itself: a program that names its namespace compiles erased)
             const string source = "using CsVerify; using CsVerify.Ef;\npublic sealed class Row { public int Code; }\n" +
-                                  "public static class C { public static int M(object db, int code) { Spec.Requires(!db.Tracks<Row>(r => r.Code == code)); return code; } }";
+                                  "public static class C { public static int M(object db, int code) { Spec.Requires(!db.Tracks<Row>(r => r.Code == code) && !Tracked.Any<Row>(r => r.Code == code)); return code; } }";
             foreach (var checkedBuild in new[] { false, true })
             {
                 var erased = Erasure.Erase(new[] { ("C.cs", source) }, Array.Empty<string>(), Array.Empty<string>(), checkedBuild: checkedBuild);
                 Assert.True(erased.Success, string.Join("\n", erased.Errors));
                 Assert.DoesNotContain("Tracks<Row>", erased.Files.Single(f => f.OutputName.EndsWith("C.cs")).Text);
+                Assert.DoesNotContain("Any<Row>", erased.Files.Single(f => f.OutputName.EndsWith("C.cs")).Text);
                 Assert.Equal(7, Load(erased).GetType("C").GetMethod("M").Invoke(null, new object[] { new object(), 7 }));
             }
         }

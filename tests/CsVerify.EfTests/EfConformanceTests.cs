@@ -89,6 +89,12 @@ namespace CsVerify.Tests
             public int No { get; set; }
         }
 
+        public sealed class Parcel
+        {
+            public Guid Id { get; set; }
+            public int Weight { get; set; }
+        }
+
         public sealed class Shop : DbContext
         {
             private readonly Action<DbContextOptionsBuilder> _configure;
@@ -112,6 +118,7 @@ namespace CsVerify.Tests
                 b.Entity<Ticket>().HasAlternateKey(x => x.Code);
                 b.Entity<Ticket>().Property(x => x.Code).ValueGeneratedOnAdd();
                 b.Entity<Stamp>().Property(x => x.Id).ValueGeneratedNever();
+                b.Entity<Parcel>();
             }
         }
 
@@ -509,6 +516,36 @@ namespace CsVerify.Tests
         {
             using var db = New();
             Assert.Equal(EntityState.Added, db.Attach(new Order { Total = 1 }).State);
+        }
+
+        [Fact]
+        public void Remove_OfOneNotTracked_NeedsItsKey()
+        {
+            // (Remove attaches what isn't tracked, as unchanged, then deletes it: with its generated key not set
+            // there is no row it names, and EF throws; one added is no longer tracked, having no row to delete)
+            using (var db = New())
+            {
+                Assert.Throws<InvalidOperationException>(() => db.Remove(new Order { Total = 1 }));
+            }
+            using (var db = New())
+            {
+                Assert.Equal(EntityState.Deleted, db.Remove(new Order { Id = 1 }).State);
+                var added = db.Add(new Order { Total = 2 });
+                db.Remove(added.Entity);
+                Assert.Equal(EntityState.Detached, added.State);
+            }
+            // (the state set to Deleted attaches nothing first; a Guid key is generated where the entity is attached,
+            // a value of its own, and so is an alternate key's)
+            using (var db = New())
+            {
+                var entry = db.Entry(new Order { Total = 1 });
+                entry.State = EntityState.Deleted;
+                Assert.Equal(EntityState.Deleted, entry.State);
+                var parcel = db.Remove(new Parcel { Weight = 1 });
+                Assert.Equal(EntityState.Deleted, parcel.State);
+                Assert.NotEqual(Guid.Empty, parcel.Entity.Id);
+                Assert.NotEqual(Guid.Empty, db.Remove(new Ticket { Id = 60 }).Entity.Code);
+            }
         }
 
         [Fact]

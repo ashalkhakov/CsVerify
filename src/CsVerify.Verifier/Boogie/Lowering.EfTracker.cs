@@ -789,7 +789,10 @@ namespace CsVerify.Verifier.Boogie
             context = db;
         }
 
-        /// <summary>Add, Attach, Update or Remove of one entity (or Entry(e).State set: as the state says).</summary>
+        /// <summary>
+        /// Add, Attach, Update or Remove of one entity, or its Entry's State set to Added or Deleted ("Delete": the
+        /// state alone, with no attaching first).
+        /// </summary>
         private void Track(string how, KExpr c, KExpr o, EfModel.Entity e, SyntaxNode at)
         {
             UsableContext(c, at);
@@ -801,6 +804,14 @@ namespace CsVerify.Verifier.Boogie
             {
                 TrackerCheck(OrElse(Ne(state, I(EfDetached)), NoOtherWithAKey(c, o, e, generated: true)), "CSV1033", at,
                     $"'{at}' may meet another {e.Type.Name} with the same key that the context already tracks, and EF throws: use the tracked one, or a context that tracks none");
+            }
+            // Remove attaches what isn't tracked as unchanged, then deletes it: a key the database is to generate has
+            // only a temporary value then, and EF throws (a Guid's is generated here, a value of its own)
+            if (how == "Remove")
+            {
+                var temporary = OrAny(e.Key.Where(p => Generated(e, p) && IsField(p) && IsIntegral(p.Type)).Select(p => NotSet(p, Column(p, o))));
+                TrackerCheck(OrElse(Ne(state, I(EfDetached)), Not(temporary)), "CSV1033", at,
+                    $"'{at}' removes a {e.Type.Name} the context doesn't track with its key not set, and EF throws (attached first, its key is a temporary value): remove the one read or found, or one with its key set");
             }
             // Update and Attach take the whole graph: what o's navigations hold is tracked too (and Update marks it modified)
             if (how == "Update")
@@ -818,13 +829,13 @@ namespace CsVerify.Verifier.Boogie
                 "Add" => I(Added),
                 "Attach" => Ite(Eq(state, I(EfDetached)), Ite(unset, I(Added), I(Unchanged)), state),
                 "Update" => Ite(unset, I(Added), Ite(Eq(state, I(Added)), state, I(Modified))),
-                "Remove" => Ite(Eq(state, I(Added)), I(EfDetached), I(Deleted)),
+                "Remove" or "Delete" => Ite(Eq(state, I(Added)), I(EfDetached), I(Deleted)),
                 _ => state,
             };
             var empty = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Boolean));
             // (Remove of an entity tracked already attaches nothing; where its navigations all lead to its principals (a
             // reference with its foreign key here), nothing cascades to them, and the others are as they were, #129)
-            bool toPrincipals = how == "Remove" && e.Collections.Count == 0 && e.References.All(r => e.ForeignKeys.ContainsKey(r));
+            bool toPrincipals = how is "Remove" or "Delete" && e.Collections.Count == 0 && e.References.All(r => e.ForeignKeys.ContainsKey(r));
             Emit(KAssign.Of(empty, toPrincipals ? OrElse(Ne(state, I(EfDetached)), NavigationsEmpty(o, e)) : NavigationsEmpty(o, e)));
             var unsetNow = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Boolean));
             Emit(KAssign.Of(unsetNow, unset));
@@ -1165,7 +1176,7 @@ namespace CsVerify.Verifier.Boogie
                         Track("Add", c, o, e, at);
                         return true;
                     case Deleted:
-                        Track("Remove", c, o, e, at);
+                        Track("Delete", c, o, e, at);
                         return true;
                     case Unchanged:
                         TrackAs(c, o, e, Unchanged, at);

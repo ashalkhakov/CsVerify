@@ -1044,7 +1044,8 @@ public static class C
             // (Guid.NewGuid gives a Guid there wasn't, as new gives an object there wasn't: no entity the context
             // tracks has it in a key, whether it was read, found, added or given its value by EF. A constructor that
             // sets one says so with Spec.Fresh; an initializer needs nothing said. A constructor's own object isn't
-            // tracked yet, so what it sets changes no context: what the caller knew of one is still so)
+            // tracked yet, so what it sets changes no context: what the caller knew of one is still so. In a loop
+            // too: what the context tracked at an iteration's start was there then)
             var r = VerifyEf(@"using CsVerify.Ef;
 public sealed class Change
 {
@@ -1114,6 +1115,28 @@ public static class C
         db.Set<Plain>().Add(new Plain { Code = code });
         db.Set<Plain>().Add(new Plain { Code = code });
     }
+    public static void AddInALoop(Db db, int n)
+    {
+        for (int i = 0; i < n; i++)
+        {
+            db.Set<Plain>().Add(new Plain { Code = Guid.NewGuid() });
+        }
+    }
+    public static void AddMadeInALoop(Db db, int n)
+    {
+        for (int i = 0; i < n; i++)
+        {
+            db.Set<Change>().Add(new Change());
+        }
+    }
+    public static void AddSameInALoop(Db db, int n)
+    {
+        var code = Guid.NewGuid();
+        for (int i = 0; i < n; i++)
+        {
+            db.Set<Plain>().Add(new Plain { Code = code });
+        }
+    }
     public static void Other(Db db) => db.Set<Plain>().Add(new Plain { Code = Guid.NewGuid() });
     public static void MadeBefore(Db db)
     {
@@ -1129,13 +1152,13 @@ public static class C
         Spec.Assert(false);
     }
 }");
-            foreach (var ok in new[] { "AddMade", "AddTwoMade", "AddInitialized", "AddAuto", "AddAfterQuery", "AddAfterFind", "AddAfterSave", "AddAfterGenerated", "AddConstructed", "Other", "Change..ctor" })
+            foreach (var ok in new[] { "AddMade", "AddTwoMade", "AddInitialized", "AddAuto", "AddAfterQuery", "AddAfterFind", "AddAfterSave", "AddAfterGenerated", "AddConstructed", "AddInALoop", "AddMadeInALoop", "Other", "Change..ctor" })
             {
                 Assert.True(r.Errors(ok).Length == 0, r.Explain(ok));
             }
             // (a constructor that doesn't say its Guid is new gives one that may be any; one Guid twice is one key's
             // value twice; and what a method called tracks isn't known, so a Guid made before it may be there)
-            foreach (var clash in new[] { "AddUnsaid", "AddSame", "MadeBefore" })
+            foreach (var clash in new[] { "AddUnsaid", "AddSame", "AddSameInALoop", "MadeBefore" })
             {
                 Assert.Equal(new[] { "CSV1033" }, r.Errors(clash));
             }
@@ -1220,6 +1243,117 @@ public static class C
             Assert.Equal(new[] { "CSV1001" }, r.Errors("C.Twice"));
             Assert.Equal(new[] { "CSV1902" }, r.Errors("C.NotAContext"));
             Assert.Equal(new[] { "CSV1902" }, r.Errors("C.NotAnEntity"));
+        }
+
+        [Fact]
+        public void WhatAnyContextTracks_IsForAContractGivenNoContext()
+        {
+            // (Tracked.Any: some context tracks an entity of the type that the condition holds of. An interface's
+            // contract names no context, so it says it of all; the class that implements it has it of its own, and a
+            // caller proves it of a Guid just made, requires it in turn, or is told. What the call tracks isn't known
+            // after it, in any context)
+            var r = VerifyEf(@"using CsVerify.Ef;
+public sealed class Member { public long Id { get; set; } public Guid Code { get; set; } }
+public sealed class Db(DbContextOptions<Db> options) : DbContext(options)
+{
+    protected override void OnModelCreating(ModelBuilder b) => b.Entity<Member>().HasAlternateKey(m => m.Code);
+}
+public interface IMembers { void Add(Member member); }
+[ContractClassFor(typeof(IMembers))]
+internal abstract class MembersContract : IMembers
+{
+    public void Add(Member member)
+    {
+        Spec.Requires(member != null && member.Id == 0 && !Tracked.Any<Member>(m => m.Code == member.Code));
+    }
+}
+public sealed class Members : IMembers
+{
+    private readonly Db _db;
+    public Members(Db db) { _db = db; }
+    public void Add(Member member) { _db.Set<Member>().Add(member); }
+}
+public static class C
+{
+    public static void New(IMembers members) { Spec.Requires(members != null); members.Add(new Member { Code = Guid.NewGuid() }); }
+    public static void TwoNew(IMembers members)
+    {
+        Spec.Requires(members != null);
+        members.Add(new Member { Code = Guid.NewGuid() });
+        members.Add(new Member { Code = Guid.NewGuid() });
+    }
+    public static void Required(IMembers members, Guid code)
+    {
+        Spec.Requires(members != null && !Tracked.Any<Member>(m => m.Code == code));
+        members.Add(new Member { Code = code });
+    }
+    public static void WithAContext(Db db, Guid code)
+    {
+        Spec.Requires(!Tracked.Any<Member>(m => m.Code == code));
+        Spec.Assert(!db.Tracks<Member>(m => m.Code == code));
+        db.Set<Member>().Add(new Member { Code = code });
+        Spec.Assert(Tracked.Any<Member>(m => m.Code == code));
+    }
+    public static void Given(IMembers members, Guid code) { Spec.Requires(members != null); members.Add(new Member { Code = code }); }
+    public static void Twice(IMembers members)
+    {
+        Spec.Requires(members != null);
+        var code = Guid.NewGuid();
+        members.Add(new Member { Code = code });
+        members.Add(new Member { Code = code });
+    }
+    public static void After(Db db, IMembers members, Guid code)
+    {
+        Spec.Requires(members != null && !Tracked.Any<Member>(m => m.Code == code));
+        members.Add(new Member { Code = code });
+        Spec.Assert(!db.Tracks<Member>(m => m.Code == code));
+    }
+    public static void StillSound(IMembers members) { Spec.Requires(members != null); members.Add(new Member { Code = Guid.NewGuid() }); Spec.Assert(false); }
+    public static bool NotAnEntity() { Spec.Requires(!Tracked.Any<string>(s => s.Length > 0)); return true; }
+}");
+            foreach (var ok in new[] { "Members.Add", "C.New", "C.TwoNew", "C.Required", "C.WithAContext" })
+            {
+                Assert.True(r.Errors(ok).Length == 0, r.Explain(ok));
+            }
+            Assert.Equal(new[] { "CSV1001" }, r.Errors("C.Given"));
+            Assert.Equal(new[] { "CSV1001" }, r.Errors("C.Twice"));
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("C.After"));
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("C.StillSound"));
+            Assert.Equal(new[] { "CSV1902" }, r.Errors("C.NotAnEntity"));
+        }
+
+        [Fact]
+        public void Remove_OfOneNotTracked_NeedsItsKey()
+        {
+            // (Remove attaches what the context doesn't track, as unchanged, then deletes it: a key the database is to
+            // generate has only a temporary value then, and EF throws. Not of one read, found or added, nor with its
+            // key set; a Guid key is generated where the entity is attached; the state set to Deleted attaches nothing)
+            var r = VerifyEf(@"using CsVerify.Ef;
+public sealed class Member { public long Id { get; set; } public string Name { get; set; } = """"; }
+public sealed class Parcel { public Guid Id { get; set; } public int Weight { get; set; } }
+public sealed class Db(DbContextOptions<Db> options) : DbContext(options)
+{
+    protected override void OnModelCreating(ModelBuilder b) { b.Entity<Member>(); b.Entity<Parcel>(); }
+}
+public static class C
+{
+    public static void New(Db db) { db.Set<Member>().Remove(new Member()); }
+    public static void Given(Db db, Member m) { Spec.Requires(m != null && !db.Tracks<Member>(x => true)); db.Remove(m); }
+    public static void Keyed(Db db) { Spec.Requires(!db.Tracks<Member>(m => m.Id == 5)); db.Set<Member>().Remove(new Member { Id = 5 }); }
+    public static void GivenKeyed(Db db, Member m) { Spec.Requires(m != null && m.Id != 0 && !db.Tracks<Member>(x => true)); db.Remove(m); }
+    public static void Found(Db db) { var m = db.Set<Member>().Find(1L); if (m != null) { db.Remove(m); } }
+    public static void Added(Db db) { var m = new Member(); db.Add(m); db.Remove(m); }
+    public static void StateSet(Db db) { Spec.Requires(!db.Tracks<Member>(x => true)); db.Entry(new Member()).State = EntityState.Deleted; }
+    public static void AGuidKey(Db db) { db.Remove(new Parcel()); }
+    public static void StillSound(Db db) { db.Remove(new Parcel()); Spec.Assert(false); }
+}");
+            foreach (var ok in new[] { "Keyed", "GivenKeyed", "Found", "Added", "StateSet", "AGuidKey" })
+            {
+                Assert.True(r.Errors(ok).Length == 0, r.Explain(ok));
+            }
+            Assert.Equal(new[] { "CSV1033" }, r.Errors("New"));
+            Assert.Equal(new[] { "CSV1033" }, r.Errors("Given"));
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("StillSound"));
         }
 
         // ---- transactions (CSV1035) ----

@@ -388,6 +388,27 @@ the call (CSV1001). It is a specification function, erased with the statement it
 itself, which doesn't reference EF Core, so its context is any object there, and the verifier takes a context and an
 entity type of the model (anything else leaves the method not verified, CSV1902).
 
+A method that is given no context says it of every context there is, `Tracked.Any<T>(x => ...)`: some context tracks
+such an entity. An interface that a class with a context implements has it in its contract class:
+
+```csharp
+public interface IMembers { void Add(Member member); }
+
+[ContractClassFor(typeof(IMembers))]
+internal abstract class MembersContract : IMembers
+{
+    public void Add(Member member)
+    {
+        Spec.Requires(member != null && member.Id == 0 && !Tracked.Any<Member>(m => m.Code == member.Code));
+    }
+}
+```
+
+The class that implements `Add` with `_db.Set<Member>().Add(member)` has the precondition of its own context. A caller
+proves it of a member whose `Code` is a `Guid.NewGuid()` (no entity any context tracks has that one), or requires it
+of its own parameter; a second `Add` of the same value is reported at the call (CSV1001). After the call, what it
+tracked isn't known, in any context.
+
 **Reported:**
 - **CSV1033**, the tracker misused:
   - `Attach`, `Update`, `Add`, `Remove` or `Entry(e).State = ...` where the context may track another instance with
@@ -401,6 +422,10 @@ entity type of the model (anything else leaves the method not verified, CSV1902)
     those. Any other value the program sets clashes where another tracked entity may have it: a
     context made in the method tracks what the method put there; one passed in may track an entity with any value,
     and its caller says what it doesn't (`Spec.Requires(!db.Tracks<Member>(m => m.Code == code))`, above).
+  - `Remove` of an entity the context doesn't track whose key, one the database generates, isn't set: EF attaches it
+    first, as unchanged, with a temporary key, and throws. Remove the one read or found, or one with its key set. A
+    `Guid` key is generated where the entity is attached, a value of its own, and `Entry(e).State =
+    EntityState.Deleted` attaches nothing first: neither is reported.
   - a write of a key's or an alternate key's property of an entity a context may track: EF throws where it detects
     the change. An added entity's may change, to a value no other the context tracks has. A new entity's, and a
     constructor's, are not tracked.

@@ -556,26 +556,39 @@ namespace CsVerify.Verifier.Boogie
                     _p.Models[StateMap] = MapOf(StateMap);
                     return State(Spec(Unconverted(args[0].Value), result), Spec(Unconverted(args[1].Value), result));
                 }
-                // (a context tracks an entity of a type that a condition holds of, CsVerify.Ef.Tracked.Tracks(c, x => ...))
-                case IInvocationOperation tk when tk.TargetMethod.Name == "Tracks" && tk.Arguments.Length == 2 &&
+                // (a context tracks an entity of a type that a condition holds of, CsVerify.Ef.Tracked.Tracks(c, x => ...);
+                // some context does, Tracked.Any(x => ...): the same of every context, for a contract that is given none)
+                case IInvocationOperation tk when (tk.TargetMethod.Name == "Tracks" && tk.Arguments.Length == 2 || tk.TargetMethod.Name == "Any" && tk.Arguments.Length == 1) &&
                                                   tk.TargetMethod.ContainingType?.ToDisplayString() == "CsVerify.Ef.Tracked":
                 {
                     var args = tk.Arguments.OrderBy(a => a.Parameter.Ordinal).ToList();
-                    if (KernelTypes.Ef == null || !KernelTypes.Ef.IsContextType(Unconverted(args[0].Value).Type))
+                    var name = tk.TargetMethod.Name;
+                    bool any = name == "Any";
+                    if (KernelTypes.Ef == null)
+                    {
+                        throw new NotTranslated(any ? "Tracked.Any in a program without an Entity Framework model" : "Tracks of other than an Entity Framework context");
+                    }
+                    if (!any && !KernelTypes.Ef.IsContextType(Unconverted(args[0].Value).Type))
                     {
                         throw new NotTranslated("Tracks of other than an Entity Framework context");
                     }
-                    var fn = (Unconverted(args[1].Value) as IDelegateCreationOperation)?.Target as IAnonymousFunctionOperation
-                             ?? throw new NotTranslated("Tracks without a lambda");
+                    var fn = (Unconverted(args[^1].Value) as IDelegateCreationOperation)?.Target as IAnonymousFunctionOperation
+                             ?? throw new NotTranslated(name + " without a lambda");
                     if (!(fn.Body.Operations is [IReturnOperation { ReturnedValue: not null } held]))
                     {
-                        throw new NotTranslated("Tracks' condition");
+                        throw new NotTranslated(name + "'s condition");
                     }
-                    var entity = KernelTypes.Ef.EntityOf(tk.TargetMethod.TypeArguments[0]) ?? throw new NotTranslated($"Tracks of {tk.TargetMethod.TypeArguments[0].Name}, which isn't an entity of the model");
+                    var entity = KernelTypes.Ef.EntityOf(tk.TargetMethod.TypeArguments[0]) ?? throw new NotTranslated($"{name} of {tk.TargetMethod.TypeArguments[0].Name}, which isn't an entity of the model");
                     _p.Models[StateMap] = MapOf(StateMap);
                     var q = "q$" + fn.Symbol.Parameters[0].Name;
-                    var tracked = AndAlso(Ne(State(Spec(Unconverted(args[0].Value), result), new KVar(q)), I(EfDetached)), Isa(new KVar(q), entity));
-                    return KQuant.Exists(q, "Ref", AndAlso(tracked, Spec(held.ReturnedValue, result)));
+                    KExpr Tracked(KExpr context) => AndAlso(AndAlso(Ne(State(context, new KVar(q)), I(EfDetached)), Isa(new KVar(q), entity)), Spec(held.ReturnedValue, result));
+                    if (!any)
+                    {
+                        return KQuant.Exists(q, "Ref", Tracked(Spec(Unconverted(args[0].Value), result)));
+                    }
+                    // (none of any context: one quantifier of the context and the entity, used of each entry of the tracker named)
+                    var c = "c$" + fn.Symbol.Parameters[0].Name;
+                    return Not(KQuant.BlockWith(c, "Ref", KQuant.ForAll(q, "Ref", Not(Tracked(new KVar(c))))));
                 }
                 // (a list's model: its size, its version, its elements; Count and the indexer as their contracts say)
                 case IInvocationOperation mo when SpecSymbols.IsModel(mo.TargetMethod.OriginalDefinition) && mo.Arguments.Length == 1 &&
