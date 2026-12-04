@@ -357,13 +357,32 @@ added whose key is still to be generated all have it unset (0), so a filter by t
 (`Spec.Requires(id != 0)`). A unique index says nothing of what is tracked: the database checks it, when the context
 saves.
 
+**What a context tracks, in a contract.** `db.Tracks<T>(x => ...)` (`using CsVerify.Ef;`) says that the context tracks
+an entity of type `T`, in any state but detached, that the condition holds of. A method that is passed a context, or
+keeps one in a field, states with it what its caller must know of the context, and what it leaves there:
+
+```csharp
+public void Add(Guid code)
+{
+    Spec.Requires(!_db.Tracks<Member>(m => m.Code == code));
+    Spec.Ensures(_db.Tracks<Member>(m => m.Code == code));
+    _db.Set<Member>().Add(new Member { Code = code });
+}
+```
+
+A caller with a context it made proves the precondition from what it put there; a second `Add(code)` is reported at
+the call (CSV1001). It is a specification function, erased with the statement it is in; it is in the CsVerify library
+itself, which doesn't reference EF Core, so its context is any object there, and the verifier takes a context and an
+entity type of the model (anything else leaves the method not verified, CSV1902).
+
 **Reported:**
 - **CSV1033**, the tracker misused:
   - `Attach`, `Update`, `Add`, `Remove` or `Entry(e).State = ...` where the context may track another instance with
     the same value of the key or of an alternate key: EF throws. A key EF generates (an integer key still 0) never
     clashes; of an entity passed in, the caller says so (`Spec.Requires(posting.Id == 0)`). An alternate key's value
     is the program's, so it clashes where another tracked entity may have it: a context made in the method tracks
-    what the method put there; one passed in may track an entity with any value.
+    what the method put there; one passed in may track an entity with any value, and its caller says what it doesn't
+    (`Spec.Requires(!db.Tracks<Member>(m => m.Code == code))`, above).
   - a write of a key's or an alternate key's property of an entity a context may track: EF throws where it detects
     the change. An added entity's may change, to a value no other the context tracks has. A new entity's, and a
     constructor's, are not tracked.

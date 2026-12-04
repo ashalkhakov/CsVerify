@@ -792,7 +792,8 @@ public static class Store
         {
             // (EF keeps an identity map for the key and for each alternate key: a second instance with a key's value
             // isn't tracked, EF throws. A unique index is checked by the database, when the context saves)
-            var r = VerifyEf(@"public sealed class Locker
+            var r = VerifyEf(@"using CsVerify.Ef;
+public sealed class Locker
 {
     public long Id { get; set; }
     public Guid Tag { get; set; }
@@ -818,6 +819,28 @@ public static class C
     }
     public static Locker? ByAnyId(Db db, long id) => db.Set<Locker>().Local.SingleOrDefault(l => l.Id == id);
     public static void AddToAny(Db db, Guid tag) => db.Set<Locker>().Add(new Locker { Tag = tag });
+    public static void AddWhereNoneHasIt(Db db, Guid tag)
+    {
+        Spec.Requires(!db.Tracks<Locker>(l => l.Tag == tag));
+        Spec.Ensures(db.Tracks<Locker>(l => l.Tag == tag));
+        db.Set<Locker>().Add(new Locker { Tag = tag });
+    }
+    public static void AddWhereAnotherMayHaveIt(Db db, Guid tag, Guid other)
+    {
+        Spec.Requires(!db.Tracks<Locker>(l => l.Tag == other));
+        db.Set<Locker>().Add(new Locker { Tag = tag });
+    }
+    public static void AddTwiceWhereNoneHasIt(Db db, Guid tag)
+    {
+        Spec.Requires(!db.Tracks<Locker>(l => l.Tag == tag));
+        AddWhereNoneHasIt(db, tag);
+        AddWhereNoneHasIt(db, tag);
+    }
+    public static void AddToNewByContract(DbContextOptions<Db> options, Guid tag)
+    {
+        using var db = new Db(options);
+        AddWhereNoneHasIt(db, tag);
+    }
     public static void AddToNew(DbContextOptions<Db> options, Guid tag)
     {
         using var db = new Db(options);
@@ -852,7 +875,7 @@ public static class C
         other.Tag = a;
     }
 }");
-            foreach (var ok in new[] { "ByTag", "ById", "AddToNew", "AddTwoApart" })
+            foreach (var ok in new[] { "ByTag", "ById", "AddToNew", "AddTwoApart", "AddWhereNoneHasIt", "AddToNewByContract" })
             {
                 Assert.True(r.Errors(ok).Length == 0, r.Explain(ok));
             }
@@ -861,10 +884,92 @@ public static class C
             Assert.Equal(new[] { "CSV1001" }, r.Errors("ByAnyId"));
             // (a second instance of an alternate key's value: EF throws at Add and Attach, and where it finds an added
             // entity's changed to it. A context passed in may track one with any value)
-            foreach (var clash in new[] { "AddToAny", "AddTwoOfATag", "AttachOfATag", "Retag" })
+            foreach (var clash in new[] { "AddToAny", "AddTwoOfATag", "AttachOfATag", "Retag", "AddWhereAnotherMayHaveIt" })
             {
                 Assert.Equal(new[] { "CSV1033" }, r.Errors(clash));
             }
+            // (what a context passed in tracks is its caller's to say, Tracks: the second call's precondition fails)
+            Assert.Equal(new[] { "CSV1001" }, r.Errors("AddTwiceWhereNoneHasIt"));
+        }
+
+        [Fact]
+        public void WhatAContextPassedInTracks_IsItsCallersToSay()
+        {
+            // (Tracks, of the Spec library: the context tracks an entity of the type that the condition holds of. A
+            // repository's context is a field; the fact is of the context, whoever holds it)
+            var r = VerifyEf(@"using CsVerify.Ef;
+public sealed class Locker
+{
+    public long Id { get; set; }
+    public Guid Tag { get; set; }
+    public int Slot { get; set; }
+}
+public sealed class Db(DbContextOptions<Db> options) : DbContext(options)
+{
+    protected override void OnModelCreating(ModelBuilder b) => b.Entity<Locker>().HasAlternateKey(l => l.Tag);
+}
+public sealed class Lockers
+{
+    private readonly Db _db;
+    public Lockers(Db db) { Spec.Ensures(_db == db); _db = db; }
+    public void Add(Guid tag, int slot)
+    {
+        Spec.Requires(!_db.Tracks<Locker>(l => l.Tag == tag));
+        Spec.Ensures(_db.Tracks<Locker>(l => l.Tag == tag && l.Slot == slot));
+        _db.Set<Locker>().Add(new Locker { Tag = tag, Slot = slot });
+    }
+    public void AddAny(Guid tag) => _db.Set<Locker>().Add(new Locker { Tag = tag });
+    public void Attach(long id, Guid tag)
+    {
+        Spec.Requires(id != 0 && !_db.Tracks<Locker>(l => l.Id == id || l.Tag == tag));
+        _db.Set<Locker>().Attach(new Locker { Id = id, Tag = tag });
+    }
+    public void AttachByTagAlone(long id, Guid tag)
+    {
+        Spec.Requires(id != 0 && !_db.Tracks<Locker>(l => l.Tag == tag));
+        _db.Set<Locker>().Attach(new Locker { Id = id, Tag = tag });
+    }
+    public void AddTwo(Guid a, Guid b)
+    {
+        Spec.Requires(a != b && !_db.Tracks<Locker>(l => l.Tag == a || l.Tag == b));
+        _db.Set<Locker>().Add(new Locker { Tag = a });
+        _db.Set<Locker>().Add(new Locker { Tag = b });
+    }
+    public void Nothing(Guid tag)
+    {
+        Spec.Requires(!_db.Tracks<Locker>(l => true));
+        _db.Set<Locker>().Add(new Locker { Tag = tag });
+    }
+}
+public static class C
+{
+    public static void New(DbContextOptions<Db> options, Guid tag)
+    {
+        using var db = new Db(options);
+        Spec.Assert(!db.Tracks<Locker>(l => true));
+        var lockers = new Lockers(db);
+        lockers.Add(tag, 3);
+        Spec.Assert(db.Tracks<Locker>(l => l.Slot == 3));
+    }
+    public static void Twice(DbContextOptions<Db> options, Guid tag)
+    {
+        using var db = new Db(options);
+        var lockers = new Lockers(db);
+        lockers.Add(tag, 3);
+        lockers.Add(tag, 4);
+    }
+    public static bool NotAContext(object o) { Spec.Requires(!o.Tracks<Locker>(l => true)); return true; }
+    public static bool NotAnEntity(Db db) { Spec.Requires(!db.Tracks<string>(s => s.Length > 0)); return true; }
+}");
+            foreach (var ok in new[] { "Lockers.Add", "Lockers.Attach", "Lockers.AddTwo", "Lockers.Nothing", "C.New" })
+            {
+                Assert.True(r.Errors(ok).Length == 0, r.Explain(ok));
+            }
+            Assert.Equal(new[] { "CSV1033" }, r.Errors("Lockers.AddAny"));
+            Assert.Equal(new[] { "CSV1033" }, r.Errors("Lockers.AttachByTagAlone"));
+            Assert.Equal(new[] { "CSV1001" }, r.Errors("C.Twice"));
+            Assert.Equal(new[] { "CSV1902" }, r.Errors("C.NotAContext"));
+            Assert.Equal(new[] { "CSV1902" }, r.Errors("C.NotAnEntity"));
         }
 
         // ---- transactions (CSV1035) ----

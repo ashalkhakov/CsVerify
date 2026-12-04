@@ -192,6 +192,13 @@ namespace CsVerify.Tests
         }
 
         [Fact]
+        public void WhatAContextTracks_IsSpecOnly()
+        {
+            Assert.Empty(Harness.Analyze("static class C { static void M(object db) { Spec.Requires(!CsVerify.Ef.Tracked.Tracks<string>(db, s => s.Length > 0)); } }"));
+            Assert.Equal(new[] { "CSV0010" }, Harness.Analyze("static class C { static bool M(object db) => CsVerify.Ef.Tracked.Tracks<string>(db, s => s.Length > 0); }"));
+        }
+
+        [Fact]
         public void SeqOperations_AtRunTime_AreReported() =>
             Assert.Equal(new[] { "CSV0010", "CSV0010" }, Harness.Analyze("static class C { static void M(Seq<int> s) { var t = s.Drop(1); var x = s[0]; } }"));
 

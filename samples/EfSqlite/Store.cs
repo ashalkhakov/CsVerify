@@ -1,4 +1,6 @@
 using System.Linq.Expressions;
+using CsVerify;
+using CsVerify.Ef;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
@@ -172,5 +174,13 @@ public sealed class Store(Db db)
         }
 
         return rows.Select(r => r.Payment).ToList();
+    }
+
+    // C4. A new owner. EF tracks one instance of an alternate key's value and throws at a second, so the caller says
+    // that the context tracks no owner with this one (Tracks, of CsVerify.Ef).
+    public void Register(OwnerId id)
+    {
+        Spec.Requires(!db.Tracks<Owner>(o => o.Id == id));
+        db.Set<Owner>().Add(new Owner { Id = id });
     }
 }
