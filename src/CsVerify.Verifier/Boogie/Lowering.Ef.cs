@@ -336,6 +336,8 @@ namespace CsVerify.Verifier.Boogie
                 _known = null;
                 LinqFact(Eq(new KVar(k), none), at);
                 TrackedIncludes(t, rows, len, member, at, new KVar(k));
+                _known = null;
+                RowsThere(RowsMade(e, rows, len, member), at);
                 _known = outer == null ? new KVar(k) : (KExpr)AndAlso(outer, new KVar(k));
                 TrackedRows(t.Context, isRow);
             }
@@ -659,6 +661,11 @@ namespace CsVerify.Verifier.Boogie
             var maybe = new KVar(LinqMap("[Ref]bool"));
             var y = new KVar("y$");
             KExpr ofTypes = OrAny(types.Select(d => Isa(y, d)));
+            // (those are allocated: the rows read, and what was loaded with them)
+            if (KernelTypes.FreshGuids)
+            {
+                Emit(KSpecStmt.AssumedFree(KQuant.ForAll("y$", "Ref", Implies(Sel(maybe, y), Sel(AllocMap, y))), at, argumentAt: at));
+            }
             SetStates(t.Context, MapLambda("y$", "Ref", Ite(AndAlso(Eq(State(t.Context, y), I(EfDetached)), ofTypes),
                 Ite(Sel(maybe, y), I(Unchanged), I(EfDetached)), State(t.Context, y))));
         }
@@ -703,9 +710,39 @@ namespace CsVerify.Verifier.Boogie
                     var x = Atom();
                     LinqFact(All(m, x, OrElse(Eq(Column(p, x), Null), Sel("$Alloc", Column(p, x)))), at);
                 }
+                // (and the Guids its columns hold are Guids there are: none a later Guid.NewGuid gives)
+                GuidsOfRows(m, at);
             }
             _known = known;
             return before;
+        }
+
+        /// <summary>The Guids in the columns of a level's rows are Guids there are: stated where the program makes new Guids.</summary>
+        private void GuidsOfRows(Made m, SyntaxNode at)
+        {
+            foreach (var p in KernelTypes.FreshGuids ? GuidColumns(m.Entity) : Enumerable.Empty<IPropertySymbol>())
+            {
+                _p.AddField(p.OriginalDefinition);
+                var x = Atom();
+                LinqFact(All(m, x, AndAll(GuidsThere(Column(p, x), p.Type))), at);
+            }
+        }
+
+        /// <summary>
+        /// The rows a tracked query gives are allocated from here on (the context's own, or made now), and the Guids
+        /// in their columns are Guids there are: stated where the program makes new Guids.
+        /// </summary>
+        private void RowsThere(Made top, SyntaxNode at)
+        {
+            if (!KernelTypes.FreshGuids)
+            {
+                return;
+            }
+            _p.AddModifies("$Alloc");
+            _p.AddAnyWrite("$Alloc");
+            var r = new KVar("r$");
+            Emit(KRow.Of("$Alloc", null, MapLambda("r$", "Ref", OrElse(Sel("$Alloc", r), Sel(top.IsRow, r)))));
+            GuidsOfRows(top, at);
         }
 
         /// <summary>A foreign key the kernel compares with its principal's key: of its type, or of its type made nullable.</summary>

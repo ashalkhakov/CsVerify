@@ -748,6 +748,12 @@ namespace CsVerify.Verifier.Boogie
                 // enumerator too, as it counts the edges back to the head)
                 case "Index" when Unconverted(inv.Arguments[0].Value) is ILocalReferenceOperation ix && _forEachOf.TryGetValue(ix.Local, out var fx):
                     return new KVar(fx.Index);
+                // (a Guid made during the call, Guid.NewGuid's: not Guid.Empty, and its id's object not allocated before)
+                case "Fresh" when IsOpaqueId(Unconverted(inv.Arguments[0].Value).Type):
+                {
+                    var made = Spec(Unconverted(inv.Arguments[0].Value), result);
+                    return AndAlso(Ne(made, KLit.Zero), Not(Sel(Old(new KVar("$Alloc")), new KOp(GuidObject, made))));
+                }
                 // (allocated during the call)
                 case "Fresh" when IsRef(Unconverted(inv.Arguments[0].Value).Type) ||
                                   IsRef(ActualArray(Unconverted(inv.Arguments[0].Value).Type)) || IsRef(Constructed(Unconverted(inv.Arguments[0].Value).Type)):

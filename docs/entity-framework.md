@@ -393,7 +393,12 @@ entity type of the model (anything else leaves the method not verified, CSV1902)
   - `Attach`, `Update`, `Add`, `Remove` or `Entry(e).State = ...` where the context may track another instance with
     the same value of the key or of an alternate key: EF throws. A key EF generates, the key or an alternate key,
     left unset (Generated keys, above) never clashes; of an entity passed in, the caller says so
-    (`Spec.Requires(posting.Id == 0)`). A value the program sets clashes where another tracked entity may have it: a
+    (`Spec.Requires(posting.Id == 0)`). Nor does a `Guid.NewGuid()`: it is a Guid there wasn't, so no entity the
+    context tracks has it, whether it was read, found, added before or given its value by EF. An initializer's
+    (`new T { Code = Guid.NewGuid() }`, `public Guid Code { get; set; } = Guid.NewGuid();` of a class without a
+    constructor of its own) is known where the entity is made; a constructor that sets one says so,
+    `Spec.Ensures(Spec.Fresh(Code))`. A Guid made before a call that may track more is not known to be none of
+    those. Any other value the program sets clashes where another tracked entity may have it: a
     context made in the method tracks what the method put there; one passed in may track an entity with any value,
     and its caller says what it doesn't (`Spec.Requires(!db.Tracks<Member>(m => m.Code == code))`, above).
   - a write of a key's or an alternate key's property of an entity a context may track: EF throws where it detects

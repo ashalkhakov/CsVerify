@@ -1039,6 +1039,110 @@ public static class C
         }
 
         [Fact]
+        public void ANewGuid_IsNoKeyTheContextTracks()
+        {
+            // (Guid.NewGuid gives a Guid there wasn't, as new gives an object there wasn't: no entity the context
+            // tracks has it in a key, whether it was read, found, added or given its value by EF. A constructor that
+            // sets one says so with Spec.Fresh; an initializer needs nothing said. A constructor's own object isn't
+            // tracked yet, so what it sets changes no context: what the caller knew of one is still so)
+            var r = VerifyEf(@"using CsVerify.Ef;
+public sealed class Change
+{
+    public long Id { get; set; }
+    public Guid Code { get; set; }
+    public Change() { Spec.Ensures(Spec.Fresh(Code)); Code = Guid.NewGuid(); }
+}
+public sealed class Unsaid { public long Id { get; set; } public Guid Code { get; set; } public Unsaid() { Code = Guid.NewGuid(); } }
+public sealed class Plain { public long Id { get; set; } public Guid Code { get; set; } }
+public sealed class Auto { public long Id { get; set; } public Guid Code { get; set; } = Guid.NewGuid(); }
+public sealed class Keyed
+{
+    public long Id { get; set; }
+    public Guid Code { get; set; }
+    public Keyed(Guid code) { Spec.Ensures(Code == code && Id == 0); Code = code; }
+}
+public sealed class Db(DbContextOptions<Db> options) : DbContext(options)
+{
+    protected override void OnModelCreating(ModelBuilder b)
+    {
+        b.Entity<Keyed>().HasAlternateKey(x => x.Code);
+        b.Entity<Change>().HasAlternateKey(x => x.Code);
+        b.Entity<Change>().Property(x => x.Code).ValueGeneratedOnAdd();
+        b.Entity<Unsaid>().HasAlternateKey(x => x.Code);
+        b.Entity<Plain>().HasAlternateKey(x => x.Code);
+        b.Entity<Auto>().HasAlternateKey(x => x.Code);
+        b.Entity<Auto>().Property(x => x.Code).ValueGeneratedOnAdd();
+    }
+}
+public static class C
+{
+    public static void AddMade(Db db) => db.Set<Change>().Add(new Change());
+    public static void AddTwoMade(Db db) { db.Set<Change>().Add(new Change()); db.Set<Change>().Add(new Change()); }
+    public static void AddInitialized(Db db) => db.Set<Plain>().Add(new Plain { Code = Guid.NewGuid() });
+    public static void AddAuto(Db db) { db.Set<Auto>().Add(new Auto()); db.Set<Auto>().Add(new Auto()); }
+    public static void AddAfterQuery(Db db)
+    {
+        var all = db.Set<Plain>().ToList();
+        db.Set<Plain>().Add(new Plain { Code = Guid.NewGuid() });
+    }
+    public static void AddAfterFind(Db db, long id)
+    {
+        var found = db.Set<Plain>().Find(id);
+        db.Set<Plain>().Add(new Plain { Code = Guid.NewGuid() });
+    }
+    public static void AddAfterSave(Db db)
+    {
+        db.Set<Plain>().Add(new Plain { Code = Guid.NewGuid() });
+        db.SaveChanges();
+        db.Set<Plain>().Add(new Plain { Code = Guid.NewGuid() });
+    }
+    public static void AddAfterGenerated(Db db, Auto given)
+    {
+        Spec.Requires(given.Id == 0 && given.Code == Guid.Empty);
+        db.Set<Auto>().Add(given);
+        db.Set<Auto>().Add(new Auto());
+    }
+    public static void AddConstructed(Db db, Guid code)
+    {
+        Spec.Requires(!db.Tracks<Keyed>(x => x.Code == code));
+        db.Set<Keyed>().Add(new Keyed(code));
+    }
+    public static void AddUnsaid(Db db) => db.Set<Unsaid>().Add(new Unsaid());
+    public static void AddSame(Db db)
+    {
+        var code = Guid.NewGuid();
+        db.Set<Plain>().Add(new Plain { Code = code });
+        db.Set<Plain>().Add(new Plain { Code = code });
+    }
+    public static void Other(Db db) => db.Set<Plain>().Add(new Plain { Code = Guid.NewGuid() });
+    public static void MadeBefore(Db db)
+    {
+        var code = Guid.NewGuid();
+        Other(db);
+        db.Set<Plain>().Add(new Plain { Code = code });
+    }
+    public static void StillSound(Db db)
+    {
+        var all = db.Set<Plain>().ToList();
+        db.Set<Plain>().Add(new Plain { Code = Guid.NewGuid() });
+        db.SaveChanges();
+        Spec.Assert(false);
+    }
+}");
+            foreach (var ok in new[] { "AddMade", "AddTwoMade", "AddInitialized", "AddAuto", "AddAfterQuery", "AddAfterFind", "AddAfterSave", "AddAfterGenerated", "AddConstructed", "Other", "Change..ctor" })
+            {
+                Assert.True(r.Errors(ok).Length == 0, r.Explain(ok));
+            }
+            // (a constructor that doesn't say its Guid is new gives one that may be any; one Guid twice is one key's
+            // value twice; and what a method called tracks isn't known, so a Guid made before it may be there)
+            foreach (var clash in new[] { "AddUnsaid", "AddSame", "MadeBefore" })
+            {
+                Assert.Equal(new[] { "CSV1033" }, r.Errors(clash));
+            }
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("StillSound"));
+        }
+
+        [Fact]
         public void WhatAContextPassedInTracks_IsItsCallersToSay()
         {
             // (Tracks, of the Spec library: the context tracks an entity of the type that the condition holds of. A

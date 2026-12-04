@@ -1024,6 +1024,45 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>The program has ownership trees ([Owns] fields): each object's tree root is the ghost map $root.</summary>
         [System.ThreadStatic] public static bool Trees;
 
+        /// <summary>
+        /// The program makes Guids (it names Guid.NewGuid), for the run this thread is in. A Guid is then allocated as
+        /// an object is: its id is one ($guid.obj), allocated where there is such a Guid, and Guid.NewGuid allocates
+        /// a new one's. So a new Guid is none there was (Spec.Fresh of it), as a new object is none.
+        /// </summary>
+        [System.ThreadStatic] public static bool FreshGuids;
+
+        public const string GuidObject = "$guid.obj";
+
+        /// <summary>A Guid in hand is one there is: Guid.Empty, or one whose object is allocated.</summary>
+        public static KExpr GuidThere(KExpr g) => OrElse(Eq(g, KLit.Zero), Sel(AllocMap, new KOp(GuidObject, g)));
+
+        /// <summary>
+        /// Each Guid a value of the type holds is one there is (GuidThere): a Guid, a nullable one that has a value,
+        /// those in a struct's fields or a tuple's items at any depth.
+        /// </summary>
+        public static IEnumerable<KExpr> GuidsThere(KExpr v, ITypeSymbol t, int depth = 0)
+        {
+            if (IsOpaqueId(t))
+            {
+                yield return GuidThere(v);
+            }
+            else if (IsNullableValue(t) && IsOpaqueId(Underlying(t)))
+            {
+                yield return Implies(NotNull(v), GuidThere(NullableValue(v, t)));
+            }
+            else if (depth <= 8 && (IsStruct(t) || IsTuple(t)))
+            {
+                var parts = PartsOf(t);
+                for (int k = 0; k < parts.Count; k++)
+                {
+                    foreach (var inner in GuidsThere(TupleItem(v, t, k), parts[k], depth + 1))
+                    {
+                        yield return inner;
+                    }
+                }
+            }
+        }
+
         /// <summary>The locks of the program (LockGuards: what guards what, the locks' invariants), for the run this thread is in.</summary>
         [System.ThreadStatic] public static LockGuards Locks;
 

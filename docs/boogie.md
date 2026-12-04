@@ -720,7 +720,15 @@ which nothing more is known: the value is all there is to it, so `d.Year == d.Ye
 one, as its ticks don't say it: it is unknown at each read (CSV1900). Their other operators and methods are
 not translated (CSV1902). A `DateOnly` and a `TimeOnly` are kept so too (a day's number, a time's ticks, within
 `DateTime`'s range): held, handed on and compared, nothing more. A `Guid` is an `int` too, of which `==` and `!=` are
-all there is: `Guid.Empty` is 0, and `Guid.NewGuid()` gives one nothing is known of (0 too, maybe). `x.CompareTo(y)`
+all there is: `Guid.Empty` and `default(Guid)` are 0. `Guid.NewGuid()` gives a Guid there wasn't, as `new` gives an
+object there wasn't: every Guid `g` has an object, `$guid.obj(g)`, a Guid there is is 0 or has its object allocated,
+and `NewGuid` gives one that isn't 0 whose object it allocates. A Guid in a parameter, in a variable (its `where`
+clause, as Dafny's `$IsAlloc`), in a field of an allocated object (a `free requires` and `free ensures`, as a
+reference's), in a static readonly field, in a call's result or in a column EF reads or generates is one there is, so
+a new one is none of them; a struct's, a tuple's and a nullable's Guids are read the same. These facts are stated
+only in a program that names `NewGuid`. `Spec.Fresh(g)` in a postcondition is
+`g != 0 && !old($Alloc)[$guid.obj(g)]`: the method made it. Of a collection's elements it isn't said, so a new Guid
+may be one a `List<Guid>` holds. `x.CompareTo(y)`
 of integers, decimals, `DateTime`s and `TimeSpan`s is the sign of `x - y`, and `char`'s ASCII tests
 (`char.IsAsciiDigit`, `IsAsciiLetter`, `IsAsciiLetterUpper`, ...) are ranges of the code. Its tests of a Unicode
 category (`char.IsWhiteSpace`, `IsLetter`, `IsDigit`, `IsUpper`, ...) are `[Pure]` stubs: functions of the character,

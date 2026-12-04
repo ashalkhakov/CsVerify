@@ -223,7 +223,10 @@ namespace CsVerify
         /// <summary>The multiset of <c>items[0..count)</c> (Dafny's <c>multiset(a[..n])</c>).</summary>
         public static Bag Multiset(int[] items, int count) => throw GhostException.Instance;
 
-        /// <summary>In a postcondition: the object was allocated by the method (Dafny's <c>fresh</c>).</summary>
+        /// <summary>
+        /// In a postcondition: the object was allocated by the method (Dafny's <c>fresh</c>). Of a <c>Guid</c>: the
+        /// method made it with <c>Guid.NewGuid()</c>, so it is none there was before.
+        /// </summary>
         public static bool Fresh(object item) => throw GhostException.Instance;
 
         /// <summary>In a postcondition: every object in the set was allocated by the method.</summary>

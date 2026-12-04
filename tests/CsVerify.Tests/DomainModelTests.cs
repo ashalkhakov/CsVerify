@@ -92,14 +92,58 @@ public static class Ids
     public static void ById(Guid g) { var a = new OrderId(g); var b = new OrderId(g); Spec.Assert(a == b && a.Value == g); }
     public static void Keeps(Guid g) { var o = new Order(new OrderId(g)); Spec.Assert(o.Id.Value == g); }
     public static void Wrong(OrderId a, OrderId b) { Spec.Assert(a == b); }
-    public static void WrongEmpty() { var a = new OrderId(Guid.NewGuid()); Spec.Assert(a.Value != Guid.Empty); }
+    public static void NotEmpty() { var a = new OrderId(Guid.NewGuid()); Spec.Assert(a.Value != Guid.Empty); }
 }");
-            foreach (var ok in new[] { "Same", "Raw", "Later", "New", "IsEmpty", "ById", "Keeps", "Order..ctor" })
+            foreach (var ok in new[] { "Same", "Raw", "Later", "New", "IsEmpty", "ById", "Keeps", "NotEmpty", "Order..ctor" })
             {
                 Assert.True(r.Errors(ok).Length == 0, r.Explain(ok));
             }
             Assert.Equal(new[] { "CSV1004" }, r.Errors("Wrong"));
-            Assert.Equal(new[] { "CSV1004" }, r.Errors("WrongEmpty"));
+        }
+
+        [Fact]
+        public void ANewGuid_IsOneThereWasNot()
+        {
+            // (Guid.NewGuid gives a Guid no parameter, variable, field or result held before, as new gives an object
+            // none did: not Guid.Empty, not one made earlier. Spec.Fresh says a result is one the method made. Of a
+            // collection's elements it isn't known)
+            var r = Harness.Verify(@"using System.Collections.Generic;
+public readonly record struct OrderId(Guid Value);
+public sealed class Order
+{
+    public Guid Token = Guid.NewGuid();
+    public Guid Other;
+    public static readonly Guid Shared = Guid.NewGuid();
+}
+public static class Ids
+{
+    public static void NotAParameter(Guid p, Guid? q, OrderId id) { var g = Guid.NewGuid(); Spec.Assert(g != p && g != Guid.Empty && q != g && id.Value != g); }
+    public static void TwoDiffer() { var a = Guid.NewGuid(); var b = Guid.NewGuid(); Spec.Assert(a != b); }
+    public static void NotAField(Order o) { var g = Guid.NewGuid(); Spec.Assert(o.Token != g && o.Other != g && Order.Shared != g); }
+    public static void NotParsed(string s) { var a = Guid.Parse(s); var g = Guid.NewGuid(); Spec.Assert(a != g); }
+    public static void NotDefault() { Guid a = default; var g = Guid.NewGuid(); Spec.Assert(a != g && a == Guid.Empty); }
+    public static void InAStruct(OrderId id) { var made = new OrderId(Guid.NewGuid()); Spec.Assert(made != id); }
+    public static void NewOrder() { var g = Guid.NewGuid(); var o = new Order(); Spec.Assert(o.Token != g); }
+    public static void EachDiffers(int n) { var last = Guid.Empty; for (int i = 0; i < n; i++) { var g = Guid.NewGuid(); Spec.Assert(g != last); last = g; } }
+    public static Guid Make() { Spec.Ensures<Guid>(r => Spec.Fresh(r)); return Guid.NewGuid(); }
+    public static void UsesMake(Order o, Guid p) { var g = Make(); Spec.Assert(g != o.Token && g != p); }
+    public static Guid Unsaid() => Guid.NewGuid();
+    public static void UsesUnsaid(Guid p) { var g = Unsaid(); Spec.Assert(g != p); }
+    public static Guid NotFresh(Guid p) { Spec.Ensures<Guid>(r => Spec.Fresh(r)); return p; }
+    public static void SameIsSame() { var g = Guid.NewGuid(); var h = g; Spec.Assert(h != g); }
+    public static void StillSound(Order o, Guid p) { var g = Guid.NewGuid(); var h = Make(); var a = new Order(); Spec.Assert(false); }
+    public static void OfAList(List<Guid> gs) { Spec.Requires(gs.Count > 0); var g = Guid.NewGuid(); Spec.Assert(gs[0] != g); }
+}");
+            foreach (var ok in new[] { "NotAParameter", "TwoDiffer", "NotAField", "NotParsed", "NotDefault", "InAStruct", "NewOrder", "EachDiffers", "Make", "UsesMake", "Unsaid" })
+            {
+                Assert.True(r.Errors(ok).Length == 0, r.Explain(ok));
+            }
+            // (a result not said to be new may be any Guid; a Guid is itself; nothing false follows)
+            foreach (var wrong in new[] { "UsesUnsaid", "SameIsSame", "StillSound", "OfAList" })
+            {
+                Assert.Equal(new[] { "CSV1004" }, r.Errors(wrong));
+            }
+            Assert.Equal(new[] { "CSV1002" }, r.Errors("NotFresh"));
         }
 
         [Fact]

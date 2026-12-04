@@ -527,6 +527,9 @@ namespace CsVerify.Verifier.Boogie
             Line("const $LZ: LayerType;");
             Line("function $LS(ly: LayerType): LayerType;");
             Optional("$canBeCanceled", "function $canBeCanceled(t: Ref): bool; // a cancellation token's, which never changes");
+            Optional(GuidObject, "function $guid.obj(g: int): Ref; // a Guid's id as an object: allocated where there is such a Guid (Guid.NewGuid allocates a new one's)");
+            Optional(GuidObject, "function $guid.id(o: Ref): int;");
+            Optional(GuidObject, "axiom (forall g: int :: { $guid.obj(g) } $guid.obj(g) != null && $guid.id($guid.obj(g)) == g);");
             Optional(new[] { "$eqc", "$eqk", "$refkey" }, "function $eqc(o: Ref): Ref; // a class's own Equals: its class of equals, not known");
             Optional("$refEq", "function $refEq(a: Ref, b: Ref): bool; // anonymous objects' references compared: not known");
             Optional("$strOf", "function $strOf(o: Ref): Ref; // a string as an object: its contents");
@@ -2290,6 +2293,14 @@ namespace CsVerify.Verifier.Boogie
             {
                 Line($"  free ensures {GoodField(f)};");
             }
+            foreach (var f in GuidFieldsOf(p).Where(f => modifies.Contains(FieldMap(f))))
+            {
+                Line($"  free ensures {GoodGuids(f, cx)};");
+            }
+            if (KernelTypes.FreshGuids && modifies.Contains(TrackerState))
+            {
+                Line($"  free ensures {GoodTracker};");
+            }
             foreach (var f in RefFieldsOf(p).Where(f => SpecSymbols.IsOwnsField(f) && KernelTypes.Trees && (modifies.Contains(FieldMap(f)) || modifies.Contains("$root"))))
             {
                 Line($"  free ensures {TreeField(f)};");
@@ -2430,6 +2441,13 @@ namespace CsVerify.Verifier.Boogie
             {
                 Line("  free ensures result == null || $Alloc[result];");
             }
+            if (Returns(m) != null && KernelTypes.FreshGuids)
+            {
+                foreach (var there in GuidsThere(new KVar("result"), Returns(m)))
+                {
+                    Line($"  free ensures {E(MathTerms.Math(there), cx)};");
+                }
+            }
             if (Returns(m) != null && Kind(Returns(m)) is string made)
             {
                 Line($"  free ensures result == null || {Apply(made, "result")};");
@@ -2495,7 +2513,7 @@ namespace CsVerify.Verifier.Boogie
             foreach (var l in p.Source.Locals)
             {
                 Line(l.Raw != null ? $"  var {l.Name}: {l.Raw};" :
-                     l.Type != null && Ranges(new MVar(l.Name), l.Type, cx).ToList() is { Count: > 0 } ranges ? $"  var {l.Name}: {TypeOf(l.Type)} where {string.Join(" && ", ranges)};" :
+                     l.Type != null && Ranges(new MVar(l.Name), l.Type, cx).Concat(GuidsOf(l, cx)).ToList() is { Count: > 0 } ranges ? $"  var {l.Name}: {TypeOf(l.Type)} where {string.Join(" && ", ranges)};" :
                      l.Symbol is { } and not IParameterSymbol && (IsData(l.Type) || IsGhost(l.Type) && IsData(GhostOf(l.Type))) && _caseTags != null ? $"  var {l.Name}: Ref where {ByTag(MathTypes.OfType(new MVar(l.Name), l.Type), cx)};" :
                      l.Symbol is { } and not IParameterSymbol && IsNullable(l.Type) && NotNullable(l.Type) && TypeOf(l.Type) == "Ref" ? $"  var {l.Name}: Ref where {l.Name} != null;" :
                      $"  var {l.Name}: {TypeOf(l.Type)};");
@@ -2617,6 +2635,31 @@ namespace CsVerify.Verifier.Boogie
         private static string TreeField(ISymbol f) =>
             $"(forall o: Ref :: {{ {FieldMap(f)}[o] }} $Alloc[o] && {FieldMap(f)}[o] != null ==> $root[{FieldMap(f)}[o]] == $root[o] && $root[{FieldMap(f)}[o]] != {FieldMap(f)}[o])";
 
+        /// <summary>The fields a procedure reads or writes whose values hold Guids, in order: where the program makes new Guids.</summary>
+        private static IEnumerable<ISymbol> GuidFieldsOf(HProcedure p) => !KernelTypes.FreshGuids ? Enumerable.Empty<ISymbol>() :
+            p.Source.Fields.Where(f => IsField(f) && !IsTypeParameter(FieldType(f)) && GuidsThere(KLit.Null, FieldType(f)).Any()).OrderBy(FieldMap, System.StringComparer.Ordinal);
+
+        /// <summary>A Guid in a field of an allocated object is a Guid there is (as GoodField is of a reference).</summary>
+        private string GoodGuids(ISymbol f, Context cx) => f.IsStatic
+            ? E(MathTerms.Math(KOp.AndAll(GuidsThere(KOp.Sel(FieldMap(f), KLit.Null), FieldType(f)))), cx)
+            : $"(forall o: Ref :: {{ {FieldMap(f)}[o] }} $Alloc[o] ==> {E(MathTerms.Math(KOp.AndAll(GuidsThere(KOp.Sel(FieldMap(f), new KVar("o")), FieldType(f)))), cx)})";
+
+        /// <summary>
+        /// The Guids a variable holds are Guids there are, wherever it is given a value nothing else is known of (as a
+        /// reference is allocated, Dafny's $IsAlloc in a variable's where clause): stated where the program makes new Guids.
+        /// </summary>
+        private IEnumerable<string> GuidsOf(KLocal l, Context cx) => !KernelTypes.FreshGuids ? Enumerable.Empty<string>() :
+            GuidsThere(new KVar(l.Name), l.Type).Select(there => "(" + E(MathTerms.Math(there), cx) + ")");
+
+        /// <summary>The Guids the static readonly fields read so far hold are Guids there are.</summary>
+        private IEnumerable<string> StaticReadonlyGuids(Context cx) => !KernelTypes.FreshGuids || KernelTypes.StaticReadonlyTypes == null ? Enumerable.Empty<string>() :
+            KernelTypes.StaticReadonlyTypes.OrderBy(x => x.Key).SelectMany(x =>
+                GuidsThere(new KOp("$sf" + (TypeOf(x.Value) == "Ref" ? "Ref" : TypeOf(x.Value) == "int" ? "Int" : "Bool"), KLit.Of(x.Key)), x.Value))
+                .Select(there => E(MathTerms.Math(there), cx));
+
+        /// <summary>What a context tracks is allocated, in every state.</summary>
+        private const string GoodTracker = "(forall c: Ref, o: Ref :: { " + TrackerState + "[c][o] } " + TrackerState + "[c][o] != 0 ==> $Alloc[o])";
+
         private static string GoodField(ISymbol f) => f.IsStatic
             ? $"({FieldMap(f)}[null] == null || $Alloc[{FieldMap(f)}[null]])"
             : $"(forall o: Ref :: {{ {FieldMap(f)}[o] }} $Alloc[o] && {FieldMap(f)}[o] != null ==> $Alloc[{FieldMap(f)}[o]])";
@@ -2648,6 +2691,21 @@ namespace CsVerify.Verifier.Boogie
             foreach (var f in RefFieldsOf(p))
             {
                 Line($"  free requires {GoodField(f)};");
+            }
+            // (and a Guid in one is a Guid there is, where the program makes new ones)
+            foreach (var f in GuidFieldsOf(p))
+            {
+                Line($"  free requires {GoodGuids(f, cx)};");
+            }
+            // (a static readonly field's too: a constant of the run's)
+            foreach (var there in StaticReadonlyGuids(cx))
+            {
+                Line($"  free requires {there};");
+            }
+            // (and what a context tracks is allocated)
+            if (KernelTypes.FreshGuids && p.Source.Models.ContainsKey(TrackerState))
+            {
+                Line($"  free requires {GoodTracker};");
             }
             foreach (var f in RefFieldsOf(p).Where(f => SpecSymbols.IsOwnsField(f) && KernelTypes.Trees))
             {
@@ -2735,6 +2793,14 @@ namespace CsVerify.Verifier.Boogie
             if (IsRef(type) || IsView(type) || IsShare(type))
             {
                 yield return $"{name} == null || $Alloc[{name}]";
+            }
+            // (a Guid from elsewhere is a Guid there is, where the program makes new ones)
+            if (KernelTypes.FreshGuids)
+            {
+                foreach (var there in GuidsThere(new KVar(local), type))
+                {
+                    yield return E(MathTerms.Math(there), cx);
+                }
             }
             // (an array, a modeled collection: one, as a collection interface over it reads it)
             if (Kind(type) is string kind)

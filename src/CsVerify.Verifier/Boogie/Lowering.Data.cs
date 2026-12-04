@@ -159,6 +159,20 @@ namespace CsVerify.Verifier.Boogie
                 // (Array.Empty<T>(): an empty array, the same each time)
                 case IInvocationOperation { TargetMethod: { Name: "Empty", IsStatic: true, ContainingType.SpecialType: SpecialType.System_Array }, Arguments.Length: 0 }:
                     return new KOp("$aempty");
+                // (Guid.NewGuid(): a Guid there wasn't, as a new object is one there wasn't: not Guid.Empty, its id's
+                // object not allocated before, and allocated now)
+                case IInvocationOperation { TargetMethod: { Name: "NewGuid", IsStatic: true }, Arguments.Length: 0 } ng when !mode.InSpec && IsOpaqueId(ng.TargetMethod.ContainingType):
+                {
+                    // (a variable of its own: a Guid variable's is a Guid there is, and this one is not yet)
+                    var made = new KVar("t$" + _temps++);
+                    _p.AddLocal(KLocal.Of(made.Name, "int"));
+                    Emit(KHavoc.Of(made.Name));
+                    Emit(KAssume.Of(AndAlso(Ne(made, KLit.Zero), Not(Sel(AllocMap, new KOp(GuidObject, made))))));
+                    _p.AddModifies(AllocMap);
+                    _p.AddAnyWrite(AllocMap);
+                    Emit(KRow.Of(AllocMap, null, Store(new KVar(AllocMap), new KOp(GuidObject, made), KLit.True)));
+                    return made;
+                }
                 // (Enumerable.Empty<T>(), as a value: a sequence of none, which is some object; read as a query, QueryCore's)
                 case IInvocationOperation { TargetMethod: { Name: "Empty", IsStatic: true }, Arguments.Length: 0 } none when IsEnumerableCall(none.TargetMethod):
                     return new KOp("$qempty");
@@ -337,7 +351,7 @@ namespace CsVerify.Verifier.Boogie
                 // (string.Empty: the empty string)
                 case IFieldReferenceOperation { Instance: null, Field: { Name: "Empty", ContainingType.SpecialType: SpecialType.System_String } }:
                     return new KVar(_literal?.Invoke("") ?? throw new NotTranslated("a string literal"));
-                // (Guid.Empty: the id 0; a new Guid's isn't known, so it may be it)
+                // (Guid.Empty: the id 0)
                 case IFieldReferenceOperation { Instance: null, Field.Name: "Empty" } ge when IsOpaqueId(ge.Field.ContainingType):
                     return KLit.Zero;
                 case IFieldReferenceOperation tf when tf.Instance != null && IsTuple(tf.Instance.Type) && tf.Field.ContainingType is INamedTypeSymbol { IsTupleType: true } tt &&
@@ -382,6 +396,9 @@ namespace CsVerify.Verifier.Boogie
                 // (a struct made without a constructor of its own, default(S): its default value)
                 case IDefaultValueOperation sd when IsStruct(sd.Type):
                     return StructDefault(sd.Type);
+                // (default(Guid): Guid.Empty, the id 0)
+                case IDefaultValueOperation gd when IsOpaqueId(gd.Type):
+                    return KLit.Zero;
                 // (default(T) of another type of the kernel's, int? or a reference: null, 0, false; ?. makes one)
                 case IDefaultValueOperation dd when dd.Type != null && (IsNullableValue(dd.Type) || Scalar(dd.Type) || IsNullable(dd.Type)) && !IsMemValue(dd.Type):
                     return Default(dd.Type);

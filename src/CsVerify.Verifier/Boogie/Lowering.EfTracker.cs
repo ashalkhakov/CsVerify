@@ -288,7 +288,7 @@ namespace CsVerify.Verifier.Boogie
         /// to itself until the database gives the real one, or the one a generator made. An alternate key's is given
         /// where the entity was not tracked and now is; the key's, where the entity is now added.
         /// </summary>
-        private void Generate(KExpr c, string before, IEnumerable<EfModel.Entity> entities)
+        private void Generate(KExpr c, string before, IEnumerable<EfModel.Entity> entities, SyntaxNode at)
         {
             var y = new KVar("y$");
             var was = Sel(new KVar(before), y);
@@ -301,8 +301,56 @@ namespace CsVerify.Verifier.Boogie
                     bool ofKey = e.Key.Any(k => SymbolEqualityComparer.Default.Equals(k.OriginalDefinition, p.OriginalDefinition));
                     var given = ofKey ? AndAlso(Eq(State(c, y), I(Added)), Ne(was, I(Added))) : AndAlso(Eq(was, I(EfDetached)), Ne(State(c, y), I(EfDetached)));
                     var value = new KVar(ValueMap(p.Type));
+                    GeneratedGuids(p, value, at);
                     Emit(KRow.Of(map, null, MapLambda("y$", "Ref", Ite(AndAlso(given, NotSet(p, Sel(map, y))), Sel(value, y), Sel(map, y)))));
                 }
+            }
+        }
+
+        /// <summary>The Guids EF or the database generates are Guids there are: none a later Guid.NewGuid gives.</summary>
+        private void GeneratedGuids(IPropertySymbol p, KVar value, SyntaxNode at)
+        {
+            if (KernelTypes.FreshGuids && GuidsThere(Null, p.Type).Any())
+            {
+                Emit(KSpecStmt.AssumedFree(KQuant.ForAll("y$", "Ref", AndAll(GuidsThere(Sel(value, new KVar("y$")), p.Type))), at, argumentAt: at));
+            }
+        }
+
+        /// <summary>
+        /// What a state map says is tracked is allocated (the tracker's part of a well-formed heap, stated where the
+        /// program makes new Guids: a new Guid is the key of nothing a context tracks).
+        /// </summary>
+        private void TracksAllocated(KExpr states, SyntaxNode at)
+        {
+            if (KernelTypes.FreshGuids)
+            {
+                var y = new KVar("y$");
+                Emit(KSpecStmt.AssumedFree(KQuant.ForAll("y$", "Ref", Implies(Ne(Sel(states, y), I(EfDetached)), Sel(AllocMap, y))), at, argumentAt: at));
+            }
+        }
+
+        /// <summary>The columns of an entity whose values hold Guids.</summary>
+        private static IEnumerable<IPropertySymbol> GuidColumns(EfModel.Entity e) =>
+            EfModel.PropertiesOf(e.Type).Where(p => IsField(p) && GuidsThere(KLit.Null, p.Type).Any());
+
+        /// <summary>
+        /// An entity the database gives (or null) is allocated from here on, the context's own or one made now, and the
+        /// Guids in its columns are Guids there are: stated where the program makes new Guids.
+        /// </summary>
+        private void EntityThere(KExpr o, EfModel.Entity e)
+        {
+            if (!KernelTypes.FreshGuids)
+            {
+                return;
+            }
+            _p.AddModifies(AllocMap);
+            _p.AddAnyWrite(AllocMap);
+            var r = new KVar("r$");
+            Emit(KRow.Of(AllocMap, null, MapLambda("r$", "Ref", OrElse(Sel(AllocMap, r), AndAlso(Ne(o, KLit.Null), Eq(r, o))))));
+            foreach (var p in GuidColumns(e))
+            {
+                _p.AddField(p.OriginalDefinition);
+                Emit(KAssume.Of(OrElse(Eq(o, KLit.Null), AndAll(GuidsThere(Sel(FieldMap(p.OriginalDefinition), o), p.Type)))));
             }
         }
 
@@ -782,10 +830,11 @@ namespace CsVerify.Verifier.Boogie
             Emit(KAssign.Of(unsetNow, unset));
             // what o's navigations lead to may be tracked now too (unless they hold nothing)
             var others = new KVar(LinqMap("[Ref]int"));
+            TracksAllocated(others, at);
             var before = StatesNow(c);
             SetStates(c, Store(Ite(new KVar(empty), States(c), others), o, next));
             SetUnsaved(c, how == "Attach" ? OrElse(OrElse(Unsaved(c), new KVar(unsetNow)), Not(new KVar(empty))) : KLit.True);
-            Generate(c, before, Graph(e));
+            Generate(c, before, Graph(e), at);
         }
 
         /// <summary>
@@ -826,6 +875,7 @@ namespace CsVerify.Verifier.Boogie
             var p = Atom();
             Emit(KAssign.Of(plain, Named(Over(KLit.Zero, n, p, NavigationsEmpty(xs.Elem.At(p), e)))));
             var next = new KVar(LinqMap("[Ref]int"));
+            TracksAllocated(next, at);
             var a = Atom();
             Emit(KSpecStmt.AssumedFree(Named(Over(KLit.Zero, n, a, Eq(Sel(next, xs.Elem.At(a)), I(Added)))), at, argumentAt: at));
             // (any other object: as it was, where no element's navigations bring more along)
@@ -836,7 +886,7 @@ namespace CsVerify.Verifier.Boogie
             SetUnsaved(c, OrElse(Unsaved(c), Gt(n, KLit.Zero)));
             var before = StatesNow(c);
             SetStates(c, next);
-            Generate(c, before, Graph(e));
+            Generate(c, before, Graph(e), at);
         }
 
         /// <summary>Every concurrency token of o is the value the context read (where it read o) (CSV1034).</summary>
@@ -895,6 +945,7 @@ namespace CsVerify.Verifier.Boogie
                 _p.AddField(p.OriginalDefinition);
                 var value = new KVar(ValueMap(p.Type));
                 Emit(KSpecStmt.AssumedFree(KQuant.ForAll("y$", "Ref", Not(NotSet(p, Sel(value, y)))), at, argumentAt: at));
+                GeneratedGuids(p, value, at);
                 Emit(KRow.Of(map, null, MapLambda("y$", "Ref", Ite(AndAlso(Eq(State(c, y), I(Added)), NotSet(p, Sel(map, y))), Sel(value, y), Sel(map, y)))));
             }
             SetLocal(_savedAlone, c, OrElse(Sel(_savedAlone, c), Not(InTx(c))));
@@ -945,7 +996,8 @@ namespace CsVerify.Verifier.Boogie
             }
             var match = AndAll(e.Key.Select((p, j) => IsString(p.Type) ? new KOp("streq", Sel(FieldMap(p.OriginalDefinition), rv), ks[j]) : (KExpr)Eq(Sel(FieldMap(p.OriginalDefinition), rv), ks[j])));
             Emit(KAssume.Of(OrElse(Eq(rv, Null), AndAlso(Isa(rv, e), match))));
-            SetStates(c, Store(States(c), rv, Ite(Eq(State(c, rv), I(EfDetached)), I(Unchanged), State(c, rv))));
+            EntityThere(rv, e);
+            SetStates(c, Store(States(c), rv, Ite(AndAlso(Ne(rv, Null), Eq(State(c, rv), I(EfDetached))), I(Unchanged), State(c, rv))));
             MayThrow();
             return rv;
         }
@@ -1148,7 +1200,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 SetUnsaved(c, KLit.True);
             }
-            Generate(c, before, new[] { e });
+            Generate(c, before, new[] { e }, at);
         }
 
         /// <summary>
@@ -1193,6 +1245,11 @@ namespace CsVerify.Verifier.Boogie
                 var added = AndAlso(Eq(State(t, o), I(Added)), AndAll(written.Select(key => NoOtherWithKey(t, o, keyed, key))));
                 TrackerCheck(KQuant.ForAll("c$", "Ref", OrElse(Eq(State(t, o), I(EfDetached)), added)), "CSV1033", at,
                     $"'{at}' changes {p.Name}, part of a key of {keyed.Type.Name}, of an entity a context may track: EF throws where it detects the change (of an added entity, where the context tracks another with the new value). Make a new entity, or delete and add");
+            }
+            // (a constructor's object isn't tracked yet: no context's state changes)
+            if (building)
+            {
+                return;
             }
             var c = new KVar("c$");
             Emit(KRow.Of(UnsavedMap, null, MapLambda("c$", "Ref", OrElse(Ne(Sel(StateMap, c, o), I(EfDetached)), Unsaved(c)))));
