@@ -46,6 +46,8 @@ namespace CsVerify.Tests
         public void SpecificationsAndGhostCode_AreMathematical()
         {
             Assert.Empty(Errors("M", "static void M(int x) { Spec.Requires(x > 0); Spec.Assert(x + x > x); var g = Ghost.Of(x * x * x); Spec.Assert(g.Value > 0); }"));
+            // (how large a ghost product is is no overflow, and is what a proof states of it)
+            Assert.Empty(Errors("M", "static void M(int x) { Spec.Requires(x > 1000000); Arith.MulMonotone(1000000, 1000000, x, x); var g = Ghost.Of(x * x); Spec.Assert(g.Value >= 1000000000000); }"));
             Assert.Empty(Errors("G", "[GhostFunction] static int G(int n) { Spec.Requires(n >= 0); Spec.Decreases(n); return n == 0 ? 0 : n * n + G(n - 1); }"));
         }
 

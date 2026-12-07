@@ -64,7 +64,11 @@ namespace Samples
             }
         }
 
-        /// <summary>Integer square root by linear search: r*r &lt;= n &lt; (r+1)*(r+1).</summary>
+        /// <summary>
+        /// Integer square root by linear search: r*r &lt;= n &lt; (r+1)*(r+1). Its loop's condition squares, so its
+        /// proof is the solver's own nonlinear arithmetic's ([Nonlinear]).
+        /// </summary>
+        [Nonlinear]
         public static int Sqrt(int n)
         {
             Spec.Requires(n >= 0);
@@ -96,7 +100,12 @@ namespace Samples
             Spec.Requires(m >= 0 && n >= 0);
             Spec.Ensures(Pow(b, m + n) == Pow(b, m) * Pow(b, n));
             Spec.Decreases(m);
-            if (m > 0) PowAdd(b, m - 1, n);
+            if (m > 0)
+            {
+                PowAdd(b, m - 1, n);
+                // (b (b^(m-1) b^n) = (b b^(m-1)) b^n)
+                Arith.MulAssociates(b, Pow(b, m - 1), Pow(b, n));
+            }
         }
 
         /// <summary>Exponentiation by squaring, recursive: halves the exponent, the lemma justifies squaring.</summary>
@@ -110,6 +119,7 @@ namespace Samples
             PowAdd(b, e / 2, e / 2);
             if (e % 2 == 0) return checked(h * h);
             PowAdd(b, 1, e - 1);
+            Arith.MulAssociates(b, h, h);
             return checked(b * h * h);
         }
 

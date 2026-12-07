@@ -129,7 +129,7 @@ namespace CsVerify.Verifier.Boogie
                 }
                 else
                 {
-                    values.Add(new KVar(Declare(Local(sym), ((ILocalSymbol)sym).Type)));
+                    values.Add(new KVar(Declare(sym, ((ILocalSymbol)sym).Type)));
                 }
             }
             return values;
@@ -142,10 +142,12 @@ namespace CsVerify.Verifier.Boogie
         private void Captures(ControlFlowGraph cfg)
         {
             var decl = _decl ?? _m.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax();
-            var model = _model ?? (decl == null ? null : KernelTypes.Compilation?.ModelOf(decl.SyntaxTree));
+            var model = decl == null ? _model : ModelAt(decl);
             var ops = cfg.Blocks.SelectMany(b => b.Operations.Concat(b.BranchValue == null ? new IOperation[0] : new[] { b.BranchValue })).SelectMany(o => o.DescendantsAndSelf()).ToList();
             // (and what its contract names)
-            var named = _contract.Requires.Concat(_contract.Ensures.Select(e => e.Expr)).Concat(new[] { _contract.Reads, _contract.Modifies }).Where(x => x != null).SelectMany(x => x.DescendantsAndSelf());
+            var named = _contract.Requires.Concat(_contract.Ensures.Select(e => e.Expr)).Concat(new[] { _contract.Reads, _contract.Modifies })
+                // (and the lambdas of the stages before it, which say what its element is: SourceFacts)
+                .Concat(StagesBefore().Select(x => x.lambda)).Where(x => x != null).SelectMany(x => x.DescendantsAndSelf());
             var syms = ops.Concat(named).Select(o => o is IParameterReferenceOperation pr ? (ISymbol)pr.Parameter : o is ILocalReferenceOperation lr ? lr.Local : null)
                 .Where(x => x != null && Encloses(x.ContainingSymbol)).Distinct(SymbolEqualityComparer.Default).ToList();
             foreach (var sym in syms)
@@ -264,7 +266,11 @@ namespace CsVerify.Verifier.Boogie
                     if (_contract.Modifies != null)
                     {
                         _p.AddModifies(model.Name);
-                        _p.AddAnyWrite(model.Name);
+                        // (a constructor's own collection is new: no collection a caller had is written)
+                        if (!_p.ListCtor)
+                        {
+                            _p.AddAnyWrite(model.Name);
+                        }
                     }
                 }
                 if (_p.ListCtor || _contract.StubFreshResult)
@@ -289,7 +295,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 throw new NotTranslated("an iterator's postcondition");
             }
-            var cfg = _graph ?? _model.GetOperation(_decl) switch
+            var cfg = _graph ?? OperationAt(_decl) switch
             {
                 IMethodBodyOperation body => ControlFlowGraph.Create(body),
                 IConstructorBodyOperation body => ControlFlowGraph.Create(body),
@@ -317,6 +323,10 @@ namespace CsVerify.Verifier.Boogie
             // (a capture written on more than one path, a ?? b, c ? a : b: a variable, and no name for what one path gave it)
             _branched = cfg.Blocks.SelectMany(b => b.Operations).SelectMany(o => o.DescendantsAndSelf()).OfType<IFlowCaptureOperation>()
                 .GroupBy(c => c.Id).Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet();
+            if (SpecSymbols.IsOpaque(_m) && !_isFunction(_m))
+            {
+                throw new NotTranslated("[Opaque] on other than a [Pure] or [GhostFunction] function");
+            }
             // (a function's definition is its body: not one an override may answer, which is of its contract alone)
             bool ofContractAlone = false;
             if (_isFunction(_m) && _contract.PureBody != null && !Engine.IsOverridable(_m))
@@ -371,7 +381,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     throw new NotTranslated($"'{ap.Name}', a primary constructor's parameter assigned after construction");
                 }
-                var v = Declare(_assigned[ap] = Local(ap) + "$v", ap.Type);
+                var v = Declare(_assigned[ap] = Local(ap) + "$v", ap.Type, ap);
                 if (!_capturedParams.Contains(ap))
                 {
                     _p.AssignedParams[Local(ap)] = v;
@@ -380,18 +390,18 @@ namespace CsVerify.Verifier.Boogie
             // (a captured variable this lambda writes: at a return, its value then)
             foreach (var cw in _capturedWritten.Where(_capturedIn.ContainsKey))
             {
-                _p.AssignedParams[_capturedIn[cw]] = cw is IParameterSymbol cwp && _assigned.TryGetValue(cwp, out var cwv) ? cwv : Declare(Local(cw), ((ILocalSymbol)cw).Type);
+                _p.AssignedParams[_capturedIn[cw]] = cw is IParameterSymbol cwp && _assigned.TryGetValue(cwp, out var cwv) ? cwv : Declare(cw, ((ILocalSymbol)cw).Type);
             }
             // (what it captures: a variable of it, which starts as what came in)
             foreach (var (sym, input) in _capturedIn)
             {
                 if (sym is IParameterSymbol cp)
                 {
-                    _assigned[cp] = Declare(input + "$v", cp.Type);
+                    _assigned[cp] = Declare(input + "$v", cp.Type, cp);
                 }
                 else
                 {
-                    Declare(Local(sym), ((ILocalSymbol)sym).Type);
+                    Declare(sym, ((ILocalSymbol)sym).Type);
                 }
             }
             ReadLoopSpecs(cfg, heads);
@@ -415,7 +425,7 @@ namespace CsVerify.Verifier.Boogie
             }
             foreach (var b in cfg.Blocks)
             {
-                _block = KBlock.Of($"b{b.Ordinal}", b.Ordinal);
+                _block = KBlock.Of(KBlock.Start(b.Ordinal), b.Ordinal);
                 _p.AddBlock(_block);
                 _cfgBlock = b;
                 // (its data values are valid: their invariants hold)
@@ -436,6 +446,7 @@ namespace CsVerify.Verifier.Boogie
                     TrackerEntry();
                     TrackedListEntry();
                     MemLiveEntry();
+                    SourceFacts();
                     // (a struct's constructor: its value begins as the default)
                     if (_p.StructThis && !_p.StructRefThis)
                     {
@@ -476,7 +487,7 @@ namespace CsVerify.Verifier.Boogie
                     }
                     foreach (var cl in Confined())
                     {
-                        Emit(KAssign.Of(Declare(Local(cl), cl.Type), KLit.Null));
+                        Emit(KAssign.Of(Declare(cl, cl.Type), KLit.Null));
                     }
                     if (_p.HasThis && HasInvariants(_m.ContainingType))
                     {
@@ -550,12 +561,12 @@ namespace CsVerify.Verifier.Boogie
             // (the confined locals, for the loops' frames: none once code of its own was started, which may reach anything)
             if (!_opaque)
             {
-                _p.Confined = Confined().Select(l => Declare(Local(l), l.Type)).ToList();
+                _p.Confined = Confined().Select(l => Declare(l, l.Type)).ToList();
             }
             // (a loop fact's value on the loop's entry, taken on each way in)
             foreach (var (h, var, value) in _entryValues)
             {
-                foreach (var into in _p.Blocks.Where(x => x.Ordinal < h && x.Jump is KGoto g && g.Targets.Contains($"b{h}")))
+                foreach (var into in _p.Blocks.Where(x => x.Ordinal < h && x.Jump is KGoto g && g.Targets.Contains(KBlock.Start(h))))
                 {
                     into.AddStmt(KSpecStmt.AssumedFree(Eq(new KVar(var), value), _decl, argumentAt: _decl));
                 }
@@ -567,8 +578,8 @@ namespace CsVerify.Verifier.Boogie
                 _p.Blocks[0].InsertStmt(0, KAssign.Of(aw, KLit.True));
                 foreach (var (h, last) in _p.LoopBodies.Where(lb => lb.Key <= block && block <= lb.Value))
                 {
-                    _p.Blocks.FirstOrDefault(x => x.Label == $"b{h}")?.Stmts.Insert(0, KAssume.Of(new KVar(aw)));
-                    foreach (var back in _p.Blocks.Where(x => x.Ordinal >= h && x.Ordinal <= last && x.Jump is KGoto g && g.Targets.Contains($"b{h}")))
+                    _p.Blocks.FirstOrDefault(x => x.Label == KBlock.Start(h))?.Stmts.Insert(0, KAssume.Of(new KVar(aw)));
+                    foreach (var back in _p.Blocks.Where(x => x.Ordinal >= h && x.Ordinal <= last && x.Jump is KGoto g && g.Targets.Contains(KBlock.Start(h))))
                     {
                         back.AddStmt(KCheck.Of(
                             new KVar(aw),
@@ -614,7 +625,7 @@ namespace CsVerify.Verifier.Boogie
         /// specification is one formula.
         /// </summary>
         private IOperation SpecArgument(IInvocationOperation inv) =>
-            (_model.GetOperation(inv.Syntax) as IInvocationOperation)?.Arguments[0].Value ?? throw new NotTranslated("a specification without its operation");
+            (OperationAt(inv.Syntax) as IInvocationOperation)?.Arguments[0].Value ?? throw new NotTranslated("a specification without its operation");
 
         private static IInvocationOperation SpecCall(IOperation op, string name) =>
             (op is IExpressionStatementOperation es ? es.Operation : op) is IInvocationOperation inv &&
@@ -626,17 +637,66 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         private bool InSpec(SyntaxNode at) =>
             at != null && at.AncestorsAndSelf().OfType<ArgumentSyntax>().Any(arg => arg.Parent?.Parent is InvocationExpressionSyntax call &&
-                _model.GetSymbolInfo(call).Symbol is IMethodSymbol m && SpecSymbols.IsSpecClass(m.ContainingType));
+                SymbolAt(call).Symbol is IMethodSymbol m && SpecSymbols.IsSpecClass(m.ContainingType));
+
+        /// <summary>
+        /// The semantic model of a node's tree. A method's own syntax is in its model's tree; a contract class's, a
+        /// field's initializer's and a callee's may be in another, of this compilation or of a referenced project's,
+        /// and a model answers only for its own tree. (Syntax of no tree of the program, parsed here to be bound
+        /// speculatively, is asked of the model it was bound with, not of this.)
+        /// </summary>
+        private SemanticModel ModelAt(SyntaxNode at)
+        {
+            if (_model != null && at.SyntaxTree == _model.SyntaxTree)
+            {
+                return _model;
+            }
+            var program = KernelTypes.Compilation ?? _model?.Compilation;
+            return program != null && program.HoldsTree(at.SyntaxTree) ? KernelTypes.TreeModel?.Invoke(at.SyntaxTree) ?? program.ModelOf(at.SyntaxTree) : _model;
+        }
+
+        private IOperation OperationAt(SyntaxNode at) => ModelAt(at).GetOperation(at);
+
+        private SymbolInfo SymbolAt(SyntaxNode at) => ModelAt(at).GetSymbolInfo(at);
+
+        private TypeInfo TypeAt(SyntaxNode at) => ModelAt(at).GetTypeInfo(at);
+
+        private ISymbol DeclaredAt(SyntaxNode at) => ModelAt(at).GetDeclaredSymbol(at);
+
+        /// <summary>The method a call in the source calls, by its symbol; null where it calls none (nameof).</summary>
+        internal static IMethodSymbol Called(InvocationExpressionSyntax call) =>
+            KernelTypes.Compilation != null && KernelTypes.Compilation.HoldsTree(call.SyntaxTree)
+                ? KernelTypes.Compilation.ModelOf(call.SyntaxTree).GetSymbolInfo(call).Symbol as IMethodSymbol : null;
+
+        /// <summary>A call of a member of Spec: of one of these, where any are named.</summary>
+        internal static bool IsSpecCall(InvocationExpressionSyntax call, params string[] members) =>
+            Called(call) is IMethodSymbol m && SpecSymbols.IsSpecClass(m.ContainingType) && (members.Length == 0 || members.Contains(m.Name));
+
+        /// <summary>Is the node within a call of Spec.Assert or Spec.Assume?</summary>
+        private static bool InAssertion(SyntaxNode at) => at.Ancestors().OfType<InvocationExpressionSyntax>().Any(i => IsSpecCall(i, "Assert", "Assume"));
+
+        /// <summary>nameof(x), which calls nothing.</summary>
+        private static bool IsNameOf(InvocationExpressionSyntax call) =>
+            KernelTypes.Compilation != null && KernelTypes.Compilation.HoldsTree(call.SyntaxTree) &&
+            KernelTypes.Compilation.ModelOf(call.SyntaxTree).GetOperation(call) is Microsoft.CodeAnalysis.Operations.INameOfOperation;
+
+        private static bool IsWhenAll(InvocationExpressionSyntax call) =>
+            Called(call) is IMethodSymbol { Name: "WhenAll" } m && m.ContainingType?.ToDisplayString() == "System.Threading.Tasks.Task";
 
         // ------------------------------------------------------------------ statements
 
         private void Emit(KStmt s)
         {
+            // (under a comprehension's bound index, Lowering.Linq's _lift: only what is said of every such index)
+            if (_lift.Count > 0 && !(s is KHavoc or KSpecStmt or KCheck))
+            {
+                throw new NotTranslated("LINQ: a statement of each element of a comprehension");
+            }
             _block.AddStmt(s);
             Track(s);
         }
 
-        private string Declare(string name, ITypeSymbol type)
+        private string Declare(string name, ITypeSymbol type, ISymbol of = null)
         {
             if (!_p.Locals.Any(l => l.Name == name))
             {
@@ -644,10 +704,14 @@ namespace CsVerify.Verifier.Boogie
                 {
                     Name = name,
                     Type = type,
+                    Symbol = of,
                 });
             }
             return name;
         }
+
+        /// <summary>A variable of the program's.</summary>
+        private string Declare(ISymbol variable, ITypeSymbol type) => Declare(Local(variable), type, variable);
 
         private static IOperation Unconverted(IOperation op)
         {

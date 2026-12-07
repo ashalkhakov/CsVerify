@@ -52,6 +52,28 @@ public static class P
         }
 
         [Fact]
+        public void ALibraryCollectionsChange_IsSeenThroughTheInterface()
+        {
+            // (a collection of the library's that has no model, Collection<T>: what an interface reads of it is a value
+            // of the state, and a method of the library's that is handed it may change it, here or in a method called;
+            // a getter doesn't)
+            var r = Harness.Verify(@"using System.Collections.Generic;
+using System.Collections.ObjectModel;
+public static class P
+{
+    public static void Changed(Collection<int> xs, IReadOnlyList<int> ys) { var n = ys.Count; xs.Add(1); Spec.Assert(ys.Count == n); }
+    public static void Touch(Collection<int> xs) { xs.Add(1); }
+    public static void ChangedInACall(Collection<int> xs, IReadOnlyList<int> ys) { var n = ys.Count; Touch(xs); Spec.Assert(ys.Count == n); }
+    public static void Read(Collection<int> xs, IReadOnlyList<int> ys) { var n = ys.Count; var m = xs.Count; Spec.Assert(ys.Count == n); }
+    public static void ANewGuidIn(Collection<Guid> xs, IReadOnlyList<Guid> ys) { var g = Guid.NewGuid(); xs.Add(g); Spec.Assert(ys.Count == 0 || ys[0] != g); }
+}");
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("Changed"));
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("ChangedInACall"));
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("ANewGuidIn"));
+            Assert.Empty(r.Errors("Read"));
+        }
+
+        [Fact]
         public void TheProgramsOwnLists_AreUnknownAtEachRead()
         {
             var r = Harness.Verify(Common + @"

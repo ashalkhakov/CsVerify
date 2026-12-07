@@ -41,7 +41,7 @@ namespace CsVerify.Verifier.Boogie
                                    e.Parent is PrefixUnaryExpressionSyntax pre && pre.Kind() is Microsoft.CodeAnalysis.CSharp.SyntaxKind.PreIncrementExpression or Microsoft.CodeAnalysis.CSharp.SyntaxKind.PreDecrementExpression ||
                                    e.Parent is PostfixUnaryExpressionSyntax pu && !pu.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.SuppressNullableWarningExpression) ||
                                    e.Parent is ArgumentSyntax arg && !arg.RefKindKeyword.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.None);
-                    if (written && _model.GetSymbolInfo(id).Symbol is ISymbol s && s is ILocalSymbol or IParameterSymbol { RefKind: RefKind.None } &&
+                    if (written && SymbolAt(id).Symbol is ISymbol s && s is ILocalSymbol or IParameterSymbol { RefKind: RefKind.None } &&
                         SymbolEqualityComparer.Default.Equals(s.ContainingSymbol, s is IParameterSymbol ? _m : s.ContainingSymbol) &&
                         !fn.Span.Contains(s.DeclaringSyntaxReferences.FirstOrDefault()?.Span ?? default))
                     {
@@ -62,7 +62,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     throw new NotTranslated("a lambda that writes a variable of " + type);
                 }
-                Emit(KHavoc.Of(s is IParameterSymbol p ? _assigned[p] : Declare(Local(s), type)));
+                Emit(KHavoc.Of(s is IParameterSymbol p ? _assigned[p] : Declare(s, type)));
             }
         }
 
@@ -70,7 +70,7 @@ namespace CsVerify.Verifier.Boogie
         private IAnonymousFunctionOperation LambdaOf(IOperation target) => target switch
         {
             IAnonymousFunctionOperation af => af,
-            IFlowAnonymousFunctionOperation ff => ff.Symbol.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is SyntaxNode syn ? _model.GetOperation(syn) as IAnonymousFunctionOperation : null,
+            IFlowAnonymousFunctionOperation ff => ff.Symbol.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is SyntaxNode syn ? OperationAt(syn) as IAnonymousFunctionOperation : null,
             _ => null,
         };
 
@@ -287,7 +287,7 @@ namespace CsVerify.Verifier.Boogie
                     StateRead(r, own, frameObjects);
                 }
                 var valueRead = new List<IOperation>();
-                if (returned != null && _model.GetOperation(returned) is IOperation rv && StateRead(rv, own, valueRead) && valueRead.All(o => frameObjects.Any(x => x.Syntax.IsEquivalentTo(o.Syntax))))
+                if (returned != null && OperationAt(returned) is IOperation rv && StateRead(rv, own, valueRead) && valueRead.All(o => frameObjects.Any(x => x.Syntax.IsEquivalentTo(o.Syntax))))
                 {
                     try
                     {
@@ -298,7 +298,7 @@ namespace CsVerify.Verifier.Boogie
             }
             // (an expression's value)
             if (lam.Steady && !invoke.ReturnsVoid && fn.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is AnonymousFunctionExpressionSyntax sfn && ReturnedOf(sfn) is ExpressionSyntax body &&
-                _model.GetOperation(body) is IOperation value && Steady(value, own))
+                OperationAt(body) is IOperation value && Steady(value, own))
             {
                 try
                 {
@@ -318,7 +318,7 @@ namespace CsVerify.Verifier.Boogie
                 return e;
             }
             if (f.Block is BlockSyntax b && b.Statements.Count > 0 && b.Statements.Last() is ReturnStatementSyntax { Expression: { } r } &&
-                b.Statements.Take(b.Statements.Count - 1).All(st => st is ExpressionStatementSyntax es && es.Expression is InvocationExpressionSyntax si && si.Expression.ToString().StartsWith("Spec.")))
+                b.Statements.Take(b.Statements.Count - 1).All(st => st is ExpressionStatementSyntax es && es.Expression is InvocationExpressionSyntax si && IsSpecCall(si)))
             {
                 return r;
             }
@@ -383,7 +383,7 @@ namespace CsVerify.Verifier.Boogie
             }
             if (!fn.ReturnsVoid)
             {
-                lam.Rename["result"] = Box(new KVar("q$r"), def.ReturnType, fn.ReturnType);
+                lam.Rename["result"] = Box(new KVar("r$q"), def.ReturnType, fn.ReturnType);
             }
             if (c.Requires.Count > 0)
             {
@@ -478,7 +478,8 @@ namespace CsVerify.Verifier.Boogie
             }
             switch (op)
             {
-                case IFieldReferenceOperation fr when !fr.Field.IsStatic && fr.Instance != null:
+                // (a field of an object, an auto-property's too: the kernel's field)
+                case IMemberReferenceOperation { Member: IFieldSymbol or IPropertySymbol, Instance: not null } fr when !fr.Member.IsStatic && IsField(fr.Member):
                     objects.Add(fr.Instance);
                     return StateRead(fr.Instance, own, objects);
                 case IArrayElementReferenceOperation ae:

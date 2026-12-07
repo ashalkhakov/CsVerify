@@ -43,7 +43,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 (KernelTypes.StaticReadonlyNonNull ??= new HashSet<int>()).Add(k);
             }
-            return new KOp("$sf" + kind, new KLit(k.ToString()));
+            return new KOp("$sf" + kind, KLit.Of(k));
         }
 
         /// <summary>A tuple whose elements compare as values: integers, enums, chars and bools.</summary>
@@ -174,16 +174,13 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         private INamedTypeSymbol CollectionOf(ITypeSymbol t)
         {
-            if (IsCollection(t))
-            {
-                return (INamedTypeSymbol)t;
-            }
+            // (in a collection member's stub, the stub's own type parameters are this collection's arguments)
             if (CollectionKind(t) != null && ((INamedTypeSymbol)t).TypeArguments.Any(a => a is ITypeParameterSymbol) && _contract.IsStub && IsCollection(_m.ContainingType) &&
                 SymbolEqualityComparer.Default.Equals(t.OriginalDefinition, _m.ContainingType.OriginalDefinition))
             {
                 return (INamedTypeSymbol)_m.ContainingType;
             }
-            return null;
+            return IsCollection(t) ? (INamedTypeSymbol)t : null;
         }
 
         /// <summary>A type as it is here: in a collection member's stub, its type parameters are the collection's arguments.</summary>
@@ -240,7 +237,8 @@ namespace CsVerify.Verifier.Boogie
         {
             var model = ModelOf(name, collection) ?? throw new NotTranslated("the model " + name);
             _p.Models[model.Name] = model;
-            return Sel(model.Name, of);
+            // (a list's items as its element type's values, where they are kept as boxes)
+            return name == "Items" ? FromRow(Sel(model.Name, of), collection.TypeArguments[0]) : Sel(model.Name, of);
         }
 
         /// <summary>A value of locals, parameters, constants and array elements, whose locals and parameters the expression doesn't write.</summary>
@@ -393,7 +391,7 @@ namespace CsVerify.Verifier.Boogie
             };
         }
 
-        private KExpr AsFloat(KExpr x, ITypeSymbol type) => x is KLit lit && System.Numerics.BigInteger.TryParse(lit.Text, out var k) ? FloatLiteral((double)k, type) : x;
+        private KExpr AsFloat(KExpr x, ITypeSymbol type) => x is KLit { Number: { } k } ? FloatLiteral((double)k, type) : x;
 
         private static string Op(BinaryOperatorKind k) => k switch
         {
@@ -412,6 +410,11 @@ namespace CsVerify.Verifier.Boogie
             // (a constant: its value; no form below is a constant of these types)
             if (e.ConstantValue is { HasValue: true } cv && (Scalar(e.Type) || IsFloating(e.Type) || IsNullable(e.Type)))
             {
+                // (a string the program writes is a sequence written out, of its characters)
+                if (cv.Value is string text)
+                {
+                    WrittenOut(text.Length);
+                }
                 return Constant(cv.Value, e.Type);
             }
             switch (e)
@@ -524,7 +527,7 @@ namespace CsVerify.Verifier.Boogie
                     var member = Pair(Expr(kp.Instance), kp.Instance.Type, kp.Property.Name);
                     // (a pair's Key and Value are of its type arguments: not null where those aren't nullable, as C#'s
                     // nullable analysis has them where they're read, as a field's value is of its type)
-                    if (IsNullable(kp.Type) && kp.Syntax.SyntaxTree == _model.SyntaxTree && _model.GetTypeInfo(kp.Syntax).Nullability.FlowState == NullableFlowState.NotNull)
+                    if (IsNullable(kp.Type) && kp.Syntax.SyntaxTree == _model.SyntaxTree && TypeAt(kp.Syntax).Nullability.FlowState == NullableFlowState.NotNull)
                     {
                         Emit(KAssume.Of(NotNull(member)));
                     }
@@ -660,7 +663,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                 // (a quantifier in code, a [Pure] or ghost function's body: mathematics, its reads checked over its range)
                 case IInvocationOperation q when SpecSymbols.IsSpecClass(q.TargetMethod.ContainingType) && q.TargetMethod.Name is "Forall" or "Exists" && q.Arguments.Length == 3:
                     // (read as the source has it: the graph lowers its lambda)
-                    return Spec(_model.GetOperation(q.Syntax) as IInvocationOperation ?? q, null);
+                    return Spec(OperationAt(q.Syntax) as IInvocationOperation ?? q, null);
                 case IInvocationOperation mv when mv.TargetMethod.Name == "MoveNext" && mv.Instance is IFlowCaptureReferenceOperation ev && _forEach.TryGetValue(ev.Id, out ForEach fv) && fv.Version != null:
                     return MoveNextOfEnumerator(fv);
                 // (an enumerator the kernel doesn't look into: its MoveNext may run the program's code, which may change
@@ -723,7 +726,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                     Emit(KCheck.Of(NotNull(d), "CSV1013", whole.Syntax, $"'{whole.Syntax}' might be null in '{part.Syntax}'"));
                     var of = "$dview." + part.Property.Name;
                     _p.AddFunction($"function {of}(d: Ref): Ref;");
-                    _p.AddFunction($"axiom (forall d: Ref :: {{ {of}(d) }} {of}(d) != null && !$arr({of}(d)) && !$coll({of}(d)));");
+                    _p.AddFunction($"axiom (forall d: Ref :: {{ {of}(d) }} {of}(d) != null && !$arr({of}(d)) && !$coll({of}(d)));", "$arr", "$coll");
                     var view = Declare("t$" + _temps++, vc.Type);
                     Emit(KHavoc.Of(view));
                     Emit(KAssume.Of(Eq(new KVar(view), new KOp(of, d))));
@@ -795,7 +798,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                 case ILocalReferenceOperation lazy when _lazyQueries.TryGetValue(lazy.Local, out var kept) && kept is IInvocationOperation query && IsSequence(lazy.Local.Type) &&
                                                         QueryAsValue(query, lazy.Local.Type) is KExpr asValue:
                     return asValue;
-                case ILocalReferenceOperation l when InSubset(l.Local.Type) && l.Local.RefKind == RefKind.None: return new KVar(Declare(Local(l.Local), l.Local.Type));
+                case ILocalReferenceOperation l when InSubset(l.Local.Type) && l.Local.RefKind == RefKind.None: return new KVar(Declare(l.Local, l.Local.Type));
                 case ILocalReferenceOperation rr when _refAlias.TryGetValue(rr.Local, out var ra):
                     if (ra.Var != null)
                     {
@@ -889,6 +892,11 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                                                       !(_contractOf?.Invoke(cc.Constructor.OriginalDefinition) is Contract { IsStub: true }) && Copied(cc.Arguments[0].Value) != null:
                     return CollectionCopy(cc);
                 case IObjectCreationOperation lo when IsCollection(lo.Type) && lo.Initializer == null && lo.Constructor != null:
+                    // (with an initializer, the elements it writes out: added one by one after this)
+                    if (lo.Syntax is BaseObjectCreationExpressionSyntax { Initializer: { } written } && written.IsKind(SyntaxKind.CollectionInitializerExpression))
+                    {
+                        WrittenOut(written.Expressions.Count);
+                    }
                     return Invoke(lo.Constructor, null, lo.Arguments, lo.Syntax, null);
                 // (a struct's constructor: the value it gives)
                 case IObjectCreationOperation sc when IsStruct(sc.Type) && sc.Initializer == null && sc.Constructor != null && !sc.Constructor.IsImplicitlyDeclared:
@@ -1277,6 +1285,16 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             return new KVar(t);
         }
 
+        /// <summary>
+        /// The program writes out a sequence of so many elements (a display, in Dafny a literal): its length is a
+        /// literal, though no number in the text, and a running value over that many elements unfolds without fuel
+        /// (Lowering.Linq's Recurs).
+        /// </summary>
+        private void WrittenOut(int elements) => Emit(KAssume.Of(Eq(Literal(Number(elements)), Number(elements))));
+
+        /// <summary>A term marked a literal, Dafny's LitInt: the term itself, for the triggers that ask for one.</summary>
+        private static KExpr Literal(KExpr term) => new KOp("$lit", term);
+
         private KExpr NewArray(IArrayCreationOperation ac)
         {
             var v = Operands(new[] { ac.DimensionSizes[0] }.Concat(ac.Initializer?.ElementValues ?? Enumerable.Empty<IOperation>()).ToArray());
@@ -1284,6 +1302,10 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             var elements = ac.Initializer == null ? null : v.Skip(1).ToArray();
             var t = Declare("t$" + _temps++, ac.Type);
             Emit(KNew.Of(t, ac.Type, size, elements: elements));
+            if (elements != null)
+            {
+                WrittenOut(elements.Length);
+            }
             return new KVar(t);
         }
 
@@ -1298,7 +1320,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             Emit(KNew.Of(t, mc.Type, Product(sizes)));
             for (int d = 0; d < sizes.Length; d++)
             {
-                Emit(KAssume.Of(Eq(new KOp("$dim", new KVar(t), new KLit(d.ToString())), sizes[d])));
+                Emit(KAssume.Of(Eq(new KOp("$dim", new KVar(t), KLit.Of(d)), sizes[d])));
             }
             if (mc.Initializer != null)
             {
@@ -1311,7 +1333,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
         {
             for (int i = 0; i < init.ElementValues.Length; i++)
             {
-                var at = new List<KExpr>(prefix) { new KLit(i.ToString()) };
+                var at = new List<KExpr>(prefix) { KLit.Of(i) };
                 if (at.Count < sizes.Length)
                 {
                     Fill((IArrayInitializerOperation)init.ElementValues[i], at, sizes, t, mc);
@@ -1536,7 +1558,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             }
             var t = Declare("t$" + _temps++, type);
             Emit(KNewCollection.Of(t, ModelsOf(type).Select(model =>
-                (model.Name, same ? Sel(model.Name, new KVar(from)) : (KExpr)new KVar(LinqMap(model.Type.Substring("[Ref]".Length))))).ToArray()));
+                (model.Name, same ? Sel(model.Name, new KVar(from)) : (KExpr)new KVar(LinqMap(model.Row)))).ToArray()));
             if (ModelsOf(type).Any(model => model.Name == SizeMap))
             {
                 Emit(KAssume.Of(Ge(Sel(SizeMap, new KVar(t)), KLit.Zero)));
@@ -1560,8 +1582,8 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                 _p.Models[m.Name] = m;
             }
             var otherwise = args.Count == 3 ? values[2] : Default(valueType) ?? throw new NotTranslated("a default of " + valueType);
-            var key = Keyed(values[1], keyType);
-            return Ite(Sel(ModelOf("Domain", dictionary).Name, values[0], key), Sel(ModelOf("Entries", dictionary).Name, values[0], key), otherwise);
+            var key = Key(values[1], keyType);
+            return Ite(Sel(ModelOf("Domain", dictionary).Name, values[0], key), FromItem(Sel(ModelOf("Entries", dictionary).Name, values[0], key), valueType), otherwise);
         }
 
         /// <summary>
@@ -1828,7 +1850,8 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                         break;
                 default: throw new NotTranslated("a constant " + v);
             }
-            return Number(n);
+            // (a number the program writes: a literal, as Dafny's LitInt)
+            return KLit.Of(n, written: true);
         }
 
         private KExpr Binary(IBinaryOperation b)

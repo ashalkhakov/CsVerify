@@ -18,32 +18,66 @@ namespace CsVerify.Verifier.Boogie
     /// </summary>
     internal sealed partial class Lowering
     {
+        /// <summary>
+        /// A column of a relation's rows, as it is read from a row: through these navigations, by its name last
+        /// (no names: the row itself).
+        /// </summary>
+        private sealed class ColumnPath : System.IEquatable<ColumnPath>
+        {
+            public static readonly ColumnPath Row = new ColumnPath(System.Array.Empty<string>());
+
+            public readonly IReadOnlyList<string> Names;
+
+            private ColumnPath(IEnumerable<string> names)
+            {
+                Names = names.ToArray();
+            }
+
+            public bool IsRow => Names.Count == 0;
+
+            public ColumnPath Then(string name) => new ColumnPath(Names.Append(name));
+
+            public ColumnPath Then(IEnumerable<string> names) => new ColumnPath(Names.Concat(names));
+
+            /// <summary>What of a path comes after this one, where it starts with this one; else null.</summary>
+            public IReadOnlyList<string> RestOf(ColumnPath whole) =>
+                whole.Names.Count >= Names.Count && Names.SequenceEqual(whole.Names.Take(Names.Count)) ? whole.Names.Skip(Names.Count).ToArray() : null;
+
+            public bool Equals(ColumnPath other) => other != null && Names.SequenceEqual(other.Names);
+
+            public override bool Equals(object other) => Equals(other as ColumnPath);
+
+            public override int GetHashCode() => Names.Aggregate(17, (h, n) => unchecked(h * 31 + System.StringComparer.Ordinal.GetHashCode(n)));
+
+            public override string ToString() => string.Join(".", Names);
+        }
+
         private sealed class RelKey
         {
-            public HashSet<string> Columns;
+            public HashSet<ColumnPath> Columns;
             /// <summary>Every column NOT NULL, of the row itself: no two rows tie in an order by them.</summary>
             public bool Total;
             /// <summary>
             /// Of a unique index with a filter: a key only among the rows that don't hold these values in these columns
             /// (EfModel.Entity.KeysUnless). Empty: a key of all the rows.
             /// </summary>
-            public List<(string column, string value)> Unless = new List<(string, string)>();
+            public List<(ColumnPath column, EfRuntimeModel.StoredValue value)> Unless = new List<(ColumnPath, EfRuntimeModel.StoredValue)>();
         }
 
         private sealed class Rel
         {
             public EfModel.Entity Table;
             public List<RelKey> Keys;
-            public HashSet<string> Constant = new HashSet<string>();
+            public HashSet<ColumnPath> Constant = new HashSet<ColumnPath>();
             /// <summary>What each constant column is fixed to, and what a predicate says a column is not (C != v).</summary>
-            public Dictionary<string, IOperation> Fixed = new Dictionary<string, IOperation>();
-            public List<(string column, IOperation value)> Not = new List<(string, IOperation)>();
+            public Dictionary<ColumnPath, IOperation> Fixed = new Dictionary<ColumnPath, IOperation>();
+            public List<(ColumnPath column, IOperation value)> Not = new List<(ColumnPath, IOperation)>();
             /// <summary>The columns the rows are sorted by, outermost first (null: an order the database doesn't fix).</summary>
-            public List<string> Order;
-            /// <summary>Of a projection: each member's column ("" the row itself); null: the rows are the table's.</summary>
-            public Dictionary<string, string> Projection;
-            /// <summary>Of a projection whose value is a column or the row ("" ): that; else null.</summary>
-            public string ProjectedValue;
+            public List<ColumnPath> Order;
+            /// <summary>Of a projection: each member's column (or the row itself); null: the rows are the table's.</summary>
+            public Dictionary<string, ColumnPath> Projection;
+            /// <summary>Of a projection whose value is a column or the row: that; else null.</summary>
+            public ColumnPath ProjectedValue;
             public bool Projected;
 
             public bool AtMostOne => Keys.Any(k => k.Unless.Count == 0 && k.Columns.IsSubsetOf(Constant));
@@ -53,8 +87,8 @@ namespace CsVerify.Verifier.Boogie
             {
                 Table = Table,
                 Keys = Keys,
-                Constant = new HashSet<string>(Constant),
-                Fixed = new Dictionary<string, IOperation>(Fixed),
+                Constant = new HashSet<ColumnPath>(Constant),
+                Fixed = new Dictionary<ColumnPath, IOperation>(Fixed),
                 Not = Not.ToList(),
                 Order = Order?.ToList(),
                 Projection = Projection,
@@ -93,7 +127,7 @@ namespace CsVerify.Verifier.Boogie
             return null;
         }
 
-        private static Rel Scan(EfModel.Entity e) => new Rel { Table = e, Keys = KeysOf(e, "", 0, true, filtered: true).ToList() };
+        private static Rel Scan(EfModel.Entity e) => new Rel { Table = e, Keys = KeysOf(e, ColumnPath.Row, 0, true, filtered: true).ToList() };
 
         /// <summary>
         /// An entity's keys, as paths from its row. Its own: its key, alternate keys and unique indexes, by their columns,
@@ -103,7 +137,7 @@ namespace CsVerify.Verifier.Boogie
         /// other at most). Those through a navigation, and a nullable column's, identify a row only where they aren't
         /// null.
         /// </summary>
-        private static IEnumerable<RelKey> KeysOf(EfModel.Entity e, string prefix, int depth, bool total, bool filtered)
+        private static IEnumerable<RelKey> KeysOf(EfModel.Entity e, ColumnPath prefix, int depth, bool total, bool filtered)
         {
             // (filtered: of the rows the query filters keep, where a unique index is one only among those)
             var own = e.KeyColumns != null
@@ -111,12 +145,12 @@ namespace CsVerify.Verifier.Boogie
                 : e.Identifying.Concat(filtered ? e.UniqueWhereFiltered : Enumerable.Empty<List<IPropertySymbol>>()).Where(s => s.Count > 0).Select(s => s.Select(p => p.Name).ToList()).ToList();
             foreach (var key in own)
             {
-                yield return new RelKey { Columns = key.Select(c => prefix + c).ToHashSet(), Total = total && key.All(c => ColumnNamed(e, c) is { NotNull: true }) };
+                yield return new RelKey { Columns = key.Select(c => prefix.Then(c)).ToHashSet(), Total = total && key.All(c => ColumnNamed(e, c) is { NotNull: true }) };
             }
             // (and its unique indexes that are keys among the rows their filters keep)
             foreach (var (columns, unless, whereFiltered) in e.KeysUnless.Where(k => filtered || !k.whereFiltered))
             {
-                yield return new RelKey { Columns = columns.Select(c => prefix + c).ToHashSet(), Total = false, Unless = unless.Select(u => (prefix + u.column, u.value)).ToList() };
+                yield return new RelKey { Columns = columns.Select(c => prefix.Then(c)).ToHashSet(), Total = false, Unless = unless.Select(u => (prefix.Then(u.column), u.value)).ToList() };
             }
             if (depth >= 3)
             {
@@ -133,8 +167,8 @@ namespace CsVerify.Verifier.Boogie
                 }
                 foreach (var key in own.Where(k => columns.All(k.Contains)))
                 {
-                    var rest = key.Where(c => !columns.Contains(c)).Select(c => prefix + c).ToList();
-                    foreach (var k in KeysOf(to, prefix + nav.Name + ".", depth + 1, false, filtered))
+                    var rest = key.Where(c => !columns.Contains(c)).Select(c => prefix.Then(c)).ToList();
+                    foreach (var k in KeysOf(to, prefix.Then(nav.Name), depth + 1, false, filtered))
                     {
                         yield return new RelKey { Columns = rest.Concat(k.Columns).ToHashSet(), Total = false, Unless = k.Unless };
                     }
@@ -144,7 +178,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 if (KernelTypes.Ef.EntityOf(nav.Type) is EfModel.Entity t && !ReferenceEquals(t, e))
                 {
-                    foreach (var k in KeysOf(t, prefix + nav.Name + ".", depth + 1, false, filtered))
+                    foreach (var k in KeysOf(t, prefix.Then(nav.Name), depth + 1, false, filtered))
                     {
                         yield return k;
                     }
@@ -191,7 +225,7 @@ namespace CsVerify.Verifier.Boogie
             // (through a one-to-many navigation: rows of the table of what it holds, with that table's keys)
             if (NavigatedTable(c) is DbTable held)
             {
-                return new Rel { Table = held.Entity, Keys = KeysOf(held.Entity, "", 0, true, filtered: !held.IgnoreFilters).ToList() };
+                return new Rel { Table = held.Entity, Keys = KeysOf(held.Entity, ColumnPath.Row, 0, true, filtered: !held.IgnoreFilters).ToList() };
             }
             var args = c.Arguments.OrderBy(a => a.Parameter.Ordinal).Where(a => !IsToken(a.Parameter.Type)).ToList();
             var r = RelOf(args[0].Value)?.Copy();
@@ -208,7 +242,7 @@ namespace CsVerify.Verifier.Boogie
                     // (the columns among the sort keys: a key that is no column, a ?? b, sorts by what it sorts by, and leaves
                     // its ties to the keys after it; the order is fixed where those columns hold a key of the rows)
                     var col = PureLambda(args[1].Value) is var (body, p, _) && p != null ? ColumnOf(body, p, r) : null;
-                    var sorted = c.TargetMethod.Name.StartsWith("Then") ? r.Order?.ToList() ?? new List<string>() : new List<string>();
+                    var sorted = c.TargetMethod.Name is "ThenBy" or "ThenByDescending" ? r.Order?.ToList() ?? new List<ColumnPath>() : new List<ColumnPath>();
                     if (col != null)
                     {
                         sorted.Add(col);
@@ -223,7 +257,7 @@ namespace CsVerify.Verifier.Boogie
                     return r;
                 // (every row, the ones the query filters drop too: the keys that hold of them all)
                 case "IgnoreQueryFilters":
-                    r.Keys = KeysOf(r.Table, "", 0, true, filtered: false).ToList();
+                    r.Keys = KeysOf(r.Table, ColumnPath.Row, 0, true, filtered: false).ToList();
                     return r;
                 case "Skip" or "Take" or "AsNoTracking" or "AsNoTrackingWithIdentityResolution" or "AsTracking" or "Include" or "ThenInclude" or "AsSplitQuery" or
                     "AsSingleQuery" or "IgnoreAutoIncludes" or "TagWith" or "TagWithCallSite":
@@ -244,10 +278,10 @@ namespace CsVerify.Verifier.Boogie
             foreach (var c in Conjuncts(Unconverted(body)))
             {
                 if (c is IBinaryOperation { OperatorKind: BinaryOperatorKind.Equals } eq &&
-                    (FixedColumn(eq.LeftOperand, eq.RightOperand, p, r) ?? FixedColumn(eq.RightOperand, eq.LeftOperand, p, r)) is string col)
+                    (FixedColumn(eq.LeftOperand, eq.RightOperand, p, r) ?? FixedColumn(eq.RightOperand, eq.LeftOperand, p, r)) is ColumnPath col)
                 {
                     r.Constant.Add(col);
-                    r.Fixed[col] = PathOf(eq.LeftOperand, p, r) == col ? eq.RightOperand : eq.LeftOperand;
+                    r.Fixed[col] = col.Equals(PathOf(eq.LeftOperand, p, r)) ? eq.RightOperand : eq.LeftOperand;
                 }
                 // (a column that isn't a value: the rows left are among those an index's filter [C] <> v keeps)
                 else if (c is IBinaryOperation { OperatorKind: BinaryOperatorKind.NotEquals } ne)
@@ -255,7 +289,7 @@ namespace CsVerify.Verifier.Boogie
                     foreach (var (column, value) in new[] { (ne.LeftOperand, ne.RightOperand), (ne.RightOperand, ne.LeftOperand) })
                     {
                         if (!value.DescendantsAndSelf().OfType<IParameterReferenceOperation>().Any(x => SymbolEqualityComparer.Default.Equals(x.Parameter, p)) &&
-                            PathOf(column, p, r) is { Length: > 0 } path && ColumnAt(r.Table, path) is { Scalar: true })
+                            PathOf(column, p, r) is { IsRow: false } path && ColumnAt(r.Table, path) is { Scalar: true })
                         {
                             r.Not.Add((path, value));
                         }
@@ -282,7 +316,7 @@ namespace CsVerify.Verifier.Boogie
                     try
                     {
                         met = r.Fixed.TryGetValue(column, out var to) ? IsValue(to, value, false)
-                            : r.Not.Where(n => n.column == column).Select(n => IsValue(n.value, value, true)).FirstOrDefault(x => x != null);
+                            : r.Not.Where(n => n.column.Equals(column)).Select(n => IsValue(n.value, value, true)).FirstOrDefault(x => x != null);
                     }
                     catch (NotTranslated)
                     {
@@ -306,16 +340,16 @@ namespace CsVerify.Verifier.Boogie
         /// That a value of the program's is (or isn't) the value an index's filter leaves out, as the model names it
         /// (EfRuntimeModel.Index.Excluded); null where that can't be said.
         /// </summary>
-        private KExpr IsValue(IOperation operand, string value, bool equal)
+        private KExpr IsValue(IOperation operand, EfRuntimeModel.StoredValue value, bool equal)
         {
             var v = Unconverted(operand);
             bool isNull = v.ConstantValue is { HasValue: true, Value: null };
-            switch (value)
+            switch (value.Kind)
             {
                 // (no value is stored as it: a row equal to a value isn't one of it; nor is one that isn't it, null or not)
-                case "none":
+                case EfRuntimeModel.StoredValue.Kinds.None:
                     return equal ? null : KLit.True;
-                case "null":
+                case EfRuntimeModel.StoredValue.Kinds.Null:
                     return equal ? (isNull ? KLit.True : null) : KLit.True;
             }
             if (isNull || v.Type == null || v.Type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T })
@@ -323,16 +357,15 @@ namespace CsVerify.Verifier.Boogie
                 return null;
             }
             KExpr same;
-            if (value == "default" && v.Type.IsValueType)
+            if (value.Kind == EfRuntimeModel.StoredValue.Kinds.Default && v.Type.IsValueType)
             {
                 same = Eq(Expr(v), KernelTypes.Default(v.Type));
             }
-            else if (value.StartsWith("number:") && (IsIntegral(v.Type) || v.Type.TypeKind == TypeKind.Enum))
+            else if (value.Kind == EfRuntimeModel.StoredValue.Kinds.Number && (IsIntegral(v.Type) || v.Type.TypeKind == TypeKind.Enum))
             {
-                var n = System.Numerics.BigInteger.Parse(value.Substring("number:".Length), System.Globalization.CultureInfo.InvariantCulture);
-                same = Eq(Expr(v), new KLit(n.Sign < 0 ? "(" + n + ")" : n.ToString()));
+                same = Eq(Expr(v), KLit.Of(value.Number));
             }
-            else if (value == "string:" && IsString(v.Type))
+            else if (value.Kind == EfRuntimeModel.StoredValue.Kinds.EmptyString && IsString(v.Type))
             {
                 same = Eq(new KOp("slen", Expr(v)), KLit.Zero);
             }
@@ -347,8 +380,8 @@ namespace CsVerify.Verifier.Boogie
         private Rel Projected(Rel r, IOperation selector)
         {
             // (its members' columns, of the rows it maps)
-            var projection = new Dictionary<string, string>();
-            string value = null;
+            var projection = new Dictionary<string, ColumnPath>();
+            ColumnPath value = null;
             // (which columns its members are doesn't depend on what else it does: a selector that makes an object too)
             if (LambdaBody(selector) is var (body, p) && p != null)
             {
@@ -360,7 +393,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     foreach (var init in inits.OfType<ISimpleAssignmentOperation>())
                     {
-                        if (init.Target is IPropertyReferenceOperation member && PathOf(init.Value, p, r) is string path)
+                        if (init.Target is IPropertyReferenceOperation member && PathOf(init.Value, p, r) is ColumnPath path)
                         {
                             projection[member.Property.Name] = path;
                         }
@@ -369,7 +402,7 @@ namespace CsVerify.Verifier.Boogie
                     {
                         foreach (var a in made.Arguments)
                         {
-                            if (PathOf(a.Value, p, r) is string path)
+                            if (PathOf(a.Value, p, r) is ColumnPath path)
                             {
                                 projection[a.Parameter.Name] = path;
                             }
@@ -401,27 +434,27 @@ namespace CsVerify.Verifier.Boogie
         /// A column's value of a query's element, where the element has it: the row's, or a projection's member that is
         /// the column or a navigation on the way to it. With what must not be null on the way (guards). Else null.
         /// </summary>
-        private KExpr ColumnOfElement(Rel r, string path, KExpr elem, ITypeSymbol elemType, List<KExpr> guards, out int navigations)
+        private KExpr ColumnOfElement(Rel r, ColumnPath path, KExpr elem, ITypeSymbol elemType, List<KExpr> guards, out int navigations)
         {
             // (navigations: how many of an entity's the value is read through, which a context that tracks it may hold otherwise)
             navigations = 0;
             var cur = elem;
             var type = elemType;
-            var rest = path;
+            var names = path.Names;
             if (r.Projected)
             {
-                if (r.Projection.Count == 0 && r.ProjectedValue is string whole && (path == whole || whole.Length == 0 || path.StartsWith(whole + ".")))
+                if (r.Projection.Count == 0 && r.ProjectedValue is ColumnPath whole && whole.RestOf(path) is { } after)
                 {
-                    rest = path == whole ? "" : whole.Length == 0 ? path : path.Substring(whole.Length + 1);
+                    names = after;
                 }
-                else if (r.Projection.FirstOrDefault(m => path == m.Value || m.Value.Length == 0 || path.StartsWith(m.Value + ".")) is { Key: { } member } via &&
+                else if (r.Projection.FirstOrDefault(m => m.Value.RestOf(path) != null) is { Key: { } member } via &&
                          elemType.GetMembers(member).OfType<IPropertySymbol>().FirstOrDefault() is IPropertySymbol mp && IsField(mp))
                 {
                     _p.AddField(mp.OriginalDefinition);
                     cur = Column(mp, cur);
                     type = mp.Type;
-                    rest = path == via.Value ? "" : via.Value.Length == 0 ? path : path.Substring(via.Value.Length + 1);
-                    if (rest.Length > 0)
+                    names = via.Value.RestOf(path);
+                    if (names.Count > 0)
                     {
                         guards.Add(NotNull(cur));
                     }
@@ -431,12 +464,7 @@ namespace CsVerify.Verifier.Boogie
                     return null;
                 }
             }
-            if (rest.Length == 0)
-            {
-                return cur;
-            }
-            var names = rest.Split('.');
-            for (int k = 0; k < names.Length; k++)
+            for (int k = 0; k < names.Count; k++)
             {
                 if (type is not INamedTypeSymbol named || EfModel.PropertiesOf(named).FirstOrDefault(x => x.Name == names[k]) is not IPropertySymbol step || !IsField(step))
                 {
@@ -445,7 +473,7 @@ namespace CsVerify.Verifier.Boogie
                 _p.AddField(step.OriginalDefinition);
                 cur = Column(step, cur);
                 type = step.Type;
-                if (k < names.Length - 1)
+                if (k < names.Count - 1)
                 {
                     guards.Add(NotNull(cur));
                     navigations++;
@@ -507,10 +535,10 @@ namespace CsVerify.Verifier.Boogie
                 : new[] { op };
 
         /// <summary>
-        /// The table's column a member path from the lambda's parameter names ("" the row itself), through the
+        /// The table's column a member path from the lambda's parameter names (or the row itself), through the
         /// projection the parameter is a row of; else null.
         /// </summary>
-        private static string PathOf(IOperation e, IParameterSymbol p, Rel r)
+        private static ColumnPath PathOf(IOperation e, IParameterSymbol p, Rel r)
         {
             var names = new List<string>();
             var at = Unconverted(e);
@@ -536,10 +564,10 @@ namespace CsVerify.Verifier.Boogie
             {
                 return null;
             }
-            string root;
+            ColumnPath root;
             if (!r.Projected)
             {
-                root = "";
+                root = ColumnPath.Row;
             }
             else if (r.Projection.Count > 0 && names.Count > 0 && r.Projection.TryGetValue(names[0], out var member))
             {
@@ -554,15 +582,19 @@ namespace CsVerify.Verifier.Boogie
             {
                 return null;
             }
-            return string.Join(".", new[] { root }.Concat(names).Where(x => x.Length > 0));
+            return root.Then(names);
         }
 
         /// <summary>The column a path names, of the table's entity or one its navigations lead to; else null.</summary>
-        private static RelColumn ColumnAt(EfModel.Entity table, string path)
+        private static RelColumn ColumnAt(EfModel.Entity table, ColumnPath path)
         {
+            if (path.IsRow)
+            {
+                return null;
+            }
             var owner = table;
-            var names = path.Split('.');
-            for (int k = 0; k < names.Length - 1; k++)
+            var names = path.Names;
+            for (int k = 0; k < names.Count - 1; k++)
             {
                 var nav = owner.References.FirstOrDefault(x => x.Name == names[k]);
                 owner = nav == null ? null : KernelTypes.Ef.EntityOf(nav.Type);
@@ -571,31 +603,31 @@ namespace CsVerify.Verifier.Boogie
                     return null;
                 }
             }
-            return ColumnNamed(owner, names[^1]);
+            return ColumnNamed(owner, names[names.Count - 1]);
         }
 
         /// <summary>A column a key lambda orders by: one of the row, a scalar, a string or a converted one.</summary>
-        private static string ColumnOf(IOperation body, IParameterSymbol p, Rel r) =>
-            PathOf(body, p, r) is string path && path.Length > 0 && ColumnAt(r.Table, path) is { Scalar: true } ? path : null;
+        private static ColumnPath ColumnOf(IOperation body, IParameterSymbol p, Rel r) =>
+            PathOf(body, p, r) is { IsRow: false } path && ColumnAt(r.Table, path) is { Scalar: true } ? path : null;
 
         /// <summary>
         /// The column a value not of the row is compared to, where that fixes it: a scalar column (RelColumn.Scalar), NOT NULL or
         /// compared to a value not null (a null matches each row whose column is null). How .NET compares them doesn't
         /// matter: the database finds the row as it keeps the index unique, by the column's collation or its stored value.
         /// </summary>
-        private string FixedColumn(IOperation column, IOperation value, IParameterSymbol p, Rel r)
+        private ColumnPath FixedColumn(IOperation column, IOperation value, IParameterSymbol p, Rel r)
         {
             if (value.DescendantsAndSelf().OfType<IParameterReferenceOperation>().Any(x => SymbolEqualityComparer.Default.Equals(x.Parameter, p)) ||
-                PathOf(column, p, r) is not string path || path.Length == 0 || ColumnAt(r.Table, path) is not { Scalar: true } col)
+                PathOf(column, p, r) is not { IsRow: false } path || ColumnAt(r.Table, path) is not { Scalar: true } col)
             {
                 return null;
             }
             var v = Unconverted(value);
             bool notNull = v.Type is { IsValueType: true } vt && vt.OriginalDefinition.SpecialType != SpecialType.System_Nullable_T ||
                            v.Type is { IsReferenceType: true } && v.Syntax != null && v.Syntax.SyntaxTree == _model.SyntaxTree &&
-                           _model.GetTypeInfo(v.Syntax).Nullability.FlowState == NullableFlowState.NotNull;
+                           TypeAt(v.Syntax).Nullability.FlowState == NullableFlowState.NotNull;
             // (through a navigation, a column is null where the navigation is: only a value not null fixes it there)
-            return !path.Contains('.') && col.NotNull || notNull ? path : null;
+            return path.Names.Count == 1 && col.NotNull || notNull ? path : null;
         }
     }
 }

@@ -366,17 +366,17 @@ namespace CsVerify.Verifier.Boogie
                     }
                     int fixedCount = lp.Patterns.Length - (slice >= 0 ? 1 : 0);
                     var len = Length(v);
-                    KExpr cond = AndAlso(NotNull(v), new KOp(slice >= 0 ? ">=" : "==", len, new KLit(fixedCount.ToString())));
+                    KExpr cond = AndAlso(NotNull(v), new KOp(slice >= 0 ? ">=" : "==", len, KLit.Of(fixedCount)));
                     // (.. var rest: a new array of the elements between, as C#'s GetSubArray makes; where v doesn't match
                     // the length, an empty one nothing reads)
                     if (sliceInSpec)
                     {
-                        Bind(((IDeclarationPatternOperation)slicePattern).DeclaredSymbol as ILocalSymbol, new KOp("$slice", v, new KLit(slice.ToString()), Minus(len, new KLit(fixedCount.ToString()))), mode);
+                        Bind(((IDeclarationPatternOperation)slicePattern).DeclaredSymbol as ILocalSymbol, new KOp("$slice", v, KLit.Of(slice), Minus(len, KLit.Of(fixedCount))), mode);
                     }
                     else if (slicePattern != null)
                     {
-                        var between = Ite(cond, Minus(len, new KLit(fixedCount.ToString())), KLit.Zero);
-                        var rest = CopyOf(v, new KLit(slice.ToString()), between, type, lp.Syntax);
+                        var between = Ite(cond, Minus(len, KLit.Of(fixedCount)), KLit.Zero);
+                        var rest = CopyOf(v, KLit.Of(slice), between, type, lp.Syntax);
                         cond = AndAlso(cond, Pattern(slicePattern, rest, type, mode));
                     }
                     for (int k = 0; k < lp.Patterns.Length; k++)
@@ -385,7 +385,7 @@ namespace CsVerify.Verifier.Boogie
                         {
                             continue;
                         }
-                        KExpr index = slice < 0 || k < slice ? new KLit(k.ToString()) : Minus(len, new KLit((lp.Patterns.Length - k).ToString()));
+                        KExpr index = slice < 0 || k < slice ? KLit.Of(k) : Minus(len, KLit.Of(lp.Patterns.Length - k));
                         var element = new KElem
                         {
                             Array = v,

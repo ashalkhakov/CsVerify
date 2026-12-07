@@ -123,6 +123,7 @@ namespace CsVerify.Verifier
                 e.KeyColumns = new List<(List<string>, bool)>();
                 e.KeysUnless.Clear();
                 e.Columns.Clear();
+                e.Generated = new HashSet<IPropertySymbol>(SymbolEqualityComparer.Default);
                 if (r.Key is { Count: > 0 })
                 {
                     e.KeyColumns.Add((r.Key, false));
@@ -180,6 +181,10 @@ namespace CsVerify.Verifier
                     if (p.Converted)
                     {
                         e.Converted.Add(def);
+                    }
+                    if (p.Generated)
+                    {
+                        e.Generated.Add(def);
                     }
                     if (p.Token)
                     {
@@ -264,9 +269,9 @@ namespace CsVerify.Verifier
         /// a value the model knows (Index.Excluded) leaves it among the rows that don't hold that value there (unless).
         /// Any other: nothing.
         /// </summary>
-        private static IndexFilter FilterKind(EfRuntimeModel.Index ix, EfRuntimeModel.Entity e, out List<(string column, string value)> unless)
+        private static IndexFilter FilterKind(EfRuntimeModel.Index ix, EfRuntimeModel.Entity e, out List<(string column, EfRuntimeModel.StoredValue value)> unless)
         {
-            unless = new List<(string, string)>();
+            unless = new List<(string, EfRuntimeModel.StoredValue)>();
             if (string.IsNullOrWhiteSpace(ix.Filter))
             {
                 return IndexFilter.None;

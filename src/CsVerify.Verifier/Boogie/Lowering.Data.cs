@@ -21,7 +21,7 @@ namespace CsVerify.Verifier.Boogie
 
         private void BindInCode(ILocalSymbol l, KExpr v)
         {
-            Emit(KAssign.Of(Declare(Local(l), l.Type), v));
+            Emit(KAssign.Of(Declare(l, l.Type), v));
             // (a value a pattern binds is valid, as every data value is: its invariant was proved where it was built)
             if (HasInvariants(l.Type))
             {
@@ -159,6 +159,20 @@ namespace CsVerify.Verifier.Boogie
                 // (Array.Empty<T>(): an empty array, the same each time)
                 case IInvocationOperation { TargetMethod: { Name: "Empty", IsStatic: true, ContainingType.SpecialType: SpecialType.System_Array }, Arguments.Length: 0 }:
                     return new KOp("$aempty");
+                // (Guid.NewGuid(): a Guid there wasn't, as a new object is one there wasn't: not Guid.Empty, its id's
+                // object not allocated before, and allocated now)
+                case IInvocationOperation { TargetMethod: { Name: "NewGuid", IsStatic: true }, Arguments.Length: 0 } ng when !mode.InSpec && IsOpaqueId(ng.TargetMethod.ContainingType):
+                {
+                    // (a variable of its own: a Guid variable's is a Guid there is, and this one is not yet)
+                    var made = new KVar("t$" + _temps++);
+                    _p.AddLocal(KLocal.Of(made.Name, "int"));
+                    Emit(KHavoc.Of(made.Name));
+                    Emit(KAssume.Of(AndAlso(Ne(made, KLit.Zero), Not(Sel(AllocMap, new KOp(GuidObject, made))))));
+                    _p.AddModifies(AllocMap);
+                    _p.AddAnyWrite(AllocMap);
+                    Emit(KRow.Of(AllocMap, null, Store(new KVar(AllocMap), new KOp(GuidObject, made), KLit.True)));
+                    return made;
+                }
                 // (Enumerable.Empty<T>(), as a value: a sequence of none, which is some object; read as a query, QueryCore's)
                 case IInvocationOperation { TargetMethod: { Name: "Empty", IsStatic: true }, Arguments.Length: 0 } none when IsEnumerableCall(none.TargetMethod):
                     return new KOp("$qempty");
@@ -217,12 +231,12 @@ namespace CsVerify.Verifier.Boogie
             int rank = ((IArrayTypeSymbol)gli.Type).Rank;
             var a = Lower(gli, mode);
             var d = Lower(gl.Arguments[0].Value, mode);
-            KExpr len = new KOp("$dim", a, new KLit((rank - 1).ToString()));
+            KExpr len = new KOp("$dim", a, KLit.Of(rank - 1));
             for (int k = rank - 2; k >= 0; k--)
             {
-                len = Ite(Eq(d, new KLit(k.ToString())), new KOp("$dim", a, new KLit(k.ToString())), len);
+                len = Ite(Eq(d, KLit.Of(k)), new KOp("$dim", a, KLit.Of(k)), len);
             }
-            return Defined(AndAlso(NotNull(a), AndAlso(Le(KLit.Zero, d), Lt(d, new KLit(rank.ToString())))), len,
+            return Defined(AndAlso(NotNull(a), AndAlso(Le(KLit.Zero, d), Lt(d, KLit.Of(rank)))), len,
                            "CSV1003", gl.Syntax, $"dimension in '{gl.Syntax}' might be out of range", mode.InSpec);
         }
 
@@ -237,7 +251,7 @@ namespace CsVerify.Verifier.Boogie
                     KExpr len = new KOp("$dim", a, KLit.Zero);
                     for (int k = 1; k < ((IArrayTypeSymbol)ml.Instance.Type).Rank; k++)
                     {
-                        len = Times(len, new KOp("$dim", a, new KLit(k.ToString())));
+                        len = Times(len, new KOp("$dim", a, KLit.Of(k)));
                     }
                     return Defined(NotNull(a), len, "CSV1013", ml.Syntax, $"'{ml.Instance.Syntax}' might be null in '{ml.Syntax}'", mode.InSpec);
                 }
@@ -265,14 +279,23 @@ namespace CsVerify.Verifier.Boogie
                     return new KOp(function, Lower(vp.Instance, mode));
                 // (a tuple written here: a value of its elements; an element of one: a function of it)
                 // (a GroupBy group's Key: its first element's key)
-                case IPropertyReferenceOperation { Property.Name: "Key", Instance: ILocalReferenceOperation gk } when IsLinqGroup(gk.Type):
+                case IPropertyReferenceOperation { Property.Name: "Key", Instance: ILocalReferenceOperation gk } when IsLinqGroup(gk.Type) && _groups.ContainsKey(gk.Local):
                     return GroupKey(gk.Local);
                 // (the first group's key: its first element's; no group, it throws)
                 case IPropertyReferenceOperation { Property.Name: "Key", Instance: IInvocationOperation { TargetMethod.Name: "First", Arguments.Length: 1 } fg } when IsLinqGroup(fg.Type) &&
-                        Unconverted(fg.Arguments[0].Value) is IInvocationOperation gb && IsEnumerableCall(gb.TargetMethod) && gb.TargetMethod.Name == "GroupBy" && gb.Arguments.Length == 2 && !mode.InSpec:
+                        Unconverted(fg.Arguments[0].Value) is IInvocationOperation gb && IsEnumerableCall(gb.TargetMethod) && gb.TargetMethod.Name == "GroupBy" && gb.Arguments.Length == 2 && !mode.InSpec && OfDatabase(gb):
                     return FirstGroupKey(gb, fg);
-                case IPropertyReferenceOperation jrm when jrm.Instance is ILocalReferenceOperation jrl && _joinRows.ContainsKey(jrl.Local) && JoinRowMember(jrm) is KExpr jrv:
-                    return jrv;
+                // (a group's key: the value's)
+                case IPropertyReferenceOperation { Property.Name: "Key", Instance: { } keyed } ofGroup when IsLinqGroup(keyed.Type) && InSubset(ofGroup.Type):
+                {
+                    var key = GroupKey(Lower(keyed, mode), ofGroup.Type);
+                    // (of TKey's nullability, which the key selector's return is checked against)
+                    if (!mode.InSpec && IsNullable(ofGroup.Type) && NotNullable(ofGroup.Type))
+                    {
+                        Emit(KAssume.Of(NotNull(key)));
+                    }
+                    return key;
+                }
                 case IPropertyReferenceOperation ap when ap.Instance != null && ap.Instance.Type?.IsAnonymousType == true && IsTuple(ap.Instance.Type) && PartIndex(ap.Instance.Type, ap.Property.Name) is int pi && pi >= 0:
                     return TupleItem(Lower(ap.Instance, mode), ap.Instance.Type, pi);
                 // (a pointer's or a memory view's ghost property: a function of it)
@@ -328,7 +351,7 @@ namespace CsVerify.Verifier.Boogie
                 // (string.Empty: the empty string)
                 case IFieldReferenceOperation { Instance: null, Field: { Name: "Empty", ContainingType.SpecialType: SpecialType.System_String } }:
                     return new KVar(_literal?.Invoke("") ?? throw new NotTranslated("a string literal"));
-                // (Guid.Empty: the id 0; a new Guid's isn't known, so it may be it)
+                // (Guid.Empty: the id 0)
                 case IFieldReferenceOperation { Instance: null, Field.Name: "Empty" } ge when IsOpaqueId(ge.Field.ContainingType):
                     return KLit.Zero;
                 case IFieldReferenceOperation tf when tf.Instance != null && IsTuple(tf.Instance.Type) && tf.Field.ContainingType is INamedTypeSymbol { IsTupleType: true } tt &&
@@ -373,6 +396,9 @@ namespace CsVerify.Verifier.Boogie
                 // (a struct made without a constructor of its own, default(S): its default value)
                 case IDefaultValueOperation sd when IsStruct(sd.Type):
                     return StructDefault(sd.Type);
+                // (default(Guid): Guid.Empty, the id 0)
+                case IDefaultValueOperation gd when IsOpaqueId(gd.Type):
+                    return KLit.Zero;
                 // (default(T) of another type of the kernel's, int? or a reference: null, 0, false; ?. makes one)
                 case IDefaultValueOperation dd when dd.Type != null && (IsNullableValue(dd.Type) || Scalar(dd.Type) || IsNullable(dd.Type)) && !IsMemValue(dd.Type):
                     return Default(dd.Type);
@@ -1310,7 +1336,7 @@ namespace CsVerify.Verifier.Boogie
                 KExpr any = KLit.False, aKnown = KLit.False, bKnown = KLit.False;
                 foreach (var c in cases)
                 {
-                    var tag = "$is." + CaseName(c).Substring(3);
+                    var tag = CaseTest(c);
                     aKnown = OrElse(aKnown, new KOp(tag, a));
                     bKnown = OrElse(bKnown, new KOp(tag, b));
                     KExpr all = AndAlso(new KOp(tag, a), new KOp(tag, b));

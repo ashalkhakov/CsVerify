@@ -30,6 +30,8 @@ namespace CsVerify.Verifier.Boogie
         {
             public int Head;
             public string Array, Index;
+            /// <summary>An array's or a string's: the variable its length is read into where the loop begins (declared there).</summary>
+            public string Length;
             public ITypeSymbol Type, Element;
             public bool String;
             /// <summary>Over a collection (null: an array or a string).</summary>
@@ -47,12 +49,12 @@ namespace CsVerify.Verifier.Boogie
             /// variable), into the map Mat of Count elements.</summary>
             public IOperation Query;
             public ILocalSymbol GroupOf;
-            /// <summary>A GroupJoin's group of a row (the loop over row.os): the row's variable.</summary>
-            public ILocalSymbol JoinGroupOf;
             public string Mat, Count;
             public SyntaxNode At;
         }
 
+        /// <summary>The loops whose enumerator's Current was reported as not modeled.</summary>
+        private readonly HashSet<SyntaxNode> _currentUnknownAt = new HashSet<SyntaxNode>();
         private readonly Dictionary<CaptureId, ForEach> _forEach = new Dictionary<CaptureId, ForEach>();
         private readonly Dictionary<int, ForEach> _forEachAt = new Dictionary<int, ForEach>();
         private readonly Dictionary<ILocalSymbol, ForEach> _forEachOf = new Dictionary<ILocalSymbol, ForEach>(SymbolEqualityComparer.Default);
@@ -63,7 +65,7 @@ namespace CsVerify.Verifier.Boogie
         {
             foreach (var fs in _decl.DescendantNodes().OfType<CommonForEachStatementSyntax>())
             {
-                if (!(_model.GetOperation(fs) is IForEachLoopOperation fo))
+                if (!(OperationAt(fs) is IForEachLoopOperation fo))
                 {
                     continue;
                 }
@@ -110,7 +112,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     throw new NotTranslated("a foreach over a dictionary not by its pairs");
                 }
-                var conv = Microsoft.CodeAnalysis.CSharp.CSharpExtensions.GetForEachStatementInfo(_model, fs).ElementConversion;
+                var conv = Microsoft.CodeAnalysis.CSharp.CSharpExtensions.GetForEachStatementInfo(ModelAt(fs), fs).ElementConversion;
                 var target = fo.Locals.FirstOrDefault()?.Type;
                 if (!(conv.IsIdentity || conv.IsImplicit && conv.IsNumeric && IsIntegral(element) && target != null && IsIntegral(target)))
                 {
@@ -129,6 +131,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     Head = head.Ordinal,
                     Array = Declare($"fe${n}$a", collection.Type),
+                    Length = $"fe${n}$n",
                     Index = Declare($"fe${n}$i", _model.Compilation.GetSpecialType(SpecialType.System_Int32)),
                     Type = collection.Type,
                     Element = element,
@@ -197,6 +200,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 Head = head.Ordinal,
                 Array = Declare($"fe${n}$a", collection.Type),
+                Length = $"fe${n}$n",
                 Index = Declare($"fe${n}$i", _model.Compilation.GetSpecialType(SpecialType.System_Int32)),
                 Type = collection.Type,
                 Element = element,
@@ -238,7 +242,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 throw new NotTranslated("an await foreach without its enumerator");
             }
-            var info = Microsoft.CodeAnalysis.CSharp.CSharpExtensions.GetForEachStatementInfo(_model, fs);
+            var info = Microsoft.CodeAnalysis.CSharp.CSharpExtensions.GetForEachStatementInfo(ModelAt(fs), fs);
             if (!info.ElementConversion.IsIdentity || !InSubset(info.ElementType))
             {
                 throw new NotTranslated("an await foreach of " + info.ElementType);
@@ -357,7 +361,7 @@ namespace CsVerify.Verifier.Boogie
                 return CurrentOf(fe);
             }
             // (through the enumerator: what it gives isn't known; a dictionary's, a pair it has)
-            if (!_p.Warnings.Any(w => w.Message.Contains("'Current'") && w.Span.Equals(fe.At.GetLocation().GetLineSpan())))
+            if (_currentUnknownAt.Add(fe.At))
             {
                 _p.AddWarning(new VerificationDiagnostic("CSV1900", false, "property 'Current' of Enumerator is not modeled; its value is unknown", fe.At.GetLocation().GetLineSpan()));
             }
@@ -366,7 +370,7 @@ namespace CsVerify.Verifier.Boogie
             if (fe.View == "Keys")
             {
                 // (a key it has: never null)
-                Emit(KAssume.Of(Sel(ModelOf("Domain", fe.Collection).Name, new KVar(fe.Array), Keyed(new KVar(v), fe.Element))));
+                Emit(KAssume.Of(Sel(ModelOf("Domain", fe.Collection).Name, new KVar(fe.Array), Key(new KVar(v), fe.Element))));
                 if (fe.Element.IsReferenceType)
                 {
                     Emit(KAssume.Of(NotNull(new KVar(v))));
@@ -382,16 +386,16 @@ namespace CsVerify.Verifier.Boogie
             }
             else if (CollectionKind(fe.Collection) == "Dictionary")
             {
-                var key = Pair(new KVar(v), fe.Element, "Key");
+                var key = Key(Pair(new KVar(v), fe.Element, "Key"), fe.Collection.TypeArguments[0]);
                 var value = Pair(new KVar(v), fe.Element, "Value");
                 Emit(KAssume.Of(
                 AndAlso(Sel(ModelOf("Domain", fe.Collection).Name, new KVar(fe.Array), key),
-                             Eq(Sel(ModelOf("Entries", fe.Collection).Name, new KVar(fe.Array), key), value))));
+                             Eq(FromItem(Sel(ModelOf("Entries", fe.Collection).Name, new KVar(fe.Array), key), fe.Collection.TypeArguments[1]), value))));
             }
             // (a set's: one of its members, as the version at the start has them, in some order)
             else if (CollectionKind(fe.Collection) == "HashSet")
             {
-                Emit(KAssume.Of(Sel(ModelOf("Members", fe.Collection).Name, new KVar(fe.Array), Keyed(new KVar(v), fe.Element))));
+                Emit(KAssume.Of(Sel(ModelOf("Members", fe.Collection).Name, new KVar(fe.Array), Key(new KVar(v), fe.Element))));
             }
             return new KVar(v);
         }
@@ -405,7 +409,7 @@ namespace CsVerify.Verifier.Boogie
             return new KOp(member == "Key" ? "$kvp.Key." + k : "$kvp.Value." + v, pair);
         }
 
-        private static KExpr CurrentOf(ForEach fe) => fe.Collection != null ? Sel(ModelOf("Items", fe.Collection).Name, new KVar(fe.Array), new KVar(fe.Index)) :
+        private static KExpr CurrentOf(ForEach fe) => fe.Collection != null ? ListItem(fe.Collection, new KVar(fe.Array), new KVar(fe.Index)) :
             new KElem
             {
                 String = fe.String,
@@ -422,7 +426,7 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         private bool ChangesNoList(SyntaxNode body, bool trackerToo = false, CommonForEachStatementSyntax loop = null)
         {
-            var ops = body.DescendantNodesAndSelf().Select(n => _model.GetOperation(n)).Where(o => o != null && !InSpec(o.Syntax)).ToList();
+            var ops = body.DescendantNodesAndSelf().Select(n => OperationAt(n)).Where(o => o != null && !InSpec(o.Syntax)).ToList();
             return ops.All(o => ChangesNoList(o, trackerToo, loop));
         }
 
@@ -454,7 +458,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 return false;
             }
-            foreach (var id in root.DescendantNodes().OfType<IdentifierNameSyntax>().Where(i => i.Identifier.Text == l.Name && SymbolEqualityComparer.Default.Equals(_model.GetSymbolInfo(i).Symbol, l)))
+            foreach (var id in root.DescendantNodes().OfType<IdentifierNameSyntax>().Where(i => i.Identifier.Text == l.Name && SymbolEqualityComparer.Default.Equals(SymbolAt(i).Symbol, l)))
             {
                 bool inLoop = loop.Statement.Span.Contains(id.Span);
                 bool after = id.SpanStart >= loop.Span.End;
@@ -489,7 +493,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     continue;
                 }
-                var built = loop.Statement.DescendantNodes().OfType<IdentifierNameSyntax>().Select(i => _model.GetSymbolInfo(i).Symbol).OfType<ILocalSymbol>()
+                var built = loop.Statement.DescendantNodes().OfType<IdentifierNameSyntax>().Select(i => SymbolAt(i).Symbol).OfType<ILocalSymbol>()
                     .Distinct<ILocalSymbol>(SymbolEqualityComparer.Default).Where(l => BuiltList(l, loop, _decl)).ToList();
                 // (and the collection, which they aren't, as many as where it began)
                 if (built.Count > 0)
@@ -504,15 +508,15 @@ namespace CsVerify.Verifier.Boogie
                 }
                 foreach (var l in built)
                 {
-                    var list = new KVar(Declare(Local(l), l.Type));
+                    var list = new KVar(Declare(l, l.Type));
                     var entry = Declare($"lf${fe.Head}${_entryValues.Count}", _model.Compilation.GetSpecialType(SpecialType.System_Int32));
                     _entryValues.Add((fe.Head, entry, Sel(SizeMap, list)));
                     foreach (var m in ModelsOf((INamedTypeSymbol)l.Type))
                     {
                         _p.Models[m.Name] = m;
                     }
-                    var k = AddsTo(l, loop.Statement, _model);
-                    var fact = Le(Sel(SizeMap, list), Plus(new KVar(entry), k == 1 ? new KVar(fe.Index) : Times(new KLit(k.ToString()), new KVar(fe.Index))));
+                    var k = AddsTo(l, loop.Statement, ModelAt(loop.Statement));
+                    var fact = Le(Sel(SizeMap, list), Plus(new KVar(entry), k == 1 ? new KVar(fe.Index) : Times(KLit.Of(k), new KVar(fe.Index))));
                     if (!_p.Candidates.TryGetValue(fe.Head, out var cands))
                     {
                         _p.Candidates[fe.Head] = cands = new List<KSpec>();
@@ -614,7 +618,7 @@ namespace CsVerify.Verifier.Boogie
                 _entryValues.Add((fe.Head, snap, new KVar(StateMap)));
                 var c = new KVar("c$fe");
                 var j = new KVar("j$fe");
-                var elem = Sel(ModelOf("Items", fe.Collection).Name, new KVar(fe.Array), j);
+                var elem = ListItem(fe.Collection, new KVar(fe.Array), j);
                 var fact = KQuant.ForAll("c$fe", "Ref", KQuant.ForAll("j$fe", "int",
                     Implies(AndAll(new KExpr[] { Le(new KVar(fe.Index), j), Lt(j, LengthOf(fe, true)), Ne(Sel(snap, c, elem), I(EfDetached)) }), Ne(State(c, elem), I(EfDetached)))));
                 if (!_p.Candidates.TryGetValue(fe.Head, out var list))

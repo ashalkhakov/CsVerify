@@ -106,7 +106,13 @@ namespace CsVerify.Verifier.Boogie
         }
 
         /// <summary>What a call's unknown values are charged to: null where nothing is.</summary>
-        private string CallCause(IMethodSymbol m)
+        private string CallCause(IMethodSymbol m) => ChargedTo(m) is (bool library, string member) ? (library ? "library " : "source ") + member : null;
+
+        /// <summary>
+        /// The member a call's unknown values are charged to, and whether it is the library's (one without a contract)
+        /// or the program's (a method without postconditions): null where nothing is.
+        /// </summary>
+        private (bool library, string member)? ChargedTo(IMethodSymbol m)
         {
             if (SpecSymbols.IsSpecClass(m.ContainingType) || m.ContainingNamespace?.ToDisplayString()?.StartsWith("CsVerify") == true)
             {
@@ -123,27 +129,27 @@ namespace CsVerify.Verifier.Boogie
             var c = _contractOf?.Invoke(m.OriginalDefinition);
             if (m.DeclaringSyntaxReferences.Length == 0 && !(c?.OfDelegate ?? false))
             {
-                return "library " + m.OriginalDefinition.ToDisplayString();
+                return (true, m.OriginalDefinition.ToDisplayString());
             }
             if (c == null || c.IsStub || c.IsPure || c.IsLemma || c.Ensures.Count > 0 || c.ThrowEnsures.Count > 0)
             {
                 return null;
             }
-            return "source " + m.OriginalDefinition.ToDisplayString();
+            return (false, m.OriginalDefinition.ToDisplayString());
         }
 
         /// <summary>The library's members the method's code calls, for the report.</summary>
         private void LibraryCalls()
         {
-            if (_p.Result == null || _decl == null || _model == null || !(_model.GetOperation(_decl) is IOperation root))
+            if (_p.Result == null || _decl == null || _model == null || !(OperationAt(_decl) is IOperation root))
             {
                 return;
             }
             foreach (var call in root.DescendantsAndSelf().OfType<Microsoft.CodeAnalysis.Operations.IInvocationOperation>())
             {
-                if (!InSpec(call.Syntax) && CallCause(call.TargetMethod) is string lib && lib.StartsWith("library "))
+                if (!InSpec(call.Syntax) && ChargedTo(call.TargetMethod) is (true, string lib))
                 {
-                    lock (_p.Result.LibraryCalls) _p.Result.AddLibraryCall((lib.Substring("library ".Length), call.Syntax.SyntaxTree.FilePath + ":" + call.Syntax.SpanStart));
+                    lock (_p.Result.LibraryCalls) _p.Result.AddLibraryCall((lib, call.Syntax.SyntaxTree.FilePath + ":" + call.Syntax.SpanStart));
                 }
             }
         }

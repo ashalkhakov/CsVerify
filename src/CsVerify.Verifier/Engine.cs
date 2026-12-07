@@ -61,6 +61,13 @@ namespace CsVerify.Verifier
         public string CachePath;
         /// <summary>Where to write the Boogie program the engine verifies (to read the translation), if anywhere.</summary>
         public string BoogieOut;
+        /// <summary>
+        /// Let the solver reason about products of two variables and quotients by one itself. Off unless asked for:
+        /// its arithmetic is linear, as ATS's constraint solver's is (and Dafny's under --disable-nonlinear-arithmetic),
+        /// and a proof that needs a nonlinear fact states it (CsVerify.Arith's lemmas). On, such proofs need less
+        /// said and are less steady: one that fails may take a moment or all the time it is given.
+        /// </summary>
+        public bool NonlinearArithmetic;
         /// <summary>The program's assembly name (the project's), so that what InternalsVisibleTo grants it is visible.</summary>
         public string AssemblyName = "CsVerifyTarget";
         public List<string> Defines = new List<string>();
@@ -108,6 +115,9 @@ namespace CsVerify.Verifier
         }
 
         public int Line => Span.StartLinePosition.Line + 1;
+
+        /// <summary>Of an inferred fact that didn't hold (Checks.Candidate, never reported): the program's line it is on.</summary>
+        internal int FactLine;
 
         /// <summary>
         /// For a failed obligation, where the unknown values its condition mentions come from (the library report):
@@ -771,75 +781,7 @@ namespace CsVerify.Verifier
                 bases = bases.Append(ContractOf(made));
             }
             c.Inherit(spec != null ? Contract.Read(spec, _compilation) : null, bases.ToList());
-            if (key.MethodKind == MethodKind.AnonymousFunction)
-            {
-                foreach (var (filter, body) in FilteredBefore(key))
-                {
-                    c.Aliases.Add(filter);
-                    c.Requires.Add(body);
-                    c.Evaluated.Add(body);
-                }
-            }
             return c;
-        }
-
-        /// <summary>
-        /// A LINQ to Objects lambda given what passed a filter before it (Where(p).Select(f), through orders and pages): each
-        /// filter's predicate, its parameter this lambda's (an alias), that reads nothing but its parameter. LINQ applies the
-        /// lambda to those elements only (#129).
-        /// </summary>
-        private IEnumerable<(IMethodSymbol filter, IOperation body)> FilteredBefore(IMethodSymbol lambda)
-        {
-            if (lambda.Parameters.Length != 1 || lambda.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is not AnonymousFunctionExpressionSyntax syntax)
-            {
-                yield break;
-            }
-            IOperation op = _compilation.ModelOf(syntax.SyntaxTree).GetOperation(syntax);
-            while (op?.Parent is IConversionOperation or IDelegateCreationOperation or IParenthesizedOperation)
-            {
-                op = op.Parent;
-            }
-            if (op?.Parent is not IArgumentOperation { Parameter.Ordinal: 1, Parent: IInvocationOperation use } || !IsEnumerable(use.TargetMethod) ||
-                use.TargetMethod.Name is not ("Select" or "SelectMany" or "OrderBy" or "OrderByDescending" or "ThenBy" or "ThenByDescending" or "Where" or
-                    "First" or "FirstOrDefault" or "Single" or "SingleOrDefault" or "Any" or "All" or "Count" or "Sum" or "Min" or "Max" or "ToDictionary"))
-            {
-                yield break;
-            }
-            var p = lambda.Parameters[0];
-            for (var src = Source(use); src is IInvocationOperation q && IsEnumerable(q.TargetMethod); src = Source(q))
-            {
-                if (q.TargetMethod.Name is "OrderBy" or "OrderByDescending" or "ThenBy" or "ThenByDescending" or "Skip" or "Take" or "Distinct" or "AsEnumerable" or "ToList" or "ToArray")
-                {
-                    continue;
-                }
-                if (q.TargetMethod.Name != "Where" || q.Arguments.FirstOrDefault(a => a.Parameter.Ordinal == 1)?.Value is not IOperation arg)
-                {
-                    yield break;
-                }
-                var f = arg;
-                while (f is IConversionOperation or IDelegateCreationOperation or IParenthesizedOperation)
-                {
-                    f = f is IConversionOperation cv ? cv.Operand : f is IDelegateCreationOperation dc ? dc.Target : ((IParenthesizedOperation)f).Operand;
-                }
-                if (f is IAnonymousFunctionOperation { Symbol.Parameters: [var fp], Body.Operations: [IReturnOperation { ReturnedValue: { } body }] } &&
-                    SymbolEqualityComparer.Default.Equals(fp.Type, p.Type) &&
-                    body.DescendantsAndSelf().All(x => x is not (ILocalReferenceOperation or IInstanceReferenceOperation or IInvocationOperation or IAnonymousFunctionOperation) &&
-                                                       (x is not IParameterReferenceOperation r || SymbolEqualityComparer.Default.Equals(r.Parameter, fp))))
-                {
-                    yield return (((IAnonymousFunctionOperation)f).Symbol, body);
-                }
-            }
-
-            static bool IsEnumerable(IMethodSymbol m) => m.ContainingType?.ToDisplayString() == "System.Linq.Enumerable";
-            static IOperation Source(IInvocationOperation q)
-            {
-                var s = q.Arguments.FirstOrDefault(a => a.Parameter.Ordinal == 0)?.Value;
-                while (s is IConversionOperation cv)
-                {
-                    s = cv.Operand;
-                }
-                return s;
-            }
         }
 
         /// <summary>The Invoke of a delegate type's [ContractClassFor] class.</summary>
@@ -1058,9 +1000,16 @@ namespace CsVerify.Verifier
             }
             Boogie.KernelTypes.Data = engine.Data;
             Boogie.KernelTypes.Compilation = compilation;
+            Boogie.KernelTypes.ForgetHeapMaps();
             Boogie.KernelTypes.RefArrays = Boogie.KernelTypes.NamesRefArrays(compilation);
             Boogie.KernelTypes.FloatArrays = Boogie.KernelTypes.NamesFloatArrays(compilation);
             Boogie.KernelTypes.ScalarArrays = Boogie.KernelTypes.NamesScalarArrays(compilation, engine.UserTrees);
+            Boogie.KernelTypes.SharedKinds = Boogie.SharedItems.Kinds(compilation, engine.UserTrees);
+            Boogie.KernelTypes.LinearArithmetic = !engine.Options.NonlinearArithmetic && Environment.GetEnvironmentVariable("CSVERIFY_NONLINEAR") != "1";
+            if (Boogie.KernelTypes.SharedKinds.Count > 0)
+            {
+                Trace("collections kept as boxes, of the kinds generic types are given: " + string.Join(", ", Boogie.KernelTypes.SharedKinds.OrderBy(x => x, StringComparer.Ordinal)));
+            }
             Boogie.KernelTypes.StaticReadonlyIds = new Dictionary<string, int>();
             Boogie.KernelTypes.StaticReadonlyNonNull = new HashSet<int>();
             Boogie.KernelTypes.StaticReadonlyTypes = new Dictionary<int, ITypeSymbol>();
@@ -1069,6 +1018,7 @@ namespace CsVerify.Verifier
             Boogie.KernelTypes.Started = engine.StartedDelegates;
             Boogie.KernelTypes.Levels = engine.Levels;
             Boogie.KernelTypes.MayWriteHeap = engine.MayWriteHeap;
+            Boogie.KernelTypes.QueryOf = engine.Stubs.QueryOf;
             Boogie.KernelTypes.AsyncStub = m => m.DeclaringSyntaxReferences.Length == 0 && engine.ContractOf(m) is Contract sc && sc.IsStub && sc.Stub?.IsAsync == true;
             Boogie.KernelTypes.NestedGraphs = new Dictionary<IMethodSymbol, ControlFlowGraph>(SymbolEqualityComparer.Default);
             Boogie.KernelTypes.WritesFieldsAt = engine.Fields.WritesFieldsAt;
@@ -1088,6 +1038,8 @@ namespace CsVerify.Verifier
             Boogie.KernelTypes.MayTouchArrays = engine.MayTouchArrays;
             Boogie.KernelTypes.Trees = engine.UserTrees.Any(t => t.GetRoot().DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.FieldDeclarationSyntax>()
                 .Any(f => f.AttributeLists.SelectMany(l => l.Attributes).Any(a => a.Name.ToString() is "Owns" or "OwnsAttribute")));
+            Boogie.KernelTypes.FreshGuids = engine.UserTrees.Any(t => t.GetRoot().DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.IdentifierNameSyntax>()
+                .Any(n => n.Identifier.ValueText == "NewGuid"));
             result.Lap("analyze", clock);
             var forBoogie = new List<(IMethodSymbol method, Contract contract, SyntaxNode decl, MethodResult result)>();
             var boogieAccessors = new HashSet<SyntaxNode>();
@@ -1174,6 +1126,12 @@ namespace CsVerify.Verifier
                     {
                         Unselected(method, contract, decl, forBoogie);
                         RunNested(engine, decl, model, mr.Name, result, declarations, options, forBoogie);
+                        continue;
+                    }
+                    // (a comprehension: its own definition, read where it is called; nothing of it to prove here)
+                    if (Boogie.Lowering.IsComprehension(method))
+                    {
+                        result.AddMethod(mr);
                         continue;
                     }
                     result.AddMethod(mr);
@@ -1614,6 +1572,11 @@ namespace CsVerify.Verifier
                 var errors = Boogie.BoogieRunner.TypeErrors(translator.Text)
                     .Select(e => (e.message, result: translator.Spans.FirstOrDefault(s => s.from <= e.line && e.line <= s.to).result)).ToList();
                 typeCheck += typing.ElapsedMilliseconds;
+                // (CSVERIFY_TRACE_BPL: the program as it was where it didn't type check, to debug a translation)
+                if (errors.Count > 0 && Environment.GetEnvironmentVariable("CSVERIFY_TRACE_BPL") is string dump)
+                {
+                    System.IO.File.WriteAllText(dump, translator.Text);
+                }
                 if (reached != null && errors.Count > 0)
                 {
                     Trace($"--only: what the selected methods reach doesn't type check ({errors[0].message}); the whole program instead");
@@ -1632,7 +1595,7 @@ namespace CsVerify.Verifier
                         .SelectMany(x => translator.Procedures.TryGetValue(x.result, out var ps) ? ps : new List<string>()).ToHashSet();
                     var unproved = translator.FactProcedures().Where(f => f.Value.proving.Count == 0 && f.Value.assuming.Any(running.Contains)).Select(f => f.Key).ToList();
                     var helpers = included.Where(x => x.result.Unselected && !provers.Contains(x.result) && !(x.decl is TypeDeclarationSyntax) && !SpecSymbols.IsTrusted(x.method) &&
-                                                      unproved.Any(key => Boogie.BoogieTranslator.FactOf(key, x.method))).ToList();
+                                                      unproved.Any(fact => fact.Of(x.method))).ToList();
                     if (helpers.Count > 0)
                     {
                         foreach (var x in helpers)
@@ -1654,14 +1617,21 @@ namespace CsVerify.Verifier
                     Trace($"not type checked by Boogie: {result.Name}: {message}");
                 }
                 var illTyped = errors.Select(e => e.result).ToHashSet();
+                int before = included.Count;
                 included = included.Where(x => !illTyped.Contains(x.result)).ToList();
+                // (an error in what no method left out would take away, a stub's contract: as one outside every method's)
+                if (included.Count == before)
+                {
+                    break;
+                }
             }
             run.Phases.Add(("translate", lap.ElapsedMilliseconds - typeCheck));
             run.Phases.Add(("type check", typeCheck));
             lap.Restart();
-            if (engine.Options.BoogieOut != null)
+            // (CSVERIFY_BOOGIE_OUT: the program of a run that has no --boogie-out, a test's)
+            if ((engine.Options.BoogieOut ?? Environment.GetEnvironmentVariable("CSVERIFY_BOOGIE_OUT")) is string programOut)
             {
-                System.IO.File.WriteAllText(engine.Options.BoogieOut, translator.Text);
+                System.IO.File.WriteAllText(programOut, translator.Text);
             }
             // (a method a callee's refusal left out: its calls weren't translated)
             foreach (var x in held.Except(included).Concat(included.Where(x => opaque.Contains(x.result))).Where(x => x.result.Name != null))
@@ -1856,7 +1826,7 @@ namespace CsVerify.Verifier
             return string.Join("|", typeof(Engine).Assembly.ManifestModule.ModuleVersionId, typeof(Microsoft.Boogie.ExecutionEngine).Assembly.GetName().Version,
                 SolverVersion(Z3.Find(o.Z3Path)), o.TimeoutMs, Boogie.BoogieRunner.TimeScale, o.CheckOverflow, o.Nullable,
                 o.CheckKinds == null ? "all" : string.Join(",", o.CheckKinds.OrderBy(k => k, StringComparer.Ordinal)),
-                Environment.GetEnvironmentVariable("CSVERIFY_BOOGIE_OPTIONS"));
+                Environment.GetEnvironmentVariable("CSVERIFY_BOOGIE_OPTIONS"), Boogie.KernelTypes.LinearArithmetic);
         }
 
         private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _solverVersions =
@@ -2029,7 +1999,8 @@ namespace CsVerify.Verifier
                 if (code.Count > 0)
                 {
                     var c = code.Pop();
-                    if (scanned.Add(c) && compilation.ContainsSyntaxTree(c.SyntaxTree))
+                    // (of any tree of the program: a referenced project's contract class names its project's functions)
+                    if (scanned.Add(c) && compilation.HoldsTree(c.SyntaxTree))
                     {
                         Scan(c, compilation.ModelOf(c.SyntaxTree));
                     }
@@ -2041,8 +2012,21 @@ namespace CsVerify.Verifier
                     continue;
                 }
                 Method(x.method);
-                code.Push(x.decl);
-                if (x.contract?.Declaration != null)
+                // (a referenced project's method is called by its contract: what its specifications name is reached,
+                // not what its body calls; a [Pure] one's body is its definition, read as the project's own is)
+                if (engine.Verifies(x.decl.SyntaxTree) || x.contract == null || x.contract.IsPure)
+                {
+                    code.Push(x.decl);
+                }
+                else
+                {
+                    foreach (var spec in x.contract.Requires.Concat(x.contract.Ensures.Select(e => e.Expr)).Concat(x.contract.ThrowEnsures.Select(e => e.condition))
+                                 .Concat(x.contract.Decreases ?? new IOperation[0]).Append(x.contract.Modifies).Append(x.contract.Reads).Where(o => o?.Syntax != null))
+                    {
+                        code.Push(spec.Syntax);
+                    }
+                }
+                if (x.contract?.Declaration != null && x.contract.Declaration != x.decl)
                 {
                     code.Push(x.contract.Declaration);
                 }

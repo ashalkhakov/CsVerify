@@ -787,6 +787,575 @@ public static class Store
         public void Local_OfAContextPassedIn_IsUnknown() => Assert.NotEmpty(Errors("M",
             "public static class C { public static void M(Shop db) { var n = db.Orders.Local.Count; Spec.Assert(n == 0); } }"));
 
+        [Fact]
+        public void Local_HoldsOneEntityOfAKey_AndOfAnAlternateKey()
+        {
+            // (EF keeps an identity map for the key and for each alternate key: a second instance with a key's value
+            // isn't tracked, EF throws. A unique index is checked by the database, when the context saves)
+            var r = VerifyEf(@"using CsVerify.Ef;
+public sealed class Locker
+{
+    public long Id { get; set; }
+    public Guid Tag { get; set; }
+    public int Slot { get; set; }
+    public bool Closed { get; set; }
+}
+public sealed class Db(DbContextOptions<Db> options) : DbContext(options)
+{
+    protected override void OnModelCreating(ModelBuilder b)
+    {
+        b.Entity<Locker>().HasAlternateKey(l => l.Tag);
+        b.Entity<Locker>().HasIndex(l => l.Slot).IsUnique();
+    }
+}
+public static class C
+{
+    public static Locker? ByTag(Db db, Guid tag) => db.Set<Locker>().Local.SingleOrDefault(l => l.Tag == tag && !l.Closed);
+    public static Locker? BySlot(Db db, int slot) => db.Set<Locker>().Local.SingleOrDefault(l => l.Slot == slot);
+    public static Locker? ById(Db db, long id)
+    {
+        Spec.Requires(id != 0);
+        return db.Set<Locker>().Local.SingleOrDefault(l => l.Id == id);
+    }
+    public static Locker? ByAnyId(Db db, long id) => db.Set<Locker>().Local.SingleOrDefault(l => l.Id == id);
+    public static void AddToAny(Db db, Guid tag) => db.Set<Locker>().Add(new Locker { Tag = tag });
+    public static void AddWhereNoneHasIt(Db db, Guid tag)
+    {
+        Spec.Requires(!db.Tracks<Locker>(l => l.Tag == tag));
+        Spec.Ensures(db.Tracks<Locker>(l => l.Tag == tag));
+        db.Set<Locker>().Add(new Locker { Tag = tag });
+    }
+    public static void AddWhereAnotherMayHaveIt(Db db, Guid tag, Guid other)
+    {
+        Spec.Requires(!db.Tracks<Locker>(l => l.Tag == other));
+        db.Set<Locker>().Add(new Locker { Tag = tag });
+    }
+    public static void AddTwiceWhereNoneHasIt(Db db, Guid tag)
+    {
+        Spec.Requires(!db.Tracks<Locker>(l => l.Tag == tag));
+        AddWhereNoneHasIt(db, tag);
+        AddWhereNoneHasIt(db, tag);
+    }
+    public static void AddToNewByContract(DbContextOptions<Db> options, Guid tag)
+    {
+        using var db = new Db(options);
+        AddWhereNoneHasIt(db, tag);
+    }
+    public static void AddToNew(DbContextOptions<Db> options, Guid tag)
+    {
+        using var db = new Db(options);
+        db.Set<Locker>().Add(new Locker { Tag = tag });
+    }
+    public static void AddTwoApart(DbContextOptions<Db> options, Guid a, Guid b)
+    {
+        Spec.Requires(a != b);
+        using var db = new Db(options);
+        db.Set<Locker>().Add(new Locker { Tag = a });
+        db.Set<Locker>().Add(new Locker { Tag = b });
+    }
+    public static void AddTwoOfATag(DbContextOptions<Db> options, Guid tag)
+    {
+        using var db = new Db(options);
+        db.Set<Locker>().Add(new Locker { Tag = tag });
+        db.Set<Locker>().Add(new Locker { Tag = tag });
+    }
+    public static void AttachOfATag(DbContextOptions<Db> options, Guid tag)
+    {
+        using var db = new Db(options);
+        db.Set<Locker>().Add(new Locker { Tag = tag });
+        db.Set<Locker>().Attach(new Locker { Id = 5, Tag = tag });
+    }
+    public static void Retag(DbContextOptions<Db> options, Guid a, Guid b)
+    {
+        Spec.Requires(a != b);
+        using var db = new Db(options);
+        db.Set<Locker>().Add(new Locker { Tag = a });
+        var other = new Locker { Tag = b };
+        db.Set<Locker>().Add(other);
+        other.Tag = a;
+    }
+}");
+            foreach (var ok in new[] { "ByTag", "ById", "AddToNew", "AddTwoApart", "AddWhereNoneHasIt", "AddToNewByContract" })
+            {
+                Assert.True(r.Errors(ok).Length == 0, r.Explain(ok));
+            }
+            // (a unique index says nothing of what is tracked; two entities added and not saved both have the key 0)
+            Assert.Equal(new[] { "CSV1001" }, r.Errors("BySlot"));
+            Assert.Equal(new[] { "CSV1001" }, r.Errors("ByAnyId"));
+            // (a second instance of an alternate key's value: EF throws at Add and Attach, and where it finds an added
+            // entity's changed to it. A context passed in may track one with any value)
+            foreach (var clash in new[] { "AddToAny", "AddTwoOfATag", "AttachOfATag", "Retag", "AddWhereAnotherMayHaveIt" })
+            {
+                Assert.Equal(new[] { "CSV1033" }, r.Errors(clash));
+            }
+            // (what a context passed in tracks is its caller's to say, Tracks: the second call's precondition fails)
+            Assert.Equal(new[] { "CSV1001" }, r.Errors("AddTwiceWhereNoneHasIt"));
+        }
+
+        [Fact]
+        public void Local_ByAnAlternateKeyOfAConvertedStruct_HoldsOne()
+        {
+            // (a key's values are compared as their type compares them: a record struct a column converts to, by its
+            // fields, as its == does. Whether the key is a foreign key too changes nothing)
+            var r = VerifyEf(@"
+public readonly record struct DepotId(Guid Value);
+public sealed class Depot { public long Key { get; set; } public DepotId Id { get; set; } }
+public sealed class Parcel { public long Id { get; set; } public DepotId DepotId { get; set; } public bool Gone { get; set; } }
+public sealed class Crate { public long Id { get; set; } public DepotId DepotId { get; set; } public bool Gone { get; set; } }
+public sealed class Db(DbContextOptions<Db> options) : DbContext(options)
+{
+    protected override void OnModelCreating(ModelBuilder b)
+    {
+        b.Entity<Depot>().HasKey(d => d.Key);
+        b.Entity<Depot>().Property(d => d.Id).HasConversion(id => id.Value, v => new DepotId(v));
+        b.Entity<Depot>().HasAlternateKey(d => d.Id);
+        b.Entity<Parcel>().HasOne<Depot>().WithMany().HasForeignKey(x => x.DepotId).HasPrincipalKey(d => d.Id);
+        b.Entity<Parcel>().Property(x => x.DepotId).HasConversion(id => id.Value, v => new DepotId(v));
+        b.Entity<Parcel>().HasAlternateKey(x => x.DepotId);
+        b.Entity<Crate>().Property(x => x.DepotId).HasConversion(id => id.Value, v => new DepotId(v));
+        b.Entity<Crate>().HasAlternateKey(x => x.DepotId);
+    }
+}
+public static class C
+{
+    public static Parcel? OfDepot(Db db, DepotId id) => db.Set<Parcel>().Local.SingleOrDefault(o => o.DepotId == id && !o.Gone);
+    public static Parcel? OfDepotByValue(Db db, Guid id) => db.Set<Parcel>().Local.SingleOrDefault(o => o.DepotId.Value == id && !o.Gone);
+    public static Crate? CrateOfDepot(Db db, DepotId id) => db.Set<Crate>().Local.SingleOrDefault(o => o.DepotId == id && !o.Gone);
+    public static void AddOfOneValue(DbContextOptions<Db> options, DepotId a, DepotId b)
+    {
+        Spec.Requires(a.Value == b.Value);
+        using var db = new Db(options);
+        db.Set<Crate>().Add(new Crate { DepotId = a });
+        db.Set<Crate>().Add(new Crate { DepotId = b });
+    }
+    public static void AddApart(DbContextOptions<Db> options, DepotId a, DepotId b)
+    {
+        Spec.Requires(a != b);
+        using var db = new Db(options);
+        db.Set<Crate>().Add(new Crate { DepotId = a });
+        db.Set<Crate>().Add(new Crate { DepotId = b });
+    }
+}");
+            foreach (var ok in new[] { "OfDepot", "OfDepotByValue", "CrateOfDepot", "AddApart" })
+            {
+                Assert.True(r.Errors(ok).Length == 0, r.Explain(ok));
+            }
+            // (two structs of one value are one key's value, whichever structs they are)
+            Assert.Equal(new[] { "CSV1033" }, r.Errors("AddOfOneValue"));
+        }
+
+        [Fact]
+        public void AKeyEfGenerates_LeftUnset_MeetsNone_AndIsGivenItsValue()
+        {
+            // (which properties EF generates is its model's to say: an alternate key's too, ValueGeneratedOnAdd; a key
+            // configured ValueGeneratedNever isn't. One left at its type's default is given a value where EF starts
+            // tracking the entity, so it is no second instance of another's; the database's is there after the save)
+            var r = VerifyEf(@"
+public sealed class Change { public long Id { get; set; } public Guid Code { get; set; } public int Action { get; set; } }
+public sealed class Stamp { public int Id { get; set; } public int No { get; set; } }
+public sealed class Db(DbContextOptions<Db> options) : DbContext(options)
+{
+    protected override void OnModelCreating(ModelBuilder b)
+    {
+        b.Entity<Change>().HasAlternateKey(x => x.Code);
+        b.Entity<Change>().Property(x => x.Code).ValueGeneratedOnAdd();
+        b.Entity<Stamp>().Property(x => x.Id).ValueGeneratedNever();
+    }
+}
+public static class C
+{
+    public static void AddNew(Db db, int action) => db.Set<Change>().Add(new Change { Action = action });
+    public static void AddGiven(Db db, Change change) => db.Set<Change>().Add(change);
+    public static void AddGivenUnset(Db db, Change change)
+    {
+        Spec.Requires(change.Id == 0 && change.Code == Guid.Empty);
+        db.Set<Change>().Add(change);
+    }
+    public static void AddSet(Db db, Guid code) => db.Set<Change>().Add(new Change { Code = code });
+    public static void AddEach(Db db) => db.Set<Change>().AddRange(new List<Change> { new Change(), new Change() });
+    public static void AttachKeyed(DbContextOptions<Db> options)
+    {
+        using var db = new Db(options);
+        db.Set<Change>().Attach(new Change { Id = 50 });
+        db.Set<Change>().Attach(new Change { Id = 51 });
+    }
+    public static void NeverGenerated(DbContextOptions<Db> options)
+    {
+        using var db = new Db(options);
+        db.Set<Stamp>().Add(new Stamp { No = 1 });
+        db.Set<Stamp>().Add(new Stamp { No = 2 });
+    }
+    public static void StillUnset(Db db)
+    {
+        var x = new Change();
+        db.Set<Change>().Add(x);
+        Spec.Assert(x.Code == Guid.Empty);
+    }
+    public static void KeyStillUnset(Db db)
+    {
+        var x = new Change();
+        db.Set<Change>().Add(x);
+        Spec.Assert(x.Id == 0);
+    }
+    public static void SavedIsSet(Db db)
+    {
+        var x = new Change();
+        db.Set<Change>().Add(x);
+        db.SaveChanges();
+        Spec.Assert(x.Code != Guid.Empty && x.Id != 0);
+    }
+    public static void Save(Db db) { db.SaveChanges(); }
+    public static void SavedElsewhere(Db db)
+    {
+        var x = new Change();
+        db.Set<Change>().Add(x);
+        Save(db);
+        Spec.Assert(x.Id == 0);
+    }
+    public static Change? ByCode(Db db, Guid code)
+    {
+        Spec.Requires(code != Guid.Empty);
+        return db.Set<Change>().Local.SingleOrDefault(x => x.Code == code);
+    }
+    public static Change? ByAnyCode(Db db, Guid code) => db.Set<Change>().Local.SingleOrDefault(x => x.Code == code);
+}");
+            foreach (var ok in new[] { "AddNew", "AddGivenUnset", "AddEach", "AttachKeyed", "SavedIsSet", "ByCode" })
+            {
+                Assert.True(r.Errors(ok).Length == 0, r.Explain(ok));
+            }
+            // (a value the program set may be another tracked entity's; a key never generated is the program's at 0 too)
+            foreach (var clash in new[] { "AddGiven", "AddSet", "NeverGenerated" })
+            {
+                Assert.Equal(new[] { "CSV1033" }, r.Errors(clash));
+            }
+            // (after Add the property holds a value not known: a generator's, or the default still while EF keeps a
+            // temporary one; after a save, here or in a method called, the database's)
+            foreach (var unknown in new[] { "StillUnset", "KeyStillUnset", "SavedElsewhere" })
+            {
+                Assert.Equal(new[] { "CSV1004" }, r.Errors(unknown));
+            }
+            // (entities added and not saved may all have the key unset)
+            Assert.Equal(new[] { "CSV1001" }, r.Errors("ByAnyCode"));
+        }
+
+        [Fact]
+        public void ANewGuid_IsNoKeyTheContextTracks()
+        {
+            // (Guid.NewGuid gives a Guid there wasn't, as new gives an object there wasn't: no entity the context
+            // tracks has it in a key, whether it was read, found, added or given its value by EF. A constructor that
+            // sets one says so with Spec.Fresh; an initializer needs nothing said. A constructor's own object isn't
+            // tracked yet, so what it sets changes no context: what the caller knew of one is still so. In a loop
+            // too: what the context tracked at an iteration's start was there then)
+            var r = VerifyEf(@"using CsVerify.Ef;
+public sealed class Change
+{
+    public long Id { get; set; }
+    public Guid Code { get; set; }
+    public Change() { Spec.Ensures(Spec.Fresh(Code)); Code = Guid.NewGuid(); }
+}
+public sealed class Unsaid { public long Id { get; set; } public Guid Code { get; set; } public Unsaid() { Code = Guid.NewGuid(); } }
+public sealed class Plain { public long Id { get; set; } public Guid Code { get; set; } }
+public sealed class Auto { public long Id { get; set; } public Guid Code { get; set; } = Guid.NewGuid(); }
+public sealed class Keyed
+{
+    public long Id { get; set; }
+    public Guid Code { get; set; }
+    public Keyed(Guid code) { Spec.Ensures(Code == code && Id == 0); Code = code; }
+}
+public sealed class Db(DbContextOptions<Db> options) : DbContext(options)
+{
+    protected override void OnModelCreating(ModelBuilder b)
+    {
+        b.Entity<Keyed>().HasAlternateKey(x => x.Code);
+        b.Entity<Change>().HasAlternateKey(x => x.Code);
+        b.Entity<Change>().Property(x => x.Code).ValueGeneratedOnAdd();
+        b.Entity<Unsaid>().HasAlternateKey(x => x.Code);
+        b.Entity<Plain>().HasAlternateKey(x => x.Code);
+        b.Entity<Auto>().HasAlternateKey(x => x.Code);
+        b.Entity<Auto>().Property(x => x.Code).ValueGeneratedOnAdd();
+    }
+}
+public static class C
+{
+    public static void AddMade(Db db) => db.Set<Change>().Add(new Change());
+    public static void AddTwoMade(Db db) { db.Set<Change>().Add(new Change()); db.Set<Change>().Add(new Change()); }
+    public static void AddInitialized(Db db) => db.Set<Plain>().Add(new Plain { Code = Guid.NewGuid() });
+    public static void AddAuto(Db db) { db.Set<Auto>().Add(new Auto()); db.Set<Auto>().Add(new Auto()); }
+    public static void AddAfterQuery(Db db)
+    {
+        var all = db.Set<Plain>().ToList();
+        db.Set<Plain>().Add(new Plain { Code = Guid.NewGuid() });
+    }
+    public static void AddAfterFind(Db db, long id)
+    {
+        var found = db.Set<Plain>().Find(id);
+        db.Set<Plain>().Add(new Plain { Code = Guid.NewGuid() });
+    }
+    public static void AddAfterSave(Db db)
+    {
+        db.Set<Plain>().Add(new Plain { Code = Guid.NewGuid() });
+        db.SaveChanges();
+        db.Set<Plain>().Add(new Plain { Code = Guid.NewGuid() });
+    }
+    public static void AddAfterGenerated(Db db, Auto given)
+    {
+        Spec.Requires(given.Id == 0 && given.Code == Guid.Empty);
+        db.Set<Auto>().Add(given);
+        db.Set<Auto>().Add(new Auto());
+    }
+    public static void AddConstructed(Db db, Guid code)
+    {
+        Spec.Requires(!db.Tracks<Keyed>(x => x.Code == code));
+        db.Set<Keyed>().Add(new Keyed(code));
+    }
+    public static void AddUnsaid(Db db) => db.Set<Unsaid>().Add(new Unsaid());
+    public static void AddSame(Db db)
+    {
+        var code = Guid.NewGuid();
+        db.Set<Plain>().Add(new Plain { Code = code });
+        db.Set<Plain>().Add(new Plain { Code = code });
+    }
+    public static void AddInALoop(Db db, int n)
+    {
+        for (int i = 0; i < n; i++)
+        {
+            db.Set<Plain>().Add(new Plain { Code = Guid.NewGuid() });
+        }
+    }
+    public static void AddMadeInALoop(Db db, int n)
+    {
+        for (int i = 0; i < n; i++)
+        {
+            db.Set<Change>().Add(new Change());
+        }
+    }
+    public static void AddSameInALoop(Db db, int n)
+    {
+        var code = Guid.NewGuid();
+        for (int i = 0; i < n; i++)
+        {
+            db.Set<Plain>().Add(new Plain { Code = code });
+        }
+    }
+    public static void Other(Db db) => db.Set<Plain>().Add(new Plain { Code = Guid.NewGuid() });
+    public static void MadeBefore(Db db)
+    {
+        var code = Guid.NewGuid();
+        Other(db);
+        db.Set<Plain>().Add(new Plain { Code = code });
+    }
+    public static void StillSound(Db db)
+    {
+        var all = db.Set<Plain>().ToList();
+        db.Set<Plain>().Add(new Plain { Code = Guid.NewGuid() });
+        db.SaveChanges();
+        Spec.Assert(false);
+    }
+}");
+            foreach (var ok in new[] { "AddMade", "AddTwoMade", "AddInitialized", "AddAuto", "AddAfterQuery", "AddAfterFind", "AddAfterSave", "AddAfterGenerated", "AddConstructed", "AddInALoop", "AddMadeInALoop", "Other", "Change..ctor" })
+            {
+                Assert.True(r.Errors(ok).Length == 0, r.Explain(ok));
+            }
+            // (a constructor that doesn't say its Guid is new gives one that may be any; one Guid twice is one key's
+            // value twice; and what a method called tracks isn't known, so a Guid made before it may be there)
+            foreach (var clash in new[] { "AddUnsaid", "AddSame", "AddSameInALoop", "MadeBefore" })
+            {
+                Assert.Equal(new[] { "CSV1033" }, r.Errors(clash));
+            }
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("StillSound"));
+        }
+
+        [Fact]
+        public void WhatAContextPassedInTracks_IsItsCallersToSay()
+        {
+            // (Tracks, of the Spec library: the context tracks an entity of the type that the condition holds of. A
+            // repository's context is a field; the fact is of the context, whoever holds it)
+            var r = VerifyEf(@"using CsVerify.Ef;
+public sealed class Locker
+{
+    public long Id { get; set; }
+    public Guid Tag { get; set; }
+    public int Slot { get; set; }
+}
+public sealed class Db(DbContextOptions<Db> options) : DbContext(options)
+{
+    protected override void OnModelCreating(ModelBuilder b) => b.Entity<Locker>().HasAlternateKey(l => l.Tag);
+}
+public sealed class Lockers
+{
+    private readonly Db _db;
+    public Lockers(Db db) { Spec.Ensures(_db == db); _db = db; }
+    public void Add(Guid tag, int slot)
+    {
+        Spec.Requires(!_db.Tracks<Locker>(l => l.Tag == tag));
+        Spec.Ensures(_db.Tracks<Locker>(l => l.Tag == tag && l.Slot == slot));
+        _db.Set<Locker>().Add(new Locker { Tag = tag, Slot = slot });
+    }
+    public void AddAny(Guid tag) => _db.Set<Locker>().Add(new Locker { Tag = tag });
+    public void Attach(long id, Guid tag)
+    {
+        Spec.Requires(id != 0 && !_db.Tracks<Locker>(l => l.Id == id || l.Tag == tag));
+        _db.Set<Locker>().Attach(new Locker { Id = id, Tag = tag });
+    }
+    public void AttachByTagAlone(long id, Guid tag)
+    {
+        Spec.Requires(id != 0 && !_db.Tracks<Locker>(l => l.Tag == tag));
+        _db.Set<Locker>().Attach(new Locker { Id = id, Tag = tag });
+    }
+    public void AddTwo(Guid a, Guid b)
+    {
+        Spec.Requires(a != b && !_db.Tracks<Locker>(l => l.Tag == a || l.Tag == b));
+        _db.Set<Locker>().Add(new Locker { Tag = a });
+        _db.Set<Locker>().Add(new Locker { Tag = b });
+    }
+    public void Nothing(Guid tag)
+    {
+        Spec.Requires(!_db.Tracks<Locker>(l => true));
+        _db.Set<Locker>().Add(new Locker { Tag = tag });
+    }
+}
+public static class C
+{
+    public static void New(DbContextOptions<Db> options, Guid tag)
+    {
+        using var db = new Db(options);
+        Spec.Assert(!db.Tracks<Locker>(l => true));
+        var lockers = new Lockers(db);
+        lockers.Add(tag, 3);
+        Spec.Assert(db.Tracks<Locker>(l => l.Slot == 3));
+    }
+    public static void Twice(DbContextOptions<Db> options, Guid tag)
+    {
+        using var db = new Db(options);
+        var lockers = new Lockers(db);
+        lockers.Add(tag, 3);
+        lockers.Add(tag, 4);
+    }
+    public static bool NotAContext(object o) { Spec.Requires(!o.Tracks<Locker>(l => true)); return true; }
+    public static bool NotAnEntity(Db db) { Spec.Requires(!db.Tracks<string>(s => s.Length > 0)); return true; }
+}");
+            foreach (var ok in new[] { "Lockers.Add", "Lockers.Attach", "Lockers.AddTwo", "Lockers.Nothing", "C.New" })
+            {
+                Assert.True(r.Errors(ok).Length == 0, r.Explain(ok));
+            }
+            Assert.Equal(new[] { "CSV1033" }, r.Errors("Lockers.AddAny"));
+            Assert.Equal(new[] { "CSV1033" }, r.Errors("Lockers.AttachByTagAlone"));
+            Assert.Equal(new[] { "CSV1001" }, r.Errors("C.Twice"));
+            Assert.Equal(new[] { "CSV1902" }, r.Errors("C.NotAContext"));
+            Assert.Equal(new[] { "CSV1902" }, r.Errors("C.NotAnEntity"));
+        }
+
+        [Fact]
+        public void WhatAnyContextTracks_IsForAContractGivenNoContext()
+        {
+            // (Tracked.Any: some context tracks an entity of the type that the condition holds of. An interface's
+            // contract names no context, so it says it of all; the class that implements it has it of its own, and a
+            // caller proves it of a Guid just made, requires it in turn, or is told. What the call tracks isn't known
+            // after it, in any context)
+            var r = VerifyEf(@"using CsVerify.Ef;
+public sealed class Member { public long Id { get; set; } public Guid Code { get; set; } }
+public sealed class Db(DbContextOptions<Db> options) : DbContext(options)
+{
+    protected override void OnModelCreating(ModelBuilder b) => b.Entity<Member>().HasAlternateKey(m => m.Code);
+}
+public interface IMembers { void Add(Member member); }
+[ContractClassFor(typeof(IMembers))]
+internal abstract class MembersContract : IMembers
+{
+    public void Add(Member member)
+    {
+        Spec.Requires(member != null && member.Id == 0 && !Tracked.Any<Member>(m => m.Code == member.Code));
+    }
+}
+public sealed class Members : IMembers
+{
+    private readonly Db _db;
+    public Members(Db db) { _db = db; }
+    public void Add(Member member) { _db.Set<Member>().Add(member); }
+}
+public static class C
+{
+    public static void New(IMembers members) { Spec.Requires(members != null); members.Add(new Member { Code = Guid.NewGuid() }); }
+    public static void TwoNew(IMembers members)
+    {
+        Spec.Requires(members != null);
+        members.Add(new Member { Code = Guid.NewGuid() });
+        members.Add(new Member { Code = Guid.NewGuid() });
+    }
+    public static void Required(IMembers members, Guid code)
+    {
+        Spec.Requires(members != null && !Tracked.Any<Member>(m => m.Code == code));
+        members.Add(new Member { Code = code });
+    }
+    public static void WithAContext(Db db, Guid code)
+    {
+        Spec.Requires(!Tracked.Any<Member>(m => m.Code == code));
+        Spec.Assert(!db.Tracks<Member>(m => m.Code == code));
+        db.Set<Member>().Add(new Member { Code = code });
+        Spec.Assert(Tracked.Any<Member>(m => m.Code == code));
+    }
+    public static void Given(IMembers members, Guid code) { Spec.Requires(members != null); members.Add(new Member { Code = code }); }
+    public static void Twice(IMembers members)
+    {
+        Spec.Requires(members != null);
+        var code = Guid.NewGuid();
+        members.Add(new Member { Code = code });
+        members.Add(new Member { Code = code });
+    }
+    public static void After(Db db, IMembers members, Guid code)
+    {
+        Spec.Requires(members != null && !Tracked.Any<Member>(m => m.Code == code));
+        members.Add(new Member { Code = code });
+        Spec.Assert(!db.Tracks<Member>(m => m.Code == code));
+    }
+    public static void StillSound(IMembers members) { Spec.Requires(members != null); members.Add(new Member { Code = Guid.NewGuid() }); Spec.Assert(false); }
+    public static bool NotAnEntity() { Spec.Requires(!Tracked.Any<string>(s => s.Length > 0)); return true; }
+}");
+            foreach (var ok in new[] { "Members.Add", "C.New", "C.TwoNew", "C.Required", "C.WithAContext" })
+            {
+                Assert.True(r.Errors(ok).Length == 0, r.Explain(ok));
+            }
+            Assert.Equal(new[] { "CSV1001" }, r.Errors("C.Given"));
+            Assert.Equal(new[] { "CSV1001" }, r.Errors("C.Twice"));
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("C.After"));
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("C.StillSound"));
+            Assert.Equal(new[] { "CSV1902" }, r.Errors("C.NotAnEntity"));
+        }
+
+        [Fact]
+        public void Remove_OfOneNotTracked_NeedsItsKey()
+        {
+            // (Remove attaches what the context doesn't track, as unchanged, then deletes it: a key the database is to
+            // generate has only a temporary value then, and EF throws. Not of one read, found or added, nor with its
+            // key set; a Guid key is generated where the entity is attached; the state set to Deleted attaches nothing)
+            var r = VerifyEf(@"using CsVerify.Ef;
+public sealed class Member { public long Id { get; set; } public string Name { get; set; } = """"; }
+public sealed class Parcel { public Guid Id { get; set; } public int Weight { get; set; } }
+public sealed class Db(DbContextOptions<Db> options) : DbContext(options)
+{
+    protected override void OnModelCreating(ModelBuilder b) { b.Entity<Member>(); b.Entity<Parcel>(); }
+}
+public static class C
+{
+    public static void New(Db db) { db.Set<Member>().Remove(new Member()); }
+    public static void Given(Db db, Member m) { Spec.Requires(m != null && !db.Tracks<Member>(x => true)); db.Remove(m); }
+    public static void Keyed(Db db) { Spec.Requires(!db.Tracks<Member>(m => m.Id == 5)); db.Set<Member>().Remove(new Member { Id = 5 }); }
+    public static void GivenKeyed(Db db, Member m) { Spec.Requires(m != null && m.Id != 0 && !db.Tracks<Member>(x => true)); db.Remove(m); }
+    public static void Found(Db db) { var m = db.Set<Member>().Find(1L); if (m != null) { db.Remove(m); } }
+    public static void Added(Db db) { var m = new Member(); db.Add(m); db.Remove(m); }
+    public static void StateSet(Db db) { Spec.Requires(!db.Tracks<Member>(x => true)); db.Entry(new Member()).State = EntityState.Deleted; }
+    public static void AGuidKey(Db db) { db.Remove(new Parcel()); }
+    public static void StillSound(Db db) { db.Remove(new Parcel()); Spec.Assert(false); }
+}");
+            foreach (var ok in new[] { "Keyed", "GivenKeyed", "Found", "Added", "StateSet", "AGuidKey" })
+            {
+                Assert.True(r.Errors(ok).Length == 0, r.Explain(ok));
+            }
+            Assert.Equal(new[] { "CSV1033" }, r.Errors("New"));
+            Assert.Equal(new[] { "CSV1033" }, r.Errors("Given"));
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("StillSound"));
+        }
+
         // ---- transactions (CSV1035) ----
 
         [Fact]
@@ -1266,8 +1835,9 @@ public static class C
         var m = await db.Set<Member>().FirstOrDefaultAsync(x => x.RowId == row) ?? throw new InvalidOperationException();
         m.Code = Guid.NewGuid();
     }
-    public static void Added(Db db)
+    public static void Added(DbContextOptions<Db> options)
     {
+        using var db = new Db(options);
         var m = new Member { Code = Guid.NewGuid() };
         db.Set<Member>().Add(m);
         m.Code = Guid.NewGuid();
@@ -2697,7 +3267,14 @@ public sealed class Store(Db db)
             .OrderByDescending(c => c.Collected)
             .Select(c => c.Collected)
             .FirstOrDefaultAsync();
-    public async Task<long> OrderedThenDistinct(long account) =>
+    public async Task<DateTime?> OrderedThenDistinct(long account) =>
+        await db.Set<Charge>().AsNoTracking()
+            .Where(c => c.AccountId == account)
+            .OrderByDescending(c => c.Id)
+            .Select(c => c.Collected)
+            .Distinct()
+            .FirstOrDefaultAsync();
+    public async Task<long> DistinctOfOneValue(long account) =>
         await db.Set<Charge>().AsNoTracking()
             .Where(c => c.AccountId == account)
             .OrderByDescending(c => c.Id)
@@ -2706,7 +3283,8 @@ public sealed class Store(Db db)
             .FirstOrDefaultAsync();
 }");
             // (an order by a projection's member is by the column it is)
-            foreach (var ok in new[] { "LastCollected", "LastCollectedMember", "OrderedAfter" })
+            // (and the distinct values of rows that all have one are at most that one: its first is no choice)
+            foreach (var ok in new[] { "LastCollected", "LastCollectedMember", "OrderedAfter", "DistinctOfOneValue" })
             {
                 Assert.True(r.Errors("Store." + ok).Length == 0, ok + ": " + r.Explain("Store." + ok));
             }

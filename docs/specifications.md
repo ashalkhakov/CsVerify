@@ -36,6 +36,7 @@ ATS separates the **statics** (types and indices, reasoned about at compile time
 | `mfree_gc_v(l)` | `[Linear] FreeGc<T>` from `Mem.AllocArray`; `Mem.FreeArray(gc, view, p)` needs it and the whole view |
 | static lists of elements | `Seq<T>`: ghost sequence with `s[i]`, `Update`, `Drop`, `Concat`, `Seq.Const`, `==` |
 | static function | `[GhostFunction]`: specification-only, its body is ghost context (quantifiers, `Seq`), unfolded at each use |
+| Dafny's `opaque function` and `reveal F();` | `[Opaque]` on a `[Pure]` or `[GhostFunction]`: where it is applied, its contract is known and its body is not, until `Spec.Reveal(F);`. From that statement on, on its path, the body is unfolded as any function's. A lemma that reveals it for its own proof gives its caller the lemma's conclusion alone |
 | linear logic on views (used exactly once) | `[Linear]` types checked by the `LinearityAnalyzer` on Roslyn's control-flow graph |
 | frame rule `(ext)` | calls only change what they receive by `ref`/`out`, and the arrays and fields they may write (inferred) |
 | nested views: a node's view holding the rest of the list's | `[Owns] Node? Next` in an `[Owned]` class; `Own.Take(ref n.Next, out var v)` unfolds, `Own.Give(ref n.Next, x, v)` folds |
@@ -44,6 +45,7 @@ ATS separates the **statics** (types and indices, reasoned about at compile time
 | a view of an object's fields, `(pf \| p)` | `[Owned]` class; `Own.New(new C(...), out Own<C> view)`; pass `(C obj, ref Own<C> view)` with `Spec.Requires(view.Obj.Value == obj)` |
 | several results, `[r1, r2: int] (...)` (Dafny `returns (k, m)`) | a C# tuple `(int k, int m)`; `Spec.Ensures<(int k, int m)>(r => ... r.k ... r.m ...)`; callers read `t.k` or deconstruct with `var (k, m) = ...` |
 | `$UNSAFE` | `[Trusted]`: the body is not verified, its contract is taken as an axiom, linearity is not checked |
+| a constraint solver of linear arithmetic; the prelude's `mul_gte_gte_gte`, `mul_distribute`, `divmod_istot` | the solver's arithmetic is linear too: a product of two variables or a quotient by one is what a proof states of it, with `Arith.MulSign`, `MulMonotone`, `MulBounded`, `MulDistributes`, `MulAssociates`, `DivRem`, `DivOfMultiple`, `DivMonotone`, or a lemma of its own marked `[Nonlinear]` ([Nonlinear arithmetic](semantics.md#nonlinear-arithmetic)) |
 | contracts for code without sources (ATS's `extern fun` with a type; Dafny's `{:extern}` with a spec) | a `[ContractsFor(typeof(X))]` stub, with `[Model]` functions for X's state; CsVerify ships stubs for `List<T>`, `Dictionary<K, V>`, `string`, `int.Parse` and `Math` (see [Contracts for code without sources](library-contracts.md)) |
 | proof erasure | `[Conditional]` erasure: in a normal build no spec, lemma call or argument remains |
 
@@ -107,6 +109,115 @@ Spec.Assert(y == 2);   // what the lambda gives is its value
   `Spec.Reads(g, x => S)` is short for `Spec.ReadsOf(g, x)` being within `S`; a steady delegate's frame is empty.
 - **What a delegate changes** is its frame, a function of its arguments, as a method's `Spec.Modifies` is: a call forgets only the objects and arrays in it (and nothing it makes). Nothing is known of it unless a specification says so, so a call may change anything; `Spec.ChangesNothing(g)` says it changes nothing, and `Spec.Changes(g, x => ObjSet.Of(x))` that `g(x)` changes only `x`. A lambda made a delegate has its own `Spec.Modifies` as its frame (checked in it, CSV1017), or none at all if it writes nothing; only a frame that depends on its parameters and on captured variables that never change counts. A library member that only reads (see [Limitations](limitations.md)) handed a delegate that changes nothing keeps everything.
 - **Not modeled:** whether it throws or ends (a call that may throw is handled as any call that may), and permissions: a delegate that needs `Spec.Acc` takes a delegate type with a contract.
+
+**A higher-order method of your own** is written as Dafny's are: what it requires of its delegate, for each element it
+will call it with, and what it promises of each result:
+
+```csharp
+public static List<int> Map(List<Row> xs, Func<Row, int> f)
+{
+    Spec.Requires(Spec.ChangesNothing(f));
+    Spec.Requires(Spec.Reads(f, x => ObjSet.Of(x)));          // f's precondition may read its argument's fields
+    Spec.Requires(Spec.Forall(0, xs.Count, i => xs[i] != null && Spec.Pre(f, xs[i])));
+    Spec.Ensures<List<int>>(r => r.Count == xs.Count && Spec.Forall(0, xs.Count, i => Spec.Post(f, xs[i], r[i])));
+    var ys = new List<int>();
+    for (int i = 0; i < xs.Count; i++)
+    {
+        Spec.Invariant(0 <= i && i <= xs.Count && ys.Count == i);
+        Spec.Invariant(Spec.Forall(0, i, j => Spec.Post(f, xs[j], ys[j])));
+        ys.Add(f(xs[i]));
+    }
+    return ys;
+}
+
+Map(rows, r => { Spec.Reads(ObjSet.Of(r)); Spec.Requires(r.D > 0); return 10 / r.D; });   // needs rows[i].D > 0 of each
+```
+
+The loop keeps what it doesn't write: `xs` and its elements are as they were, since `ys.Add` changes `ys` alone and
+`f` changes nothing. The lambda states what it accepts (`Spec.Requires`) and what that reads (`Spec.Reads`), as a
+lambda's `requires` and `reads` in Dafny; nothing is inferred. An operator that is a comprehension needs none of this
+(see [Your own operators, as definitions](library-contracts.md)).
+
+**Generic ones** are verified once, for every type argument, and called with each:
+
+```csharp
+public static List<R> Map<T, R>(List<T> xs, Func<T, R> f)
+{
+    Spec.Requires(Spec.ChangesNothing(f));
+    Spec.Requires(Spec.Reads(f, x => ObjSet.Of(x)));               // of a T: the object it is, where it is one
+    Spec.Requires(Spec.Forall(0, xs.Count, i => Spec.Pre(f, xs[i])));
+    Spec.Modifies(ObjSet.Empty);                                   // so a caller's lists are as they were
+    Spec.Ensures<List<R>>(r => r.Count == xs.Count && Spec.Forall(0, xs.Count, i => Spec.Post(f, xs[i], r[i])));
+    ...the same loop...
+}
+
+var r = Map(xs, x => x < 100 ? x + 1 : 0);    // xs is 3, 7
+Spec.Assert(r.Count == 2 && r[0] == 4 && r[1] == 8);
+```
+
+- A `Func<T, R>` is whatever delegate it was given, seen through the type parameters: `Spec.Pre` and `Spec.Post` of it
+  are the delegate's own, of the values it would be given. So the method's contract, proved for boxes, is each
+  caller's of its own types, and the lambda's value comes back through `Spec.Post`.
+- A `List<T>`, an array `T[]` or a collection behind an interface (`IReadOnlyList<T>`, `IList<T>`, `IEnumerable<T>`)
+  of a method's type parameter is read and written in generic code as any is. It is one the method was given, made,
+  or got from another generic method: a caller that knows the element type hands its view of the elements over at
+  the call and takes it back after, so each side sees what the other did. A collection inside another value
+  (`T[][]`, a tuple with a `T[]`, a `Func<T[], R>`) is handed over by no call, so no signature may have one.
+- `ObjSet.Of(x)` of a type parameter's value is the object it is, and no object for an integer or a bool, so one
+  `Spec.Reads` serves `Map(rows, r => { Spec.Reads(ObjSet.Of(r)); Spec.Requires(r.D > 0); ... })` and
+  `Map(ints, x => x + 1)` alike.
+- A method that calls its delegate and writes nothing else says so (`Spec.Modifies(ObjSet.Empty)`), or its callers
+  know nothing of their objects after it: nothing is inferred of what a method changes through a delegate.
+- A generic class reads and writes a collection of its own type parameter the same way: a `List<T>` field, a
+  `T[]`, a collection behind an interface. Such a collection may be one that code which knows `T` holds too (a
+  public field, an array handed to the constructor), and no call stands between the two. So both read one storage:
+
+  ```csharp
+  public sealed class Bag<T>
+  {
+      public readonly List<T> Items = new();
+      public T Last()
+      {
+          Spec.Requires(Items.Count > 0);
+          Spec.Ensures<T>(r => Ghost.Of(r) == Ghost.Of(Items[Items.Count - 1]));
+          return Items[Items.Count - 1];
+      }
+  }
+
+  var b = new Bag<int>();
+  b.Add(3);
+  b.Items[0] = 9;          // written by the code that knows T is int
+  var x = b.Last();        // read by the class, of any T
+  Spec.Assert(x == 9);
+  ```
+
+  `Ghost.Of(a) == Ghost.Of(b)` says two values of `T` are the same value, which `==` can't for a type parameter.
+  Nothing is handed over at a call, so such a collection may sit inside other values.
+- A `Stack<T>`, a `Queue<T>`, a `HashSet<T>` and a `Dictionary<K, V>` of type parameters (a class's or a
+  method's, one or both of a dictionary's) are read and written in generic code too, and are the ones the code that
+  knows the types holds. A set's member and a dictionary's key are compared as the type parameter's `Equals`
+  compares them: an integer by its value, a string by its content, an object by reference, and an object of a class
+  with its own `Equals` by that, of which nothing is known but that it is an equivalence.
+
+  ```csharp
+  public sealed class Seen<T>
+  {
+      public readonly HashSet<T> Set = new();
+      public bool Mark(T x)
+      {
+          Spec.Modifies(ObjSet.Of(Set));
+          Spec.Ensures(Set.Members() == Spec.Old(Set.Members()).Update(x, Ghost.Of(true)));
+          return Set.Add(x);
+      }
+  }
+
+  var s = new Seen<int>();
+  s.Mark(3);
+  s.Set.Add(5);            // written by the code that knows T is int
+  Spec.Assert(s.Set.Contains(3) && s.Set.Contains(5));
+  ```
+- A variable given by `ref` or `out` to a parameter of a type parameter's type (`bool Find(K key, out V found)`
+  called with an `int` variable) is given as its box and read back.
 
 ## Enabling `CSVERIFY_SPEC`
 

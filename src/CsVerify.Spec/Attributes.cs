@@ -137,6 +137,16 @@ namespace CsVerify
     public sealed class LemmaAttribute : Attribute { }
 
     /// <summary>
+    /// A proof that uses the solver's own nonlinear arithmetic. Everywhere else the solver's arithmetic is linear: it
+    /// isn't given what a product of two variables or a quotient by one is. In a method with this, it is, and the
+    /// solver reasons about them itself. For the lemmas that state a nonlinear fact (2 * Gauss(n) == n * (n - 1)),
+    /// which the rest of the program then calls, as Dafny's library proves its lemmas of products with the solver's
+    /// nonlinear arithmetic and is used without it. Such a proof is less steady than a linear one; keep it small.
+    /// </summary>
+    [AttributeUsage(AttributeTargets.Method | AttributeTargets.Constructor)]
+    public sealed class NonlinearAttribute : Attribute { }
+
+    /// <summary>
     /// Trusted code (ATS <c>$UNSAFE</c>): the verifier assumes the contract without checking the body, and the
     /// analyzers skip linearity checks inside it.
     /// </summary>
@@ -149,6 +159,14 @@ namespace CsVerify
     /// </summary>
     [AttributeUsage(AttributeTargets.Method)]
     public sealed class GhostFunctionAttribute : Attribute { }
+
+    /// <summary>
+    /// A function whose definition is hidden (Dafny's <c>opaque</c>): where it is applied, its contract is known and its
+    /// body is not, until <see cref="Spec.Reveal"/> names it. For a definition whose cases the proofs around it
+    /// seldom need: the solver isn't given them where nothing asks.
+    /// </summary>
+    [AttributeUsage(AttributeTargets.Method)]
+    public sealed class OpaqueAttribute : Attribute { }
 
     /// <summary>
     /// A predicate (Viper's, or ATS's dataview): a static bool method whose body, one expression, describes a

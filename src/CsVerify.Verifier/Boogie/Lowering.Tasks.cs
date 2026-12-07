@@ -520,7 +520,7 @@ namespace CsVerify.Verifier.Boogie
                 return new Awaited
                 {
                     Value = new KVar(arr),
-                    After = () => Emit(KNew.Of(arr, rat, new KLit(order.Count.ToString()), elements: elements)),
+                    After = () => Emit(KNew.Of(arr, rat, KLit.Of(order.Count), elements: elements)),
                 };
             }
             if (used)
@@ -566,7 +566,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 foreach (var l in Confined())
                 {
-                    keep.AddKeep(Declare(Local(l), l.Type));
+                    keep.AddKeep(Declare(l, l.Type));
                 }
                 // (a new object the awaited call is handed, made before it: nobody else has it yet, #130)
                 var called = aw.Operation;
@@ -827,7 +827,7 @@ namespace CsVerify.Verifier.Boogie
                 }
                 // (a thread never joined goes on running after this method)
                 if (thread && !_decl.DescendantNodes().OfType<InvocationExpressionSyntax>().Any(j => j.Expression is MemberAccessExpressionSyntax jm && jm.Name.Identifier.Text == "Join" &&
-                                                                                                   SymbolEqualityComparer.Default.Equals(_model.GetSymbolInfo(jm.Expression).Symbol, local)))
+                                                                                                   SymbolEqualityComparer.Default.Equals(SymbolAt(jm.Expression).Symbol, local)))
                 {
                     Detached(at, effects);
                 }
@@ -837,7 +837,7 @@ namespace CsVerify.Verifier.Boogie
                 effects = EffectsOfCall(call);
                 RacesAtStart(call.Syntax, effects, local.Name, null, alongside: false);
             }
-            foreach (var id in _decl.DescendantNodes().OfType<IdentifierNameSyntax>().Where(i => i.Identifier.Text == local.Name && SymbolEqualityComparer.Default.Equals(_model.GetSymbolInfo(i).Symbol, local)))
+            foreach (var id in _decl.DescendantNodes().OfType<IdentifierNameSyntax>().Where(i => i.Identifier.Text == local.Name && SymbolEqualityComparer.Default.Equals(SymbolAt(i).Symbol, local)))
             {
                 SyntaxNode e = id;
                 while (e.Parent is ParenthesizedExpressionSyntax)
@@ -849,8 +849,8 @@ namespace CsVerify.Verifier.Boogie
                         : e.Parent is AwaitExpressionSyntax || e.Parent is MemberAccessExpressionSyntax ma && (ma.Name.Identifier.Text == "Result" || ma.Name.Identifier.Text == "Wait" && call == null ||
                                                                                                                  ma.Name.Identifier.Text == "ConfigureAwait" && ma.Parent?.Parent is AwaitExpressionSyntax) ||
                           // (a Task.Run's kept in a field: whoever has it awaits it)
-                          lambda != null && e.Parent is AssignmentExpressionSyntax kasg && kasg.Right == e && _model.GetSymbolInfo(kasg.Left).Symbol is IFieldSymbol ||
-                          e.Parent is ArgumentSyntax arg && arg.Parent?.Parent is InvocationExpressionSyntax wa && wa.Expression.ToString().EndsWith("WhenAll");
+                          lambda != null && e.Parent is AssignmentExpressionSyntax kasg && kasg.Right == e && SymbolAt(kasg.Left).Symbol is IFieldSymbol ||
+                          e.Parent is ArgumentSyntax arg && arg.Parent?.Parent is InvocationExpressionSyntax wa && IsWhenAll(wa);
                 if (!ok || id.Ancestors().Any(a => a is AnonymousFunctionExpressionSyntax || a is LocalFunctionStatementSyntax))
                 {
                     Misused(id, local, "used otherwise than awaited (returned, stored, waited on or captured)");
@@ -929,15 +929,15 @@ namespace CsVerify.Verifier.Boogie
                 foreach (var w in lambda.DescendantNodes().OfType<AssignmentExpressionSyntax>().Select(x => x.Left).Concat(lambda.DescendantNodes().OfType<PostfixUnaryExpressionSyntax>().Select(x => x.Operand))
                              .Concat(lambda.DescendantNodes().OfType<PrefixUnaryExpressionSyntax>().Select(x => x.Operand)))
                 {
-                    if (_model.GetSymbolInfo(w).Symbol is ILocalSymbol cl && !lambda.Span.Contains(cl.DeclaringSyntaxReferences.FirstOrDefault()?.Span ?? default) && InSubset(cl.Type))
+                    if (SymbolAt(w).Symbol is ILocalSymbol cl && !lambda.Span.Contains(cl.DeclaringSyntaxReferences.FirstOrDefault()?.Span ?? default) && InSubset(cl.Type))
                     {
                         task.AddShared(cl);
                     }
                 }
             }
             // (kept in a field: whoever has it awaits it)
-            task.Kept = lambda != null && _decl.DescendantNodes().OfType<AssignmentExpressionSyntax>().Any(a => _model.GetSymbolInfo(a.Left).Symbol is IFieldSymbol &&
-                                                                                                               SymbolEqualityComparer.Default.Equals(_model.GetSymbolInfo(a.Right).Symbol, local));
+            task.Kept = lambda != null && _decl.DescendantNodes().OfType<AssignmentExpressionSyntax>().Any(a => SymbolAt(a.Left).Symbol is IFieldSymbol &&
+                                                                                                               SymbolEqualityComparer.Default.Equals(SymbolAt(a.Right).Symbol, local));
             _tasks[local] = task;
         }
 
@@ -985,9 +985,9 @@ namespace CsVerify.Verifier.Boogie
             }
             // (once, on each path: where an earlier await joined it already (its awaited flag), nothing is given back again)
             var n = _joins++;
-            var (join, skip, after) = (KBlock.Of($"b{_cfgBlock.Ordinal}$j{n}", _cfgBlock.Ordinal),
-                                       KBlock.Of($"b{_cfgBlock.Ordinal}$j{n}$no", _cfgBlock.Ordinal),
-                                       KBlock.Of($"b{_cfgBlock.Ordinal}$j{n}$after", _cfgBlock.Ordinal));
+            var (join, skip, after) = (KBlock.Of($"{KBlock.Start(_cfgBlock.Ordinal)}$j{n}", _cfgBlock.Ordinal),
+                                       KBlock.Of($"{KBlock.Start(_cfgBlock.Ordinal)}$j{n}$no", _cfgBlock.Ordinal),
+                                       KBlock.Of($"{KBlock.Start(_cfgBlock.Ordinal)}$j{n}$after", _cfgBlock.Ordinal));
             _block.Jump = new KGoto(join.Label, skip.Label);
             _p.AddBlock(join);
             _p.AddBlock(skip);
@@ -1030,9 +1030,9 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>Is a task local given a task of the program's (a call of its own method) anywhere: one it started, not one it's given?</summary>
         private bool StartedByProgram(ILocalSymbol local) =>
-            _decl.DescendantNodes().Any(n => (n is VariableDeclaratorSyntax v && SymbolEqualityComparer.Default.Equals(_model.GetDeclaredSymbol(v), local) ? v.Initializer?.Value
-                                              : n is AssignmentExpressionSyntax a && SymbolEqualityComparer.Default.Equals(_model.GetSymbolInfo(a.Left).Symbol, local) ? a.Right : null) is ExpressionSyntax value &&
-                                             value.DescendantNodesAndSelf().OfType<InvocationExpressionSyntax>().Any(i => _model.GetSymbolInfo(i).Symbol is IMethodSymbol im && im.DeclaringSyntaxReferences.Length > 0));
+            _decl.DescendantNodes().Any(n => (n is VariableDeclaratorSyntax v && SymbolEqualityComparer.Default.Equals(DeclaredAt(v), local) ? v.Initializer?.Value
+                                              : n is AssignmentExpressionSyntax a && SymbolEqualityComparer.Default.Equals(SymbolAt(a.Left).Symbol, local) ? a.Right : null) is ExpressionSyntax value &&
+                                             value.DescendantNodesAndSelf().OfType<InvocationExpressionSyntax>().Any(i => SymbolAt(i).Symbol is IMethodSymbol im && im.DeclaringSyntaxReferences.Length > 0));
 
         /// <summary>Does the lambda assign a local or parameter declared outside it?</summary>
         private bool WritesOutside(AnonymousFunctionExpressionSyntax lambda)
@@ -1047,7 +1047,7 @@ namespace CsVerify.Verifier.Boogie
                     ArgumentSyntax { RefKindKeyword.RawKind: not 0 } ra => ra.Expression,
                     _ => null,
                 };
-                if (target != null && _model.GetSymbolInfo(target).Symbol is ISymbol s && (s is ILocalSymbol || s is IParameterSymbol) &&
+                if (target != null && SymbolAt(target).Symbol is ISymbol s && (s is ILocalSymbol || s is IParameterSymbol) &&
                     !s.DeclaringSyntaxReferences.Any(r => lambda.Span.Contains(r.Span)))
                 {
                     return true;
@@ -1189,9 +1189,9 @@ namespace CsVerify.Verifier.Boogie
             {
                 throw new NotTranslated("a batch of tasks assigned again");
             }
-            foreach (var id in _decl.DescendantNodes().OfType<IdentifierNameSyntax>().Where(i => i.Identifier.Text == local.Name && SymbolEqualityComparer.Default.Equals(_model.GetSymbolInfo(i).Symbol, local)))
+            foreach (var id in _decl.DescendantNodes().OfType<IdentifierNameSyntax>().Where(i => i.Identifier.Text == local.Name && SymbolEqualityComparer.Default.Equals(SymbolAt(i).Symbol, local)))
             {
-                if (!(id.Parent is ArgumentSyntax { Parent.Parent: InvocationExpressionSyntax wa } && wa.Expression.ToString().EndsWith("WhenAll")) || id.Ancestors().Any(a => a is AnonymousFunctionExpressionSyntax))
+                if (!(id.Parent is ArgumentSyntax { Parent.Parent: InvocationExpressionSyntax wa } && IsWhenAll(wa)) || id.Ancestors().Any(a => a is AnonymousFunctionExpressionSyntax))
                 {
                     throw new NotTranslated("a batch of tasks used otherwise than by Task.WhenAll: " + local.Name);
                 }
@@ -1233,7 +1233,7 @@ namespace CsVerify.Verifier.Boogie
             var key = FuncKey(dc.Type);
             _p.AddDelegateKey(key);
             Emit(KCheck.Of(
-                new KOp("$pre." + key, d),
+                new KOp(DelegateFunction(FunctionKind.DelegatePre, key), d),
                 "CSV1029",
                 arg.Syntax,
                 "Task.Run calls this with no arguments, but its precondition might not hold here"));
@@ -1303,7 +1303,7 @@ namespace CsVerify.Verifier.Boogie
                 // unwrapped by Task.Run)
                 return null;
             }
-            return _model.GetOperation(call) as IInvocationOperation ?? throw new NotTranslated("a started call without its operation");
+            return OperationAt(call) as IInvocationOperation ?? throw new NotTranslated("a started call without its operation");
         }
 
         private void TasksAwaited(KBlock at)
@@ -1336,7 +1336,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 foreach (var l in Confined())
                 {
-                    k.AddKeep(Declare(Local(l), l.Type));
+                    k.AddKeep(Declare(l, l.Type));
                 }
             }
             Emit(k);
@@ -1345,7 +1345,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 foreach (var l in t.Shared)
                 {
-                    var v = Declare(Local(l), l.Type);
+                    var v = Declare(l, l.Type);
                     var h = Declare("t$" + _temps++, l.Type);
                     Emit(KHavoc.Of(h));
                     Emit(KAssign.Of(v, Ite(new KVar(t.Awaited), new KVar(v), new KVar(h))));
@@ -1383,7 +1383,7 @@ namespace CsVerify.Verifier.Boogie
                 return _confined;
             }
             var roots = new List<SyntaxNode> { _decl };
-            var locals = roots.SelectMany(r => r.DescendantNodes()).OfType<VariableDeclaratorSyntax>().Select(d => _model.GetDeclaredSymbol(d) as ILocalSymbol).Where(l => l != null).ToList();
+            var locals = roots.SelectMany(r => r.DescendantNodes()).OfType<VariableDeclaratorSyntax>().Select(d => DeclaredAt(d) as ILocalSymbol).Where(l => l != null).ToList();
             foreach (var l in locals.Where(l => IsClass(l.Type) || IsArray(l.Type) || IsCollection(l.Type)))
             {
                 bool ok = true;
@@ -1394,7 +1394,7 @@ namespace CsVerify.Verifier.Boogie
                         ok = false;
                     }
                 }
-                foreach (var id in roots.SelectMany(r => r.DescendantNodes()).OfType<IdentifierNameSyntax>().Where(i => i.Identifier.Text == l.Name && SymbolEqualityComparer.Default.Equals(_model.GetSymbolInfo(i).Symbol, l)))
+                foreach (var id in roots.SelectMany(r => r.DescendantNodes()).OfType<IdentifierNameSyntax>().Where(i => i.Identifier.Text == l.Name && SymbolEqualityComparer.Default.Equals(SymbolAt(i).Symbol, l)))
                 {
                     if (id.Ancestors().Any(a => a is AnonymousFunctionExpressionSyntax || a is LocalFunctionStatementSyntax))
                     {
@@ -1403,18 +1403,18 @@ namespace CsVerify.Verifier.Boogie
                     }
                     switch (id.Parent)
                     {
-                        case MemberAccessExpressionSyntax ma when ma.Expression == id && _model.GetSymbolInfo(ma.Name).Symbol is IFieldSymbol or IPropertySymbol: continue;
+                        case MemberAccessExpressionSyntax ma when ma.Expression == id && SymbolAt(ma.Name).Symbol is IFieldSymbol or IPropertySymbol: continue;
                         // (a collection's own member, of its stub, handed nothing that runs code or is another confined object; an
                         // Add or Insert stores what it's handed, and runs none of it, #130)
                         case MemberAccessExpressionSyntax cm when cm.Expression == id && IsCollection(l.Type) && cm.Parent is InvocationExpressionSyntax ci &&
-                                                                 _model.GetSymbolInfo(ci).Symbol is IMethodSymbol cms && SymbolEqualityComparer.Default.Equals(cms.ContainingType.OriginalDefinition, l.Type.OriginalDefinition) &&
+                                                                 SymbolAt(ci).Symbol is IMethodSymbol cms && SymbolEqualityComparer.Default.Equals(cms.ContainingType.OriginalDefinition, l.Type.OriginalDefinition) &&
                                                                  (cms.Name is "Add" or "Insert" ||
-                                                                  ci.ArgumentList.Arguments.All(a => _model.GetTypeInfo(a.Expression).Type is ITypeSymbol at && (Scalar(at) || IsString(at)))): continue;
+                                                                  ci.ArgumentList.Arguments.All(a => TypeAt(a.Expression).Type is ITypeSymbol at && (Scalar(at) || IsString(at)))): continue;
                         case ElementAccessExpressionSyntax ea when ea.Expression == id: continue;
                         // (enumerated: read, its elements the loop's)
                         case ForEachStatementSyntax fe when fe.Expression == id && fe.AwaitKeyword.RawKind == 0: continue;
                         // (LINQ's operators read it, and change nothing of it: those that may give it back aside, #129)
-                        case MemberAccessExpressionSyntax lq when lq.Expression == id && lq.Parent is InvocationExpressionSyntax li && _model.GetSymbolInfo(li).Symbol is IMethodSymbol lm &&
+                        case MemberAccessExpressionSyntax lq when lq.Expression == id && lq.Parent is InvocationExpressionSyntax li && SymbolAt(li).Symbol is IMethodSymbol lm &&
                                                                  lm.ReducedFrom?.ContainingType?.ToDisplayString() == "System.Linq.Enumerable" && lm.Name is not ("AsEnumerable" or "Cast" or "OfType"): continue;
                         case BinaryExpressionSyntax be when (be.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.EqualsExpression) || be.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.NotEqualsExpression)) &&
                                                           (be.Left.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.NullLiteralExpression) || be.Right.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.NullLiteralExpression)): continue;
@@ -1446,19 +1446,19 @@ namespace CsVerify.Verifier.Boogie
                 return true;
             }
             // (a list or array LINQ's ToList or ToArray makes, or EF's, awaited: new, nobody else's, #129)
-            if ((e is AwaitExpressionSyntax aw ? aw.Expression : e) is InvocationExpressionSyntax made && _model.GetSymbolInfo(made).Symbol is IMethodSymbol to &&
+            if ((e is AwaitExpressionSyntax aw ? aw.Expression : e) is InvocationExpressionSyntax made && SymbolAt(made).Symbol is IMethodSymbol to &&
                 (to.Name is "ToList" or "ToArray" && to.ContainingType?.ToDisplayString() == "System.Linq.Enumerable" ||
                  e is AwaitExpressionSyntax && to.Name is "ToListAsync" or "ToArrayAsync" && IsEfMethod(to)))
             {
                 return true;
             }
             // (a new collection, empty or of a capacity)
-            if (e is BaseObjectCreationExpressionSyntax nc && _model.GetTypeInfo(nc).Type is ITypeSymbol nt && IsCollection(nt) && nc.Initializer == null &&
-                (nc.ArgumentList == null || nc.ArgumentList.Arguments.All(a => Scalar(_model.GetTypeInfo(a.Expression).Type))))
+            if (e is BaseObjectCreationExpressionSyntax nc && TypeAt(nc).Type is ITypeSymbol nt && IsCollection(nt) && nc.Initializer == null &&
+                (nc.ArgumentList == null || nc.ArgumentList.Arguments.All(a => Scalar(TypeAt(a.Expression).Type))))
             {
                 return true;
             }
-            if (!(e is BaseObjectCreationExpressionSyntax oc) || !(_model.GetSymbolInfo(oc).Symbol is IMethodSymbol ctor) || !IsClass(ctor.ContainingType))
+            if (!(e is BaseObjectCreationExpressionSyntax oc) || !(SymbolAt(oc).Symbol is IMethodSymbol ctor) || !IsClass(ctor.ContainingType))
             {
                 return false;
             }
@@ -1470,7 +1470,7 @@ namespace CsVerify.Verifier.Boogie
                 .Concat(ctor.ContainingType.GetMembers().Where(m => !m.IsStatic).SelectMany(m => m.DeclaringSyntaxReferences).Select(r => r.GetSyntax()).OfType<VariableDeclaratorSyntax>());
             foreach (var n in code.SelectMany(c => c.DescendantNodesAndSelf()))
             {
-                if (n is InvocationExpressionSyntax inv && !(inv.Expression.ToString() is "nameof") && !inv.Expression.ToString().StartsWith("Spec."))
+                if (n is InvocationExpressionSyntax inv && !IsNameOf(inv) && !IsSpecCall(inv))
                 {
                     return false;
                 }

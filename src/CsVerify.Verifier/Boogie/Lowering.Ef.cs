@@ -336,6 +336,8 @@ namespace CsVerify.Verifier.Boogie
                 _known = null;
                 LinqFact(Eq(new KVar(k), none), at);
                 TrackedIncludes(t, rows, len, member, at, new KVar(k));
+                _known = null;
+                RowsThere(RowsMade(e, rows, len, member), at);
                 _known = outer == null ? new KVar(k) : (KExpr)AndAlso(outer, new KVar(k));
                 TrackedRows(t.Context, isRow);
             }
@@ -566,7 +568,7 @@ namespace CsVerify.Verifier.Boogie
                             LinqFact(All(top, x4, Eq(Sel(SizeMap, Column(nav, x4)), Zero)), at);
                             var x5 = Atom();
                             var z = Atom();
-                            LinqFact(All(top, x5, Objects(z, Not(Sel(members, Column(nav, x5), z)))), at);
+                            LinqFact(All(top, x5, Objects(z, Not(Sel(members, Column(nav, x5), Key(z, set.TypeArguments[0]))))), at);
                             var x = Atom();
                             made.Add(ChildOf(top, KAbs.Of(x, Column(nav, x)), false, null, at));
                             break;
@@ -659,6 +661,11 @@ namespace CsVerify.Verifier.Boogie
             var maybe = new KVar(LinqMap("[Ref]bool"));
             var y = new KVar("y$");
             KExpr ofTypes = OrAny(types.Select(d => Isa(y, d)));
+            // (those are allocated: the rows read, and what was loaded with them)
+            if (KernelTypes.FreshGuids)
+            {
+                Emit(KSpecStmt.AssumedFree(KQuant.ForAll("y$", "Ref", Implies(Sel(maybe, y), Sel(AllocMap, y))), at, argumentAt: at));
+            }
             SetStates(t.Context, MapLambda("y$", "Ref", Ite(AndAlso(Eq(State(t.Context, y), I(EfDetached)), ofTypes),
                 Ite(Sel(maybe, y), I(Unchanged), I(EfDetached)), State(t.Context, y))));
         }
@@ -703,9 +710,39 @@ namespace CsVerify.Verifier.Boogie
                     var x = Atom();
                     LinqFact(All(m, x, OrElse(Eq(Column(p, x), Null), Sel("$Alloc", Column(p, x)))), at);
                 }
+                // (and the Guids its columns hold are Guids there are: none a later Guid.NewGuid gives)
+                GuidsOfRows(m, at);
             }
             _known = known;
             return before;
+        }
+
+        /// <summary>The Guids in the columns of a level's rows are Guids there are: stated where the program makes new Guids.</summary>
+        private void GuidsOfRows(Made m, SyntaxNode at)
+        {
+            foreach (var p in KernelTypes.FreshGuids ? GuidColumns(m.Entity) : Enumerable.Empty<IPropertySymbol>())
+            {
+                _p.AddField(p.OriginalDefinition);
+                var x = Atom();
+                LinqFact(All(m, x, AndAll(GuidsThere(Column(p, x), p.Type))), at);
+            }
+        }
+
+        /// <summary>
+        /// The rows a tracked query gives are allocated from here on (the context's own, or made now), and the Guids
+        /// in their columns are Guids there are: stated where the program makes new Guids.
+        /// </summary>
+        private void RowsThere(Made top, SyntaxNode at)
+        {
+            if (!KernelTypes.FreshGuids)
+            {
+                return;
+            }
+            _p.AddModifies("$Alloc");
+            _p.AddAnyWrite("$Alloc");
+            var r = new KVar("r$");
+            Emit(KRow.Of("$Alloc", null, MapLambda("r$", "Ref", OrElse(Sel("$Alloc", r), Sel(top.IsRow, r)))));
+            GuidsOfRows(top, at);
         }
 
         /// <summary>A foreign key the kernel compares with its principal's key: of its type, or of its type made nullable.</summary>
@@ -782,19 +819,18 @@ namespace CsVerify.Verifier.Boogie
                     {
                         _p.Models[m.Name] = m;
                     }
-                    var items = ModelOf("Items", list).Name;
                     var x2 = Atom();
                     LinqFact(All(level, x2, ListMade(Column(nav, x2))), at);
                     var j2 = Atom();
                     var x3 = Atom();
-                    LinqFact(All(level, x3, Over(KLit.Zero, Sel(SizeMap, Column(nav, x3)), j2, AndAlso(AndAlso(Ne(Sel(items, Column(nav, x3), j2), Null), Not(Sel("$Alloc", Sel(items, Column(nav, x3), j2)))),
-                        AndAlso(AndAlso(Isa(Sel(items, Column(nav, x3), j2), d), ForeignKey(cfk, Sel(items, Column(nav, x3), j2), e.Key[0], x3)), Filtered(t, d, Sel(items, Column(nav, x3), j2)))))), at);
+                    LinqFact(All(level, x3, Over(KLit.Zero, Sel(SizeMap, Column(nav, x3)), j2, AndAlso(AndAlso(Ne(ListItem(list, Column(nav, x3), j2), Null), Not(Sel("$Alloc", ListItem(list, Column(nav, x3), j2)))),
+                        AndAlso(AndAlso(Isa(ListItem(list, Column(nav, x3), j2), d), ForeignKey(cfk, ListItem(list, Column(nav, x3), j2), e.Key[0], x3)), Filtered(t, d, ListItem(list, Column(nav, x3), j2)))))), at);
                     var x = Atom();
                     var lists = ChildOf(level, KAbs.Of(x, Column(nav, x)), false, null, at);
                     made.Add(lists);
                     var l = Atom();
                     var j = Atom();
-                    child = ElementsOf(lists, KAbs.Of(l, Sel(SizeMap, l)), KAbs.Of(l, j, Sel(items, l, j)), d, at);
+                    child = ElementsOf(lists, KAbs.Of(l, Sel(SizeMap, l)), KAbs.Of(l, j, ListItem(list, l, j)), d, at);
                     made.Add(child);
                 }
                 else if (e.Collections.Contains(nav) && MadeAsSet(nav) is INamedTypeSymbol set && e.CollectionKeys.TryGetValue(nav, out var sfk) && e.Key.Count == 1 &&
@@ -812,13 +848,13 @@ namespace CsVerify.Verifier.Boogie
                     var z = Atom();
                     var fresh = AndAlso(Ne(z, Null), Not(Sel("$Alloc", z)));
                     var row = AndAlso(AndAlso(Isa(z, sd), ForeignKey(sfk, z, e.Key[0], x3)), Filtered(t, sd, z));
-                    LinqFact(All(level, x3, Objects(z, Implies(Sel(members, Column(nav, x3), z), AndAlso(fresh, row)))), at);
+                    LinqFact(All(level, x3, Objects(z, Implies(Sel(members, Column(nav, x3), Key(z, set.TypeArguments[0])), AndAlso(fresh, row)))), at);
                     var x = Atom();
                     var sets = ChildOf(level, KAbs.Of(x, Column(nav, x)), false, null, at);
                     made.Add(sets);
                     var s = Atom();
                     var member = Atom();
-                    child = MembersOf(sets, KAbs.Of(s, member, Sel(members, s, member)), sd, at);
+                    child = MembersOf(sets, KAbs.Of(s, member, Sel(members, s, Key(member, set.TypeArguments[0]))), sd, at);
                     made.Add(child);
                 }
                 else
@@ -929,7 +965,7 @@ namespace CsVerify.Verifier.Boogie
                 _p.AddField(p);
             }
             var maps = columns.Select(p => (FieldMap(p), "[Ref]" + TypeOf(FieldType(p)))).ToList();
-            var lists = _p.Models.Values.Where(m => m.Type.StartsWith("[Ref]") && !m.Name.StartsWith("$F.$ef.")).ToList();
+            var lists = _p.Models.Values.Where(m => m.Kind != MapKind.Tracker).ToList();
             foreach (var m in lists)
             {
                 maps.Add((m.Name, m.Type));
@@ -1036,7 +1072,7 @@ namespace CsVerify.Verifier.Boogie
                 return _reachedEntities;
             }
             _reachedEntities = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
-            var model = _model ?? (_decl == null ? null : KernelTypes.Compilation?.ModelOf(_decl.SyntaxTree));
+            var model = _decl == null ? _model : ModelAt(_decl);
             if (model == null)
             {
                 foreach (var e in KernelTypes.Ef.Entities)
@@ -1132,18 +1168,18 @@ namespace CsVerify.Verifier.Boogie
         {
             switch (n)
             {
-                case Microsoft.CodeAnalysis.CSharp.Syntax.InvocationExpressionSyntax call when _model.GetSymbolInfo(call).Symbol is IMethodSymbol m && !EntitySafe(m):
+                case Microsoft.CodeAnalysis.CSharp.Syntax.InvocationExpressionSyntax call when SymbolAt(call).Symbol is IMethodSymbol m && !EntitySafe(m):
                     return CallLetsAnEntityOut(call, m);
                 case Microsoft.CodeAnalysis.CSharp.Syntax.BaseObjectCreationExpressionSyntax made when made.ArgumentList != null &&
-                        made.ArgumentList.Arguments.Any(a => IsEntityType(_model.GetTypeInfo(a.Expression).Type)):
+                        made.ArgumentList.Arguments.Any(a => IsEntityType(TypeAt(a.Expression).Type)):
                     return true;
-                case Microsoft.CodeAnalysis.CSharp.Syntax.AssignmentExpressionSyntax assign when IsEntityType(_model.GetTypeInfo(assign.Right).Type) &&
-                        !(_model.GetSymbolInfo(assign.Left).Symbol is ILocalSymbol):
+                case Microsoft.CodeAnalysis.CSharp.Syntax.AssignmentExpressionSyntax assign when IsEntityType(TypeAt(assign.Right).Type) &&
+                        !(SymbolAt(assign.Left).Symbol is ILocalSymbol):
                     return true;
-                case Microsoft.CodeAnalysis.CSharp.Syntax.YieldStatementSyntax y when y.Expression != null && IsEntityType(_model.GetTypeInfo(y.Expression).Type):
+                case Microsoft.CodeAnalysis.CSharp.Syntax.YieldStatementSyntax y when y.Expression != null && IsEntityType(TypeAt(y.Expression).Type):
                     return true;
                 case Microsoft.CodeAnalysis.CSharp.Syntax.AnonymousFunctionExpressionSyntax lambda when !(lambda.Parent is Microsoft.CodeAnalysis.CSharp.Syntax.ArgumentSyntax arg &&
-                        arg.Parent?.Parent is Microsoft.CodeAnalysis.CSharp.Syntax.InvocationExpressionSyntax q && _model.GetSymbolInfo(q).Symbol is IMethodSymbol qm && EntitySafe(qm)):
+                        arg.Parent?.Parent is Microsoft.CodeAnalysis.CSharp.Syntax.InvocationExpressionSyntax q && SymbolAt(q).Symbol is IMethodSymbol qm && EntitySafe(qm)):
                     return CapturesAnEntity(lambda);
                 default: return false;
             }
@@ -1153,15 +1189,15 @@ namespace CsVerify.Verifier.Boogie
         private bool CallLetsAnEntityOut(Microsoft.CodeAnalysis.CSharp.Syntax.InvocationExpressionSyntax call, IMethodSymbol m)
         {
             var receiver = call.Expression is Microsoft.CodeAnalysis.CSharp.Syntax.MemberAccessExpressionSyntax ma ? ma.Expression : null;
-            bool argOut = call.ArgumentList.Arguments.Any(a => IsEntityType(_model.GetTypeInfo(a.Expression).Type));
-            bool thisOut = receiver != null && !m.IsStatic && IsEntityType(_model.GetTypeInfo(receiver).Type) && !DotNets(m);
-            return thisOut || argOut && (!DotNets(m) || m.IsStatic || receiver == null || !(receiver is Microsoft.CodeAnalysis.CSharp.Syntax.IdentifierNameSyntax id && _model.GetSymbolInfo(id).Symbol is ILocalSymbol));
+            bool argOut = call.ArgumentList.Arguments.Any(a => IsEntityType(TypeAt(a.Expression).Type));
+            bool thisOut = receiver != null && !m.IsStatic && IsEntityType(TypeAt(receiver).Type) && !DotNets(m);
+            return thisOut || argOut && (!DotNets(m) || m.IsStatic || receiver == null || !(receiver is Microsoft.CodeAnalysis.CSharp.Syntax.IdentifierNameSyntax id && SymbolAt(id).Symbol is ILocalSymbol));
         }
 
         /// <summary>A lambda that reads an entity of a local or parameter declared outside it.</summary>
         private bool CapturesAnEntity(Microsoft.CodeAnalysis.CSharp.Syntax.AnonymousFunctionExpressionSyntax lambda) =>
             lambda.Body.DescendantNodesAndSelf().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.IdentifierNameSyntax>().Any(id =>
-                _model.GetSymbolInfo(id).Symbol is ISymbol s && (s is ILocalSymbol || s is IParameterSymbol) &&
+                SymbolAt(id).Symbol is ISymbol s && (s is ILocalSymbol || s is IParameterSymbol) &&
                 IsEntityType(s is ILocalSymbol l ? l.Type : ((IParameterSymbol)s).Type) && !s.DeclaringSyntaxReferences.Any(r => lambda.Span.Contains(r.Span)));
 
         /// <summary>A type that is, or holds, one of the model's entities.</summary>
@@ -1303,7 +1339,7 @@ namespace CsVerify.Verifier.Boogie
 
         private void EfNotYet()
         {
-            if (KernelTypes.Ef == null || _model.GetOperation(_decl) is not IOperation root)
+            if (KernelTypes.Ef == null || OperationAt(_decl) is not IOperation root)
             {
                 return;
             }
@@ -1793,7 +1829,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 return null;
             }
-            if (!(_model.GetOperation(init) is IInvocationOperation compile) || compile.TargetMethod.Name != "CompileQuery" || compile.TargetMethod.ContainingType?.Name != "EF" ||
+            if (!(OperationAt(init) is IInvocationOperation compile) || compile.TargetMethod.Name != "CompileQuery" || compile.TargetMethod.ContainingType?.Name != "EF" ||
                 !IsEfMethod(compile.TargetMethod) || compile.Arguments.Length != 1)
             {
                 return null;

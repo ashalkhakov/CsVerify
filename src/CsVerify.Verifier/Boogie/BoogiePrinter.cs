@@ -16,6 +16,24 @@ namespace CsVerify.Verifier.Boogie
     internal sealed class BoogiePrinter
     {
         /// <summary>Arithmetic of variables (free or bound) and literals alone, as an index is (a heap's parent, (j - 1) / 2).</summary>
+
+        /// <summary>The run's arithmetic is linear (KernelTypes.LinearArithmetic, as it was where this printer was made).</summary>
+        private readonly bool LinearArithmetic = KernelTypes.LinearArithmetic;
+
+        /// <summary>The variables of the quantifier block being written (MQuant.Block), before its last one's.</summary>
+        private readonly List<string> _block = new List<string>();
+
+        /// <summary>The index types of the maps the procedure being written declares by them (KLocal.Indices).</summary>
+        private Dictionary<string, string[]> _mapIndices = new Dictionary<string, string[]>();
+
+        /// <summary>
+        /// The types of the indices of its own that a map at bound indices has yet to be given (Lowering.Linq's
+        /// LinqMapTerm, "part": the map, then the bound indices): those its declaration has past the bound ones.
+        /// </summary>
+        private string[] OwnIndices(MOp part) =>
+            part.Args[0] is MVar map && _mapIndices.TryGetValue(map.Name, out var all) ? all.Skip(part.Args.Length - 1).ToArray() :
+            throw new System.InvalidOperationException("a map at bound indices that the procedure doesn't declare");
+
         private static bool IndexArithmetic(MExpr e) => e switch
         {
             MVar or MBound or MLit => true,
@@ -27,8 +45,55 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>The data types' cases' tags, once Data has printed them.</summary>
         private Dictionary<string, int> _caseTags;
 
-        private readonly StringBuilder _text = new StringBuilder();
+        private readonly List<string> _lines = new List<string>();
         private int _line = 1;
+
+        /// <summary>
+        /// What a procedure's lines name of the state: the maps its contract and its body name as they are (each line's,
+        /// with the line), and the procedures it calls. A line that only frames a map (what a procedure may write, what
+        /// it keeps of every object, the ranges of what the memory holds) names none.
+        /// </summary>
+        private sealed class Uses
+        {
+            public readonly List<(int line, IReadOnlyCollection<string> maps)> Contract = new List<(int, IReadOnlyCollection<string>)>();
+            public readonly List<(int line, IReadOnlyCollection<string> maps)> Body = new List<(int, IReadOnlyCollection<string>)>();
+            public readonly HashSet<string> Calls = new HashSet<string>(StringComparer.Ordinal);
+
+            /// <summary>Inlined where it is applied: its body is its callers' text.</summary>
+            public bool Inlined;
+        }
+
+        /// <summary>Each procedure's uses, by its name: what a caller of it reads through its contract.</summary>
+        private readonly Dictionary<string, Uses> _usesOf = new Dictionary<string, Uses>(StringComparer.Ordinal);
+
+        /// <summary>The procedure being printed (null outside one), and whether its body is.</summary>
+        private Uses _uses;
+        private bool _inBody;
+
+        /// <summary>The maps the line being written names, and whether it names the whole state.</summary>
+        private readonly HashSet<string> _named = new HashSet<string>(StringComparer.Ordinal);
+        private bool _namedState;
+
+        /// <summary>The lines said only where their procedure reads a map (WhereRead), and the lines of the procedures' literals.</summary>
+        private readonly List<(int line, Uses of, string key, string text, string[] applied)> _whereRead = new List<(int, Uses, string, string, string[])>();
+        private readonly List<(int line, string procedure)> _literalLines = new List<(int, string)>();
+
+        /// <summary>
+        /// The numbers the procedure being printed writes (its contract's, then its body's): Dafny's literals, of which
+        /// $lit is said where a body starts (LiteralsOf), the number itself staying where it is written, which the solver
+        /// simplifies with. Null in an axiom, where each is marked where it stands.
+        /// </summary>
+        private HashSet<string> _literals;
+        /// <summary>The procedures the one being printed calls: their contracts' literals are its proof's too.</summary>
+        private HashSet<string> _calls;
+        private readonly Dictionary<string, (HashSet<string> contract, HashSet<string> body, HashSet<string> calls)> _literalsOf =
+            new Dictionary<string, (HashSet<string>, HashSet<string>, HashSet<string>)>(StringComparer.Ordinal);
+        /// <summary>
+        /// Among a procedure's literals: something in it asks whether a term is one (AsksForLiterals). Of a procedure
+        /// where nothing does, no $lit fact is stated: each would be a term the solver has to tell from every other
+        /// integer, and of floats that is a search.
+        /// </summary>
+        private const string Asked = "";
 
         /// <summary>The line the next one printed will be.</summary>
         public int NextLine => _line;
@@ -37,14 +102,55 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>
         /// The program. A prelude's optional part (multisets, a collection's kinds behind its interfaces, string keys) is
-        /// tagged with what it declares, and kept only where the rest of the program uses it: else a blank line (the
+        /// kept only where the lines written apply one of its functions (Apply notes each): else a blank line (the
         /// lines' numbers, which Lines maps to checks, stay), so a program that doesn't is the same as before them.
         /// </summary>
         public string Text
         {
             get
             {
-                var lines = _text.ToString().Split('\n');
+                // (the last line ends too)
+                var lines = _lines.Append("").ToArray();
+                // (the functions the lines kept apply)
+                var applied = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var (line, functions) in _appliedAt)
+                {
+                    if (!Disabled.Contains(line))
+                    {
+                        applied.UnionWith(functions);
+                    }
+                }
+                // (a line said where its procedure reads a map)
+                var read = new Dictionary<Uses, HashSet<string>>();
+                foreach (var (line, of, key, text, functions) in _whereRead)
+                {
+                    if (!read.TryGetValue(of, out var maps))
+                    {
+                        read[of] = maps = Read(of);
+                    }
+                    lines[line - 1] = maps.Contains(key) ? text : "";
+                    if (maps.Contains(key) && !Disabled.Contains(line))
+                    {
+                        applied.UnionWith(functions);
+                    }
+                }
+                // (a procedure's literals: its own and those of the contracts it calls)
+                foreach (var (line, procedure) in _literalLines)
+                {
+                    var (contract, body, calls) = _literalsOf[procedure];
+                    var numbers = contract.Concat(body).Concat(calls.Where(_literalsOf.ContainsKey).SelectMany(c => _literalsOf[c].contract))
+                        .Distinct().OrderBy(n => n.Length).ThenBy(n => n, StringComparer.Ordinal).ToList();
+                    lines[line - 1] = !numbers.Remove(Asked) || numbers.Count == 0 ? "    assume true;" : "    assume " + string.Join(" && ", numbers.Select(n => $"$lit({n}) == {n}")) + ";";
+                    if (lines[line - 1].Length > "    assume true;".Length)
+                    {
+                        applied.Add("$lit");
+                    }
+                }
+                // (the prelude's sections: kept for the functions applied)
+                foreach (var (line, functions, text) in _optional)
+                {
+                    lines[line - 1] = functions.Any(applied.Contains) ? text : "";
+                }
                 // (a loop's inferred fact that didn't hold: left out, its line kept)
                 foreach (var d in Disabled)
                 {
@@ -53,18 +159,27 @@ namespace CsVerify.Verifier.Boogie
                         lines[d - 1] = "    assert true;";
                     }
                 }
-                var used = string.Join("\n", lines.Where(l => !(l.Length > 0 && l[0] == '\u0001')));
-                return Ascii(string.Join("\n", lines.Select(l =>
-                {
-                    if (!(l.Length > 0 && l[0] == '\u0001'))
-                    {
-                        return l;
-                    }
-                    int end = l.IndexOf('\u0002');
-                    var key = l.Substring(Tagged.Length, end - Tagged.Length);
-                    return key.Split('|').Any(used.Contains) ? l.Substring(end + 1) : "";
-                })));
+                // (the kinds of generic classes' type arguments the program speaks of: declared after it, no line moved)
+                lines = lines.Concat(_typeArguments.OrderBy(x => x, StringComparer.Ordinal).Select(a => $"function {a}(r: Ref): int;")).ToArray();
+                return Ascii(string.Join("\n", lines));
             }
+        }
+
+        /// <summary>
+        /// The maps a procedure reads: those its contract and its body name, and those the contracts of the procedures
+        /// it calls name (the body too of one inlined at the call). A line left out names none.
+        /// </summary>
+        private HashSet<string> Read(Uses of)
+        {
+            var read = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var (line, maps) in of.Contract.Concat(of.Body).Concat(of.Calls.Where(_usesOf.ContainsKey).SelectMany(c => _usesOf[c].Inlined ? _usesOf[c].Contract.Concat(_usesOf[c].Body) : _usesOf[c].Contract)))
+            {
+                if (!Disabled.Contains(line))
+                {
+                    read.UnionWith(maps);
+                }
+            }
+            return read;
         }
 
         /// <summary>
@@ -97,14 +212,22 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>The lines (1-based) of loop facts left out: they didn't hold on entry or at a back edge.</summary>
         public readonly HashSet<int> Disabled = new HashSet<int>();
 
-        private const string Tagged = "\u0001";
+        /// <summary>
+        /// What a line said only where the procedure speaks of a delegate in a state is said of (WhereRead's key, as a
+        /// map's name is): the state's name, what the memory holds. Such a line gives the solver the state's maps as a
+        /// function's arguments, and it then tries which of them are equal: each map's facts are used of every other
+        /// map's reads. A procedure that only hands a delegate on has no use for it.
+        /// </summary>
+        private const string Stateful = "$stateful";
 
         /// <summary>The tuples' element functions used ($tup.i.Kind): declared at the end.</summary>
         private readonly HashSet<string> _tuples = new HashSet<string>();
 
         private readonly HashSet<string> _tupleMakers = new HashSet<string>();
-        /// <summary>The scalars of the nullable values it names (int?: Int32).</summary>
-        private readonly HashSet<string> _nullables = new HashSet<string>();
+        /// <summary>The functions of generic classes' type arguments' kinds it names (KernelTypes.TypeArgumentKind).</summary>
+        private readonly HashSet<string> _typeArguments = new HashSet<string>();
+        /// <summary>The nullable values it names, by their functions' key (int?: Int32), each with one of its functions.</summary>
+        private readonly Dictionary<string, TypeFunction> _nullables = new Dictionary<string, TypeFunction>();
 
         /// <summary>
         /// The static readonly fields' values, once each: never null (made by new, of a non-nullable type); of their
@@ -114,16 +237,16 @@ namespace CsVerify.Verifier.Boogie
         {
             foreach (var k in (KernelTypes.StaticReadonlyNonNull ?? new HashSet<int>()).OrderBy(x => x).Where(_staticFacts.Add))
             {
-                Line($"axiom $sfRef({k}) != null;");
+                Line($"axiom {Apply("$sfRef", k.ToString())} != null;");
             }
             foreach (var (k, type) in (KernelTypes.StaticReadonlyTypes ?? new Dictionary<int, ITypeSymbol>()).OrderBy(x => x.Key).Where(x => _staticTyped.Add(x.Key)).Select(x => (x.Key, x.Value)))
             {
-                var value = new MOp("$sf" + (TypeOf(type) == "Ref" ? "Ref" : TypeOf(type) == "int" ? "Int" : "Bool"), new MLit(k.ToString()));
+                var value = new MOp("$sf" + (TypeOf(type) == "Ref" ? "Ref" : TypeOf(type) == "int" ? "Int" : "Bool"), MLit.Of(k));
                 foreach (var fact in Ranges(value, type, InProcedure))
                 {
                     Line($"axiom {fact};");
                 }
-                if (IsData(type) && !type.IsValueType && _caseTags != null && KernelTypes.Data.Cases(DataTypes.Def(type)) is { } cases && cases.All(c => _caseTags.ContainsKey("$is." + CaseName(c).Substring(3))))
+                if (IsData(type) && !type.IsValueType && _caseTags != null && KernelTypes.Data.Cases(DataTypes.Def(type)) is { } cases && cases.All(c => _caseTags.ContainsKey(CaseTest(c))))
                 {
                     Line($"axiom {E(value, InProcedure)} == null || {ByTag(MathTypes.IsCase(value, type), InProcedure)};");
                 }
@@ -137,25 +260,24 @@ namespace CsVerify.Verifier.Boogie
 
             foreach (var mk in _tupleMakers.OrderBy(x => x, System.StringComparer.Ordinal))
             {
-                var types = mk.Substring("$tupmk.".Length).Split('_').Select(t => t.StartsWith("-") ? "[" + t.Substring(1).Replace("-", "]") : t).ToList();
+                var types = FunctionOf(mk).Params;
                 var ps = string.Join(", ", types.Select((t, i) => $"x{i}: {t}"));
                 var app = $"{mk}({string.Join(", ", types.Select((t, i) => "x" + i))})";
                 Line($"function {mk}({ps}): Ref;");
                 // (one made isn't null: null is an anonymous object's none, an OrDefault's)
-                Line(types.Count == 0 ? $"axiom {app} != null;" : $"axiom (forall {ps} :: {{ {app} }} {app} != null);");
-                for (int i = 0; i < types.Count; i++)
+                Line(types.Length == 0 ? $"axiom {app} != null;" : $"axiom (forall {ps} :: {{ {app} }} {app} != null);");
+                for (int i = 0; i < types.Length; i++)
                 {
-                    var item = $"$tup.{i}.{types[i].Replace("[", "_").Replace("]", "_")}";
+                    var item = TuplePart(i, types[i]);
                     _tuples.Add(item);
                     Line($"axiom (forall {ps} :: {{ {app} }} {item}({app}) == x{i});");
                 }
             }
             // (a nullable value: null, or the one reference of its value)
-            foreach (var u in _nullables.OrderBy(x => x, System.StringComparer.Ordinal))
+            foreach (var (u, value) in _nullables.OrderBy(x => x.Key, System.StringComparer.Ordinal).Select(x => (x.Key, x.Value)))
             {
                 // (its value: a struct's, a reference; any other's, of its type, and within the type's range where it has one)
-                var of = u.StartsWith(KernelTypes.StructNullable) ? null : KernelTypes.Compilation.GetTypeByMetadataName("System." + u);
-                var ty = of == null ? "Ref" : TypeOf(of);
+                var (of, ty) = (value.Of, value.Value);
                 string Typed(MExpr v) => of != null && MathTypes.Within(v, of) is MExpr typed ? E(typed, InProcedure) : null;
                 Line($"function $nv.{u}(x: Ref): {ty};");
                 Line($"function $nmk.{u}(v: {ty}): Ref;");
@@ -165,17 +287,62 @@ namespace CsVerify.Verifier.Boogie
                 {
                     Line($"axiom (forall x: Ref :: {{ $nv.{u}(x) }} {within});");
                 }
+                if (of != null && (IsOpaqueId(of) || ty != "int"))
+                {
+                    PartThere("$nv." + u, ty);
+                }
             }
             foreach (var f in _tuples.OrderBy(x => x, System.StringComparer.Ordinal))
             {
-                var ty = f.Substring(f.IndexOf('.', 5) + 1);
-                var boogie = ty.StartsWith("_") ? "[" + ty.Substring(1).Replace("_", "]") : ty;
-                Line($"function {f}(t: Ref): {boogie};");
+                Line($"function {f}(t: Ref): {FunctionOf(f).Result};");
+                PartThere(f, FunctionOf(f).Result);
             }
         }
 
-        /// <summary>A prelude line kept only where the program names this (or one of the names a | separates).</summary>
-        private void Optional(string key, string text) => Line(Tagged + key + "\u0002" + text);
+        /// <summary>
+        /// A prelude line kept only where the program applies one of these functions (a section's lines share them:
+        /// the functions it declares, or those whose facts it has); elsewhere a blank line.
+        /// </summary>
+        private void Optional(ICollection<string> functions, string text)
+        {
+            _optional.Add((_line, functions, text));
+            _applied.Clear();
+            Line("");
+        }
+
+        private void Optional(string function, string text) => Optional(new[] { function }, text);
+
+        /// <summary>A function applied: written, and noted for the prelude's sections kept for it.</summary>
+        private string Apply(string function, params string[] arguments)
+        {
+            _applied.Add(function);
+            return $"{function}({string.Join(", ", arguments)})";
+        }
+
+        private readonly List<(int line, ICollection<string> functions, string text)> _optional = new List<(int, ICollection<string>, string)>();
+
+        /// <summary>The functions the line being written applies, and those of each line written (the lines that apply any).</summary>
+        private readonly HashSet<string> _applied = new HashSet<string>(StringComparer.Ordinal);
+        private readonly List<(int line, string[] functions)> _appliedAt = new List<(int, string[])>();
+
+        /// <summary>The sections kept for any of the functions they declare: floats', manual memory's, sealed values', EF's entity types'.</summary>
+        private readonly HashSet<string> _floats = new HashSet<string>(StringComparer.Ordinal), _memory = new HashSet<string>(StringComparer.Ordinal),
+            _sealed = new HashSet<string>(StringComparer.Ordinal), _isa = new HashSet<string>(StringComparer.Ordinal);
+        private static readonly string[] Bags = { "$bag", "$bag.empty" };
+        /// <summary>What speaks of literals: $lit itself, and the functions whose axioms ask whether an operand is one.</summary>
+        private static readonly string[] OfLiterals = { "$lit", "cs#divU", "cs#remU", "cs#mulU", "$bag", "$bag.empty" };
+
+        private void Float(string name, string text)
+        {
+            _floats.Add("$fp." + name);
+            Optional(_floats, text);
+        }
+
+        private void Memory(string name, string text)
+        {
+            _memory.Add("$mem." + name);
+            Optional(_memory, text);
+        }
 
         private void Line(string text, Check check = null)
         {
@@ -183,11 +350,88 @@ namespace CsVerify.Verifier.Boogie
             {
                 Lines[_line] = check;
             }
-            _text.Append(text).Append('\n');
+            if (_uses != null && (_namedState || _named.Count > 0))
+            {
+                (_inBody ? _uses.Body : _uses.Contract).Add((_line, _namedState ? _named.Concat(_stateMaps.Select(m => m.Name)).ToArray() : _named.ToArray()));
+            }
+            _named.Clear();
+            _namedState = false;
+            if (_applied.Count > 0)
+            {
+                _appliedAt.Add((_line, _applied.ToArray()));
+                _applied.Clear();
+            }
+            _lines.Add(text);
             _line++;
         }
 
-        private static string Param(SpecialType t) => "m" + t.ToString().Substring("System_".Length);
+        /// <summary>
+        /// A line that names maps without reading them: a frame (what stays of a map, at the objects a call or a loop
+        /// leaves alone), what the memory holds as a whole (its ranges, its references allocated), a state named.
+        /// </summary>
+        private void Framing(string text)
+        {
+            NotRead();
+            Line(text);
+        }
+
+        /// <summary>What was printed since the last line is written in framing lines only: it names nothing the procedure reads.</summary>
+        private void NotRead()
+        {
+            _named.Clear();
+            _namedState = false;
+        }
+
+        /// <summary>
+        /// A line that says what a loop keeps of a state map (and the snapshot it is said of), or what holds of a state
+        /// that delegates are given (Stateful): said where the procedure reads the map, itself or in the contract of a
+        /// procedure it calls, which is known once the program is printed. A fact of a map the procedure never reads
+        /// proves nothing there, and the solver would use it of every object it knows. Elsewhere a blank line.
+        /// </summary>
+        private void WhereRead(string map, string text)
+        {
+            _whereRead.Add((_line, _uses, map, text, _applied.ToArray()));
+            _applied.Clear();
+            Framing("");
+        }
+
+        /// <summary>The line being written names this map as it is now: not a snapshot of it, nor it in another state.</summary>
+        private void Names(string map)
+        {
+            if (IsObjectState(map))
+            {
+                _named.Add(map);
+            }
+        }
+
+        /// <summary>A procedure starts: its lines' uses are its own.</summary>
+        private void Starts(string name, bool inlined = false)
+        {
+            _usesOf[name] = _uses = new Uses { Inlined = inlined };
+            _inBody = false;
+            NotRead();
+        }
+
+        private void Body()
+        {
+            Line("{");
+            _inBody = true;
+        }
+
+        private void Ends()
+        {
+            _uses = null;
+            _inBody = false;
+        }
+
+        /// <summary>Where a procedure's body starts: the $lit facts of its literals, known once the program is printed.</summary>
+        private void LiteralsOf(string procedure)
+        {
+            _literalLines.Add((_line, procedure));
+            Line("");
+        }
+
+        private static string Param(SpecialType t) => "m" + NameOf(t);
 
         private static string InRangeOfMemory => "$InRange(" + string.Join(", ", IntegerMaps.Select(ElementMap)) + ")";
 
@@ -207,13 +451,68 @@ namespace CsVerify.Verifier.Boogie
                 Line($"function $unbox.{t}(b: Box): {t};");
                 Line($"axiom (forall x: {t} :: {{ $box.{t}(x) }} $unbox.{t}($box.{t}(x)) == x);");
             }
+            // (a box of an integer or a bool is no object: ObjSet.Of of a type parameter's value is then of none)
+            Line("axiom (forall x: int :: { $box.int(x) } $unbox.Ref($box.int(x)) == null);");
+            Line("axiom (forall x: bool :: { $box.bool(x) } $unbox.Ref($box.bool(x)) == null);");
+            // (a box read as an integer type's value: within the type's range, and the value itself of a box of one)
+            foreach (var t in Widths.Keys)
+            {
+                var name = NameOf(t);
+                var (lo, hi) = Range(t);
+                Optional(new[] { $"$unbox.{name}", $"$unrow.{name}" }, $"function $unbox.{name}(b: Box): int;");
+                Optional(new[] { $"$unbox.{name}", $"$unrow.{name}" }, $"axiom (forall b: Box :: {{ $unbox.{name}(b) }} {lo} <= $unbox.{name}(b) && $unbox.{name}(b) <= {hi});");
+                Optional(new[] { $"$unbox.{name}", $"$unrow.{name}" }, $"axiom (forall x: int :: {{ $box.int(x) }} {lo} <= x && x <= {hi} ==> $unbox.{name}($box.int(x)) == x);");
+            }
+            // (a collection's row of boxes as its element type's values, and a row of those as boxes: at each index)
+            foreach (var (name, of, unbox) in Widths.Keys.Select(NameOf).Select(n => (n, "int", "$unbox." + n))
+                         .Append(("bool", "bool", "$unbox.bool")).Append(("Ref", "Ref", "$unbox.Ref")))
+            {
+                Optional($"$unrow.{name}", $"function $unrow.{name}(r: [int]Box): [int]{of};");
+                Optional($"$unrow.{name}", $"axiom (forall r: [int]Box, i: int :: {{ $unrow.{name}(r)[i] }} {{ {unbox}(r[i]) }} $unrow.{name}(r)[i] == {unbox}(r[i]));");
+                Optional($"$unrow.{name}", $"axiom (forall r: [int]Box, i: int, b: Box :: {{ $unrow.{name}(r[i := b]) }} $unrow.{name}(r[i := b]) == $unrow.{name}(r)[i := {unbox}(b)]);");
+            }
+            foreach (var of in new[] { "int", "bool", "Ref" })
+            {
+                Optional($"$row.{of}", $"function $row.{of}(r: [int]{of}): [int]Box;");
+                Optional($"$row.{of}", $"axiom (forall r: [int]{of}, i: int :: {{ $row.{of}(r)[i] }} $row.{of}(r)[i] == $box.{of}(r[i]));");
+            }
 
             Line("// C#'s / and % truncate toward zero; Boogie's div and mod are Euclidean");
-            Optional("cs#div(", "function cs#div(a: int, b: int): int { if a >= 0 then (if b > 0 then a div b else -(a div (-b))) else (if b > 0 then -((-a) div b) else (-a) div (-b)) }");
+            Optional("cs#div", "function cs#div(a: int, b: int): int { if a >= 0 then (if b > 0 then a div b else -(a div (-b))) else (if b > 0 then -((-a) div b) else (-a) div (-b)) }");
             // (what they are, which the solver reasons on, as a key's remainder; but a quotient of index arithmetic, a heap's
             // parent (j - 1) / 2, the function, which keeps the triggers of quantifiers over indices simple)
             Line("function {:inline} cs#divI(a: int, b: int): int { if a >= 0 then (if b > 0 then a div b else -(a div (-b))) else (if b > 0 then -((-a) div b) else (-a) div (-b)) }");
             Line("function {:inline} cs#remI(a: int, b: int): int { a - b * cs#divI(a, b) }");
+            // (linear arithmetic, the default, as ATS's constraint solver's is and Dafny's under
+            // --disable-nonlinear-arithmetic: a quotient and a remainder by what is no constant aren't defined for the solver. What it has of them is linear: the quotient is no further from
+            // zero than the dividend and of the sign C# gives it; the remainder is of the dividend's sign and nearer zero
+            // than the divisor. That the two make up the dividend (a == b * (a / b) + a % b) is said where the proof speaks
+            // of both: said of every quotient, that product is what made a failing proof run until its time was up)
+            Optional(new[] { "cs#divU", "cs#remU" }, "function cs#divU(a: int, b: int): int;");
+            Optional(new[] { "cs#divU", "cs#remU" }, "function cs#remU(a: int, b: int): int;");
+            Optional(new[] { "cs#divU", "cs#remU" }, "axiom (forall a: int, b: int :: { cs#divU(a, b) } b != 0 ==> (a >= 0 && b > 0 ==> 0 <= cs#divU(a, b) && cs#divU(a, b) <= a) && (a >= 0 && b < 0 ==> -a <= cs#divU(a, b) && cs#divU(a, b) <= 0) && (a <= 0 && b > 0 ==> a <= cs#divU(a, b) && cs#divU(a, b) <= 0) && (a <= 0 && b < 0 ==> 0 <= cs#divU(a, b) && cs#divU(a, b) <= -a));");
+            Optional(new[] { "cs#divU", "cs#remU" }, "axiom (forall a: int, b: int :: { cs#remU(a, b) } b != 0 ==> (a >= 0 ==> 0 <= cs#remU(a, b) && cs#remU(a, b) <= a) && (a <= 0 ==> a <= cs#remU(a, b) && cs#remU(a, b) <= 0) && (b > 0 ==> -b < cs#remU(a, b) && cs#remU(a, b) < b) && (b < 0 ==> b < cs#remU(a, b) && cs#remU(a, b) < -b));");
+            Optional(new[] { "cs#divU", "cs#remU" }, "axiom (forall a: int, b: int :: { cs#divU(a, b), cs#remU(a, b) } b != 0 ==> a == cs#mulU(b, cs#divU(a, b)) + cs#remU(a, b));");
+            // (a dividend nearer zero than the divisor: nothing of it is the quotient's, all of it the remainder's)
+            Optional(new[] { "cs#divU", "cs#remU" }, "function {:inline} cs#within(a: int, b: int): bool { (0 <= a && (a < b || a < -b)) || (a <= 0 && (b < a || -b < a)) }");
+            Optional(new[] { "cs#divU", "cs#remU" }, "axiom (forall a: int, b: int :: { cs#divU(a, b) } cs#within(a, b) ==> cs#divU(a, b) == 0);");
+            Optional(new[] { "cs#divU", "cs#remU" }, "axiom (forall a: int, b: int :: { cs#remU(a, b) } cs#within(a, b) ==> cs#remU(a, b) == a);");
+            // (a number the program writes is a literal, Dafny's LitInt: $lit(k) is k (Literal). By a divisor the proof
+            // knows to be one, a quotient is what C# computes, which is linear: the divisor's term is then one of a
+            // $lit, as a literal argument is Lit's in Dafny, where a function of literals unfolds)
+            Optional(OfLiterals, "function {:identity} $lit(k: int): int;");
+            Optional(OfLiterals, "axiom (forall k: int :: { $lit(k) } $lit(k) == k);");
+            // (a product of two that are no constants: a function of the two, whichever comes first; by a factor the
+            // proof knows to be a number the method writes, the product, which is linear)
+            Optional(new[] { "cs#mulU", "cs#divU", "cs#remU" }, "function cs#mulU(a: int, b: int): int;");
+            Optional(new[] { "cs#mulU", "cs#divU", "cs#remU" }, "axiom (forall a: int, b: int :: { cs#mulU(a, b) } cs#mulU(a, b) == cs#mulU(b, a));");
+            Optional(new[] { "cs#mulU", "cs#divU", "cs#remU" }, "axiom (forall a: int, b: int :: { cs#mulU(a, b), $lit(b) } cs#mulU(a, b) == a * b);");
+            // (what is linear of a product, as of a quotient: its sign is its factors'; and two 32-bit values' product
+            // is a 64-bit one, so (long)x * y of two ints overflows nothing. How large it is otherwise is stated: Arith)
+            Optional(new[] { "cs#mulU", "cs#divU", "cs#remU" }, "axiom (forall a: int, b: int :: { cs#mulU(a, b) } ((a == 0 || b == 0) ==> cs#mulU(a, b) == 0) && ((a > 0 && b > 0) || (a < 0 && b < 0) ==> cs#mulU(a, b) > 0) && ((a > 0 && b < 0) || (a < 0 && b > 0) ==> cs#mulU(a, b) < 0));");
+            Optional(new[] { "cs#mulU", "cs#divU", "cs#remU" }, "axiom (forall a: int, b: int :: { cs#mulU(a, b) } -2147483648 <= a && a <= 2147483648 && -2147483648 <= b && b <= 2147483648 ==> -4611686018427387904 <= cs#mulU(a, b) && cs#mulU(a, b) <= 4611686018427387904);");
+            Optional(new[] { "cs#divU", "cs#remU" }, "axiom (forall a: int, b: int :: { cs#divU(a, b), $lit(b) } b != 0 ==> cs#divU(a, b) == cs#divI(a, b));");
+            Optional(new[] { "cs#divU", "cs#remU" }, "axiom (forall a: int, b: int :: { cs#remU(a, b), $lit(b) } b != 0 ==> cs#remU(a, b) == cs#remI(a, b));");
             Line("// bitwise operators of two variables, and a shift count's power of two");
             foreach (var w in new[] { 32, 64 })
             {
@@ -232,98 +531,118 @@ namespace CsVerify.Verifier.Boogie
             Line("type LayerType;");
             Line("const $LZ: LayerType;");
             Line("function $LS(ly: LayerType): LayerType;");
-            Optional("$canBeCanceled(", "function $canBeCanceled(t: Ref): bool; // a cancellation token's, which never changes");
-            Optional("$eqc(", "function $eqc(o: Ref): Ref; // a class's own Equals: its class of equals, not known");
-            Optional("$refEq(", "function $refEq(a: Ref, b: Ref): bool; // anonymous objects' references compared: not known");
-            Optional("$strOf(", "function $strOf(o: Ref): Ref; // a string as an object: its contents");
-            Optional("$sfRef(","function $sfRef(k: int): Ref; // a static readonly field's value, which never changes");
-            Optional("$sfInt(", "function $sfInt(k: int): int;");
-            Optional("$sfBool(", "function $sfBool(k: int): bool;");
-            Optional("$eqc(", "axiom (forall o: Ref :: { $eqc(o) } o != null ==> $eqc(o) != null);");
+            Optional("$canBeCanceled", "function $canBeCanceled(t: Ref): bool; // a cancellation token's, which never changes");
+            Optional(GuidObject, "function $guid.obj(g: int): Ref; // a Guid's id as an object: allocated where there is such a Guid (Guid.NewGuid allocates a new one's)");
+            Optional(GuidObject, "function $guid.id(o: Ref): int;");
+            Optional(GuidObject, "axiom (forall g: int :: { $guid.obj(g) } $guid.obj(g) != null && $guid.id($guid.obj(g)) == g);");
+            Optional(new[] { "$eqc", "$eqk", "$refkey" }, "function $eqc(o: Ref): Ref; // a class's own Equals: its class of equals, not known");
+            Optional("$refEq", "function $refEq(a: Ref, b: Ref): bool; // anonymous objects' references compared: not known");
+            Optional("$strOf", "function $strOf(o: Ref): Ref; // a string as an object: its contents");
+            Optional("$sfRef","function $sfRef(k: int): Ref; // a static readonly field's value, which never changes");
+            Optional("$sfInt", "function $sfInt(k: int): int;");
+            Optional("$sfBool", "function $sfBool(k: int): bool;");
+            Optional(new[] { "$eqc", "$eqk", "$refkey" }, "axiom (forall o: Ref :: { $eqc(o) } o != null ==> $eqc(o) != null);");
+            Optional(new[] { "$eqc", "$eqk", "$refkey" }, "axiom $eqc(null) == null;");
+            Optional(new[] { "$eqc", "$eqk", "$refkey" }, "axiom (forall o: Ref :: { $eqc($eqc(o)) } $eqc($eqc(o)) == $eqc(o));");
+            // (a reference a dictionary or a set compares as it is, which its type says where it is the key: its own class)
+            Optional("$refkey", "function $refkey(o: Ref): Ref;");
+            Optional("$refkey", "axiom (forall o: Ref :: { $refkey(o) } $refkey(o) == o && $eqc(o) == o);");
             // (a type parameter's Equals, GetHashCode and CompareTo: what every implementation keeps to; an integer's and a
             // bool's are of their values)
-            Optional("$eqk(", "function $eqk(b: Box): Box; // a type parameter's Equals: its class of equals, not known");
-            Optional("$eqk(", "axiom (forall b: Box :: { $eqk(b) } $eqk(b) == $eqk($box.Ref(null)) ==> b == $box.Ref(null));");
-            Optional("$eqk(", "axiom (forall x: int :: { $eqk($box.int(x)) } $eqk($box.int(x)) == $box.int(x));");
-            Optional("$eqk(", "axiom (forall x: bool :: { $eqk($box.bool(x)) } $eqk($box.bool(x)) == $box.bool(x));");
+            Optional("$eqk", "function $eqk(b: Box): Box; // a type parameter's Equals: its class of equals, not known");
+            Optional("$eqk", "axiom (forall b: Box :: { $eqk(b) } $eqk(b) == $eqk($box.Ref(null)) ==> b == $box.Ref(null));");
+            Optional("$eqk", "axiom (forall x: int :: { $eqk($box.int(x)) } $eqk($box.int(x)) == $box.int(x));");
+            Optional("$eqk", "axiom (forall x: bool :: { $eqk($box.bool(x)) } $eqk($box.bool(x)) == $box.bool(x));");
+            // (a reference's class is its box's: what a class's own Equals says of it, a string its own)
+            Optional("$eqk", "axiom (forall r: Ref :: { $eqk($box.Ref(r)) } $eqk($box.Ref(r)) == $box.Ref($eqc(r)));");
+            Optional("$eqk", "axiom (forall b: Box :: { $eqk($eqk(b)) } $eqk($eqk(b)) == $eqk(b));");
+            Optional("$eqk", "axiom (forall s: Ref :: { $keyed(s) } $eqc(s) == s);");
             // (and only an integer's box is of an integer's class: a reference's class is never one)
-            Optional("$eqk(", "axiom (forall b: Box :: { $eqk(b) } $eqk(b) == $box.int($unbox.int($eqk(b))) ==> b == $eqk(b));");
-            Optional("$eqk(", "axiom (forall b: Box :: { $eqk(b) } $eqk(b) == $box.bool($unbox.bool($eqk(b))) ==> b == $eqk(b));");
-            Optional("$hash(", "function $hash(b: Box): int; // of a class of equals");
-            Optional("$hash(", "axiom (forall b: Box :: { $hash(b) } -2147483648 <= $hash(b) && $hash(b) <= 2147483647);");
-            Optional("$cmp(", "function $order(b: Box): int; // a type parameter's CompareTo: its order, not known");
-            Optional("$cmp(", "axiom (forall x: int :: { $order($box.int(x)) } $order($box.int(x)) == x);");
-            Optional("$cmp(", "axiom (forall x: bool :: { $order($box.bool(x)) } $order($box.bool(x)) == (if x then 1 else 0));");
-            Optional("$cmp(", "function $cmp(a: Box, b: Box): int;");
-            Optional("$cmp(", "axiom (forall a: Box, b: Box :: { $cmp(a, b) } -2147483648 <= $cmp(a, b) && $cmp(a, b) <= 2147483647 && ($cmp(a, b) < 0 <==> $order(a) < $order(b)) && ($cmp(a, b) == 0 <==> $order(a) == $order(b)));");
-            Optional("$dataEq(", "function $dataEq(a: Ref, b: Ref): bool; // records' ==, of fields that don't compare as values (strings'): not known");
-            Optional("$cell(", "// a rectangular array's cell: an injective pairing of its indices");
-            Optional("$cell(", "function $cell(i: int, j: int): int;");
-            Optional("$cell(", "function $crow(c: int): int;");
-            Optional("$cell(", "function $ccol(c: int): int;");
-            Optional("$cell(", "axiom (forall i: int, j: int :: { $cell(i, j) } $crow($cell(i, j)) == i && $ccol($cell(i, j)) == j);");
-            Optional("$sbase(", "// a span's base array and offset (its length is len)");
-            Optional("$sbase(", "function $sbase(s: Ref): Ref;");
-            Optional("$sbase(", "function $soff(s: Ref): int;");
-            Optional("$dim(", "// a rectangular array's length of a dimension");
-            Optional("$dim(", "function $dim(a: Ref, d: int): int;");
-            Optional("$dim(", "axiom (forall a: Ref, d: int :: { $dim(a, d) } 0 <= $dim(a, d) && $dim(a, d) <= 2147483647);");
-            Optional("$bag", "// multisets (Bag): maps from value to count. $bag(ly, r, n) is the multiset of");
-            Optional("$bag", "// r[0..n), unfolded once per $LS; writing r[i] inside the prefix trades the old element for the new one, outside");
-            Optional("$bag", "// it changes nothing. The write axioms are triggered only by the multiset of a written array, so they can't loop.");
-            Optional("$bag", "const $bag.empty: [int]int;");
-            Optional("$bag", "axiom (forall v: int :: $bag.empty[v] == 0);");
-            Optional("$bag", "function $badd(m: [int]int, x: int): [int]int { m[x := m[x] + 1] }");
-            Optional("$bag", "function $bremove(m: [int]int, x: int): [int]int { m[x := m[x] - 1] }");
-            Optional("$bag", "function $bunion(a: [int]int, b: [int]int): [int]int;");
-            Optional("$bag", "axiom (forall a: [int]int, b: [int]int, v: int :: { $bunion(a, b)[v] } $bunion(a, b)[v] == a[v] + b[v]);");
-            Optional("$bag", "function $bag(ly: LayerType, r: [int]int, n: int): [int]int;");
-            Optional("$bag", "axiom (forall ly: LayerType, r: [int]int, n: int :: { $bag($LS(ly), r, n) } $bag($LS(ly), r, n) == $bag(ly, r, n));");
-            Optional("$bag", "axiom (forall ly: LayerType, r: [int]int :: { $bag(ly, r, 0) } $bag(ly, r, 0) == $bag.empty);");
-            Optional("$bag", "axiom (forall ly: LayerType, r: [int]int, n: int :: { $bag($LS(ly), r, n) } 0 < n ==> $bag($LS(ly), r, n) == $badd($bag(ly, r, n - 1), r[n - 1]));");
-            Optional("$bag", "axiom (forall ly: LayerType, r: [int]int, i: int, v: int, n: int :: { $bag(ly, r[i := v], n) } 0 <= i && i < n ==> $bag(ly, r[i := v], n) == $badd($bremove($bag(ly, r, n), r[i]), v));");
-            Optional("$bag", "axiom (forall ly: LayerType, r: [int]int, i: int, v: int, n: int :: { $bag(ly, r[i := v], n) } (i < 0 || n <= i) ==> $bag(ly, r[i := v], n) == $bag(ly, r, n));");
-            Optional("$dround(|$dq(", "// decimals: an int each, its value in units of 10^-28. $drep: representable, m / 10^e with |m| < 2^96, 0 <= e <= 28;");
-            Optional("$dround(|$dq(", "// $dround: an exact result rounded as decimal arithmetic rounds it, itself where representable, of its sign (not zero, of one that isn't: a whole number of units under 2^96 is representable); $dq(n, d): n / d so rounded");
-            Optional("$dround(|$dq(", "function $drep(u: int): bool { (u mod 10000000000000000000000000000 == 0 && -792281625142643375935439503360000000000000000000000000000 < u && u < 792281625142643375935439503360000000000000000000000000000) || (u mod 1000000000000000000000000000 == 0 && -79228162514264337593543950336000000000000000000000000000 < u && u < 79228162514264337593543950336000000000000000000000000000) || (u mod 100000000000000000000000000 == 0 && -7922816251426433759354395033600000000000000000000000000 < u && u < 7922816251426433759354395033600000000000000000000000000) || (u mod 10000000000000000000000000 == 0 && -792281625142643375935439503360000000000000000000000000 < u && u < 792281625142643375935439503360000000000000000000000000) || (u mod 1000000000000000000000000 == 0 && -79228162514264337593543950336000000000000000000000000 < u && u < 79228162514264337593543950336000000000000000000000000) || (u mod 100000000000000000000000 == 0 && -7922816251426433759354395033600000000000000000000000 < u && u < 7922816251426433759354395033600000000000000000000000) || (u mod 10000000000000000000000 == 0 && -792281625142643375935439503360000000000000000000000 < u && u < 792281625142643375935439503360000000000000000000000) || (u mod 1000000000000000000000 == 0 && -79228162514264337593543950336000000000000000000000 < u && u < 79228162514264337593543950336000000000000000000000) || (u mod 100000000000000000000 == 0 && -7922816251426433759354395033600000000000000000000 < u && u < 7922816251426433759354395033600000000000000000000) || (u mod 10000000000000000000 == 0 && -792281625142643375935439503360000000000000000000 < u && u < 792281625142643375935439503360000000000000000000) || (u mod 1000000000000000000 == 0 && -79228162514264337593543950336000000000000000000 < u && u < 79228162514264337593543950336000000000000000000) || (u mod 100000000000000000 == 0 && -7922816251426433759354395033600000000000000000 < u && u < 7922816251426433759354395033600000000000000000) || (u mod 10000000000000000 == 0 && -792281625142643375935439503360000000000000000 < u && u < 792281625142643375935439503360000000000000000) || (u mod 1000000000000000 == 0 && -79228162514264337593543950336000000000000000 < u && u < 79228162514264337593543950336000000000000000) || (u mod 100000000000000 == 0 && -7922816251426433759354395033600000000000000 < u && u < 7922816251426433759354395033600000000000000) || (u mod 10000000000000 == 0 && -792281625142643375935439503360000000000000 < u && u < 792281625142643375935439503360000000000000) || (u mod 1000000000000 == 0 && -79228162514264337593543950336000000000000 < u && u < 79228162514264337593543950336000000000000) || (u mod 100000000000 == 0 && -7922816251426433759354395033600000000000 < u && u < 7922816251426433759354395033600000000000) || (u mod 10000000000 == 0 && -792281625142643375935439503360000000000 < u && u < 792281625142643375935439503360000000000) || (u mod 1000000000 == 0 && -79228162514264337593543950336000000000 < u && u < 79228162514264337593543950336000000000) || (u mod 100000000 == 0 && -7922816251426433759354395033600000000 < u && u < 7922816251426433759354395033600000000) || (u mod 10000000 == 0 && -792281625142643375935439503360000000 < u && u < 792281625142643375935439503360000000) || (u mod 1000000 == 0 && -79228162514264337593543950336000000 < u && u < 79228162514264337593543950336000000) || (u mod 100000 == 0 && -7922816251426433759354395033600000 < u && u < 7922816251426433759354395033600000) || (u mod 10000 == 0 && -792281625142643375935439503360000 < u && u < 792281625142643375935439503360000) || (u mod 1000 == 0 && -79228162514264337593543950336000 < u && u < 79228162514264337593543950336000) || (u mod 100 == 0 && -7922816251426433759354395033600 < u && u < 7922816251426433759354395033600) || (u mod 10 == 0 && -792281625142643375935439503360 < u && u < 792281625142643375935439503360) || (-79228162514264337593543950336 < u && u < 79228162514264337593543950336) }");
-            Optional("$dround(|$dq(", "function $dround(u: int): int;");
-            Optional("$dround(|$dq(", "axiom (forall u: int :: { $dround(u) } ($drep(u) ==> $dround(u) == u) && (u > 0 ==> $dround(u) > 0) && (u < 0 ==> $dround(u) < 0));");
+            Optional("$eqk", "axiom (forall b: Box :: { $eqk(b) } $eqk(b) == $box.int($unbox.int($eqk(b))) ==> b == $eqk(b));");
+            Optional("$eqk", "axiom (forall b: Box :: { $eqk(b) } $eqk(b) == $box.bool($unbox.bool($eqk(b))) ==> b == $eqk(b));");
+            Optional("$hash", "function $hash(b: Box): int; // of a class of equals");
+            Optional("$hash", "axiom (forall b: Box :: { $hash(b) } -2147483648 <= $hash(b) && $hash(b) <= 2147483647);");
+            Optional("$cmp", "function $order(b: Box): int; // a type parameter's CompareTo: its order, not known");
+            Optional("$cmp", "axiom (forall x: int :: { $order($box.int(x)) } $order($box.int(x)) == x);");
+            Optional("$cmp", "axiom (forall x: bool :: { $order($box.bool(x)) } $order($box.bool(x)) == (if x then 1 else 0));");
+            Optional("$cmp", "function $cmp(a: Box, b: Box): int;");
+            Optional("$cmp", "axiom (forall a: Box, b: Box :: { $cmp(a, b) } -2147483648 <= $cmp(a, b) && $cmp(a, b) <= 2147483647 && ($cmp(a, b) < 0 <==> $order(a) < $order(b)) && ($cmp(a, b) == 0 <==> $order(a) == $order(b)));");
+            Optional("$dataEq", "function $dataEq(a: Ref, b: Ref): bool; // records' ==, of fields that don't compare as values (strings'): not known");
+            Optional("$cell", "// a rectangular array's cell: an injective pairing of its indices");
+            Optional("$cell", "function $cell(i: int, j: int): int;");
+            Optional("$cell", "function $crow(c: int): int;");
+            Optional("$cell", "function $ccol(c: int): int;");
+            Optional("$cell", "axiom (forall i: int, j: int :: { $cell(i, j) } $crow($cell(i, j)) == i && $ccol($cell(i, j)) == j);");
+            Optional("$sbase", "// a span's base array and offset (its length is len)");
+            Optional("$sbase", "function $sbase(s: Ref): Ref;");
+            Optional("$sbase", "function $soff(s: Ref): int;");
+            Optional("$dim", "// a rectangular array's length of a dimension");
+            Optional("$dim", "function $dim(a: Ref, d: int): int;");
+            Optional("$dim", "axiom (forall a: Ref, d: int :: { $dim(a, d) } 0 <= $dim(a, d) && $dim(a, d) <= 2147483647);");
+            Optional(Bags, "// multisets (Bag): maps from value to count. $bag(ly, r, n) is the multiset of");
+            Optional(Bags, "// r[0..n), unfolded once per $LS, and whole where n is a literal (Dafny's literal axiom); writing r[i] inside the prefix trades the old element for the new one, outside");
+            Optional(Bags, "// it changes nothing. The write axioms are triggered only by the multiset of a written array, so they can't loop.");
+            Optional(Bags, "const $bag.empty: [int]int;");
+            Optional(Bags, "axiom (forall v: int :: $bag.empty[v] == 0);");
+            Optional(Bags, "function $badd(m: [int]int, x: int): [int]int { m[x := m[x] + 1] }");
+            Optional(Bags, "function $bremove(m: [int]int, x: int): [int]int { m[x := m[x] - 1] }");
+            Optional(Bags, "function $bunion(a: [int]int, b: [int]int): [int]int;");
+            Optional(Bags, "axiom (forall a: [int]int, b: [int]int, v: int :: { $bunion(a, b)[v] } $bunion(a, b)[v] == a[v] + b[v]);");
+            Optional(Bags, "function $bag(ly: LayerType, r: [int]int, n: int): [int]int;");
+            Optional(Bags, "axiom (forall ly: LayerType, r: [int]int, n: int :: { $bag($LS(ly), r, n) } $bag($LS(ly), r, n) == $bag(ly, r, n));");
+            Optional(Bags, "axiom (forall ly: LayerType, r: [int]int :: { $bag(ly, r, 0) } $bag(ly, r, 0) == $bag.empty);");
+            Optional(Bags, "axiom (forall ly: LayerType, r: [int]int, n: int :: { $bag($LS(ly), r, n) } 0 < n ==> $bag($LS(ly), r, n) == $badd($bag(ly, r, n - 1), r[n - 1]));");
+            Optional(Bags, "axiom (forall ly: LayerType, r: [int]int, n: int :: { $bag($LS(ly), r, $lit(n)) } 0 < n ==> $bag($LS(ly), r, n) == $badd($bag($LS(ly), r, $lit(n - 1)), r[n - 1]));");
+            Optional(Bags, "axiom (forall ly: LayerType, r: [int]int, i: int, v: int, n: int :: { $bag(ly, r[i := v], n) } 0 <= i && i < n ==> $bag(ly, r[i := v], n) == $badd($bremove($bag(ly, r, n), r[i]), v));");
+            Optional(Bags, "axiom (forall ly: LayerType, r: [int]int, i: int, v: int, n: int :: { $bag(ly, r[i := v], n) } (i < 0 || n <= i) ==> $bag(ly, r[i := v], n) == $bag(ly, r, n));");
+            Optional(new[] { "$dround", "$dq" }, "// decimals: an int each, its value in units of 10^-28. $drep: representable, m / 10^e with |m| < 2^96, 0 <= e <= 28;");
+            Optional(new[] { "$dround", "$dq" }, "// $dround: an exact result rounded as decimal arithmetic rounds it, itself where representable, of its sign (not zero, of one that isn't: a whole number of units under 2^96 is representable); $dq(n, d): n / d so rounded");
+            Optional(new[] { "$dround", "$dq" }, "function $drep(u: int): bool { (u mod 10000000000000000000000000000 == 0 && -792281625142643375935439503360000000000000000000000000000 < u && u < 792281625142643375935439503360000000000000000000000000000) || (u mod 1000000000000000000000000000 == 0 && -79228162514264337593543950336000000000000000000000000000 < u && u < 79228162514264337593543950336000000000000000000000000000) || (u mod 100000000000000000000000000 == 0 && -7922816251426433759354395033600000000000000000000000000 < u && u < 7922816251426433759354395033600000000000000000000000000) || (u mod 10000000000000000000000000 == 0 && -792281625142643375935439503360000000000000000000000000 < u && u < 792281625142643375935439503360000000000000000000000000) || (u mod 1000000000000000000000000 == 0 && -79228162514264337593543950336000000000000000000000000 < u && u < 79228162514264337593543950336000000000000000000000000) || (u mod 100000000000000000000000 == 0 && -7922816251426433759354395033600000000000000000000000 < u && u < 7922816251426433759354395033600000000000000000000000) || (u mod 10000000000000000000000 == 0 && -792281625142643375935439503360000000000000000000000 < u && u < 792281625142643375935439503360000000000000000000000) || (u mod 1000000000000000000000 == 0 && -79228162514264337593543950336000000000000000000000 < u && u < 79228162514264337593543950336000000000000000000000) || (u mod 100000000000000000000 == 0 && -7922816251426433759354395033600000000000000000000 < u && u < 7922816251426433759354395033600000000000000000000) || (u mod 10000000000000000000 == 0 && -792281625142643375935439503360000000000000000000 < u && u < 792281625142643375935439503360000000000000000000) || (u mod 1000000000000000000 == 0 && -79228162514264337593543950336000000000000000000 < u && u < 79228162514264337593543950336000000000000000000) || (u mod 100000000000000000 == 0 && -7922816251426433759354395033600000000000000000 < u && u < 7922816251426433759354395033600000000000000000) || (u mod 10000000000000000 == 0 && -792281625142643375935439503360000000000000000 < u && u < 792281625142643375935439503360000000000000000) || (u mod 1000000000000000 == 0 && -79228162514264337593543950336000000000000000 < u && u < 79228162514264337593543950336000000000000000) || (u mod 100000000000000 == 0 && -7922816251426433759354395033600000000000000 < u && u < 7922816251426433759354395033600000000000000) || (u mod 10000000000000 == 0 && -792281625142643375935439503360000000000000 < u && u < 792281625142643375935439503360000000000000) || (u mod 1000000000000 == 0 && -79228162514264337593543950336000000000000 < u && u < 79228162514264337593543950336000000000000) || (u mod 100000000000 == 0 && -7922816251426433759354395033600000000000 < u && u < 7922816251426433759354395033600000000000) || (u mod 10000000000 == 0 && -792281625142643375935439503360000000000 < u && u < 792281625142643375935439503360000000000) || (u mod 1000000000 == 0 && -79228162514264337593543950336000000000 < u && u < 79228162514264337593543950336000000000) || (u mod 100000000 == 0 && -7922816251426433759354395033600000000 < u && u < 7922816251426433759354395033600000000) || (u mod 10000000 == 0 && -792281625142643375935439503360000000 < u && u < 792281625142643375935439503360000000) || (u mod 1000000 == 0 && -79228162514264337593543950336000000 < u && u < 79228162514264337593543950336000000) || (u mod 100000 == 0 && -7922816251426433759354395033600000 < u && u < 7922816251426433759354395033600000) || (u mod 10000 == 0 && -792281625142643375935439503360000 < u && u < 792281625142643375935439503360000) || (u mod 1000 == 0 && -79228162514264337593543950336000 < u && u < 79228162514264337593543950336000) || (u mod 100 == 0 && -7922816251426433759354395033600 < u && u < 7922816251426433759354395033600) || (u mod 10 == 0 && -792281625142643375935439503360 < u && u < 792281625142643375935439503360) || (-79228162514264337593543950336 < u && u < 79228162514264337593543950336) }");
+            Optional(new[] { "$dround", "$dq" }, "function $dround(u: int): int;");
+            Optional(new[] { "$dround", "$dq" }, "axiom (forall u: int :: { $dround(u) } ($drep(u) ==> $dround(u) == u) && (u > 0 ==> $dround(u) > 0) && (u < 0 ==> $dround(u) < 0));");
             // (within MaxValue where the exact result is, to half a unit of 1: past that the operation throws)
             var (dmax, dbound) = (Lowering.DecimalMax, Lowering.DecimalMax + Lowering.DecimalOne / 2);
-            Optional("$dround(|$dq(", $"axiom (forall u: int :: {{ $dround(u) }} (-{dbound}) < u && u < {dbound} ==> (-{dmax}) <= $dround(u) && $dround(u) <= {dmax});");
-            Optional("$dround(|$dq(", "function $dq(n: int, d: int): int;");
-            Optional("$dround(|$dq(", $"axiom (forall n: int, d: int :: {{ $dq(n, d) }} (d > 0 && (-{dbound}) * d < n && n < {dbound} * d) || (d < 0 && {dbound} * d < n && n < (-{dbound}) * d) ==> (-{dmax}) <= $dq(n, d) && $dq(n, d) <= {dmax});");
-            Optional("$dround(|$dq(", "axiom (forall n: int, d: int :: { $dq(n, d) } (d != 0 && n mod d == 0 && $drep(n div d) ==> $dq(n, d) == n div d) && ((n >= 0 && d > 0) || (n <= 0 && d < 0) ==> $dq(n, d) >= 0) && ((n <= 0 && d > 0) || (n >= 0 && d < 0) ==> $dq(n, d) <= 0));");
+            Optional(new[] { "$dround", "$dq" }, $"axiom (forall u: int :: {{ $dround(u) }} (-{dbound}) < u && u < {dbound} ==> (-{dmax}) <= $dround(u) && $dround(u) <= {dmax});");
+            Optional(new[] { "$dround", "$dq" }, "function $dq(n: int, d: int): int;");
+            Optional(new[] { "$dround", "$dq" }, $"axiom (forall n: int, d: int :: {{ $dq(n, d) }} (d > 0 && (-{dbound}) * d < n && n < {dbound} * d) || (d < 0 && {dbound} * d < n && n < (-{dbound}) * d) ==> (-{dmax}) <= $dq(n, d) && $dq(n, d) <= {dmax});");
+            Optional(new[] { "$dround", "$dq" }, "axiom (forall n: int, d: int :: { $dq(n, d) } (d != 0 && n mod d == 0 && $drep(n div d) ==> $dq(n, d) == n div d) && ((n >= 0 && d > 0) || (n <= 0 && d < 0) ==> $dq(n, d) >= 0) && ((n <= 0 && d > 0) || (n >= 0 && d < 0) ==> $dq(n, d) <= 0));");
             Line("// arrays: references, the allocated ones, each one's length, and a map of elements per element type");
             Line("type Ref;");
             Line("const null: Ref;");
-            Line("var $Alloc: [Ref]bool;");
+            if (KernelTypes.FreshGuids)
+            {
+                Line($"function {PartsThere}(a: [Ref]bool): bool;");
+            }
+            Line($"var $Alloc: [Ref]bool{(KernelTypes.FreshGuids ? $" where {PartsThere}($Alloc)" : "")};");
             Line("function len(a: Ref): int;");
-            Optional("$entry(|$ectx(|$eobj(|$pentry(|$pof(", "// EF's entries: an entity's entry of a context, and a property entry of one and a column");
-            Optional("$entry(|$ectx(|$eobj(|$pentry(|$pof(", "function $entry(c: Ref, o: Ref): Ref;");
-            Optional("$entry(|$ectx(|$eobj(|$pentry(|$pof(", "function $ectx(e: Ref): Ref;");
-            Optional("$entry(|$ectx(|$eobj(|$pentry(|$pof(", "function $eobj(e: Ref): Ref;");
-            Optional("$entry(|$ectx(|$eobj(|$pentry(|$pof(", "function $pentry(e: Ref, k: int): Ref;");
-            Optional("$entry(|$ectx(|$eobj(|$pentry(|$pof(", "function $pof(p: Ref): Ref;");
-            Optional("$entry(|$ectx(|$eobj(|$pentry(|$pof(", "axiom (forall c: Ref, o: Ref :: { $entry(c, o) } $entry(c, o) != null && $ectx($entry(c, o)) == c && $eobj($entry(c, o)) == o);");
-            Optional("$entry(|$ectx(|$eobj(|$pentry(|$pof(", "axiom (forall e: Ref, k: int :: { $pentry(e, k) } $pentry(e, k) != null && $pof($pentry(e, k)) == e);");
-            Optional("$arr(|$coll(|$aempty(", "// what a collection behind an interface is: an array, or a modeled collection (List, Dictionary, ...), never both");
-            Optional("$arr(|$coll(|$aempty(", "function $arr(r: Ref): bool;");
-            Optional("$arr(|$coll(|$aempty(", "function $coll(r: Ref): bool;");
-            Optional("$arr(|$coll(|$aempty(", "axiom (forall r: Ref :: { $arr(r) } { $coll(r) } !($arr(r) && $coll(r)));");
-            Optional("$aempty(", "// Array.Empty<T>(): an array of none");
-            Optional("$aempty(", "function $aempty(): Ref;");
-            Optional("$aempty(", "axiom $aempty() != null && $arr($aempty()) && len($aempty()) == 0;");
-            Optional("$qempty(", "// Enumerable.Empty<T>(): a sequence of none (which object it is, a library's)");
-            Optional("$qempty(", "function $qempty(): Ref;");
-            Optional("$qempty(", "axiom $qempty() != null;");
+            Optional(new[] { "$entry", "$ectx", "$eobj", "$pentry", "$pof" }, "// EF's entries: an entity's entry of a context, and a property entry of one and a column");
+            Optional(new[] { "$entry", "$ectx", "$eobj", "$pentry", "$pof" }, "function $entry(c: Ref, o: Ref): Ref;");
+            Optional(new[] { "$entry", "$ectx", "$eobj", "$pentry", "$pof" }, "function $ectx(e: Ref): Ref;");
+            Optional(new[] { "$entry", "$ectx", "$eobj", "$pentry", "$pof" }, "function $eobj(e: Ref): Ref;");
+            Optional(new[] { "$entry", "$ectx", "$eobj", "$pentry", "$pof" }, "function $pentry(e: Ref, k: int): Ref;");
+            Optional(new[] { "$entry", "$ectx", "$eobj", "$pentry", "$pof" }, "function $pof(p: Ref): Ref;");
+            Optional(new[] { "$entry", "$ectx", "$eobj", "$pentry", "$pof" }, "axiom (forall c: Ref, o: Ref :: { $entry(c, o) } $entry(c, o) != null && $ectx($entry(c, o)) == c && $eobj($entry(c, o)) == o);");
+            Optional(new[] { "$entry", "$ectx", "$eobj", "$pentry", "$pof" }, "axiom (forall e: Ref, k: int :: { $pentry(e, k) } $pentry(e, k) != null && $pof($pentry(e, k)) == e);");
+            Optional(new[] { "$arr", "$coll", "$aempty" }, "// what a collection behind an interface is: an array, or a modeled collection (List, Dictionary, ...), never both");
+            Optional(new[] { "$arr", "$coll", "$aempty" }, "function $arr(r: Ref): bool;");
+            Optional(new[] { "$arr", "$coll", "$aempty" }, "function $coll(r: Ref): bool;");
+            Optional("$ek", "// the element kind of a collection kept as boxes: collections of two kinds are two objects");
+            Optional("$ek", "function $ek(r: Ref): int;");
+            Optional(new[] { "$arr", "$coll", "$aempty" }, "axiom (forall r: Ref :: { $arr(r) } { $coll(r) } !($arr(r) && $coll(r)));");
+            Optional("$aempty", "// Array.Empty<T>(): an array of none");
+            Optional("$aempty", "function $aempty(): Ref;");
+            Optional("$aempty", "axiom $aempty() != null && $arr($aempty()) && len($aempty()) == 0;");
+            Optional("$qempty", "// Enumerable.Empty<T>(): a sequence of none (which object it is, a library's)");
+            Optional("$qempty", "function $qempty(): Ref;");
+            Optional("$qempty", "axiom $qempty() != null;");
             // (EF's entities: what type an object is, where the change tracker asks; Lowering.EfTracker)
             if (KernelTypes.Ef != null)
             {
                 var entities = KernelTypes.Ef.Entities.Select(e => e.Type.OriginalDefinition).Distinct<ITypeSymbol>(SymbolEqualityComparer.Default).ToList();
                 foreach (var a in entities)
                 {
-                    Optional("$isa.", $"function {Lowering.IsaFunction(a)}(r: Ref): bool;");
+                    _isa.Add(Lowering.IsaFunction(a));
+                    Optional(_isa, $"function {Lowering.IsaFunction(a)}(r: Ref): bool;");
                 }
                 foreach (var a in entities)
                 {
@@ -331,23 +650,26 @@ namespace CsVerify.Verifier.Boogie
                     {
                         if (DerivesFrom(a, b))
                         {
-                            Optional("$isa.", $"axiom (forall r: Ref :: {{ {Lowering.IsaFunction(a)}(r) }} {Lowering.IsaFunction(a)}(r) ==> {Lowering.IsaFunction(b)}(r));");
+                            Optional(_isa, $"axiom (forall r: Ref :: {{ {Lowering.IsaFunction(a)}(r) }} {Lowering.IsaFunction(a)}(r) ==> {Lowering.IsaFunction(b)}(r));");
                         }
                         else if (!DerivesFrom(b, a) && string.CompareOrdinal(Lowering.IsaFunction(a), Lowering.IsaFunction(b)) < 0)
                         {
-                            Optional("$isa.", $"axiom (forall r: Ref :: {{ {Lowering.IsaFunction(a)}(r), {Lowering.IsaFunction(b)}(r) }} !({Lowering.IsaFunction(a)}(r) && {Lowering.IsaFunction(b)}(r)));");
+                            Optional(_isa, $"axiom (forall r: Ref :: {{ {Lowering.IsaFunction(a)}(r), {Lowering.IsaFunction(b)}(r) }} !({Lowering.IsaFunction(a)}(r) && {Lowering.IsaFunction(b)}(r)));");
                         }
                     }
                 }
             }
             // (strings as a database compares them, by its collation: an equivalence, as the same key; equal strings have
             // one: without axioms that make the solver go round)
-            Optional("$ckey(", "function $ckey(s: Ref): int;");
+            Optional("$ckey", "function $ckey(s: Ref): int;");
             Line("axiom (forall a: Ref :: 0 <= len(a) && len(a) <= 2147483647); // (an array's Length is an int)");
             foreach (var t in ElementTypes)
             {
-                Line($"var {ElementMap(t)}: [Ref][int]{ElementValue(t)};");
+                // (what an allocated array holds is there, as what a collection holds is)
+                var held = KernelTypes.FreshGuids && t == SpecialType.System_Object ? $" where (forall o: Ref, j: int :: {{ {ElementMap(t)}[o][j] }} $Alloc[o] ==> {ThereOf("Ref", $"{ElementMap(t)}[o][j]", "$Alloc")})" : "";
+                Line($"var {ElementMap(t)}: [Ref][int]{ElementValue(t)}{held};");
             }
+            HeldDeclared("int");
             // (float and double as IEEE 754: Z3's floating point, rounding to nearest as .NET does)
             foreach (var (n, t, size, bv) in new[] { ("32", "float24e8", "8 24", "bv32"), ("64", "float53e11", "11 53", "bv64") })
             {
@@ -355,51 +677,52 @@ namespace CsVerify.Verifier.Boogie
                 var xy = $"x: {t}, y: {t}";
                 foreach (var (name, op) in new[] { ("add", "fp.add RNE"), ("sub", "fp.sub RNE"), ("mul", "fp.mul RNE"), ("div", "fp.div RNE") })
                 {
-                    Optional("$fp.", FloatBuiltin(name, op, xy, t, n));
+                    Float(name + n, FloatBuiltin(name, op, xy, t, n));
                 }
                 foreach (var (name, op) in new[] { ("eq", "fp.eq"), ("lt", "fp.lt"), ("leq", "fp.leq"), ("gt", "fp.gt"), ("geq", "fp.geq") })
                 {
-                    Optional("$fp.", FloatBuiltin(name, op, xy, "bool", n));
+                    Float(name + n, FloatBuiltin(name, op, xy, "bool", n));
                 }
                 foreach (var (name, op) in new[] { ("neg", "fp.neg"), ("abs", "fp.abs"), ("sqrt", "fp.sqrt RNE"), ("floor", "fp.roundToIntegral RTN"),
                                                     ("ceil", "fp.roundToIntegral RTP"), ("trunc", "fp.roundToIntegral RTZ"), ("round", "fp.roundToIntegral RNE") })
                 {
-                    Optional("$fp.", FloatBuiltin(name, op, x, t, n));
+                    Float(name + n, FloatBuiltin(name, op, x, t, n));
                 }
-                Optional("$fp.", FloatBuiltin("fma", "fp.fma RNE", $"x: {t}, y: {t}, z: {t}", t, n));
+                Float("fma" + n, FloatBuiltin("fma", "fp.fma RNE", $"x: {t}, y: {t}, z: {t}", t, n));
                 foreach (var (name, op) in new[] { ("isNaN", "fp.isNaN"), ("isInf", "fp.isInfinite"), ("isPos", "fp.isPositive"), ("isNeg", "fp.isNegative"),
                                                     ("isNormal", "fp.isNormal"), ("isSubnormal", "fp.isSubnormal") })
                 {
-                    Optional("$fp.", FloatBuiltin(name, op, x, "bool", n));
+                    Float(name + n, FloatBuiltin(name, op, x, "bool", n));
                 }
-                Optional("$fp.", FloatBuiltin("rem", "fp.rem", xy, t, n));
-                Optional("$fp.", FloatBuiltin("isZero", "fp.isZero", x, "bool", n));
+                Float("rem" + n, FloatBuiltin("rem", "fp.rem", xy, t, n));
+                Float("isZero" + n, FloatBuiltin("isZero", "fp.isZero", x, "bool", n));
                 // (C's fmod, .NET's %: IEEE's remainder moved by |y| to x's sign, which is exact)
-                Optional("$fp.", $"function {{:inline}} $fp.fmod{n}({xy}): {t} {{ if !$fp.isZero{n}($fp.rem{n}(x, y)) && $fp.isNeg{n}($fp.rem{n}(x, y)) != $fp.isNeg{n}(x) " +
+                Float("fmod" + n, $"function {{:inline}} $fp.fmod{n}({xy}): {t} {{ if !$fp.isZero{n}($fp.rem{n}(x, y)) && $fp.isNeg{n}($fp.rem{n}(x, y)) != $fp.isNeg{n}(x) " +
                                  $"then (if $fp.isNeg{n}(x) then $fp.sub{n}($fp.rem{n}(x, y), $fp.abs{n}(y)) else $fp.add{n}($fp.rem{n}(x, y), $fp.abs{n}(y))) else $fp.rem{n}(x, y) }}");
-                Optional("$fp.", FloatBuiltin("real", "fp.to_real", x, "real", n));
-                Optional("$fp.", FloatBuiltin("ofReal", $"(_ to_fp {size}) RNE", "r: real", t, n));
-                Optional("$fp.", FloatBuiltin("bits", $"(_ to_fp {size})", $"b: {bv}", t, n));
+                Float("real" + n, FloatBuiltin("real", "fp.to_real", x, "real", n));
+                Float("ofReal" + n, FloatBuiltin("ofReal", $"(_ to_fp {size}) RNE", "r: real", t, n));
+                Float("bits" + n, FloatBuiltin("bits", $"(_ to_fp {size})", $"b: {bv}", t, n));
             }
-            Optional("$toreal(", "function $toreal(i: int): real { real(i) }");
-            Optional("$toint(", "function $toint(r: real): int { int(r) }");
-            Optional("$fp.", "function {:builtin \"(_ to_fp 11 53) RNE\"} $fp.widen(x: float24e8): float53e11;");
-            Optional("$fp.", "function {:builtin \"(_ to_fp 8 24) RNE\"} $fp.narrow(x: float53e11): float24e8;");
-            Optional("$mem.", "// manual memory (ATS's): a pointer's, a view's ghost properties, functions of it");
-            Optional("$mem.", "function $mem.Addr(v: Ref): int;");
-            Optional("$mem.", "function $mem.Length(v: Ref): int;");
-            Optional("$mem.", "function $mem.Index(v: Ref): int;");
+            Optional("$toreal", "function $toreal(i: int): real { real(i) }");
+            Optional("$toint", "function $toint(r: real): int { int(r) }");
+            Float("widen", "function {:builtin \"(_ to_fp 11 53) RNE\"} $fp.widen(x: float24e8): float53e11;");
+            Float("narrow", "function {:builtin \"(_ to_fp 8 24) RNE\"} $fp.narrow(x: float53e11): float24e8;");
+            Optional(_memory, "// manual memory (ATS's): a pointer's, a view's ghost properties, functions of it");
+            Memory("Addr", "function $mem.Addr(v: Ref): int;");
+            Memory("Length", "function $mem.Length(v: Ref): int;");
+            Memory("Index", "function $mem.Index(v: Ref): int;");
             foreach (var t in Widths.Keys.Append(SpecialType.System_Boolean))
             {
-                var k = t.ToString().Substring("System_".Length);
+                var k = NameOf(t);
                 var ty = t == SpecialType.System_Boolean ? "bool" : "int";
-                Optional("$mem.", $"function $mem.Value.{k}(v: Ref): {ty};");
-                Optional("$mem.", $"function $mem.Elems.{k}(v: Ref): [int]{ty};");
+                Memory("Value." + k, $"function $mem.Value.{k}(v: Ref): {ty};");
+                Memory("Elems." + k, $"function $mem.Elems.{k}(v: Ref): [int]{ty};");
             }
-            Optional("$sealed.", "// sealed values: what each holds, a function of it");
+            Optional(_sealed, "// sealed values: what each holds, a function of it");
             foreach (var ty in new[] { "int", "bool", "Ref", "Box" })
             {
-                Optional("$sealed.", $"function $sealed.{ty}(s: Ref): {ty};");
+                _sealed.Add("$sealed." + ty);
+                Optional(_sealed, $"function $sealed.{ty}(s: Ref): {ty};");
             }
             Line("// strings: values, of a length and UTF-16 code units (null counts as empty where it is concatenated)");
             Line("function slen(s: Ref): int;");
@@ -412,11 +735,11 @@ namespace CsVerify.Verifier.Boogie
             Line("axiom (forall a: Ref, b: Ref :: { scat(a, b) } scat(a, b) != null && slen(scat(a, b)) == sl(a) + sl(b));");
             Line("axiom (forall a: Ref, b: Ref, i: int :: { sat(scat(a, b), i) } 0 <= i && i < sl(a) + sl(b) ==> sat(scat(a, b), i) == (if i < sl(a) then sat(a, i) else sat(b, i - sl(a))));");
             Line("function sdiff(a: Ref, b: Ref): int;");
-            Optional("$keyed(", "// a collection's string key: the string itself, marked; two marked keys of one content are one key (a string is its characters)");
-            Optional("$keyed(", "function $key(s: Ref): bool;");
-            Optional("$keyed(", "function $keyed(s: Ref): Ref;");
-            Optional("$keyed(", "axiom (forall s: Ref :: { $keyed(s) } $keyed(s) == s && $key(s));");
-            Optional("$keyed(", "axiom (forall a: Ref, b: Ref :: { $key(a), $key(b) } a != null && b != null && a != b && slen(a) == slen(b) ==> 0 <= sdiff(a, b) && sdiff(a, b) < slen(a) && sat(a, sdiff(a, b)) != sat(b, sdiff(a, b)));");
+            Optional("$keyed", "// a collection's string key: the string itself, marked; two marked keys of one content are one key (a string is its characters)");
+            Optional(new[] { "$keyed", "$eqk" }, "function $key(s: Ref): bool;");
+            Optional(new[] { "$keyed", "$eqk" }, "function $keyed(s: Ref): Ref;");
+            Optional("$keyed", "axiom (forall s: Ref :: { $keyed(s) } $keyed(s) == s && $key(s));");
+            Optional("$keyed", "axiom (forall a: Ref, b: Ref :: { $key(a), $key(b) } a != null && b != null && a != b && slen(a) == slen(b) ==> 0 <= sdiff(a, b) && sdiff(a, b) < slen(a) && sat(a, sdiff(a, b)) != sat(b, sdiff(a, b)));");
             Line("// what is read from memory is in its type's range");
             Line("function $InRange(" + string.Join(", ", IntegerMaps.Select(t => $"{Param(t)}: [Ref][int]int")) + "): bool { " +
                  string.Join(" && ", IntegerMaps.Select(t =>
@@ -490,14 +813,23 @@ namespace CsVerify.Verifier.Boogie
 
         private static readonly Context InProcedure = new Context();
 
+        /// <summary>Boogie's operators written between their two operands.</summary>
+        private static readonly HashSet<string> Infix = new HashSet<string> { "==", "!=", "<", "<=", ">", ">=", "+", "-", "*", "&&", "||", "==>", "<==>", "|", "&" };
+
         /// <summary>The names of the quantifiers' variables around what is being printed, the innermost last.</summary>
         private readonly List<string> _binders = new List<string>();
 
-        private static string Map(string name, Context cx) =>
-            cx.MapAt != null && (name.StartsWith("$E.") || name.StartsWith("$F.")) ? cx.MapAt(name) :
-            cx.InFunction && (name.StartsWith("$E.") || name.StartsWith("$F.")) ? cx.Prefix + name : name;
+        private string Map(string name, Context cx)
+        {
+            if (IsObjectState(name) && (cx.MapAt != null || cx.InFunction))
+            {
+                return cx.MapAt != null ? cx.MapAt(name) : cx.Prefix + name;
+            }
+            Names(name);
+            return name;
+        }
 
-        private static string Maps(Context cx) => string.Join(", ", ElementTypes.Select(t => Map(ElementMap(t), cx)));
+        private string Maps(Context cx) => string.Join(", ", ElementTypes.Select(t => Map(ElementMap(t), cx)));
 
         /// <summary>
         /// The state where an expression reads it more than once, named once: (var $stNow := $st(maps); e). $st takes
@@ -508,7 +840,50 @@ namespace CsVerify.Verifier.Boogie
         private const string StateNow = "$stNow";
 
         /// <summary>How deep E is in the expression it prints; how many old(...) and triggers are around; the state's reads so far.</summary>
-        private int _depth, _stateElsewhere, _stateReads;
+        private int _depth, _stateElsewhere, _stateReads, _inTrigger;
+        /// <summary>The expression reads the state once: it is printed again with the state where it is read, not named.</summary>
+        private bool _stateWritten;
+        /// <summary>In a function's literal axiom (Function): the parameters that are literals there.</summary>
+        private HashSet<string> _literalFormals;
+        /// <summary>Inside a term that is marked a literal as a whole: its parts aren't marked again.</summary>
+        private int _unmarked;
+
+        /// <summary>
+        /// A literal by Dafny's rule: a number the program writes, a parameter a function's literal axiom is of,
+        /// arithmetic of literals.
+        /// </summary>
+        private bool IsLiteral(MExpr e) => e switch
+        {
+            MLit l => l.Written,
+            MVar v => _literalFormals != null && _literalFormals.Contains(v.Name),
+            MOp { Op: "+" or "-" or "*" or "div" or "rem" or "ediv" or "emod" } op => op.Args.All(IsLiteral),
+            _ => false,
+        };
+
+        /// <summary>The variables a kernel term names.</summary>
+        private sealed class VariablesOf : KRewriter
+        {
+            public readonly HashSet<string> Found = new HashSet<string>(StringComparer.Ordinal);
+
+            protected override KExpr VisitVar(KVar v)
+            {
+                Found.Add(v.Name);
+                return v;
+            }
+        }
+
+        private string Unmarked(MExpr e, Context cx)
+        {
+            _unmarked++;
+            try
+            {
+                return E(e, cx);
+            }
+            finally
+            {
+                _unmarked--;
+            }
+        }
 
         private string E(MExpr e, Context cx)
         {
@@ -529,7 +904,20 @@ namespace CsVerify.Verifier.Boogie
             try
             {
                 var s = Term(e, cx);
-                return _stateReads == 0 ? s : _stateReads == 1 ? s.Replace(StateNow, State) : $"(var {StateNow} := {State}; {s})";
+                if (_stateReads == 1)
+                {
+                    // (read once: written where it is read)
+                    _stateWritten = true;
+                    try
+                    {
+                        return Term(e, cx);
+                    }
+                    finally
+                    {
+                        _stateWritten = false;
+                    }
+                }
+                return _stateReads == 0 ? s : $"(var {StateNow} := {State}; {s})";
             }
             finally
             {
@@ -537,11 +925,32 @@ namespace CsVerify.Verifier.Boogie
             }
         }
 
+        /// <summary>
+        /// The term being printed has an axiom that asks whether a term is a literal, or one that may speak of such a
+        /// term: a product or a quotient not by a number, a running value, and what an axiom elsewhere defines (a
+        /// function's application, a map made for a comprehension).
+        /// </summary>
+        private void AsksForLiterals() => _literals?.Add(Asked);
+
+        /// <summary>A literal: in a procedure the number, noted for the facts its body starts with; in an axiom, marked.</summary>
+        private string Literal(string number)
+        {
+            if (_literals == null)
+            {
+                return Apply("$lit", number);
+            }
+            _literals.Add(number);
+            return number;
+        }
+
         private string Term(MExpr e, Context cx)
         {
             switch (e)
             {
-                case MLit l: return l.Text;
+                // (a number the program writes: a literal, as Dafny's LitInt, but in a trigger, which is to match the
+                // number however it came about)
+                case MLit l: return l.Written && _inTrigger == 0 && _unmarked == 0 ? Literal(l.Text) : l.Text;
+                case MVar v when _unmarked == 0 && _inTrigger == 0 && IsLiteral(v): return Apply("$lit", Map(v.Name, cx));
                 case MVar v when cx.AtEntry && cx.Ins.Contains(v.Name): return v.Name + "$in";
                 case MVar v: return v.Name == "result" ? cx.Result : Map(v.Name, cx);
                 case MOp { Op: "old" } old when cx.Ins.Count > 0 && !cx.AtEntry:
@@ -555,15 +964,20 @@ namespace CsVerify.Verifier.Boogie
                         _stateElsewhere--;
                     }
                 case MFnApp f when f.Plain:
+                    AsksForLiterals();
                     return $"{f.Function}({string.Join(", ", f.Args.Select(a => E(a, cx)))})";
                 case MFnApp f when f.Snap != null:
+                    AsksForLiterals();
                     return $"{f.Function}({string.Join(", ", new[] { f.Snap }.Concat(f.Args).Select(a => E(a, cx)))})";
                 case MFnApp f:
                 {
+                    AsksForLiterals();
                     var own = OwnArrays(f.Callee);
                     // (in a function's axioms, only a call back into its recursion group is on the layer below: Dafny's rule;
                     // any other has the fuel a specification's call has)
-                    var layer = f.Layer ?? (cx.Group != null && !cx.Group(f.Callee) ? "$LS($LZ)" : cx.Layer);
+                    // (an [Opaque] function's, from outside its group: its own fuel, which Spec.Reveal makes a layer)
+                    var outside = cx.Group == null || !cx.Group(f.Callee);
+                    var layer = f.Layer ?? (outside && SpecSymbols.IsOpaque(f.Callee?.OriginalDefinition) ? FuelOf(f.Callee) : cx.Group != null && outside ? OneLayer : cx.Layer);
                     var parts = new List<string> { layer };
                     if (own == null)
                     {
@@ -573,9 +987,14 @@ namespace CsVerify.Verifier.Boogie
                     {
                         parts.AddRange(own.Select(o => f.MapsAt != null ? $"{MapAt(o.map, f, cx)}[{E(f.Args[o.arg], cx)}]" : Elements(o.map, f.Args[o.arg], cx)));
                     }
-                    parts.AddRange(f.Fields.Select(map => MapAt(map, f, cx)));
+                    // (one that reads the boxes' map only at its own arrays takes their rows, above, not the map)
+                    parts.AddRange(f.Fields.Where(map => map != BoxItems || own == null).Select(map => MapAt(map, f, cx)));
                     parts.AddRange(f.Args.Select(a => E(a, cx)));
-                    return $"{f.Function}({string.Join(", ", parts)})";
+                    var applied = $"{f.Function}({string.Join(", ", parts)})";
+                    // (Dafny's: a function's application to literals alone is a literal, so one applied to it unfolds too)
+                    bool literal = _inTrigger == 0 && _unmarked == 0 && f.Callee is { IsStatic: true } callee && TypeOf(callee.ReturnType) == "int" &&
+                                   f.Args.Any() && f.Args.All(IsLiteral);
+                    return literal ? Apply("$lit", applied) : applied;
                 }
                 case MBound b: return _binders[_binders.Count - 1 - b.Index];
                 case MMapLambda l:
@@ -598,23 +1017,34 @@ namespace CsVerify.Verifier.Boogie
                     _binders.Add(name);
                     try
                     {
+                        // (a block, MQuant.Block: its variable is written with those of the quantifier that is its body)
+                        if (q.Block && q.Body is MQuant { Forall: true })
+                        {
+                            _block.Add($"{name}: {q.Type}, ");
+                            return E(q.Body, cx);
+                        }
+                        var vars = string.Concat(_block) + $"{name}: {q.Type}";
+                        _block.Clear();
                         string trigger;
                         _stateElsewhere++;
+                        _inTrigger++;
                         try
                         {
-                            trigger = q.Trigger == null ? "" : string.Concat(q.Trigger.Select(t => $"{{ {E(t, cx)} }} "));
+                            trigger = (q.Weight > 0 ? $"{{:weight {q.Weight}}} " : "") +
+                                string.Concat((q.Trigger ?? StateFreeTriggers(q)).Select(t => $"{{ {E(t, cx)} }} ").Distinct());
                         }
                         finally
                         {
                             _stateElsewhere--;
+                            _inTrigger--;
                         }
                         if (q.Range == null)
                         {
-                            return $"({(q.Forall ? "forall" : "exists")} {name}: {q.Type} :: {trigger}{E(q.Body, cx)})";
+                            return $"({(q.Forall ? "forall" : "exists")} {vars} :: {trigger}{E(q.Body, cx)})";
                         }
                         var range = E(q.Range, cx);
                         var body = E(q.Body, cx);
-                        return q.Forall ? $"(forall {name}: {q.Type} :: {trigger}{range} ==> {body})" : $"(exists {name}: {q.Type} :: {trigger}{range} && {body})";
+                        return q.Forall ? $"(forall {vars} :: {trigger}{range} ==> {body})" : $"(exists {vars} :: {trigger}{range} && {body})";
                     }
                     finally
                     {
@@ -624,14 +1054,23 @@ namespace CsVerify.Verifier.Boogie
                 case MOp op:
                 {
                     string[] a;
+                    // (Dafny's rule for a literal operand: arithmetic, < and > take the number, and arithmetic of literals
+                    // alone is a literal; ==, !=, <=, >= and a function's argument keep the mark. A conditional's branches
+                    // keep it too, where Dafny's lose it: what is one number or another divides as either does)
+                    bool arithmetic = op.Op is "+" or "-" or "*" or "div" or "rem" or "ediv" or "emod" or "wrap";
+                    bool bare = arithmetic || op.Op is "<" or ">";
                     _stateElsewhere += op.Op == "old" ? 1 : 0;
                     try
                     {
-                        a = op.Args.Select(x => E(x, cx)).ToArray();
+                        a = op.Args.Select(x => bare && IsLiteral(x) ? Unmarked(x, cx) : E(x, cx)).ToArray();
                     }
                     finally
                     {
                         _stateElsewhere -= op.Op == "old" ? 1 : 0;
+                    }
+                    if (arithmetic && _inTrigger == 0 && _unmarked == 0 && op.Args.All(IsLiteral))
+                    {
+                        return Literal(Unmarked(op, cx));
                     }
                     if (_tags != null && op.Args.Length == 1 && _tags.TryGetValue(op.Op, out var tag))
                     {
@@ -642,22 +1081,56 @@ namespace CsVerify.Verifier.Boogie
                         case "$pattern": return string.Join(", ", a);
                         case "!": return $"!({a[0]})";
                         case "ite": return $"(if {a[0]} then {a[1]} else {a[2]})";
-                        case "div": return $"cs#div{(IndexArithmetic(op.Args[0]) ? "" : "I")}({a[0]}, {a[1]})";
+                        // (linear arithmetic: a product of two that are no constants is a function of the two, of which
+                        // nothing is known but what a proof states, CsVerify.Arith's lemmas)
+                        case "*" when LinearArithmetic && !(op.Args[0] is MLit) && !(op.Args[1] is MLit):
+                            AsksForLiterals();
+                            return Apply("cs#mulU", a);
+                        // (and a quotient or a remainder by what is no constant, its sign and bounds known)
+                        case "div" when LinearArithmetic && !(op.Args[1] is MLit):
+                            AsksForLiterals();
+                            return Apply("cs#divU", a);
+                        case "rem" when LinearArithmetic && !(op.Args[1] is MLit):
+                            AsksForLiterals();
+                            return Apply("cs#remU", a);
+                        case "$LS" or "$lit":
+                            AsksForLiterals();
+                            return Apply(op.Op, a);
+                        case "div": return Apply(IndexArithmetic(op.Args[0]) ? "cs#div" : "cs#divI", a);
                         case "rem": return $"cs#remI({a[0]}, {a[1]})";
                         case "ediv": return $"({a[0]} div {a[1]})";
                         case "emod": return $"({a[0]} mod {a[1]})";
                         case "len": return $"len({a[0]})";
                         case "old": return $"old({a[0]})";
                         case "wrap": return $"((({a[0]}) - ({a[1]})) mod {a[2]} + ({a[1]}))";
+                        // (a map made for each element of a comprehension, Lowering.Linq's LinqMapTerm: one map of the bound
+                        // indices and of its own, read at them all at once; its own index not given, the map of it)
+                        case "sel" or "sel2" when op.Args[0] is MOp { Op: "part" } part:
+                        {
+                            AsksForLiterals();
+                            int own = OwnIndices(part).Length;
+                            var at = part.Args.Skip(1).Select(x => E(x, cx)).Concat(a.Skip(1).Take(own)).ToList();
+                            return $"{E(part.Args[0], cx)}[{string.Join(", ", at)}]" + string.Concat(a.Skip(1 + own).Select(x => $"[{x}]"));
+                        }
+                        case "part" when OwnIndices(op) is { Length: > 0 } types:
+                        {
+                            var own = types.Select((type, k) => (name: $"pr${_binders.Count}${k}", type)).ToList();
+                            return $"(lambda {string.Join(", ", own.Select(x => $"{x.name}: {x.type}"))} :: {a[0]}[{string.Join(", ", a.Skip(1).Concat(own.Select(x => x.name)))}])";
+                        }
+                        case "part":
+                            AsksForLiterals();
+                            return $"{a[0]}[{string.Join(", ", a.Skip(1))}]";
                         case "sel" when a.Length == 3 && op.Args[1] is MVar arr && cx.Elems != null && cx.Elems.TryGetValue(arr.Name, out var elems):
                             return $"{elems}[{a[2]}]";
                         case "sel": return a.Length == 2 ? $"{a[0]}[{a[1]}]" : $"{a[0]}[{a[1]}][{a[2]}]";
+                        // (a map of two indices read at both, Lowering.Linq's running values: a function of the two, no row of it a map)
+                        case "sel2": return $"{a[0]}[{a[1]}, {a[2]}]";
                         case "store": return $"{a[0]}[{a[1]} := {a[2]}]";
                         case "seq.drop": return $"(lambda j$: int :: {a[0]}[j$ + {a[1]}])";
                         case "seq.concat": return $"(lambda j$: int :: (if j$ < {a[1]} then {a[0]}[j$] else {a[2]}[j$ - {a[1]}]))";
                         case "seq.const": return $"(lambda j$: int :: {a[0]})";
-                        case var mc when mc.StartsWith("map.const."): return $"(lambda k$: {mc.Substring("map.const.".Length)} :: {a[0]})";
                         case "set.of": return $"(lambda r$: Ref :: r$ == {a[0]})";
+                        case "set.ofbox": return $"(lambda r$: Ref :: r$ != null && r$ == $unbox.Ref({a[0]}))";
                         case "set.add": return $"{a[0]}[{a[1]} := true]";
                         case "set.freshc": return $"(forall r$: Ref :: {a[0]}[r$] ==> r$ == {a[2]} || !{a[1]}[r$])";
                         case "set.fresh": return $"(forall r$: Ref :: {a[0]}[r$] ==> !{a[1]}[r$])";
@@ -666,7 +1139,8 @@ namespace CsVerify.Verifier.Boogie
                         case "set.subset": return $"(forall r$: Ref :: {a[0]}[r$] ==> {a[1]}[r$])";
                         case "set.disjoint": return $"(forall r$: Ref :: !({a[0]}[r$] && {a[1]}[r$]))";
                         case "$state":
-                            if (_stateElsewhere > 0)
+                            _namedState = true;
+                            if (_stateElsewhere > 0 || _stateWritten)
                             {
                                 return State;
                             }
@@ -680,24 +1154,32 @@ namespace CsVerify.Verifier.Boogie
                         case "dtype": return $"dtype({a[0]})";
                         case "sub": return $"sub({a[0]}, {a[1]})";
                         case "streq": return $"({a[0]} == {a[1]})";
-                        case "$collate": return $"($ckey({a[0]}) == $ckey({a[1]}))";
+                        case "$collate": return $"({Apply("$ckey", a[0])} == {Apply("$ckey", a[1])})";
                         case "inst": return $"{a[0]}({string.Join(", ", a.Skip(1))})";
-                        case var f when f.StartsWith("$tup."):
-                            _tuples.Add(f);
-                            return $"{f}({string.Join(", ", a)})";
-                        case var f when f.StartsWith("$tupmk."):
-                            _tupleMakers.Add(f);
-                            return $"{f}({string.Join(", ", a)})";
-                        case var f when f.StartsWith("$nv.") || f.StartsWith("$nmk."):
-                            _nullables.Add(f.Substring(f.IndexOf('.') + 1));
-                            return $"{f}({string.Join(", ", a)})";
-                        case var f when f.StartsWith("$") || f.StartsWith("mk."): return $"{f}({string.Join(", ", a)})";
-                        default:
+                        case var f when FunctionOf(f) is TypeFunction made:
+                            switch (made.Kind)
+                            {
+                                case FunctionKind.TuplePart: _tuples.Add(f); break;
+                                case FunctionKind.TupleMaker: _tupleMakers.Add(f); break;
+                                case FunctionKind.TypeArgument: _typeArguments.Add(f); break;
+                                // (a nullable's two functions are declared together)
+                                case FunctionKind.NullableValue or FunctionKind.NullableMaker: _nullables[made.Key] = made; break;
+                                case FunctionKind.DelegatePreIn or FunctionKind.DelegatePostIn or FunctionKind.DelegateReadsIn or FunctionKind.DelegateFrame: _named.Add(Stateful); break;
+                            }
+                            return Apply(f, a);
+                        case var infix when Infix.Contains(infix):
                             if (a.Length != 2)
                             {
                                 throw new NotTranslated("the kernel's operator " + op.Op);
                             }
                             return $"({a[0]} {op.Op} {a[1]})";
+                        // (any other: a function of the program's, by its name)
+                        default:
+                            if (op.Op.StartsWith("$oitem.", StringComparison.Ordinal))
+                            {
+                                _named.Add(HeldItems);
+                            }
+                            return Apply(op.Op, a);
                     }
                 }
                 default: throw new NotTranslated("not printable: " + e.GetType().Name);
@@ -763,7 +1245,8 @@ namespace CsVerify.Verifier.Boogie
         public sealed class DataCase
         {
             public INamedTypeSymbol Type;
-            public string Name;
+            /// <summary>Its constructor, and the test of a value's being of it.</summary>
+            public string Name, Test;
             public int Tag;
             public List<(string name, string type, bool data, string field)> Params = new List<(string, string, bool, string)>();
             /// <summary>Its fields' values (a guard, where one is computed: it holds where the value is of the field's type).</summary>
@@ -793,7 +1276,7 @@ namespace CsVerify.Verifier.Boogie
             var cx = InProcedure;
             // (a field's case, by its tag: a test of the case ($is.C) would be a term that makes the case's value its
             // constructor of its fields, whose fields' cases would make more, without end)
-            _caseTags = cases.ToDictionary(c => "$is." + c.Name.Substring(3), c => c.Tag);
+            _caseTags = cases.ToDictionary(c => c.Test, c => c.Tag);
             _tags = _caseTags;
             foreach (var (function, type, fact) in fields)
             {
@@ -806,7 +1289,7 @@ namespace CsVerify.Verifier.Boogie
             _tags = null;
             foreach (var c in cases)
             {
-                Line($"function $is.{c.Name.Substring(3)}(d: Ref): bool {{ $tag(d) == {c.Tag} }}");
+                Line($"function {c.Test}(d: Ref): bool {{ $tag(d) == {c.Tag} }}");
                 var ps = string.Join(", ", c.Params.Select(x => $"{x.name}: {x.type}"));
                 var app = $"{c.Name}({string.Join(", ", c.Params.Select(x => x.name))})";
                 Line($"function {c.Name}({ps}): Ref;");
@@ -825,7 +1308,7 @@ namespace CsVerify.Verifier.Boogie
                 Line(c.Params.Count == 0 ? $"axiom {string.Join(" && ", facts)};" : $"axiom (forall {ps} :: {{ {app} }} {holds});");
                 // (a value of the case is the case's constructor of its fields)
                 var eta = $"{c.Name}({string.Join(", ", c.Params.Select(x => $"{x.field}(d)"))})";
-                Line($"axiom (forall d: Ref :: {{ $is.{c.Name.Substring(3)}(d) }} d != null && $is.{c.Name.Substring(3)}(d) ==> d == {eta});");
+                Line($"axiom (forall d: Ref :: {{ {c.Test}(d) }} d != null && {c.Test}(d) ==> d == {eta});");
             }
         }
 
@@ -881,17 +1364,19 @@ namespace CsVerify.Verifier.Boogie
             // once, so linear in the maps (#123); not a datatype, whose theory slows queries that never use it; a steady
             // delegate is the same in all of them)
             Line("type St;");
+            // (a state the procedure states or needs a delegate's facts in: the frame axioms relate each later term to it)
+            Line("function $named(s: St): bool;");
             Line("function $steady(d: Ref): bool;");
-            var ms = string.Join(", ", _stateMaps.Select(m => $"{m.name}: {m.type}"));
-            var mns = string.Join(", ", _stateMaps.Select(m => m.name));
+            var ms = string.Join(", ", _stateMaps.Select(m => $"{m.Name}: {m.Type}"));
+            var mns = string.Join(", ", _stateMaps.Select(m => m.Name));
             Line($"function $st({ms}): St;");
             foreach (var m in _stateMaps)
             {
-                Line($"function $st.{m.name}(s: St): {m.type};");
+                Line($"function $st.{m.Name}(s: St): {m.Type};");
             }
             if (_stateMaps.Count > 0)
             {
-                var projections = string.Join(" && ", _stateMaps.Select(m => $"$st.{m.name}($s) == {m.name}"));
+                var projections = string.Join(" && ", _stateMaps.Select(m => $"$st.{m.Name}($s) == {m.Name}"));
                 Line($"axiom (forall {ms} :: {{ $st({mns}) }} (var $s := $st({mns}); {projections}));");
             }
             if (UsesState)
@@ -900,33 +1385,41 @@ namespace CsVerify.Verifier.Boogie
                 Line("function $sst(s: int): St;");
                 // (a collection through its interface, neither an array nor a modeled collection: values of the state)
                 Line("function $ocount(r: Ref, s: St): int;");
+                if (KernelTypes.FreshGuids)
+                {
+                    Line($"function {StateThere}(s: St, a: [Ref]bool): bool;");
+                }
                 Line("axiom (forall r: Ref, s: St :: { $ocount(r, s) } 0 <= $ocount(r, s) && $ocount(r, s) <= 2147483647);");
-                foreach (var k in ElementTypes.Where(t => !(t is SpecialType.System_Single or SpecialType.System_Double)).Select(t => t == SpecialType.System_Object ? "Ref" : t.ToString().Substring("System_".Length)).Append(OpaqueKind))
+                foreach (var k in HeldKinds)
                 {
                     Line($"function $oitem.{k}(r: Ref, i: int, s: St): {BoogieOf(k)};");
-                    if (k is not ("Ref" or "Boolean" or OpaqueKind))
+                    if (KernelTypes.FreshGuids && ThereOf(k, $"$oitem.{k}(r, i, s)", "a") is string there)
                     {
-                        var (lo, hi) = Range((SpecialType)System.Enum.Parse(typeof(SpecialType), "System_" + k));
+                        _applied.Add(GuidObject);
+                        Line($"axiom (forall s: St, a: [Ref]bool, r: Ref, i: int :: {{ {StateThere}(s, a), $oitem.{k}(r, i, s) }} {StateThere}(s, a) && a[r] ==> {there});");
+                    }
+                    if (KindNamed(k).Integer is SpecialType integer)
+                    {
+                        var (lo, hi) = Range(integer);
                         Line($"axiom (forall r: Ref, i: int, s: St :: {{ $oitem.{k}(r, i, s) }} {(lo < 0 ? $"({lo})" : lo.ToString())} <= $oitem.{k}(r, i, s) && $oitem.{k}(r, i, s) <= {hi});");
                     }
                 }
             }
-            var modifies = Heap.Globals.Where(maps.Contains).Concat(maps.Where(x => x.StartsWith("$F.")).OrderBy(x => x, System.StringComparer.Ordinal)).ToList();
+            var modifies = Heap.Globals.Where(maps.Contains).Concat(maps.Where(IsObjectMap).OrderBy(x => x, System.StringComparer.Ordinal)).ToList();
             foreach (var key in all)
             {
-                var parts = key.Split('.');
-                var res = parts[parts.Length - 1];
-                var xs = parts.Take(parts.Length - 1).Select((t, k) => (name: $"x{k}", type: PartType(t))).ToList();
+                var res = SignatureOf(key).Result;
+                var xs = SignatureOf(key).Params.Select((t, k) => (name: $"x{k}", type: BoogieOf(t))).ToList();
                 var decl = string.Concat(xs.Select(x => $", {x.name}: {x.type}"));
                 var use = string.Concat(xs.Select(x => $", {x.name}"));
                 Line($"function $pre.{key}(d: Ref{decl}): bool;");
-                Line($"function $post.{key}(d: Ref{decl}{(res == "void" ? "" : $", r: {PartType(res)}")}): bool;");
+                Line($"function $post.{key}(d: Ref{decl}{(res == null ? "" : $", r: {BoogieOf(res)}")}): bool;");
                 Line($"function $total.{key}(d: Ref): bool;");
                 Line(xs.Count == 0
                     ? $"axiom (forall d: Ref :: {{ $total.{key}(d) }} $total.{key}(d) <==> $pre.{key}(d));"
                     : $"axiom (forall d: Ref :: {{ $total.{key}(d) }} $total.{key}(d) <==> (forall {string.Join(", ", xs.Select(x => $"{x.name}: {x.type}"))} :: {{ $pre.{key}(d{use}) }} $pre.{key}(d{use})));");
-                var rr = res == "void" ? "" : $", r: {PartType(res)}";
-                var ru = res == "void" ? "" : ", r";
+                var rr = res == null ? "" : $", r: {BoogieOf(res)}";
+                var ru = res == null ? "" : ", r";
                 // in a state: steady, as in every state; one that reads state, the same where what it reads is
                 Line($"function $preS.{key}(d: Ref, s: St{decl}): bool;");
                 Line($"function $postS.{key}(d: Ref, s: St{decl}{rr}): bool;");
@@ -935,21 +1428,23 @@ namespace CsVerify.Verifier.Boogie
                 Line($"axiom (forall d: Ref, s: St{decl} :: {{ $preS.{key}(d, s{use}) }} $steady(d) ==> $preS.{key}(d, s{use}) == $pre.{key}(d{use}));");
                 Line($"axiom (forall d: Ref, s: St{decl}{rr} :: {{ $postS.{key}(d, s{use}{ru}) }} $steady(d) ==> $postS.{key}(d, s{use}{ru}) == $post.{key}(d{use}{ru}));");
                 Line($"axiom (forall d: Ref, s: St{decl}, o: Ref :: {{ $readsS.{key}(d, s{use})[o] }} $steady(d) ==> !$readsS.{key}(d, s{use})[o]);");
+                // (what a delegate reads are objects: null is none. One made here reads no static field its precondition
+                // could depend on, Lowering's StateRead; so a Spec.Reads of a null argument is of nothing)
+                Line($"axiom (forall d: Ref, s: St{decl}, o: Ref :: {{ $readsS.{key}(d, s{use})[o] }} $readsS.{key}(d, s{use})[o] ==> o != null);");
                 Line($"axiom (forall d: Ref{decl}, o: Ref :: {{ $frame.{key}(d{use})[o] }} $nochange(d) ==> !$frame.{key}(d{use})[o]);");
                 var r1 = $"$readsS.{key}(d, s1{use})";
                 Line($"axiom (forall d: Ref, s1: St, s2: St{decl} :: {{ $preS.{key}(d, s1{use}), $preS.{key}(d, s2{use}) }} {{ {r1}, $preS.{key}(d, s2{use}) }} {{ {r1}, $readsS.{key}(d, s2{use}) }} " +
+                     $"{{ $named(s1), $preS.{key}(d, s2{use}) }} {{ $named(s1), $readsS.{key}(d, s2{use}) }} " +
                      $"{StatesAgreeOn(r1)} ==> $preS.{key}(d, s1{use}) == $preS.{key}(d, s2{use}) && {r1} == $readsS.{key}(d, s2{use}));");
-                Line($"axiom (forall d: Ref, s1: St, s2: St{decl}{rr} :: {{ $postS.{key}(d, s1{use}{ru}), $postS.{key}(d, s2{use}{ru}) }} " +
+                Line($"axiom (forall d: Ref, s1: St, s2: St{decl}{rr} :: {{ $postS.{key}(d, s1{use}{ru}), $postS.{key}(d, s2{use}{ru}) }} {{ $named(s1), $postS.{key}(d, s2{use}{ru}) }} " +
                      $"{StatesAgreeOn(r1)} ==> $postS.{key}(d, s1{use}{ru}) == $postS.{key}(d, s2{use}{ru}));");
-                Line($"procedure $call.{key}(d: Ref{decl}){(res == "void" ? "" : $" returns (res: {PartType(res)})")};");
+                Starts("$call." + key);
+                Line($"procedure $call.{key}(d: Ref{decl}){(res == null ? "" : $" returns (res: {BoogieOf(res)})")};");
                 if (modifies.Count > 0)
                 {
                     Line($"  modifies {string.Join(", ", modifies)};");
                 }
-                foreach (var l in StepsKept(modifies, true))
-                {
-                    Line("  " + l);
-                }
+                StepsKept(modifies, true);
                 if (modifies.Contains("$Alloc"))
                 {
                     Line("  free ensures (forall r: Ref :: old($Alloc[r]) ==> $Alloc[r]);");
@@ -960,16 +1455,18 @@ namespace CsVerify.Verifier.Boogie
                 {
                     Line($"  free ensures (forall o: Ref :: {{ {map}[o] }} old($Alloc[o]) ==> {map}[o] == old({map}[o]));");
                 }
-                Line($"  free ensures $postS.{key}(d, old({State}){use}{(res == "void" ? "" : ", res")});");
+                _namedState = true;
+                _named.Add(Stateful);
+                Line($"  free ensures $postS.{key}(d, old({State}){use}{(res == null ? "" : ", res")});");
                 // (only what's in its frame changes, of what was allocated: said of an object where the map is read
                 // of it after the call, not of every object known to be allocated, of every map)
-                foreach (var m in _stateMaps.Where(m => modifies.Contains(m.name)))
+                foreach (var m in _stateMaps.Where(m => modifies.Contains(m.Name)))
                 {
-                    Line($"  free ensures (forall o: Ref :: {{ {m.name}[o] }} old($Alloc[o]) && !$frame.{key}(d{use})[o] ==> {m.name}[o] == old({m.name}[o]));");
+                    Line($"  free ensures (forall o: Ref :: {{ {m.Name}[o] }} old($Alloc[o]) && !$frame.{key}(d{use})[o] ==> {m.Name}[o] == old({m.Name}[o]));");
                 }
-                if (res != "void" && res != "Ref" && res != "Boolean")
+                if (res != null && KindNamed(res).Integer is SpecialType integer)
                 {
-                    var (lo, hi) = Range((SpecialType)System.Enum.Parse(typeof(SpecialType), "System_" + res));
+                    var (lo, hi) = Range(integer);
                     Line($"  free ensures {(lo < 0 ? $"({lo})" : lo.ToString())} <= res && res <= {hi};");
                 }
                 var same = modifies.Where(x => x != "$Alloc").ToList();
@@ -977,20 +1474,67 @@ namespace CsVerify.Verifier.Boogie
                 {
                     Line($"  free ensures $nochange(d) ==> {string.Join(" && ", same.Select(x => $"{x} == old({x})"))};");
                 }
+                Ends();
+            }
+            // A delegate has one signature. Seen through a type parameter (a Func<T, R> that is a Func<Row, int>), it is
+            // the same delegate of the boxes: what it accepts, gives, reads and may change are its own, of the values
+            // unboxed. $has.K(d) says d is of signature K, which the type of a value says where it is handed to code
+            // that takes it by the other (a call of a generic method, Lowering's calls).
+            foreach (var key in all)
+            {
+                Line($"function $has.{key}(d: Ref): bool;");
+            }
+            foreach (var view in all)
+            {
+                foreach (var key in all.Where(k => Views(view, k)))
+                {
+                    var (seen, its) = (SignatureOf(view), SignatureOf(key));
+                    var xs = seen.Params.Select((t, k) => (name: $"x{k}", type: BoogieOf(t))).ToList();
+                    string Own(string value, string viewed, string part) => viewed == part ? value : Apply($"$unbox.{KindNamed(part).Unbox}", value);
+                    var decl = string.Concat(xs.Select(x => $", {x.name}: {x.type}"));
+                    var use = string.Concat(xs.Select(x => $", {x.name}"));
+                    var own = string.Concat(xs.Select((x, k) => ", " + Own(x.name, seen.Params[k], its.Params[k])));
+                    bool gives = seen.Result != null;
+                    var (rd, ru, ro) = gives ? ($", r: {BoogieOf(seen.Result)}", ", r", ", " + Own("r", seen.Result, its.Result)) : ("", "", "");
+                    Line($"axiom (forall d: Ref{decl} :: {{ $pre.{view}(d{use}) }} $has.{key}(d) ==> $pre.{view}(d{use}) == $pre.{key}(d{own}));");
+                    Line($"axiom (forall d: Ref{decl}{rd} :: {{ $post.{view}(d{use}{ru}) }} $has.{key}(d) ==> $post.{view}(d{use}{ru}) == $post.{key}(d{own}{ro}));");
+                    Line($"axiom (forall d: Ref, s: St{decl} :: {{ $preS.{view}(d, s{use}) }} $has.{key}(d) ==> $preS.{view}(d, s{use}) == $preS.{key}(d, s{own}));");
+                    Line($"axiom (forall d: Ref, s: St{decl}{rd} :: {{ $postS.{view}(d, s{use}{ru}) }} $has.{key}(d) ==> $postS.{view}(d, s{use}{ru}) == $postS.{key}(d, s{own}{ro}));");
+                    Line($"axiom (forall d: Ref, s: St{decl} :: {{ $readsS.{view}(d, s{use}) }} $has.{key}(d) ==> $readsS.{view}(d, s{use}) == $readsS.{key}(d, s{own}));");
+                    Line($"axiom (forall d: Ref{decl} :: {{ $frame.{view}(d{use}) }} $has.{key}(d) ==> $frame.{view}(d{use}) == $frame.{key}(d{own}));");
+                    Line($"axiom (forall d: Ref :: {{ $total.{view}(d) }} $has.{key}(d) ==> $total.{view}(d) == $total.{key}(d));");
+                    Line($"axiom (forall d: Ref :: {{ $has.{key}(d) }} $has.{key}(d) ==> $has.{view}(d));");
+                }
             }
         }
 
-        private string StatesAgreeOn(string r) => _stateMaps.Count == 0 ? "true" :
-            $"(forall o: Ref :: {r}[o] ==> {string.Join(" && ", _stateMaps.Select(m => $"$st.{m.name}(s1)[o] == $st.{m.name}(s2)[o]"))})";
+        /// <summary>Is the first signature the second seen through type parameters: the same but where it has a box?</summary>
+        private static bool Views(string view, string key)
+        {
+            var (v, k) = (SignatureOf(view), SignatureOf(key));
+            bool Seen(string viewed, string part) => viewed == part || viewed == BoxKindName && part != null;
+            return view != key && v.Params.Length == k.Params.Length && v.Params.Zip(k.Params, Seen).All(x => x) && Seen(v.Result, k.Result);
+        }
 
-        private string PartType(string part) => part == "Ref" ? "Ref" : part == "Boolean" ? "bool" : "int";
+        private string StatesAgreeOn(string r) => _stateMaps.Count == 0 ? "true" :
+            $"(forall o: Ref :: {r}[o] ==> {string.Join(" && ", _stateMaps.Select(m => $"$st.{m.Name}(s1)[o] == $st.{m.Name}(s2)[o]"))})";
+
+        /// <summary>An object is in a delegate's frame ($frame) for no arguments: no call of the delegate changes it.</summary>
+        private string OutsideFrame(string called, string key, string o)
+        {
+            var xs = SignatureOf(key).Params.Select((t, k) => (name: $"x{k}", type: BoogieOf(t))).ToList();
+            var use = string.Concat(xs.Select(x => $", {x.name}"));
+            var inFrame = $"$frame.{key}({called}{use})[{o}]";
+            return xs.Count == 0 ? $"!{inFrame}" : $"(forall {string.Join(", ", xs.Select(x => $"{x.name}: {x.type}"))} :: {{ {inFrame} }} !{inFrame})";
+        }
 
         /// <summary>A call of code whose contract isn't known: anything may change (but what's allocated stays so).</summary>
         public void Havoc(ISet<string> maps)
         {
-            var modifies = Heap.Globals.Where(maps.Contains).Concat(maps.Where(x => x.StartsWith("$F.")).OrderBy(x => x, System.StringComparer.Ordinal)).ToList();
-            foreach (var (name, these) in new[] { ("$havoc", modifies), ("$havocProgram", modifies.Where(x => !x.StartsWith("$F.$M.")).ToList()), ("$havocCallers", modifies) })
+            var modifies = Heap.Globals.Where(maps.Contains).Concat(maps.Where(IsObjectMap).OrderBy(x => x, System.StringComparer.Ordinal)).ToList();
+            foreach (var (name, these) in new[] { ("$havoc", modifies), ("$havocProgram", modifies.Where(x => !IsModelMap(x)).ToList()), ("$havocCallers", modifies) })
             {
+                Starts(name);
                 Line($"procedure {name}();");
                 if (these.Count > 0)
                 {
@@ -1001,28 +1545,27 @@ namespace CsVerify.Verifier.Boogie
                 {
                     Line($"  free ensures (forall o: Ref :: {{ {map}[o] }} old($Alloc[o]) ==> {map}[o] == old({map}[o]));");
                 }
-                foreach (var l in StepsKept(these, true))
-                {
-                    Line("  " + l);
-                }
+                StepsKept(these, true);
                 if (these.Contains("$Alloc"))
                 {
                     Line("  free ensures (forall r: Ref :: old($Alloc[r]) ==> $Alloc[r]);");
                 }
                 Line($"  free ensures {InRangeOfMemory};");
+                Ends();
             }
         }
 
         /// <summary>What the method's permissions cover stays: the cells it holds, the fields of the [Owned] objects whose views it holds.</summary>
-        private IEnumerable<string> HeldKept(ICollection<string> modifies)
+        private void HeldKept(ICollection<string> modifies)
         {
-            foreach (var t in ElementTypes.Select(ElementMap).Where(modifies.Contains))
+            // (the cells it holds: of each element type's map, and of the boxes' where arrays are kept so)
+            foreach (var t in ElementTypes.Select(ElementMap).Append(BoxItems).Where(modifies.Contains))
             {
-                yield return $"  free ensures (forall a: Ref, i: int :: c[a][i] > 0.0 ==> {t}[a][i] == old({t}[a][i]));";
+                Line($"  free ensures (forall a: Ref, i: int :: {{ {t}[a][i] }} c[a][i] > 0.0 ==> {t}[a][i] == old({t}[a][i]));");
             }
             foreach (var m in modifies.Where(OwnedMaps.Contains).OrderBy(x => x, System.StringComparer.Ordinal))
             {
-                yield return $"  free ensures (forall o: Ref :: p[o] ==> {m}[o] == old({m}[o]));";
+                Line($"  free ensures (forall o: Ref :: {{ {m}[o] }} p[o] ==> {m}[o] == old({m}[o]));");
             }
         }
 
@@ -1032,28 +1575,26 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         public void Await(ISet<string> maps, string suffix = "")
         {
-            var modifies = Heap.Globals.Where(maps.Contains).Concat(maps.Where(x => x.StartsWith("$F.")).OrderBy(x => x, System.StringComparer.Ordinal)).ToList();
+            var modifies = Heap.Globals.Where(maps.Contains).Concat(maps.Where(IsObjectMap).OrderBy(x => x, System.StringComparer.Ordinal)).ToList();
             // (each: always, or where a task the method started may be running alongside, changing nothing if none is;
             // and, for a method of permissions, keeping what they cover)
             foreach (var (name, when, held) in new[] { ("$await", false, false), ("$awaitIf", true, false), ("$awaitHeld", false, true), ("$awaitIfHeld", true, true) })
             {
+                Starts(name + suffix);
                 Line($"procedure {name}{suffix}({(when ? "w: bool, " : "")}k: [Ref]bool{(held ? ", c: [Ref][int]real, p: [Ref]bool" : "")});");
                 if (modifies.Count > 0)
                 {
                     Line($"  modifies {string.Join(", ", modifies)};");
                 }
-                foreach (var l in StepsKept(modifies, true))
-                {
-                    Line("  " + l);
-                }
+                StepsKept(modifies, true);
                 if (modifies.Contains("$Alloc"))
                 {
                     Line("  free ensures (forall r: Ref :: old($Alloc[r]) ==> $Alloc[r]);");
                 }
                 Line($"  free ensures {InRangeOfMemory};");
-                foreach (var m in _stateMaps.Where(m => modifies.Contains(m.name)))
+                foreach (var m in _stateMaps.Where(m => modifies.Contains(m.Name)))
                 {
-                    Line($"  free ensures (forall o: Ref :: k[o] ==> {m.name}[o] == old({m.name}[o]));");
+                    Line($"  free ensures (forall o: Ref :: {{ {m.Name}[o] }} k[o] ==> {m.Name}[o] == old({m.Name}[o]));");
                 }
                 if (when)
                 {
@@ -1064,11 +1605,9 @@ namespace CsVerify.Verifier.Boogie
                 }
                 if (held)
                 {
-                    foreach (var l in HeldKept(modifies))
-                    {
-                        Line(l);
-                    }
+                    HeldKept(modifies);
                 }
+                Ends();
             }
         }
 
@@ -1078,6 +1617,14 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>The side branches of checks not assumed after.</summary>
         private int _sides;
+        private readonly Stack<string> _sidesOpen = new Stack<string>();
+
+        /// <summary>
+        /// The lambdas checked where a comprehension applies them (KProcedure.AppliedLambdas): each one's procedure is
+        /// inlined at those calls, so that what its body must show is shown of the elements it is given, and it isn't
+        /// verified on its own.
+        /// </summary>
+        public Func<IMethodSymbol, bool> CheckedWhereApplied = _ => false;
         private bool _leading;
 
         /// <summary>The callees started as tasks or threads (their twins, of free preconditions, are declared once the procedures are).</summary>
@@ -1092,6 +1639,13 @@ namespace CsVerify.Verifier.Boogie
         /// tree, so unrelated ones have no instance in common, nor have a sealed type and one not above it; a sealed
         /// type's instances are of it exactly.
         /// </summary>
+        /// <remarks>
+        /// No axiom here has a trigger that the named types alone match in threes: which of them derive from which is
+        /// said of each pair, and a type below one is below what that one derives from (one axiom for each such pair, not
+        /// transitivity, which every three of them would instantiate). Two unrelated classes have no type below both by
+        /// the class each is under at their nearest common ancestor ($under, Boogie's own way with its partial orders):
+        /// one axiom a class, not one a pair.
+        /// </remarks>
         public void ExceptionTypes(IEnumerable<ITypeSymbol> types, ITypeSymbol exception, IEnumerable<ITypeSymbol> classes)
         {
             var classList = classes.ToList();
@@ -1101,7 +1655,6 @@ namespace CsVerify.Verifier.Boogie
             Line("function dtype(r: Ref): Ty;");
             Line("function sub(a: Ty, b: Ty): bool;");
             Line("axiom (forall a: Ty :: sub(a, a));");
-            Line("axiom (forall a: Ty, b: Ty, c: Ty :: { sub(a, b), sub(b, c) } sub(a, b) && sub(b, c) ==> sub(a, c));");
             foreach (var t in all)
             {
                 Line($"const unique {TypeConst(t)}: Ty;");
@@ -1114,32 +1667,34 @@ namespace CsVerify.Verifier.Boogie
             {
                 foreach (var b in all.Where(b => !SymbolEqualityComparer.Default.Equals(a, b)))
                 {
-                    Line($"axiom {(DerivesFromOrImplements(a, b) ? "" : "!")}sub({TypeConst(a)}, {TypeConst(b)});");
+                    bool derives = DerivesFromOrImplements(a, b);
+                    Line($"axiom {(derives ? "" : "!")}sub({TypeConst(a)}, {TypeConst(b)});");
+                    if (derives)
+                    {
+                        Line($"axiom (forall t: Ty :: {{ sub(t, {TypeConst(a)}) }} sub(t, {TypeConst(a)}) ==> sub(t, {TypeConst(b)}));");
+                    }
                 }
             }
             if (classList.Count == 0)
             {
                 return;
             }
-            for (int i = 0; i < all.Count; i++)
+            // (a type below a sealed one is it: so it is below nothing that one isn't, as the pairs above say)
+            foreach (var a in all.Where(a => a.IsSealed))
             {
-                var a = all[i];
-                if (a.IsSealed)
+                Line($"axiom (forall t: Ty :: {{ sub(t, {TypeConst(a)}) }} sub(t, {TypeConst(a)}) ==> t == {TypeConst(a)});");
+            }
+            // (a type below a class is under it at the nearest class named above it, or at the top: under one class there)
+            Line("const unique T$top: Ty;");
+            Line("function $under(above: Ty, t: Ty): Ty;");
+            foreach (var a in all.Where(a => a.TypeKind == TypeKind.Class))
+            {
+                ITypeSymbol above = null;
+                for (var c = (a as INamedTypeSymbol)?.BaseType; c != null && above == null; c = c.BaseType)
                 {
-                    Line($"axiom (forall t: Ty :: {{ sub(t, {TypeConst(a)}) }} sub(t, {TypeConst(a)}) ==> t == {TypeConst(a)});");
+                    above = all.FirstOrDefault(x => SymbolEqualityComparer.Default.Equals(x, c.OriginalDefinition));
                 }
-                for (int j = i + 1; j < all.Count; j++)
-                {
-                    var b = all[j];
-                    if (DerivesFromOrImplements(a, b) || DerivesFromOrImplements(b, a))
-                    {
-                        continue;
-                    }
-                    if (a.TypeKind == TypeKind.Class && b.TypeKind == TypeKind.Class || a.IsSealed || b.IsSealed)
-                    {
-                        Line($"axiom (forall t: Ty :: {{ sub(t, {TypeConst(a)}), sub(t, {TypeConst(b)}) }} !(sub(t, {TypeConst(a)}) && sub(t, {TypeConst(b)})));");
-                    }
-                }
+                Line($"axiom (forall t: Ty :: {{ sub(t, {TypeConst(a)}) }} sub(t, {TypeConst(a)}) ==> $under({(above == null ? "T$top" : TypeConst(above))}, t) == {TypeConst(a)});");
             }
         }
 
@@ -1166,10 +1721,11 @@ namespace CsVerify.Verifier.Boogie
             var cx = new Context { Ins = ins };
             var ps = string.Join(", ", (callee.HasThis ? new[] { "this: Ref" } : new string[0])
                 .Concat(m.Parameters.Where(x => x.RefKind != RefKind.Out).Select(x => $"{Local(x)}{(x.RefKind == RefKind.Ref ? "$in" : "")}: {TypeOf(x.Type)}")));
+            Starts(callee.Name + "$throws");
             Line($"procedure {callee.Name}$throws({ps}) returns (ex: Ref);");
             if (modifies.Count > 0)
             {
-                Line($"  modifies {string.Join(", ", Heap.Globals.Where(modifies.Contains).Concat(modifies.Where(x => x.StartsWith("$F.")).OrderBy(x => x, System.StringComparer.Ordinal)))};");
+                Line($"  modifies {string.Join(", ", Heap.Globals.Where(modifies.Contains).Concat(modifies.Where(IsObjectMap).OrderBy(x => x, System.StringComparer.Ordinal)))};");
             }
             Line("  free ensures ex != null;");
             foreach (var (type, cond) in clauses)
@@ -1180,6 +1736,7 @@ namespace CsVerify.Verifier.Boogie
                     AtEntry = false,
                 })};");
             }
+            Ends();
         }
 
         // ------------------------------------------------------------------ predicates
@@ -1219,44 +1776,61 @@ namespace CsVerify.Verifier.Boogie
         /// which Boogie assumes wherever it forgets the map (after a call that modifies it, at a loop head).
         /// </summary>
         /// <summary>The memory a delegate's state is: the element maps and the field maps (with their types).</summary>
-        private readonly List<(string name, string type)> _stateMaps = new List<(string, string)>();
+        private readonly List<HeapMap> _stateMaps = new List<HeapMap>();
 
         /// <summary>Some procedure reads a collection through an interface: the state ($st) is declared, and its functions.</summary>
         public bool UsesState;
 
         /// <summary>This state, as delegates take it.</summary>
-        private string State => $"$st({string.Join(", ", _stateMaps.Select(m => m.name))})";
+        private string State => $"$st({string.Join(", ", _stateMaps.Select(m => m.Name))})";
 
         /// <summary>
         /// The collections' models: maps as fields are (a size never negative, what an integer's holds in its range); and
         /// the dictionaries' pairs' Key and Value, functions of them.
         /// </summary>
         /// <summary>The uninterpreted functions procedures name (their declarations, whole).</summary>
-        public void Declarations(IEnumerable<string> lines)
+        /// <summary>The program's own declarations, and the prelude's functions they apply.</summary>
+        public void Declarations(IEnumerable<string> lines, IEnumerable<string> applied)
         {
+            _applied.UnionWith(applied);
             foreach (var l in lines)
             {
                 Line(l);
             }
         }
 
-        public void Models(List<ModelMap> models, List<(string key, string value)> pairs)
+        public void Models(List<HeapMap> models, List<(string key, string value)> pairs)
         {
             foreach (var m in models)
             {
                 string where = "";
-                if (m.Name == SizeMap || m.Name == "$F.$M.Length")
+                if (m.Name == SizeMap || m.Name == LengthMap)
                 {
                     // (a Count, an int: read through an interface it is this map's value, with no getter's result to bound it)
                     where = $" where (forall o: Ref :: 0 <= {m.Name}[o] && {m.Name}[o] <= 2147483647)";
                 }
                 else if (m.Range != null && RangeOfKind(m.Range, "x") != null)
                 {
-                    var key = m.Type.Substring("[Ref][".Length, m.Type.IndexOf(']', 5) - "[Ref][".Length);
-                    where = $" where (forall o: Ref, j: {key} :: {RangeOfKind(m.Range, $"{m.Name}[o][j]")})";
+                    where = $" where (forall o: Ref, j: {m.Keys[0]} :: {RangeOfKind(m.Range, $"{m.Name}[o][j]")})";
+                }
+                else if (m.HeldKey is string held)
+                {
+                    HeldDeclared(held, m.Value == "Box");
+                }
+                // (what an allocated collection holds is there, where the program makes new Guids: a Guid, a member
+                // or a key that is one, and a reference, which a struct's value is)
+                if (KernelTypes.FreshGuids && m.Kind == MapKind.Model && m.Keys.Length == 1 && There(m) is string there)
+                {
+                    _applied.Add(GuidObject);
+                    where = $" where (forall o: Ref, j: {m.Keys[0]} :: {{ {m.Name}[o][j] }} $Alloc[o] ==> {there})";
+                }
+                // (and what a context tracks is allocated)
+                if (KernelTypes.FreshGuids && m.Name == TrackerState)
+                {
+                    where = $" where {GoodTracker}";
                 }
                 Line($"var {m.Name}: {m.Type}{where};");
-                _stateMaps.Add((m.Name, m.Type));
+                _stateMaps.Add(m);
                 _modelTypes[m.Name] = m.Type;
             }
             foreach (var k in pairs.Select(p => p.key).Distinct().OrderBy(x => x, System.StringComparer.Ordinal))
@@ -1277,13 +1851,62 @@ namespace CsVerify.Verifier.Boogie
             }
         }
 
+        /// <summary>
+        /// The maps of the state whose rows hold references (an array's cells, a collection's items): what an allocated
+        /// object's row holds is null or allocated, in every state (a heap is well formed), as its field is (GoodField).
+        /// Said where a delegate's frame may ask it: in a procedure that speaks of delegates, at entry, after each call
+        /// and at each loop's head. So what a collection or an array held before a call was allocated then, and the
+        /// call's frame says what became of it (a delegate that reads an element's state reads what it read).
+        /// </summary>
+        private string HeldOfMemory
+        {
+            get
+            {
+                var held = _stateMaps.Where(m => m.HeldKey != null).Select(m => $"$held.{m.HeldKey}{(m.Value == "Box" ? ".Box" : "")}").ToList();
+                _applied.UnionWith(held);
+                return held.Count == 0 ? "true" : string.Join(" && ", _stateMaps.Where(m => m.HeldKey != null).Select(m => $"$held.{m.HeldKey}{(m.Value == "Box" ? ".Box" : "")}({m.Name}, $Alloc)"));
+            }
+        }
+
+        private readonly HashSet<string> _heldDeclared = new HashSet<string>();
+
+        private void HeldDeclared(string key, bool boxes = false)
+        {
+            if (_heldDeclared.Add(key + (boxes ? ".Box" : "")))
+            {
+                var (name, of, held) = boxes ? ($"$held.{key}.Box", "Box", "$unbox.Ref(m[o][j])") : ($"$held.{key}", "Ref", "m[o][j]");
+                // (declared where some procedure says it: a program without one has no quantifier over maps for it.
+                // Of an allocated object only: one made later has its row assumed where it is made, of what is allocated then)
+                Optional(name, $"function {name}(m: [Ref][{key}]{of}, a: [Ref]bool): bool;");
+                Optional(name, $"axiom (forall m: [Ref][{key}]{of}, a: [Ref]bool, o: Ref, j: {key} :: {{ {name}(m, a), m[o][j] }} {name}(m, a) && a[o] ==> {held} == null || a[{held}]);");
+            }
+        }
+
+        /// <summary>
+        /// The triggers of a quantifier over an index that speaks of a delegate (Spec.Pre and Spec.Post under
+        /// Spec.Forall: a higher-order method's contract, its loop's invariant). The solver's choice would be the
+        /// delegate's term, and nothing has one until the fact is used: not a caller, which reads r[i], nor the code after
+        /// a write, where the term names another state. Its reads at the bound index instead (xs[i], r[i]), each one a
+        /// trigger, as a quantifier that names no function has. None there: the solver's choice.
+        /// </summary>
+        private static MExpr[] StateFreeTriggers(MQuant q)
+        {
+            bool Bound(MExpr e) => e.Subterms().Any(x => x is MBound);
+            if (!q.Forall || !q.Body.Subterms(x => !(x is MQuant)).Any(x => x is MOp { Op: var op } && FunctionOf(op)?.Kind is FunctionKind.DelegatePre or FunctionKind.DelegatePost or FunctionKind.DelegatePreIn or FunctionKind.DelegatePostIn))
+            {
+                return new MExpr[0];
+            }
+            return q.Body.Subterms(x => !(x is MQuant))
+                .Where(x => x is MOp { Op: "sel" } s && s.Args[^1] is MBound { Index: 0 } && !s.Args.Take(s.Args.Length - 1).Any(Bound)).ToArray();
+        }
+
         private string RangeOfKind(string kind, string at)
         {
-            if (kind == null || kind is "Ref" or "Boolean" or OpaqueKind)
+            if (kind == null || !(KindNamed(kind).Integer is SpecialType integer))
             {
                 return null;
             }
-            var (lo, hi) = Range((SpecialType)System.Enum.Parse(typeof(SpecialType), "System_" + kind));
+            var (lo, hi) = Range(integer);
             return $"{(lo < 0 ? $"({lo})" : lo.ToString())} <= {at} && {at} <= {hi}";
         }
 
@@ -1291,12 +1914,24 @@ namespace CsVerify.Verifier.Boogie
         public Dictionary<string, MExpr> AtomicSteps = new Dictionary<string, MExpr>();
 
         /// <summary>Every atomic field among these maps went by steps since the state "before" (old(...)), at every object there then (and the statics').</summary>
-        private IEnumerable<string> StepsKept(IEnumerable<string> maps, bool free)
+        private void StepsKept(IEnumerable<string> maps, bool free)
         {
+            var says = free ? "  free ensures" : "    assume";
             foreach (var map in maps.Where(AtomicSteps.ContainsKey).OrderBy(x => x, System.StringComparer.Ordinal))
             {
-                yield return $"{(free ? "free ensures" : "assume")} (forall o: Ref :: old($Alloc[o]) ==> {StepsKeptAt("o", map)});";
-                yield return $"{(free ? "free ensures" : "assume")} {StepsKeptAt("null", map)};";
+                // (in a contract: a frame, what a call leaves of the map)
+                var everywhere = $"{says} (forall o: Ref :: {{ {map}[o] }} old($Alloc[o]) ==> {StepsKeptAt("o", map)});";
+                if (free)
+                {
+                    Framing(everywhere);
+                    Framing($"{says} {StepsKeptAt("null", map)};");
+                    continue;
+                }
+                Names(map);
+                Line(everywhere);
+                var atNull = StepsKeptAt("null", map);
+                Names(map);
+                Line($"{says} {atNull};");
             }
         }
 
@@ -1306,7 +1941,7 @@ namespace CsVerify.Verifier.Boogie
         private HashSet<string> _fixedMaps = new HashSet<string>();
 
         /// <summary>The memory's maps, with their types (once the fields and models are declared).</summary>
-        public IReadOnlyList<(string name, string type)> StateMaps => _stateMaps;
+        public IReadOnlyList<HeapMap> StateMaps => _stateMaps;
 
         public void Fields(IEnumerable<ISymbol> fields)
         {
@@ -1314,11 +1949,11 @@ namespace CsVerify.Verifier.Boogie
             _fixedMaps = fields.Where(KernelTypes.FixedOnceMade).Select(FieldMap).ToHashSet();
             foreach (var t in ElementTypes)
             {
-                _stateMaps.Add((ElementMap(t), "[Ref][int]" + ElementValue(t)));
+                _stateMaps.Add(MapOf(ElementMap(t)));
             }
             foreach (var f in fields.OrderBy(FieldMap, System.StringComparer.Ordinal))
             {
-                _stateMaps.Add((FieldMap(f), $"[Ref]{TypeOf(FieldType(f))}"));
+                _stateMaps.Add(MapOf(FieldMap(f)));
             }
             foreach (var f in fields.OrderBy(FieldMap, System.StringComparer.Ordinal))
             {
@@ -1329,13 +1964,25 @@ namespace CsVerify.Verifier.Boogie
                 var of = IsGhost(t) ? new List<string>() : Ranges(Sel(map, new MVar("o")), t, InProcedure).ToList();
                 if (IsData(t) && !t.IsValueType && !KernelTypes.Data.IsOpen(DataTypes.Def(t)))
                 {
-                    _tags = KernelTypes.Data.Cases(DataTypes.Def(t)).ToDictionary(c => "$is." + CaseName(c).Substring(3), c => KernelTypes.Data.TagOf(c));
+                    _tags = KernelTypes.Data.Cases(DataTypes.Def(t)).ToDictionary(c => CaseTest(c), c => KernelTypes.Data.TagOf(c));
                     of.Add($"({map}[o] == null || {E(MathTypes.IsCase(Sel(map, new MVar("o")), t), InProcedure)})");
                     _tags = null;
                 }
                 if (Kind(t) is string kind)
                 {
-                    of.Add($"({map}[o] == null || {kind}({map}[o]))");
+                    of.Add($"({map}[o] == null || {Apply(kind, $"{map}[o]")})");
+                }
+                // (a collection of the class's own type parameter: of the kind the object's type argument is)
+                if (MathTypes.OfOwnersKind(Sel(map, new MVar("o")), new MVar("o"), f) is MExpr owners)
+                {
+                    of.Add(E(owners, InProcedure));
+                }
+                // (and the Guids an allocated object's field holds are Guids there are, where the program makes new
+                // ones: what the heap holds is there in every state, so wherever the map is forgotten, a loop's head too)
+                if (KernelTypes.FreshGuids && IsField(f) && !f.IsStatic && !IsTypeParameter(t) && GuidsThere(KOp.Sel(map, new KVar("o")), t).ToList() is { Count: > 0 } there)
+                {
+                    _applied.Add(GuidObject);
+                    of.Add($"($Alloc[o] ==> {E(MathTerms.Math(KOp.AndAll(there)), InProcedure)})");
                 }
                 var where = of.Count > 0 ? $" where (forall o: Ref :: {{ {map}[o] }} {string.Join(" && ", of)})" : "";
                 Line($"var {map}: [Ref]{TypeOf(t)}{where};");
@@ -1369,7 +2016,7 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         /// <summary>Does it read memory, or a procedure's state (a global, a snapshot, a function of the memory)?</summary>
         private static bool ReadsMemory(MExpr e) =>
-            e.Subterms().Any(x => x is MFnApp or MOp { Op: "old" } || x is MVar v && (v.Name.StartsWith("$") || v.Name == "psnap"));
+            e.Subterms().Any(x => x is MFnApp or MOp { Op: "old" } || x is MVar v && (IsHeapMap(v.Name) || v.Name == "psnap"));
 
 
         /// <summary>Does it speak of snapshots (a function over a predicate)?</summary>
@@ -1418,7 +2065,7 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>An expression of these variables and the memory's maps alone (no snapshot, no local, no old).</summary>
         private bool Closed(MExpr e, HashSet<string> vars) => e switch
         {
-            MVar v => vars.Contains(v.Name) || _stateMaps.Any(m => m.name == v.Name),
+            MVar v => vars.Contains(v.Name) || _stateMaps.Any(m => m.Name == v.Name),
             MLit or MBound => true,
             MOp { Op: "old" } => false,
             MOp op => op.Args.All(a => Closed(a, vars)),
@@ -1475,6 +2122,14 @@ namespace CsVerify.Verifier.Boogie
             var bound = $"ly: LayerType{Sep(memory)}{ps}";
             Line($"function {name}(ly: LayerType{Sep(memory)}{ps}): {TypeOf(m.ReturnType)};");
             Line($"axiom (forall {bound} :: {{ {FunctionAt("$LS(ly)", name, memoryArgs, args)} }} {FunctionAt("$LS(ly)", name, memoryArgs, args)} == {FunctionAt("ly", name, memoryArgs, args)});");
+            // (an [Opaque] one: the fuel its applications are at, which the definition below, of a successor, says nothing
+            // of until Spec.Reveal's constant is assumed)
+            if (SpecSymbols.IsOpaque(m.OriginalDefinition))
+            {
+                Line($"const {FuelOf(m)}: LayerType;");
+                Line($"const {Revealed(m)}: bool;");
+                Line($"axiom {Revealed(m)} ==> {FuelOf(m)} == {OneLayer};");
+            }
             var cx = new Context
             {
                 InFunction = true,
@@ -1503,6 +2158,49 @@ namespace CsVerify.Verifier.Boogie
             if (p.FunctionBody != null)
             {
                 Line($"axiom (forall {bound} :: {{ {FunctionAt("$LS(ly)", name, memoryArgs, args)} }} {guard} ==> {FunctionAt("$LS(ly)", name, memoryArgs, args)} == {E(p.FunctionBody, cx)});");
+            }
+            // (Dafny's literal axioms, of a recursive function that reads no memory: applied to literals it unfolds at
+            // the layer it is at, spending no fuel, and what it is applied to there is literals again (a literal less
+            // one), so it is computed. One axiom of the parameters its measure is of, one of them all; integers, which
+            // are what is marked. How far is the solver's: each step costs more than the one before)
+            if (p.FunctionBody != null && m.IsStatic && (reads == null || own != null) && p.Source.Decreases != null)
+            {
+                var integers = m.Parameters.Where(x => TypeOf(x.Type) == "int").Select(x => Local(x)).ToList();
+                var named = new VariablesOf();
+                p.Source.Decreases.ForEach(d => named.Visit(d));
+                var measured = m.Parameters.Select(x => Local(x)).Where(named.Found.Contains).ToList();
+                var every = m.Parameters.Select(x => Local(x)).ToList();
+                var both = new List<List<string>>();
+                if (measured.Count > 0 && measured.Count < every.Count && measured.All(integers.Contains))
+                {
+                    both.Add(measured);
+                }
+                if (every.Count > 0 && every.All(integers.Contains))
+                {
+                    both.Add(every);
+                }
+                foreach (var literals in both)
+                {
+                    var marked = string.Join("", fields.Select(x => ", h" + x)) + string.Join("", m.Parameters.Select(x => ", " + (literals.Contains(Local(x)) ? Apply("$lit", Local(x)) : Local(x))));
+                    _literalFormals = new HashSet<string>(literals, StringComparer.Ordinal);
+                    try
+                    {
+                        var at = new Context
+                        {
+                            InFunction = true,
+                            Layer = "$LS(ly)",
+                            Result = FunctionAt("$LS(ly)", name, memoryArgs, args),
+                            Elems = cx.Elems,
+                            Group = cx.Group,
+                        };
+                        var given = p.Requires.Count == 0 ? "true" : string.Join(" && ", p.Requires.Select(r => E(r.Expr, at)));
+                        Line($"axiom (forall {bound} :: {{ {FunctionAt("$LS(ly)", name, memoryArgs, marked)} }} {given} ==> {FunctionAt("$LS(ly)", name, memoryArgs, args)} == {E(p.FunctionBody, at)});");
+                    }
+                    finally
+                    {
+                        _literalFormals = null;
+                    }
+                }
             }
             // (one whose precondition holds predicate instances, over several or of other than its parameters: its guard
             // here has no meaning of them, so facts that hold by them (its postconditions, its range) aren't axioms of
@@ -1544,9 +2242,63 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>The await of the procedure being printed (BoogieTranslator.AwaitMaps).</summary>
         private string _awaitSuffix = "";
 
+        /// <summary>
+        /// What a call of a procedure may change of a map, at the objects allocated before the call, as its header says
+        /// (Procedure, below: the same three rules): nothing; this alone (a constructor's own object); the objects of
+        /// its Spec.Modifies frame, a set over its parameters. Not known: anything.
+        /// </summary>
+        public (bool known, MExpr frame, bool self) ChangedBy(HProcedure p, string map, ISet<string> modifies, ISet<string> anyWrites)
+        {
+            if (!modifies.Contains(map))
+            {
+                return (true, null, false);
+            }
+            if (OwnedMaps.Contains(map))
+            {
+                return (false, null, false);
+            }
+            if (IsElementMap(map) && (!p.Source.Abstract || p.Source.Opaque) && p.Frame == null && KernelTypes.MayWriteHeap != null && !KernelTypes.MayWriteHeap(p.Source.Method))
+            {
+                return (true, null, false);
+            }
+            if (IsObjectMap(map) && !anyWrites.Contains(map))
+            {
+                return (true, null, p.Source.IsCtor);
+            }
+            return p.Frame != null && IsObjectState(map) ? (true, p.Frame, false) : (false, null, false);
+        }
+
+        /// <summary>The procedure being printed speaks of delegates (HeldOfMemory is said in it).</summary>
+        private bool _ofDelegates;
+
+        /// <summary>The variables of the procedure being printed that hold objects: this, its parameters, its locals.</summary>
+        private List<string> _references = new List<string>();
+
         public void Procedure(HProcedure p, ISet<string> modifies, ISet<string> anyWrites, List<string> functionFields)
         {
+            var contract = _literals = new HashSet<string>(StringComparer.Ordinal);
+            _calls = new HashSet<string>(StringComparer.Ordinal);
+            _literalsOf[p.Source.Name] = (contract, new HashSet<string>(StringComparer.Ordinal), _calls);
+            try
+            {
+                Print(p, modifies, anyWrites, functionFields);
+            }
+            finally
+            {
+                _literals = null;
+                _calls = null;
+                Ends();
+            }
+        }
+
+        private void Print(HProcedure p, ISet<string> modifies, ISet<string> anyWrites, List<string> functionFields)
+        {
             var m = p.Source.Method;
+            _ofDelegates = p.Source.DelegateKeys.Count > 0;
+            _references = (m.IsStatic || TypeOf(m.ContainingType) != "Ref" ? new string[0] : new[] { "this" })
+                .Concat(m.Parameters.Where(x => x.RefKind == RefKind.None && TypeOf(x.Type) == "Ref").Select(Local))
+                .Concat(p.Source.Locals.Where(l => l.Raw == null ? l.Type != null && TypeOf(l.Type) == "Ref" : l.Raw == "Ref").Select(l => l.Name))
+                .Distinct().ToList();
             _awaitSuffix = p.Source.AwaitSuffix;
             var ins = m.Parameters.Where(x => x.RefKind == RefKind.Ref).Select(Local).ToHashSet();
             if (p.Source.StructRefThis)
@@ -1570,10 +2322,12 @@ namespace CsVerify.Verifier.Boogie
                 .Concat(m.Parameters.Where(x => x.RefKind is RefKind.Ref or RefKind.Out).Select(x => $"{Local(x)}: {TypeOf(x.Type)}")).ToList();
             var ret = outs.Count == 0 ? "" : $" returns ({string.Join(", ", outs)})";
             // (an abstract member's: a declaration, its specifications after it, no body)
-            Line($"procedure {p.Source.Name}({ps}){ret}{(p.Source.Abstract ? ";" : "")}", Undecided(p));
+            var inlined = !p.Source.Abstract && CheckedWhereApplied(m) ? "{:inline 1} {:verify false} " : "";
+            Starts(p.Source.Name, inlined.Length > 0);
+            Line($"procedure {inlined}{p.Source.Name}({ps}){ret}{(p.Source.Abstract ? ";" : "")}", Undecided(p));
             if (modifies.Count > 0)
             {
-                Line($"  modifies {string.Join(", ", Heap.Globals.Where(modifies.Contains).Concat(modifies.Where(x => x.StartsWith("$F.")).OrderBy(x => x, System.StringComparer.Ordinal)))};");
+                Line($"  modifies {string.Join(", ", Heap.Globals.Where(modifies.Contains).Concat(modifies.Where(IsObjectMap).OrderBy(x => x, System.StringComparer.Ordinal)))};");
             }
             if (modifies.Contains("$Alloc"))
             {
@@ -1583,6 +2337,10 @@ namespace CsVerify.Verifier.Boogie
             {
                 Line($"  free ensures {GoodField(f)};");
             }
+            foreach (var f in GuidFieldsOf(p).Where(f => modifies.Contains(FieldMap(f))))
+            {
+                Line($"  free ensures {GoodGuids(f, cx)};");
+            }
             foreach (var f in RefFieldsOf(p).Where(f => SpecSymbols.IsOwnsField(f) && KernelTypes.Trees && (modifies.Contains(FieldMap(f)) || modifies.Contains("$root"))))
             {
                 Line($"  free ensures {TreeField(f)};");
@@ -1590,15 +2348,15 @@ namespace CsVerify.Verifier.Boogie
             // (a method that writes only arrays it makes (the Engine's MayWriteHeap): every other array as it was)
             if ((!p.Source.Abstract || p.Source.Opaque) && p.Frame == null && KernelTypes.MayWriteHeap != null && !KernelTypes.MayWriteHeap(p.Source.Method))
             {
-                foreach (var map in modifies.Where(x => x.StartsWith("$E.")).OrderBy(x => x, System.StringComparer.Ordinal))
+                foreach (var map in modifies.Where(IsElementMap).OrderBy(x => x, System.StringComparer.Ordinal))
                 {
-                    Line($"  free ensures (forall o: Ref :: old($Alloc[o]) ==> {map}[o] == old({map}[o]));");
+                    Line($"  free ensures (forall o: Ref :: {{ {map}[o] }} old($Alloc[o]) ==> {map}[o] == old({map}[o]));");
                 }
             }
             // (a field written only at this object, in its constructor, or at objects allocated since: the same at every other)
-            foreach (var map in modifies.Where(x => x.StartsWith("$F.") && !anyWrites.Contains(x) && !OwnedMaps.Contains(x)).OrderBy(x => x, System.StringComparer.Ordinal))
+            foreach (var map in modifies.Where(x => IsObjectMap(x) && !anyWrites.Contains(x) && !OwnedMaps.Contains(x)).OrderBy(x => x, System.StringComparer.Ordinal))
             {
-                Line($"  free ensures (forall o: Ref :: {(p.Source.IsCtor ? "o != this && " : "")}old($Alloc[o]) ==> {map}[o] == old({map}[o]));");
+                Line($"  free ensures (forall o: Ref :: {{ {map}[o] }} {(p.Source.IsCtor ? "o != this && " : "")}old($Alloc[o]) ==> {map}[o] == old({map}[o]));");
             }
             // (an [Owned] object's field: written only where its view is, which the procedure holds only for this, the
             // views it gets, and the objects it makes)
@@ -1609,31 +2367,34 @@ namespace CsVerify.Verifier.Boogie
                     .SelectMany(x => PackageViews(x.Type).Select(f => $"{FieldFunction(f)}({Local(x)}{(x.RefKind == RefKind.Ref ? "$in" : "")})"))).ToList();
             foreach (var map in modifies.Where(OwnedMaps.Contains).OrderBy(x => x, System.StringComparer.Ordinal))
             {
-                Line($"  free ensures (forall o: Ref :: old($Alloc[o]){OutsideViews("o", views, p)} ==> {map}[o] == old({map}[o]));");
+                Line($"  free ensures (forall o: Ref :: {{ {map}[o] }} old($Alloc[o]){OutsideViews("o", views, p)} ==> {map}[o] == old({map}[o]));");
             }
             if (KernelTypes.Trees && modifies.Contains("$root"))
             {
-                Line($"  free ensures (forall o: Ref :: old($Alloc[o]){OutsideViews("o", views, p)} ==> $root[o] == old($root[o]));");
+                Line($"  free ensures (forall o: Ref :: {{ $root[o] }} old($Alloc[o]){OutsideViews("o", views, p)} ==> $root[o] == old($root[o]));");
             }
             // (Spec.Modifies: every field and cell of an object allocated before, and not in the frame then, is as it was)
             if (p.Frame != null)
             {
                 var w = E(Old(p.Frame), cx);
-                foreach (var map in modifies.Where(x => x.StartsWith("$F.") && !OwnedMaps.Contains(x)).OrderBy(x => x, System.StringComparer.Ordinal))
+                foreach (var map in modifies.Where(x => IsObjectMap(x) && !OwnedMaps.Contains(x)).OrderBy(x => x, System.StringComparer.Ordinal))
                 {
-                    Line($"  free ensures (forall o: Ref :: old($Alloc[o]) && !{w}[o] ==> {map}[o] == old({map}[o]));");
+                    Framing($"  free ensures (forall o: Ref :: {{ {map}[o] }} old($Alloc[o]) && !{w}[o] ==> {map}[o] == old({map}[o]));");
                 }
-                foreach (var map in modifies.Where(x => x.StartsWith("$E.")).OrderBy(x => x, System.StringComparer.Ordinal))
+                foreach (var map in modifies.Where(IsElementMap).OrderBy(x => x, System.StringComparer.Ordinal))
                 {
-                    Line($"  free ensures (forall a: Ref, i: int :: old($Alloc[a]) && !{w}[a] ==> {map}[a][i] == old({map}[a][i]));");
+                    Framing($"  free ensures (forall a: Ref, i: int :: {{ {map}[a][i] }} old($Alloc[a]) && !{w}[a] ==> {map}[a][i] == old({map}[a][i]));");
                 }
+                // (the frame is written in those lines only)
+                NotRead();
             }
             Line($"  free ensures {InRangeOfMemory};");
-            foreach (var l in StepsKept(modifies, true))
-            {
-                Line("  " + l);
-            }
+            StepsKept(modifies, true);
             Given(p, atEntry);
+            if (p.Source.DelegateKeys.Count > 0)
+            {
+                WhereRead(Stateful, $"  free requires $named({State});");
+            }
             // (a primary constructor: what its members read of its parameters)
             foreach (var x in p.Source.IsCtor ? p.Source.PrimaryParameters.OrderBy(x => x.Ordinal) : Enumerable.Empty<IParameterSymbol>())
             {
@@ -1658,7 +2419,7 @@ namespace CsVerify.Verifier.Boogie
                 }
                 if (Kind(x.Type) is string kind)
                 {
-                    Line($"  free ensures {Local(x)} == null || {kind}({Local(x)});");
+                    Line($"  free ensures {Local(x)} == null || {Apply(kind, Local(x))};");
                 }
                 // (a data value given back: one of its type's cases, a record's too, or null)
                 if (IsData(x.Type))
@@ -1711,7 +2472,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     Callee = m,
                     Function = FunctionName(m),
-                    Layer = "$LS($LZ)",
+                    Layer = FuelOf(m),
                     Fields = functionFields,
                     Args = (p.Source.HasThis ? new[] { new MVar("this") } : new MExpr[0]).Concat(m.Parameters.Select(x => (MExpr)new MVar(Local(x)))).ToArray(),
                 }, cx)};");
@@ -1720,9 +2481,16 @@ namespace CsVerify.Verifier.Boogie
             {
                 Line("  free ensures result == null || $Alloc[result];");
             }
+            if (Returns(m) != null && KernelTypes.FreshGuids)
+            {
+                foreach (var there in GuidsThere(new KVar("result"), Returns(m)))
+                {
+                    Line($"  free ensures {E(MathTerms.Math(there), cx)};");
+                }
+            }
             if (Returns(m) != null && Kind(Returns(m)) is string made)
             {
-                Line($"  free ensures result == null || {made}(result);");
+                Line($"  free ensures result == null || {Apply(made, "result")};");
             }
             // (a list's constructor: a new list)
             if (p.Source.ListCtor)
@@ -1730,7 +2498,7 @@ namespace CsVerify.Verifier.Boogie
                 Line("  free ensures result != null && !old($Alloc[result]) && $Alloc[result];");
                 if (Kind(m.ContainingType) is string built)
                 {
-                    Line($"  free ensures {built}(result);");
+                    Line($"  free ensures {Apply(built, "result")};");
                 }
             }
             if (Returns(m) != null && IsNullable(Returns(m)) && NotNullable(Returns(m)))
@@ -1747,6 +2515,7 @@ namespace CsVerify.Verifier.Boogie
                 foreach (var f in InstanceFields(m.ContainingType).Where(f => IsNullable(FieldType(f)) && NotNullable(FieldType(f)) &&
                                                                          (!Checks.IsRequired(f) || m.GetAttributes().Any(a => a.AttributeClass?.Name == "SetsRequiredMembersAttribute"))))
                 {
+                    Names(FieldMap(f));
                     Line($"  free ensures {FieldMap(f)}[this] != null;");
                 }
             }
@@ -1754,7 +2523,8 @@ namespace CsVerify.Verifier.Boogie
             {
                 return;
             }
-            Line("{");
+            Body();
+            _literals = _literalsOf[p.Source.Name].body;
             if (p.Source.UsesPerm)
             {
                 Line("  var perm: [Ref]bool;");
@@ -1779,24 +2549,35 @@ namespace CsVerify.Verifier.Boogie
             // havocs it, at a loop head, too. A variable of
             // the program's of a non-nullable reference type is never null: each write to it is checked, and it's read only
             // once written; one of data type holds a value of its type)
+            _mapIndices = p.Source.Locals.Where(l => l.Indices != null).ToDictionary(l => l.Name, l => l.Indices);
             foreach (var l in p.Source.Locals)
             {
                 Line(l.Raw != null ? $"  var {l.Name}: {l.Raw};" :
-                     l.Type != null && Ranges(new MVar(l.Name), l.Type, cx).ToList() is { Count: > 0 } ranges ? $"  var {l.Name}: {TypeOf(l.Type)} where {string.Join(" && ", ranges)};" :
-                     l.Name.StartsWith("l$") && (IsData(l.Type) || IsGhost(l.Type) && IsData(GhostOf(l.Type))) && _caseTags != null ? $"  var {l.Name}: Ref where {ByTag(MathTypes.OfType(new MVar(l.Name), l.Type), cx)};" :
-                     l.Name.StartsWith("l$") && IsNullable(l.Type) && NotNullable(l.Type) && TypeOf(l.Type) == "Ref" ? $"  var {l.Name}: Ref where {l.Name} != null;" :
+                     l.Type != null && Ranges(new MVar(l.Name), l.Type, cx).Concat(GuidsOf(l, cx)).ToList() is { Count: > 0 } ranges ? $"  var {l.Name}: {TypeOf(l.Type)} where {string.Join(" && ", ranges)};" :
+                     l.Symbol is { } and not IParameterSymbol && (IsData(l.Type) || IsGhost(l.Type) && IsData(GhostOf(l.Type))) && _caseTags != null ? $"  var {l.Name}: Ref where {ByTag(MathTypes.OfType(new MVar(l.Name), l.Type), cx)};" :
+                     l.Symbol is { } and not IParameterSymbol && IsNullable(l.Type) && NotNullable(l.Type) && TypeOf(l.Type) == "Ref" ? $"  var {l.Name}: Ref where {l.Name} != null;" :
                      $"  var {l.Name}: {TypeOf(l.Type)};");
             }
             foreach (var x in ins)
             {
                 Line($"    {x} := {x}$in;");
             }
+            LiteralsOf(p.Source.Name);
+            // (a [Nonlinear] method's proof: a product of two variables and a quotient by one are what they are in it, and
+            // the solver reasons about them itself)
+            if (LinearArithmetic && SpecSymbols.HasAttribute(m, "NonlinearAttribute"))
+            {
+                _applied.UnionWith(new[] { "cs#mulU", "cs#divU", "cs#remU" });
+                Line("    assume (forall a: int, b: int :: { cs#mulU(a, b) } cs#mulU(a, b) == a * b);");
+                Line("    assume (forall a: int, b: int :: { cs#divU(a, b) } b != 0 ==> cs#divU(a, b) == cs#divI(a, b));");
+                Line("    assume (forall a: int, b: int :: { cs#remU(a, b) } b != 0 ==> cs#remU(a, b) == cs#remI(a, b));");
+            }
             foreach (var b in p.Blocks)
             {
                 Line($"  {b.Label}:");
                 // (a block's leading assertions and assumptions are a loop's invariants where it is a head: kept whole there)
                 // (elsewhere a check not assumed after is on a side branch: inline, a failing one would make what follows vacuous)
-                int lead = !p.Source.LoopBodies.ContainsKey(b.Ordinal) || b.Label != $"b{b.Ordinal}" ? 0 : b.Stmts.TakeWhile(x => x is MAssert || x is MAssume || x is HLoopFrame || x is MAtomicSteps || x is HConfinedFrame || x is HFixedFrame || x is HOwnFrame).Count();
+                int lead = !p.Source.LoopBodies.ContainsKey(b.Ordinal) || !b.Starts ? 0 : b.Stmts.TakeWhile(x => x is MAssert || x is MAssume || x is HLoopFrame || x is MAtomicSteps || x is HConfinedFrame || x is HFixedFrame || x is HOwnFrame).Count();
                 for (int k = 0; k < b.Stmts.Count; k++)
                 {
                     _leading = k < lead;
@@ -1822,13 +2603,17 @@ namespace CsVerify.Verifier.Boogie
             // well-formedness checks are), each under those before it
             if (p.Entry.Any(s => s is MAssert))
             {
+                _literals = new HashSet<string>(StringComparer.Ordinal);
+                _literalsOf[p.Source.Name + "$wf"] = (_literals, _literals, _calls = new HashSet<string>(StringComparer.Ordinal));
+                Starts(p.Source.Name + "$wf");
                 Line($"procedure {p.Source.Name}$wf({ps})", Undecided(p));
                 Given(p, atEntry);
-                Line("{");
+                Body();
                 if (p.Source.UsesPerm)
                 {
                     Line("  var psnap: [Inst]int;");
                 }
+                LiteralsOf(p.Source.Name + "$wf");
                 foreach (var s in p.Entry)
                 {
                     Statement(s, atEntry);
@@ -1890,6 +2675,96 @@ namespace CsVerify.Verifier.Boogie
         private static string TreeField(ISymbol f) =>
             $"(forall o: Ref :: {{ {FieldMap(f)}[o] }} $Alloc[o] && {FieldMap(f)}[o] != null ==> $root[{FieldMap(f)}[o]] == $root[o] && $root[{FieldMap(f)}[o]] != {FieldMap(f)}[o])";
 
+        /// <summary>The static fields a procedure reads or writes whose values hold Guids, in order: where the program makes new Guids.</summary>
+        private static IEnumerable<ISymbol> GuidFieldsOf(HProcedure p) => !KernelTypes.FreshGuids ? Enumerable.Empty<ISymbol>() :
+            p.Source.Fields.Where(f => IsField(f) && f.IsStatic && !IsTypeParameter(FieldType(f)) && GuidsThere(KLit.Null, FieldType(f)).Any()).OrderBy(FieldMap, System.StringComparer.Ordinal);
+
+        /// <summary>A Guid in a static field is a Guid there is.</summary>
+        private string GoodGuids(ISymbol f, Context cx) =>
+            E(MathTerms.Math(KOp.AndAll(GuidsThere(KOp.Sel(FieldMap(f), KLit.Null), FieldType(f)))), cx);
+
+        /// <summary>
+        /// The Guids a variable holds are Guids there are, wherever it is given a value nothing else is known of (as a
+        /// reference is allocated, Dafny's $IsAlloc in a variable's where clause): stated where the program makes new Guids.
+        /// </summary>
+        private IEnumerable<string> GuidsOf(KLocal l, Context cx) => !KernelTypes.FreshGuids ? Enumerable.Empty<string>() :
+            GuidsThere(new KVar(l.Name), l.Type).Select(there => "(" + E(MathTerms.Math(there), cx) + ")");
+
+        /// <summary>The Guids the static readonly fields read so far hold are Guids there are.</summary>
+        private IEnumerable<string> StaticReadonlyGuids(Context cx) => !KernelTypes.FreshGuids || KernelTypes.StaticReadonlyTypes == null ? Enumerable.Empty<string>() :
+            KernelTypes.StaticReadonlyTypes.OrderBy(x => x.Key).SelectMany(x =>
+                GuidsThere(new KOp("$sf" + (TypeOf(x.Value) == "Ref" ? "Ref" : TypeOf(x.Value) == "int" ? "Int" : "Bool"), KLit.Of(x.Key)), x.Value))
+                .Select(there => E(MathTerms.Math(there), cx));
+
+        /// <summary>What a collection's model holds at o, j is there: its value (a Guid, a reference), and its key where it is a member's or a key's.</summary>
+        private static string There(HeapMap m)
+        {
+            string at = $"{m.Name}[o][j]";
+            string value = m.Value == "bool" ? null : ThereOf(m.Range ?? m.Value, at, "$Alloc");
+            string key = m.KeyKind != null && m.Value == "bool" && ThereOf(m.KeyKind, "j", "$Alloc") is string k ? $"({at} ==> {k})" : null;
+            return value ?? key;
+        }
+
+        /// <summary>
+        /// A value of this kind is there, of what is allocated: a Guid is one there is, a reference null or allocated,
+        /// a box either of them (a box of a Guid is its id's). Null of a kind that holds neither.
+        /// </summary>
+        private static string ThereOf(string kind, string v, string allocated) =>
+            kind == GuidKind ? $"({v} == 0 || {allocated}[{GuidObject}({v})])"
+            : kind == "Ref" ? $"({v} == null || {allocated}[{v}])"
+            : kind == BoxKindName ? $"(($unbox.Ref({v}) == null || {allocated}[$unbox.Ref({v})]) && ($unbox.int({v}) == 0 || {allocated}[{GuidObject}($unbox.int({v}))]))"
+            : null;
+
+        /// <summary>
+        /// What is allocated holds what is there (Dafny's $IsAlloc of a datatype's value, by its parts): the parts of a
+        /// struct's or a tuple's value that is allocated, and a nullable's value. A value a collection holds is
+        /// allocated, so the Guids in it are ones there are. Said of every state: where $Alloc is declared and after
+        /// each write of it.
+        /// </summary>
+        public const string PartsThere = "$there";
+
+        /// <summary>
+        /// What a state holds behind an interface is there, of what is allocated ($oitem's values of allocated
+        /// objects): said before each allocation and each call that may allocate, of the state then, so what is made is none of them
+        /// (a nonce is fresh where it is not among those used so far). In a procedure that reads one (HeldItems).
+        /// Said of a state an item is read in, where that is the state then: the state's term, an application to
+        /// every map, is the solver's to consider only where such a read is.
+        /// </summary>
+        public const string StateThere = "$there.state";
+        private const string HeldItems = "$oitems";
+
+        /// <summary>The kinds of what a collection behind its interface holds ($oitem.K).</summary>
+        private IEnumerable<string> HeldKinds =>
+            ElementTypes.Where(t => !(t is SpecialType.System_Single or SpecialType.System_Double)).Select(t => t == SpecialType.System_Object ? "Ref" : NameOf(t))
+                .Append(OpaqueKind).Append(GuidKind).Append(BoxKindName);
+
+        /// <summary>Whether a call of a method may allocate ($Alloc among what it modifies); not known, it may.</summary>
+        public Func<IMethodSymbol, bool> MayAllocate = _ => true;
+
+        private void StateThereNow(IMethodSymbol callee = null)
+        {
+            if (KernelTypes.FreshGuids && UsesState && (callee == null || MayAllocate(callee)))
+            {
+                var read = string.Join(" ", HeldKinds.Where(k => ThereOf(k, "v", "a") != null).Select(k => $"{{ $oitem.{k}(r, i, s) }}"));
+                WhereRead(HeldItems, $"    assume (forall s: St, r: Ref, i: int :: {read} s == {State} ==> {StateThere}(s, $Alloc));");
+            }
+        }
+
+        /// <summary>A part's or a nullable's value is there where what has it is allocated (PartsThere): of a part by its Boogie type, an int one a Guid's id.</summary>
+        private void PartThere(string function, string kind)
+        {
+            if (KernelTypes.FreshGuids && ThereOf(kind == "int" ? GuidKind : kind, $"{function}(t)", "a") is string there)
+            {
+                _applied.Add(GuidObject);
+                Line($"axiom (forall a: [Ref]bool, t: Ref :: {{ {PartsThere}(a), a[t], {function}(t) }} {PartsThere}(a) && a[t] ==> {there});");
+                // (and null's, which has no parts: a value read where there is none)
+                Line($"axiom (forall a: [Ref]bool :: {{ {PartsThere}(a) }} {PartsThere}(a) ==> {ThereOf(kind == "int" ? GuidKind : kind, $"{function}(null)", "a")});");
+            }
+        }
+
+        /// <summary>What a context tracks is allocated, in every state.</summary>
+        private const string GoodTracker = "(forall c: Ref, o: Ref :: { " + TrackerState + "[c][o] } " + TrackerState + "[c][o] != 0 ==> $Alloc[o])";
+
         private static string GoodField(ISymbol f) => f.IsStatic
             ? $"({FieldMap(f)}[null] == null || $Alloc[{FieldMap(f)}[null]])"
             : $"(forall o: Ref :: {{ {FieldMap(f)}[o] }} $Alloc[o] && {FieldMap(f)}[o] != null ==> $Alloc[{FieldMap(f)}[o]])";
@@ -1898,6 +2773,10 @@ namespace CsVerify.Verifier.Boogie
         {
             var m = p.Source.Method;
             Line($"  free requires {InRangeOfMemory};");
+            if (p.Source.DelegateKeys.Count > 0)
+            {
+                WhereRead(Stateful, $"  free requires {HeldOfMemory};");
+            }
             if (p.Source.HasThis && p.Source.ThisIsView && KernelTypes.Trees)
             {
                 Line("  free requires $root[this] == this;");
@@ -1918,6 +2797,17 @@ namespace CsVerify.Verifier.Boogie
             {
                 Line($"  free requires {GoodField(f)};");
             }
+            // (and a Guid in a static one is a Guid there is, where the program makes new ones; an object's field's
+            // is its map's where clause)
+            foreach (var f in GuidFieldsOf(p))
+            {
+                Line($"  free requires {GoodGuids(f, cx)};");
+            }
+            // (a static readonly field's too: a constant of the run's)
+            foreach (var there in StaticReadonlyGuids(cx))
+            {
+                Line($"  free requires {there};");
+            }
             foreach (var f in RefFieldsOf(p).Where(f => SpecSymbols.IsOwnsField(f) && KernelTypes.Trees))
             {
                 Line($"  free requires {TreeField(f)};");
@@ -1927,6 +2817,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 foreach (var f in InstanceFields(m.ContainingType).Where(f => !IsTypeParameter(FieldType(f))).OrderBy(FieldMap, System.StringComparer.Ordinal))
                 {
+                    Names(FieldMap(f));
                     Line($"  free requires {FieldMap(f)}[this] == {E(MathTypes.Default(FieldType(f)), cx)};");
                 }
             }
@@ -1976,6 +2867,15 @@ namespace CsVerify.Verifier.Boogie
             {
                 yield return E(part, cx);
             }
+            // (a collection kept as boxes: one of its element kind; a generic class's object: of its type arguments' kinds)
+            if (MathTypes.OfElementKind(v, type) is MExpr kind)
+            {
+                yield return E(kind, cx);
+            }
+            foreach (var argument in MathTypes.OfTypeArguments(v, type))
+            {
+                yield return E(argument, cx);
+            }
         }
 
         /// <summary>What a value from elsewhere is, of its type: a parameter's, a variable a lambda captures.</summary>
@@ -1989,16 +2889,24 @@ namespace CsVerify.Verifier.Boogie
             // (a span from elsewhere: its cells some array's, within its length)
             if (IsSpan(type))
             {
-                yield return $"$sbase({name}) != null && $Alloc[$sbase({name})] && 0 <= $soff({name}) && 0 <= len({name}) && $soff({name}) + len({name}) <= len($sbase({name}))";
+                yield return $"{Apply("$sbase", name)} != null && $Alloc[$sbase({name})] && 0 <= $soff({name}) && 0 <= len({name}) && $soff({name}) + len({name}) <= len($sbase({name}))";
             }
             if (IsRef(type) || IsView(type) || IsShare(type))
             {
                 yield return $"{name} == null || $Alloc[{name}]";
             }
+            // (a Guid from elsewhere is a Guid there is, where the program makes new ones)
+            if (KernelTypes.FreshGuids)
+            {
+                foreach (var there in GuidsThere(new KVar(local), type))
+                {
+                    yield return E(MathTerms.Math(there), cx);
+                }
+            }
             // (an array, a modeled collection: one, as a collection interface over it reads it)
             if (Kind(type) is string kind)
             {
-                yield return $"{name} == null || {kind}({name})";
+                yield return $"{name} == null || {Apply(kind, name)}";
             }
             // (not null: checked at each call's argument)
             if (IsNullable(type) && (NotNullable(type) || x != null && (NotNullParameter(x) || IsQueryParameter(x) || IsConverterParameter(x))))
@@ -2034,10 +2942,28 @@ namespace CsVerify.Verifier.Boogie
             switch (s)
             {
                 case MAssign a:
+                    Names(a.Var);
+                    if (a.Var == AllocMap)
+                    {
+                        StateThereNow();
+                    }
                     Line($"    {a.Var} := {E(a.Value, cx)};");
+                    if (a.Var == AllocMap && KernelTypes.FreshGuids)
+                    {
+                        Line($"    assume {PartsThere}($Alloc);");
+                    }
                     return;
                 case MMapUpdate u:
+                    Names(u.Map);
+                    if (u.Map == AllocMap)
+                    {
+                        StateThereNow();
+                    }
                     Line($"    {u.Map}[{E(u.Ref, cx)}]{(u.Index == null ? "" : $"[{E(u.Index, cx)}]")} := {E(u.Value, cx)};");
+                    if (u.Map == AllocMap && KernelTypes.FreshGuids)
+                    {
+                        Line($"    assume {PartsThere}($Alloc);");
+                    }
                     return;
                 // (a check not assumed after: on a branch of its own that ends, so that, reported, it isn't assumed where
                 // Boogie looks for the next failure either, which would hide those after it on the same path)
@@ -2056,12 +2982,15 @@ namespace CsVerify.Verifier.Boogie
                     return;
                 }
                 case MAssert a:
+                    Named(a.Cond);
                     Line($"    assert {E(a.Cond, cx)};", a.Check);
                     return;
                 case MAssume a:
+                    Named(a.Cond);
                     Line($"    assume {E(a.Cond, cx)};", a.Check);
                     return;
                 case MHavoc h:
+                    Names(h.Var);
                     Line($"    havoc {h.Var};");
                     return;
                 case MRoots roots when roots.Join:
@@ -2072,6 +3001,7 @@ namespace CsVerify.Verifier.Boogie
                     var c = E(roots.Container, cx);
                     var x = E(roots.Child, cx);
                     Line("    havoc split$;");
+                    roots.Siblings.ForEach(Names);
                     Line($"    $root := (lambda y: Ref :: (if y == {x} then {x} else (if $root[y] == $root[{c}] && y != {c}{string.Concat(roots.Siblings.Select(g => $" && y != {g}[{c}]"))} && split$[y] then {x} else $root[y])));");
                     return;
                 }
@@ -2079,31 +3009,47 @@ namespace CsVerify.Verifier.Boogie
                     // (since the loop's entry: of its snapshot)
                     foreach (var map in st.Maps.Where(AtomicSteps.ContainsKey).OrderBy(x => x, System.StringComparer.Ordinal))
                     {
-                        Line($"    assume (forall o: Ref :: as{st.Head}$Alloc[o] ==> {StatementAt("o", map, st)});");
+                        Names(map);
+                        Line($"    assume (forall o: Ref :: {{ {map}[o] }} as{st.Head}$Alloc[o] ==> {StatementAt("o", map, st)});");
+                        Names(map);
                         Line($"    assume {StatementAt("null", map, st)};");
                     }
                     return;
                 case MAtomicSteps _:
-                    foreach (var l in StepsKept(AtomicSteps.Keys, false))
-                    {
-                        Line("    " + l);
-                    }
+                    StepsKept(AtomicSteps.Keys, false);
                     return;
                 case MHavocAll ha:
                     var havoc = ha.Callers ? "$havocCallers" : ha.ProgramState ? "$havocProgram" : "$havoc";
+                    _uses?.Calls.Add(havoc);
                     Line(ha.Unless == null ? $"    call {havoc}();" : $"    if (!({E(ha.Unless, cx)})) {{ call {havoc}(); }}");
                     return;
                 case MKeep keep when !keep.After:
                     foreach (var m in _stateMaps)
                     {
-                        Line($"    k${keep.Id}{m.name} := {m.name};");
+                        Names(m.Name);
+                        Line($"    k${keep.Id}{m.Name} := {m.Name};");
                     }
                     return;
                 case MKeep keep:
                     foreach (var m in _stateMaps)
                     {
-                        Line($"    assume (forall o: Ref :: ({string.Join(" || ", keep.Keep.Select(x => $"o == {E(new MVar(x), cx)}"))}) ==> {m.name}[o] == k${keep.Id}{m.name}[o]);");
+                        Names(m.Name);
+                        Line($"    assume (forall o: Ref :: ({string.Join(" || ", keep.Keep.Select(x => $"o == {E(new MVar(x), cx)}"))}) ==> {m.Name}[o] == k${keep.Id}{m.Name}[o]);");
                     }
+                    return;
+                // (a path of its own, which ends where it ends)
+                case MSide { End: false }:
+                {
+                    var side = $"sd${_sides++}";
+                    _sidesOpen.Push(side);
+                    Line($"    goto {side}, {side}$go;");
+                    Line($"  {side}:");
+                    return;
+                }
+                case MSide _:
+                    Line("    assume false;");
+                    Line("    return;");
+                    Line($"  {_sidesOpen.Pop()}$go:");
                     return;
                 case MAwait aw:
                 {
@@ -2111,18 +3057,22 @@ namespace CsVerify.Verifier.Boogie
                     // (what its permissions cover, kept too: cells it holds, objects whose views it holds)
                     var held = aw.Cells || aw.Perm ? $", {(aw.Cells ? "cells" : "(lambda a: Ref :: (lambda i: int :: 0.0))")}, {(aw.Perm ? "perm" : "(lambda o: Ref :: false)")}" : "";
                     var suffix = held.Length > 0 ? "Held" : "";
+                    _uses?.Calls.Add((aw.When == null ? "$await" : "$awaitIf") + suffix + _awaitSuffix);
                     Line(aw.When == null ? $"    call $await{suffix}{_awaitSuffix}({k}{held});" : $"    call $awaitIf{suffix}{_awaitSuffix}({E(aw.When, cx)}, {k}{held});");
                     return;
                 }
                 case MInvoke iv:
+                    _uses?.Calls.Add("$call." + iv.Key);
+                    StateThereNow();
                     Line($"    call {(iv.Result == null ? "" : iv.Result + " := ")}$call.{iv.Key}({string.Join(", ", new[] { iv.Delegate }.Concat(iv.Args).Select(x => E(x, cx)))});");
+                    WhereRead(Stateful, $"    assume {HeldOfMemory};");
                     return;
                 case MLambda lam:
                 {
-                    var pre = StatementApp("$pre." + lam.Key, "", lam);
+                    var pre = StatementApp(DelegateFunction(FunctionKind.DelegatePre, lam.Key), "", lam);
                     Line($"    assume {ForallOver(new string[0], pre, lam.Pre == null ? pre : $"{pre} == ({E(lam.Pre, cx)})", lam)};");
-                    var rs = lam.ResultType == null ? new string[0] : new[] { $"q$r: {lam.ResultType}" };
-                    var post = StatementApp("$post." + lam.Key, lam.ResultType == null ? "" : ", q$r", lam);
+                    var rs = lam.ResultType == null ? new string[0] : new[] { $"r$q: {lam.ResultType}" };
+                    var post = StatementApp(DelegateFunction(FunctionKind.DelegatePost, lam.Key), lam.ResultType == null ? "" : ", r$q", lam);
                     foreach (var fact in lam.Posts)
                     {
                         Line($"    assume {ForallOver(rs, post, $"{post} && {pre} ==> ({E(fact, cx)})", lam)};");
@@ -2135,33 +3085,41 @@ namespace CsVerify.Verifier.Boogie
                     {
                         Line($"    assume $steady({lam.Var});");
                     }
-                    var preS = $"$preS.{lam.Key}({lam.Var}, {State}{string.Concat(lam.Params.Select(x => ", " + x.name))})";
-                    var readsS = $"$readsS.{lam.Key}({lam.Var}, {State}{string.Concat(lam.Params.Select(x => ", " + x.name))})";
+                    string PreIn(string state) => $"{DelegateFunction(FunctionKind.DelegatePreIn, lam.Key)}({lam.Var}, {state}{string.Concat(lam.Params.Select(x => ", " + x.name))})";
+                    var (preS, preAt) = (PreIn(State), PreIn("s$"));
+                    var readsS = $"{DelegateFunction(FunctionKind.DelegateReadsIn, lam.Key)}({lam.Var}, {State}{string.Concat(lam.Params.Select(x => ", " + x.name))})";
                     if (lam.PreS != null)
                     {
+                        _namedState = true;
+                        _named.Add(Stateful);
                         Line($"    assume {ForallOver(new string[0], preS, $"{preS} == ({E(lam.PreS, cx)})", lam)};");
                     }
                     if (lam.Reads != null)
                     {
+                        _namedState = true;
+                        _named.Add(Stateful);
                         Line($"    assume {ForallOver(new[] { "o$: Ref" }, $"{readsS}[o$]", $"{readsS}[o$] ==> ({E(lam.Reads, cx)})[o$]", lam)};");
                     }
                     // (in any state: what it accepts and what it gives are of that state's memory, which its frame says it reads)
                     var atS = new Context { MapAt = map => $"$st.{map}(s$)" };
                     if (lam.PreS != null)
                     {
-                        Line($"    assume (forall s$: St{string.Concat(lam.Params.Select(x => $", {x.name}: {x.type}"))} :: {{ {InState(preS, lam)} }} {InState(preS, lam)} == ({E(lam.PreS, atS)}));");
+                        _named.Add(Stateful);
+                        Line($"    assume (forall s$: St{string.Concat(lam.Params.Select(x => $", {x.name}: {x.type}"))} :: {{ {preAt} }} {preAt} == ({E(lam.PreS, atS)}));");
                     }
                     if (lam.PostsS.Count > 0)
                     {
-                        var postS = $"$postS.{lam.Key}({lam.Var}, s${string.Concat(lam.Params.Select(x => ", " + x.name))}{(lam.ResultType == null ? "" : ", q$r")})";
+                        var postS = $"{DelegateFunction(FunctionKind.DelegatePostIn, lam.Key)}({lam.Var}, s${string.Concat(lam.Params.Select(x => ", " + x.name))}{(lam.ResultType == null ? "" : ", r$q")})";
                         foreach (var fact in lam.PostsS)
                         {
-                            Line($"    assume (forall s$: St{string.Concat(lam.Params.Select(x => $", {x.name}: {x.type}"))}{(lam.ResultType == null ? "" : $", q$r: {lam.ResultType}")} :: {{ {postS} }} {postS} && {InState(preS, lam)} ==> ({E(fact, atS)}));");
+                            _named.Add(Stateful);
+                            Line($"    assume (forall s$: St{string.Concat(lam.Params.Select(x => $", {x.name}: {x.type}"))}{(lam.ResultType == null ? "" : $", r$q: {lam.ResultType}")} :: {{ {postS} }} {postS} && {preAt} ==> ({E(fact, atS)}));");
                         }
                     }
-                    var frame = $"$frame.{lam.Key}({lam.Var}{string.Concat(lam.Params.Select(x => ", " + x.name))})";
+                    var frame = $"{DelegateFunction(FunctionKind.DelegateFrame, lam.Key)}({lam.Var}{string.Concat(lam.Params.Select(x => ", " + x.name))})";
                     if (lam.Changes != null)
                     {
+                        _named.Add(Stateful);
                         Line($"    assume {ForallOver(new[] { "o$: Ref" }, $"{frame}[o$]", $"{frame}[o$] ==> ({E(lam.Changes, cx)})[o$]", lam)};");
                     }
                     return;
@@ -2179,6 +3137,9 @@ namespace CsVerify.Verifier.Boogie
                     if (fork.Call != null)
                     {
                         var given = fork.Call.Args.Where((a, k) => k >= fork.Call.Callee.Parameters.Length || fork.Call.Callee.Parameters[k].RefKind != RefKind.Out);
+                        _calls?.Add(Name(fork.Call.Callee));
+                        _uses?.Calls.Add(Name(fork.Call.Callee) + "$throws");
+                        StateThereNow(fork.Call.Callee);
                         Line($"    call ex$ := {Name(fork.Call.Callee)}$throws({string.Join(", ", (fork.Call.Receiver == null ? given : new[] { fork.Call.Receiver }.Concat(given)).Select(a => E(a, cx)))});");
                         Throwing.Add(fork.Call.Callee);
                     }
@@ -2196,7 +3157,8 @@ namespace CsVerify.Verifier.Boogie
                     foreach (var x in new[] { "perm", "pinst", "owner", "psnap", "$Alloc" }.Concat(KernelTypes.Trees ? new[] { "$root" } : new string[0]).Concat(frame.Maps).Concat(frame.Fields ? new[] { "fperm", "fowner" } : new string[0])
                                  .Concat(frame.Cells ? new[] { "cells", "cowner" }.Concat(frame.ElementMaps) : new string[0]).Concat(frame.OldGlobals).Distinct())
                     {
-                        Line($"    s{frame.Id}{(x.StartsWith("$") ? "" : "$")}{x} := {x};");
+                        Names(x);
+                        Line($"    s{frame.Id}{(IsHeapMap(x) ? "" : "$")}{x} := {x};");
                     }
                     return;
                 case MCallFrame frame:
@@ -2214,6 +3176,7 @@ namespace CsVerify.Verifier.Boogie
                         // (and, in a tree, where the caller holds its root's view: what the root owns goes with it)
                         var tree = KernelTypes.Trees ? $" || ({sn}$perm[{sn}$root[y]] && {sn}$root[y] != y{(frame.Receiver == null ? "" : $" && {sn}$root[y] != {E(frame.Receiver, cx)}")})" : "";
                         var keptHere = $"{sn}$Alloc[y] && (({sn}$perm[y]{(frame.Receiver == null ? "" : $" && y != {E(frame.Receiver, cx)}")}){field}{tree} || {sn}$pinst[{sn}$owner[y]] >= 1)";
+                        Names(map);
                         Line($"    assume (forall y: Ref :: {keptHere} ==> {map}[y] == {sn}{map}[y]);");
                     }
                     // (a query of an [Owned] object reads only its tree: of one the caller keeps, what it was)
@@ -2226,12 +3189,12 @@ namespace CsVerify.Verifier.Boogie
                             {
                                 Callee = qm,
                                 Function = FunctionName(qm),
-                                Layer = "$LS($LZ)",
+                                Layer = FuelOf(qm),
                                 Fields = qfields,
                                 Args = new MExpr[] { x },
                             }, cx);
                             var maps = OwnArrays(qm) == null ? Maps(cx) : "";
-                            var then = $"{FunctionName(qm)}($LS($LZ){(maps.Length == 0 ? "" : ", " + maps)}{string.Join("", qfields.Select(f => ", " + (frame.Maps.Contains(f) ? sn + f : Map(f, cx))))}, x$q)";
+                            var then = $"{FunctionName(qm)}({FuelOf(qm)}{(maps.Length == 0 ? "" : ", " + maps)}{string.Join("", qfields.Select(f => ", " + (frame.Maps.Contains(f) ? sn + f : Map(f, cx))))}, x$q)";
                             var recv = frame.Receiver == null ? "" : $" && x$q != {E(frame.Receiver, cx)} && {sn}$root[x$q] != {E(frame.Receiver, cx)}";
                             Line($"    assume (forall x$q: Ref :: {{ {now} }} {sn}$Alloc[x$q] && ({sn}$perm[x$q] || {sn}$perm[{sn}$root[x$q]]){recv} ==> {now} == {then});");
                         }
@@ -2257,6 +3220,7 @@ namespace CsVerify.Verifier.Boogie
                         var unchanged = $"{sn}$Alloc[x$] && !{changed}";
                         foreach (var map in frame.ElementMaps)
                         {
+                            Names(map);
                             Line($"    assume (forall x$: Ref, i$: int :: {unchanged} ==> {map}[x$][i$] == {sn}{map}[x$][i$]);");
                         }
                         Line("    havoc cowner;");
@@ -2265,30 +3229,30 @@ namespace CsVerify.Verifier.Boogie
                     return;
                 }
                 case HSnapshot snap:
-                    if (snap.Frame.Maps.Count == 0)
+                    Line($"    s${snap.Frame.Head}$Alloc := $Alloc;");
+                    foreach (var map in snap.Frame.Keeps.Select(k => k.Map))
                     {
-                        return;
-                    }
-                    foreach (var map in new[] { "$Alloc" }.Concat(snap.Frame.Maps))
-                    {
-                        Line($"    s${snap.Frame.Head}{map} := {map};");
+                        WhereRead(map, $"    s${snap.Frame.Head}{map} := {map};");
                     }
                     return;
                 case HOwnSnapshot os:
                     foreach (var map in os.Frame.Maps)
                     {
+                        Names(map);
                         Line($"    ow{os.Frame.Head}{map} := {map}[this];");
                     }
                     return;
                 case HOwnFrame of:
                     foreach (var map in of.Maps)
                     {
+                        Names(map);
                         Line($"    assume {(of.Escapes ? $"!{Checks.BuiltFlag} ==> " : "")}{map}[this] == ow{of.Head}{map};");
                     }
                     return;
                 case HFixedSnapshot fs:
                     foreach (var map in new[] { "$Alloc" }.Concat(fs.Frame.Maps))
                     {
+                        Names(map);
                         Line($"    fx{fs.Frame.Head}{map} := {map};");
                     }
                     return;
@@ -2297,30 +3261,69 @@ namespace CsVerify.Verifier.Boogie
                     Line($"    assume (forall o: Ref :: {{ $Alloc[o] }} fx{ff.Head}$Alloc[o] ==> $Alloc[o]);");
                     foreach (var map in ff.Maps)
                     {
+                        Names(map);
                         Line($"    assume (forall o: Ref :: {{ {map}[o] }} fx{ff.Head}$Alloc[o] ==> {map}[o] == fx{ff.Head}{map}[o]);");
                     }
                     return;
                 case HConfinedSnapshot cs:
-                    foreach (var (name, _) in _stateMaps)
+                    foreach (var name in _stateMaps.Select(m => m.Name))
                     {
+                        Names(name);
                         Line($"    c${cs.Head}{name} := {name};");
                     }
                     return;
                 case HConfinedFrame cf:
                     foreach (var (local, written) in cf.Locals.OrderBy(x => x.Key, System.StringComparer.Ordinal))
                     {
-                        foreach (var (name, _) in _stateMaps.Where(m => !written.Contains(m.name) && !(written.Contains("$M.") && m.name.StartsWith("$F.$M."))))
+                        foreach (var name in _stateMaps.Where(m => !written.Contains(m.Name) && !(written.Contains(AnyModel) && m.Kind == MapKind.Model)).Select(m => m.Name))
                         {
+                            Names(name);
                             Line($"    assume {local} != null ==> {name}[{local}] == c${cf.Head}{name}[{local}];");
                         }
                     }
                     return;
                 case HLoopFrame frame:
                     // (an assume at the head: what Boogie keeps across the loop's havoc, as an invariant)
-                    foreach (var map in frame.Maps)
+                    // (what was allocated when the loop was entered still is)
+                    // (said where the loop may make objects: where it makes none, Boogie doesn't forget what is allocated)
+                    // (said of the objects the procedure's variables hold, each an instance of it: said of every object,
+                    // the solver carried each one it knew through every loop's head and every call, and every frame
+                    // after them to each. What the heap holds is allocated wherever that is said, HeldOfMemory)
+                    if (frame.Allocates)
                     {
-                        var others = string.Join("", frame.Writers.Select(w => $" && r != {E(w, cx)}"));
-                        Line($"    assume (forall r: Ref :: s${frame.Head}$Alloc[r]{others} ==> {map}[r] == s${frame.Head}{map}[r]);");
+                        foreach (var held in _references)
+                        {
+                            Line($"    assume s${frame.Head}$Alloc[{held}] ==> $Alloc[{held}];");
+                        }
+                        // (and of a Guid's object, asked of the head's $Alloc: a Guid there was is none made in the loop)
+                        if (KernelTypes.FreshGuids)
+                        {
+                            _applied.Add(GuidObject);
+                            Line($"    assume (forall g: int :: {{ $Alloc[{GuidObject}(g)] }} s${frame.Head}$Alloc[{GuidObject}(g)] ==> $Alloc[{GuidObject}(g)]);");
+                        }
+                    }
+                    if (_ofDelegates)
+                    {
+                        WhereRead(Stateful, $"    assume {HeldOfMemory};");
+                    }
+                    foreach (var k in frame.Keeps)
+                    {
+                        var others = string.Concat(k.Objects.Where(o => !(o is MLit)).Select(o => $" && r != {E(o, cx)}").Distinct()) +
+                                     string.Concat(k.Sets.Select(s => $" && !{E(s, cx)}[r]")) +
+                                     string.Concat(k.Delegates.Select(d => " && " + OutsideFrame(E(d.called, cx), d.key, "r")));
+                        // (written only by stores at these objects: the map is the entry's but for their rows. No
+                        // quantifier, which the solver would have to satisfy to refute an inferred fact that doesn't hold)
+                        if (k.Exact)
+                        {
+                            var updated = $"s${frame.Head}{k.Map}";
+                            foreach (var o in k.Objects.Where(o => !(o is MLit)).Select(o => E(o, cx)).Distinct())
+                            {
+                                updated = $"{updated}[{o} := {k.Map}[{o}]]";
+                            }
+                            WhereRead(k.Map, $"    assume {k.Map} == {updated};");
+                            continue;
+                        }
+                        WhereRead(k.Map, $"    assume (forall r: Ref :: {{ {k.Map}[r] }} s${frame.Head}$Alloc[r]{others} ==> {k.Map}[r] == s${frame.Head}{k.Map}[r]);");
                     }
                     return;
                 case MCall c:
@@ -2332,14 +3335,32 @@ namespace CsVerify.Verifier.Boogie
                     {
                         Started.Add(c.Callee);
                     }
+                    _calls?.Add(Name(c.Callee));
+                    _uses?.Calls.Add(Name(c.Callee) + (c.Phase == 2 ? "$started" : ""));
+                    StateThereNow(c.Callee);
                     Line($"    call {(targets.Count == 0 ? "" : string.Join(", ", targets) + " := ")}{Name(c.Callee)}{(c.Phase == 2 ? "$started" : "")}({string.Join(", ", (c.Receiver == null ? given : new[] { c.Receiver }.Concat(given)).Select(a => E(a, cx)))});", c.Check);
+                    if (_ofDelegates)
+                    {
+                        WhereRead(Stateful, $"    assume {HeldOfMemory};");
+                    }
                     return;
                 }
                 default: throw new NotTranslated("not printable: " + s.GetType().Name);
             }
         }
 
-        private string InState(string f, MLambda lam) => f.Replace($"{lam.Var}, {State}", $"{lam.Var}, s$");
+        /// <summary>
+        /// Names the state where a statement speaks of a delegate in it ($named: the frame axioms' anchor). Of a
+        /// delegate only: the state is named by other things too (a collection read through its interface), which no
+        /// frame axiom of a delegate's is about, and the state's term is as long as the program's maps are many.
+        /// </summary>
+        private void Named(MExpr said)
+        {
+            if (_ofDelegates && said.Subterms().Any(x => x is MOp { Op: var op } && FunctionOf(op)?.Kind is FunctionKind.DelegatePreIn or FunctionKind.DelegatePostIn or FunctionKind.DelegateReadsIn))
+            {
+                Line($"    assume $named({State});");
+            }
+        }
 
         private string ForallOver(IEnumerable<string> more, string trigger, string body, MLambda lam) =>
             lam.Params.Count == 0 && !more.Any() ? body : $"(forall {Binders(more, lam)} :: {{ {trigger} }} {body})";

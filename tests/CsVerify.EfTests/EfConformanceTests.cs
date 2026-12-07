@@ -71,6 +71,30 @@ namespace CsVerify.Tests
             public int Qty { get; set; }
         }
 
+        public sealed class Badge
+        {
+            public int Id { get; set; }
+            public int Serial { get; set; }
+        }
+
+        public sealed class Ticket
+        {
+            public int Id { get; set; }
+            public Guid Code { get; set; }
+        }
+
+        public sealed class Stamp
+        {
+            public int Id { get; set; }
+            public int No { get; set; }
+        }
+
+        public sealed class Parcel
+        {
+            public Guid Id { get; set; }
+            public int Weight { get; set; }
+        }
+
         public sealed class Shop : DbContext
         {
             private readonly Action<DbContextOptionsBuilder> _configure;
@@ -90,6 +114,11 @@ namespace CsVerify.Tests
                 b.Entity<Dog>();
                 b.Entity<Cat>();
                 b.Entity<Animal>().HasQueryFilter(a => !a.Gone).HasIndex(a => a.Name).IsUnique();
+                b.Entity<Badge>().HasAlternateKey(x => x.Serial);
+                b.Entity<Ticket>().HasAlternateKey(x => x.Code);
+                b.Entity<Ticket>().Property(x => x.Code).ValueGeneratedOnAdd();
+                b.Entity<Stamp>().Property(x => x.Id).ValueGeneratedNever();
+                b.Entity<Parcel>();
             }
         }
 
@@ -376,6 +405,83 @@ namespace CsVerify.Tests
         }
 
         [Fact]
+        public void TheTracker_HoldsOneInstanceOfAKey_AndOfAnAlternateKey()
+        {
+            // (a second instance with an alternate key's value isn't tracked: EF throws, as for the key's)
+            using (var db = New())
+            {
+                db.Add(new Badge { Serial = 7 });
+                Assert.Throws<InvalidOperationException>(() => db.Add(new Badge { Serial = 7 }));
+            }
+            using (var db = New())
+            {
+                db.Attach(new Badge { Id = 5, Serial = 7 });
+                Assert.Throws<InvalidOperationException>(() => db.Attach(new Badge { Id = 6, Serial = 7 }));
+            }
+            using (var db = New())
+            {
+                db.Attach(new Badge { Id = 5, Serial = 7 });
+                Assert.Throws<InvalidOperationException>(() => db.Attach(new Badge { Id = 5, Serial = 8 }));
+            }
+            // (an added entity's alternate key changed to a tracked one's: EF throws where it detects the change, which
+            // reading Local does)
+            using (var db = New())
+            {
+                db.Add(new Badge { Serial = 7 });
+                var other = new Badge { Serial = 8 };
+                db.Add(other);
+                other.Serial = 7;
+                Assert.Throws<InvalidOperationException>(() => db.Set<Badge>().Local.Count);
+            }
+            using (var db = New())
+            {
+                // (keys the database is to generate are all unset in what is added)
+                db.AddRange(new Badge { Serial = 1 }, new Badge { Serial = 2 });
+                Assert.Equal(new[] { 0, 0 }, db.Set<Badge>().Local.Select(x => x.Id));
+                // (a unique index is the database's to check, when the context saves: two tracked share its value)
+                db.AddRange(new Customer { Email = "twice@example.com" }, new Customer { Email = "twice@example.com" });
+                Assert.Equal(2, db.Customers.Local.Count(c => c.Email == "twice@example.com"));
+            }
+        }
+
+        [Fact]
+        public void TheTracker_GivesAGeneratedKeyLeftUnsetItsValue()
+        {
+            // (an alternate key EF generates, left at its default: each entity EF starts tracking gets a value of its
+            // own, so none is a second instance of another's; the database's values are there after the save)
+            using (var db = New())
+            {
+                db.AddRange(new Ticket(), new Ticket());
+                db.Add(new Ticket());
+                Assert.Equal(3, db.Set<Ticket>().Local.Count);
+                db.SaveChanges();
+                Assert.DoesNotContain(0, db.Set<Ticket>().Local.Select(t => t.Id));
+                Assert.DoesNotContain(Guid.Empty, db.Set<Ticket>().Local.Select(t => t.Code));
+                Assert.Equal(3, db.Set<Ticket>().Local.Select(t => t.Code).Distinct().Count());
+            }
+            // (attached with its key set, it isn't added, and its alternate key is generated all the same)
+            using (var db = New())
+            {
+                db.Attach(new Ticket { Id = 50 });
+                db.Attach(new Ticket { Id = 51 });
+                db.Update(new Ticket { Id = 52 });
+                Assert.Equal(3, db.Set<Ticket>().Local.Count);
+            }
+            // (the key itself is generated only where the entity is added: two set unchanged with it unset are two of 0)
+            using (var db = New())
+            {
+                db.Entry(new Badge { Serial = 1 }).State = EntityState.Unchanged;
+                Assert.Throws<InvalidOperationException>(() => db.Entry(new Badge { Serial = 2 }).State = EntityState.Unchanged);
+            }
+            // (a key configured as never generated is the program's: a second at 0 is a second instance)
+            using (var db = New())
+            {
+                db.Add(new Stamp { No = 1 });
+                Assert.Throws<InvalidOperationException>(() => db.Add(new Stamp { No = 2 }));
+            }
+        }
+
+        [Fact]
         public void Find_ByACompositeKey_TakesItInTheKeysOrder()
         {
             using var db = New();
@@ -410,6 +516,36 @@ namespace CsVerify.Tests
         {
             using var db = New();
             Assert.Equal(EntityState.Added, db.Attach(new Order { Total = 1 }).State);
+        }
+
+        [Fact]
+        public void Remove_OfOneNotTracked_NeedsItsKey()
+        {
+            // (Remove attaches what isn't tracked, as unchanged, then deletes it: with its generated key not set
+            // there is no row it names, and EF throws; one added is no longer tracked, having no row to delete)
+            using (var db = New())
+            {
+                Assert.Throws<InvalidOperationException>(() => db.Remove(new Order { Total = 1 }));
+            }
+            using (var db = New())
+            {
+                Assert.Equal(EntityState.Deleted, db.Remove(new Order { Id = 1 }).State);
+                var added = db.Add(new Order { Total = 2 });
+                db.Remove(added.Entity);
+                Assert.Equal(EntityState.Detached, added.State);
+            }
+            // (the state set to Deleted attaches nothing first; a Guid key is generated where the entity is attached,
+            // a value of its own, and so is an alternate key's)
+            using (var db = New())
+            {
+                var entry = db.Entry(new Order { Total = 1 });
+                entry.State = EntityState.Deleted;
+                Assert.Equal(EntityState.Deleted, entry.State);
+                var parcel = db.Remove(new Parcel { Weight = 1 });
+                Assert.Equal(EntityState.Deleted, parcel.State);
+                Assert.NotEqual(Guid.Empty, parcel.Entity.Id);
+                Assert.NotEqual(Guid.Empty, db.Remove(new Ticket { Id = 60 }).Entity.Code);
+            }
         }
 
         [Fact]

@@ -34,6 +34,47 @@ namespace CsVerify.Verifier.Boogie
             {
                 return entryValue;
             }
+            // (inside a LINQ member's definition: Q's constructs, the lambdas it was given, other definitions)
+            if (_defining.Count > 0 && e is IInvocationOperation defined && DefinitionOperation(defined, result) is KExpr given)
+            {
+                return given;
+            }
+            // (and a value of one of its type parameters compared with null: never null, where the call's type has no null)
+            if (_defining.Count > 0 && e is IBinaryOperation { OperatorKind: BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals } nullity &&
+                (nullity.LeftOperand.ConstantValue is { HasValue: true, Value: null } ? nullity.RightOperand : nullity.RightOperand.ConstantValue is { HasValue: true, Value: null } ? nullity.LeftOperand : null) is IOperation compared &&
+                Resolve(Unconverted(compared).Type) is ITypeSymbol valued && !SymbolEqualityComparer.Default.Equals(valued, Unconverted(compared).Type))
+            {
+                // (of a type that has a null: the value itself, compared)
+                if (!valued.IsValueType || IsNullableValue(valued))
+                {
+                    var value = Spec(Unconverted(compared), result);
+                    return nullity.OperatorKind == BinaryOperatorKind.Equals ? Eq(value, KLit.Null) : Ne(value, KLit.Null);
+                }
+                return nullity.OperatorKind == BinaryOperatorKind.Equals ? KLit.False : KLit.True;
+            }
+            // (and a tuple it makes: of the types the call has for its parts)
+            if (_defining.Count > 0 && Unconverted(e) is ITupleOperation made && Resolve(made.Type) is ITypeSymbol tuple && IsTuple(tuple))
+            {
+                return new KOp(TupleMaker(tuple), made.Elements.Select(x => Spec(x, result)).ToArray());
+            }
+            // (and a sequence seen as another sequence type, a sort as an IEnumerable: the same one)
+            if (_defining.Count > 0 && e is IConversionOperation { IsImplicit: true, Operand.Type.IsReferenceType: true } seen && Unconverted(seen) is IInvocationOperation same &&
+                DefinitionOperation(same, result) is KExpr converted)
+            {
+                return converted;
+            }
+            // (and one it was given or named, a list seen as an IEnumerable, a group as its elements: the same one)
+            if (_defining.Count > 0 && e is IConversionOperation { IsImplicit: true, Operand.Type.IsReferenceType: true } held &&
+                Unconverted(held) is IParameterReferenceOperation or ILocalReferenceOperation && Spec(Unconverted(held), result) is KExpr named && QueryOf(named) != null)
+            {
+                return named;
+            }
+            // (and the default of one of its type parameters: of the type the call has for it)
+            if (_defining.Count > 0 && Unconverted(e) is IDefaultValueOperation none && Resolve(none.Type) is ITypeSymbol actual &&
+                !SymbolEqualityComparer.Default.Equals(actual, none.Type))
+            {
+                return Default(actual) ?? throw new NotTranslated("LINQ: the default of " + actual);
+            }
             if (KernelTypes.Ef != null && e is IInvocationOperation { Instance: not null } ei && EntryReadOnly(ei))
             {
                 return EntryTerm(ei, result, spec: true);
@@ -41,6 +82,17 @@ namespace CsVerify.Verifier.Boogie
             if (_applying > 0 && _applyIndex != null && e is IInvocationOperation qc && qc.TargetMethod.DeclaringSyntaxReferences.Length == 0 && QuietLibraryCall(qc))
             {
                 return QuietValue(qc, result);
+            }
+            // (in a lambda the reader of definitions applies: a call of a member with a definition, by its definition;
+            // a group's key, the key it was made with)
+            if (_applying > 0 && _fromDefinition > 0 && e is IInvocationOperation nc && NestedValue(nc) is KExpr nested)
+            {
+                return nested;
+            }
+            if (_groupTerms.Count > 0 && e is IPropertyReferenceOperation { Property.Name: "Key", Instance: { } keyed } && IsLinqGroup(keyed.Type) &&
+                Unconverted(keyed) is IParameterReferenceOperation ofGroup && _boundParams.TryGetValue(ofGroup.Parameter.OriginalDefinition, out var groupTerm) && GroupOf(groupTerm) is { } theGroup)
+            {
+                return theGroup.Key;
             }
             if (_applying > 0 && e is IInvocationOperation ic && ic.TargetMethod.DeclaringSyntaxReferences.Length > 0 && InlinedBody(ic) != null)
             {
@@ -64,7 +116,7 @@ namespace CsVerify.Verifier.Boogie
             // (ObjSet.Empty: no objects)
             if ((e is IFieldReferenceOperation { Field.Name: "Empty", Instance: null } || e is IPropertyReferenceOperation { Property.Name: "Empty", Instance: null }) && IsObjSet(e.Type))
             {
-                return new KLit("(lambda r$: Ref :: false)");
+                return KLit.NoObjects;
             }
             // (a slice a list pattern binds in a specification, .. var rest: its Length, and its elements, rest[i] a[start + i],
             // where 0 <= i < Length; nothing else of it)
@@ -204,7 +256,7 @@ namespace CsVerify.Verifier.Boogie
                 case ILocalReferenceOperation cl when _capturedIn.ContainsKey(cl.Local): return CapturedInSpec(cl.Local);
                 case ILocalReferenceOperation sr when _refAlias.TryGetValue(sr.Local, out var sra):
                     return sra.Var != null ? new KVar(sra.Var) : sra.ReadInSpec(sr.Syntax);
-                case ILocalReferenceOperation l when InSubset(l.Local.Type): return new KVar(Declare(Local(l.Local), l.Local.Type));
+                case ILocalReferenceOperation l when InSubset(l.Local.Type): return new KVar(Declare(l.Local, l.Local.Type));
                 default: return SpecOther(e, result);
             }
         }
@@ -228,8 +280,9 @@ namespace CsVerify.Verifier.Boogie
                 case IPropertyReferenceOperation { Property.Name: "Value", Instance: IPropertyReferenceOperation { Property.Name: "Obj" } obj } when IsView(obj.Instance?.Type) || IsShare(obj.Instance?.Type):
                     return Spec(obj.Instance, result);
                 // (a [Pure] computed property: its getter, a function; in a contract class, the member it specifies)
+                // (of a type parameter's type, read where the type is known: the value in the box, as a field's is)
                 case IPropertyReferenceOperation cp when Specified(cp.Property) is IPropertySymbol sp && IsComputed(sp) && sp.GetMethod != null && _isFunction(sp.GetMethod):
-                    return new KFnCall
+                    return Unbox(new KFnCall
                     {
                         Callee = OnThis(Specified(cp.Property).GetMethod, cp.Instance),
                         Receiver = cp.Instance == null ? null : Spec(cp.Instance, result),
@@ -237,7 +290,7 @@ namespace CsVerify.Verifier.Boogie
                         ReceiverAt = cp.Instance?.Syntax,
                         Args = cp.Arguments.OrderBy(a => a.Parameter.Ordinal).Select(a => Spec(a.Value, result)).ToArray(),
                         At = cp.Syntax,
-                    };
+                    }, sp.OriginalDefinition.Type, cp.Property.Type);
                 case IPropertyReferenceOperation pf when !(IsComputed(pf.Property) && !IsField(pf.Property.OriginalDefinition) && !_isFunction(pf.Property.GetMethod)) && !LibraryProperty(pf) && !(pf.Property.Name == "Length" && IsArray(ActualArray(pf.Instance?.Type))) && !IsString(pf.Instance?.Type) && CollectionOf(pf.Instance?.Type) == null && !IsPair(pf.Instance?.Type) && !SpecSymbols.IsCsVerifyType(pf.Instance?.Type, "Seq`1") &&
                                                       !SpecSymbols.IsCsVerifyType(pf.Instance?.Type, "Ghost`1") && !SpecSymbols.IsCsVerifyType(pf.Instance?.Type, "Map`2") && !IsCollectionInterface(pf.Property.ContainingType) && !GenericCount(pf) && !IsMemValue(pf.Instance?.Type) && !IsSealedValue(pf.Instance?.Type) && !IsGivenTask(pf.Instance?.Type):
                 {
@@ -298,6 +351,12 @@ namespace CsVerify.Verifier.Boogie
                 case IPropertyReferenceOperation sk when IsPair(sk.Instance?.Type) && sk.Property.Name is "Key" or "Value":
                     return Pair(Spec(sk.Instance, result), sk.Instance.Type, sk.Property.Name);
                 // (a ghost map: a Boogie map; a ghost value's Value: the value)
+                // (a collection's model: its storage's map, at the key and of the value as the storage has them)
+                case IPropertyReferenceOperation mi when mi.Property.IsIndexer && SpecSymbols.IsCsVerifyType(mi.Instance?.Type, "Map`2") && mi.Arguments.Length == 1 && ModelMap(mi.Instance) is var (ixOf, ixModel):
+                {
+                    var stored = Sel(StoredMap(mi.Instance, result, ixOf, ixModel), ModelKey(Spec(mi.Arguments[0].Value, result), ixOf.TypeArguments[0]));
+                    return ixModel == "Entries" ? FromItem(stored, ixOf.TypeArguments[1]) : stored;
+                }
                 case IPropertyReferenceOperation mi when mi.Property.IsIndexer && SpecSymbols.IsCsVerifyType(mi.Instance?.Type, "Map`2") && mi.Arguments.Length == 1:
                     return Sel(Spec(mi.Instance, result), Spec(mi.Arguments[0].Value, result));
                 case IPropertyReferenceOperation gv when gv.Property.Name == "Value" && SpecSymbols.IsCsVerifyType(gv.Instance?.Type, "Ghost`1"):
@@ -309,7 +368,7 @@ namespace CsVerify.Verifier.Boogie
                     return new KLit("$bag.empty");
                 // (ghost sets of objects)
                 case IPropertyReferenceOperation { Property.Name: "Empty" } empty when IsObjSet(empty.Type) && empty.Instance == null:
-                    return new KLit("(lambda r$: Ref :: false)");
+                    return KLit.NoObjects;
                 case IPropertyReferenceOperation sct when sct.Instance != null && IsToken(sct.Instance.Type) && sct.Property.Name == "CanBeCanceled":
                     return new KOp("$canBeCanceled", Spec(sct.Instance, result));
                 // (a library property that may change, in an assertion of the body's: not supported, CSV1901)
@@ -319,7 +378,7 @@ namespace CsVerify.Verifier.Boogie
                 // (a computed property that isn't [Pure], read in an assertion of the body's: unknown, a warning)
                 case IPropertyReferenceOperation npr when _p.Result != null && IsComputed(npr.Property) && npr.Property.GetMethod is IMethodSymbol ng && !_isFunction(ng) &&
                                                           !SpecSymbols.IsPure(npr.Property) && !(_contractOf?.Invoke(ng.OriginalDefinition) is Contract pc && pc.IsPure) && InSubset(npr.Type) &&
-                                                          npr.Syntax.Ancestors().OfType<InvocationExpressionSyntax>().FirstOrDefault(i => i.Expression.ToString() is "Spec.Assert" or "Spec.Assume") != null:
+                                                          InAssertion(npr.Syntax):
                     return SpecImpureProperty(npr);
                 // (any other computed property of the program's that is no function: a specification can't read it)
                 case IPropertyReferenceOperation np when IsComputed(np.Property) && np.Property.GetMethod is IMethodSymbol g && g.DeclaringSyntaxReferences.Length > 0 && !_isFunction(g) &&
@@ -434,6 +493,11 @@ namespace CsVerify.Verifier.Boogie
                                              (sb.OperatorMethod == null || IsString(sb.OperatorMethod.ContainingType)) &&
                                              sb.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals or BinaryOperatorKind.Add:
                     return RelationalStrings(sb, StringBinary(sb.OperatorKind, Spec(sb.LeftOperand, result), Spec(sb.RightOperand, result)), Spec(sb.LeftOperand, result), Spec(sb.RightOperand, result));
+                // (two maps of one collection's model, or one and a constant map: as the storage has them)
+                case IBinaryOperation mb when mb.OperatorMethod != null && mb.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals &&
+                                              SpecSymbols.IsCsVerifyType(mb.OperatorMethod.ContainingType, "Map`2") && (ModelMap(mb.LeftOperand) ?? ModelMap(mb.RightOperand)) is var (eqOf, eqModel) &&
+                                              new[] { mb.LeftOperand, mb.RightOperand }.All(x => ModelMap(x) != null || ConstMap(x) != null):
+                    return new KOp(mb.OperatorKind == BinaryOperatorKind.Equals ? "==" : "!=", StoredMap(mb.LeftOperand, result, eqOf, eqModel), StoredMap(mb.RightOperand, result, eqOf, eqModel));
                 case IBinaryOperation gb when gb.OperatorMethod != null && gb.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals &&
                                               (SpecSymbols.IsCsVerifyType(gb.OperatorMethod.ContainingType, "Seq`1") || SpecSymbols.IsCsVerifyType(gb.OperatorMethod.ContainingType, "Ghost`1") || IsObjSet(gb.OperatorMethod.ContainingType) ||
                                                SpecSymbols.IsCsVerifyType(gb.OperatorMethod.ContainingType, "Map`2")):
@@ -479,7 +543,7 @@ namespace CsVerify.Verifier.Boogie
                     return SpecCollectionMethod(cm, fm, result);
                 case IInvocationOperation st when !_isFunction(st.TargetMethod) && IsStub(st.TargetMethod.OriginalDefinition):
                     // (in an assertion of the body's: the proof assumes the stub)
-                    if (st.Syntax.Ancestors().OfType<InvocationExpressionSyntax>().FirstOrDefault(i => i.Expression.ToString() is "Spec.Assert" or "Spec.Assume") != null)
+                    if (InAssertion(st.Syntax))
                     {
                         Assumed(st.TargetMethod.OriginalDefinition);
                     }
@@ -489,13 +553,48 @@ namespace CsVerify.Verifier.Boogie
                                                   ts.TargetMethod.ContainingType?.ToDisplayString() == "CsVerify.Ef.Tracker":
                 {
                     var args = ts.Arguments.OrderBy(a => a.Parameter.Ordinal).ToList();
-                    _p.Models[StateMap] = new ModelMap { Name = StateMap, Type = "[Ref][Ref]int" };
+                    _p.Models[StateMap] = MapOf(StateMap);
                     return State(Spec(Unconverted(args[0].Value), result), Spec(Unconverted(args[1].Value), result));
+                }
+                // (a context tracks an entity of a type that a condition holds of, CsVerify.Ef.Tracked.Tracks(c, x => ...);
+                // some context does, Tracked.Any(x => ...): the same of every context, for a contract that is given none)
+                case IInvocationOperation tk when (tk.TargetMethod.Name == "Tracks" && tk.Arguments.Length == 2 || tk.TargetMethod.Name == "Any" && tk.Arguments.Length == 1) &&
+                                                  tk.TargetMethod.ContainingType?.ToDisplayString() == "CsVerify.Ef.Tracked":
+                {
+                    var args = tk.Arguments.OrderBy(a => a.Parameter.Ordinal).ToList();
+                    var name = tk.TargetMethod.Name;
+                    bool any = name == "Any";
+                    if (KernelTypes.Ef == null)
+                    {
+                        throw new NotTranslated(any ? "Tracked.Any in a program without an Entity Framework model" : "Tracks of other than an Entity Framework context");
+                    }
+                    if (!any && !KernelTypes.Ef.IsContextType(Unconverted(args[0].Value).Type))
+                    {
+                        throw new NotTranslated("Tracks of other than an Entity Framework context");
+                    }
+                    var fn = (Unconverted(args[^1].Value) as IDelegateCreationOperation)?.Target as IAnonymousFunctionOperation
+                             ?? throw new NotTranslated(name + " without a lambda");
+                    if (!(fn.Body.Operations is [IReturnOperation { ReturnedValue: not null } held]))
+                    {
+                        throw new NotTranslated(name + "'s condition");
+                    }
+                    var entity = KernelTypes.Ef.EntityOf(tk.TargetMethod.TypeArguments[0]) ?? throw new NotTranslated($"{name} of {tk.TargetMethod.TypeArguments[0].Name}, which isn't an entity of the model");
+                    _p.Models[StateMap] = MapOf(StateMap);
+                    var q = "q$" + fn.Symbol.Parameters[0].Name;
+                    KExpr Tracked(KExpr context) => AndAlso(AndAlso(Ne(State(context, new KVar(q)), I(EfDetached)), Isa(new KVar(q), entity)), Spec(held.ReturnedValue, result));
+                    if (!any)
+                    {
+                        return KQuant.Exists(q, "Ref", Tracked(Spec(Unconverted(args[0].Value), result)));
+                    }
+                    // (none of any context: one quantifier of the context and the entity, used of each entry of the tracker named)
+                    var c = "c$" + fn.Symbol.Parameters[0].Name;
+                    return Not(KQuant.BlockWith(c, "Ref", KQuant.ForAll(q, "Ref", Not(Tracked(new KVar(c))))));
                 }
                 // (a list's model: its size, its version, its elements; Count and the indexer as their contracts say)
                 case IInvocationOperation mo when SpecSymbols.IsModel(mo.TargetMethod.OriginalDefinition) && mo.Arguments.Length == 1 &&
                                                   CollectionOf(Unconverted(mo.Arguments[0].Value).Type) is INamedTypeSymbol mc && ModelOf(mo.TargetMethod.Name, mc) != null:
-                    return Model(mo.TargetMethod.Name, mc, Spec(Unconverted(mo.Arguments[0].Value), result));
+                    return ModelMap(mo) != null ? MapOfValues(StoredMap(mo, result, mc, mo.TargetMethod.Name), mc, mo.TargetMethod.Name, mo.Syntax)
+                        : Model(mo.TargetMethod.Name, mc, Spec(Unconverted(mo.Arguments[0].Value), result));
                 // (a model a stub declares of its own, [Model] Len(b), At(b, i): a map of the objects, and of its other arguments)
                 case IInvocationOperation um when SpecSymbols.IsModel(um.TargetMethod.OriginalDefinition) && um.TargetMethod.IsStatic && um.Arguments.Length >= 1 &&
                                                   um.TargetMethod.Parameters.Skip(1).All(x => Scalar(x.Type)) && InSubset(um.TargetMethod.ReturnType) && !um.TargetMethod.IsGenericMethod:
@@ -508,10 +607,12 @@ namespace CsVerify.Verifier.Boogie
                 case IInvocationOperation lcon when lcon.Instance != null && CollectionOf(lcon.Instance.Type) is INamedTypeSymbol lcl && CollectionKind(lcl) == "List" &&
                                                     lcon.TargetMethod.Name == "Contains" && lcon.Arguments.Length == 1:
                     return SpecListContains(lcon, lcl, result);
+                case IInvocationOperation mu when SpecSymbols.IsCsVerifyType(mu.TargetMethod.ContainingType, "Map`2") && mu.TargetMethod.Name == "Update" && mu.Instance != null && ModelMap(mu) is var (upOf, upModel):
+                    return MapOfValues(StoredMap(mu, result, upOf, upModel), upOf, upModel, mu.Syntax);
                 case IInvocationOperation mu when SpecSymbols.IsCsVerifyType(mu.TargetMethod.ContainingType, "Map`2") && mu.TargetMethod.Name == "Update" && mu.Instance != null:
                     return Store(Spec(mu.Instance, result), Spec(mu.Arguments[0].Value, result), Spec(mu.Arguments[1].Value, result));
                 case IInvocationOperation mk when SpecSymbols.IsCsVerifyType(mk.TargetMethod.ContainingType, "Map") && mk.TargetMethod.Name == "Const" && mk.Arguments.Length == 1:
-                    return new KOp("map.const." + BoogieOf(Kind(Actual(mk.TargetMethod.TypeArguments[0]))), Spec(mk.Arguments[0].Value, result));
+                    return ConstantMap(BoogieOf(Kind(Actual(mk.TargetMethod.TypeArguments[0]))), Spec(mk.Arguments[0].Value, result));
                 case IInvocationOperation sq when SpecSymbols.IsCsVerifyType(sq.TargetMethod.ContainingType, "Seq`1") && sq.Instance != null:
                     return SpecSeqMember(sq, result);
                 case IInvocationOperation sc when SpecSymbols.IsCsVerifyType(sc.TargetMethod.ContainingType, "Seq") && sc.TargetMethod.Name == "Const" && sc.Arguments.Length == 1:
@@ -530,6 +631,10 @@ namespace CsVerify.Verifier.Boogie
                 case IInvocationOperation of when IsObjSet(of.TargetMethod.ContainingType) && of.TargetMethod.Name == "Of" && of.Arguments.Length == 1 &&
                                                   (IsRef(Unconverted(of.Arguments[0].Value).Type) || CollectionOf(Unconverted(of.Arguments[0].Value).Type) != null || Unconverted(of.Arguments[0].Value) is IInstanceReferenceOperation):
                     return new KOp("set.of", Spec(Unconverted(of.Arguments[0].Value), result));
+                // (of a type parameter's value: the object it is, where it is one; a box of anything else is of no object)
+                case IInvocationOperation of when IsObjSet(of.TargetMethod.ContainingType) && of.TargetMethod.Name == "Of" && of.Arguments.Length == 1 &&
+                                                  IsTypeParameter(Unconverted(of.Arguments[0].Value).Type):
+                    return new KOp("set.ofbox", Spec(Unconverted(of.Arguments[0].Value), result));
                 case IInvocationOperation add when IsObjSet(add.TargetMethod.ContainingType) && add.TargetMethod.Name == "Add" && add.Instance != null && IsRef(Unconverted(add.Arguments[0].Value).Type):
                     return new KOp("set.add", Spec(add.Instance, result), Spec(Unconverted(add.Arguments[0].Value), result));
                 case IInvocationOperation has when IsObjSet(has.TargetMethod.ContainingType) && has.TargetMethod.Name == "Contains" && has.Instance != null && IsRef(Unconverted(has.Arguments[0].Value).Type):
@@ -565,7 +670,7 @@ namespace CsVerify.Verifier.Boogie
                 // (a call of what isn't [Pure], in an assertion of the body's: unknown, which warns)
                 case IInvocationOperation np when _p.Result != null && !SpecSymbols.IsSpecClass(np.TargetMethod.ContainingType) && InSubset(np.Type) &&
                                                   !(_contractOf?.Invoke(np.TargetMethod.OriginalDefinition) is Contract nc && (nc.IsPure || nc.IsLemma)) && !_isFunction(np.TargetMethod) &&
-                                                  np.Syntax.Ancestors().OfType<InvocationExpressionSyntax>().FirstOrDefault(i => i.Expression.ToString() is "Spec.Assert" or "Spec.Assume") != null:
+                                                  InAssertion(np.Syntax):
                     return SpecImpureCall(np);
                 default: return SpecOther(e, result);
             }
@@ -606,19 +711,19 @@ namespace CsVerify.Verifier.Boogie
                     var stated = new[] { args[0], new KOp("$state") }.Concat(args.Skip(1)).ToArray();
                     switch (inv.TargetMethod.Name)
                     {
-                        case "Pre": return steady ? new KOp("$pre." + key, args.ToArray()) : new KOp("$preS." + key, stated);
-                        case "Post": return steady ? new KOp("$post." + key, args.ToArray()) : new KOp("$postS." + key, stated);
-                        case "ReadsOf": return new KOp("$readsS." + key, stated);
-                        case "Total" when steady: return new KOp("$total." + key, args[0]);
+                        case "Pre": return steady ? new KOp(DelegateFunction(FunctionKind.DelegatePre, key), args.ToArray()) : new KOp(DelegateFunction(FunctionKind.DelegatePreIn, key), stated);
+                        case "Post": return steady ? new KOp(DelegateFunction(FunctionKind.DelegatePost, key), args.ToArray()) : new KOp(DelegateFunction(FunctionKind.DelegatePostIn, key), stated);
+                        case "ReadsOf": return new KOp(DelegateFunction(FunctionKind.DelegateReadsIn, key), stated);
+                        case "Total" when steady: return new KOp(DelegateFunction(FunctionKind.DelegateTotal, key), args[0]);
                         // (of a field its object never reassigns, as an invariant has it: that it accepts every argument
                         // in every state, so wherever it is called later)
                         case "Total" when f is IFieldReferenceOperation { Field: { IsReadOnly: true, IsStatic: false }, Instance: IInstanceReferenceOperation }:
-                            return AndAlso(new KOp("$steady", args[0]), new KOp("$total." + key, args[0]));
+                            return AndAlso(new KOp("$steady", args[0]), new KOp(DelegateFunction(FunctionKind.DelegateTotal, key), args[0]));
                         // (of one that may read state: that it accepts every argument in this one)
                         case "Total":
                         {
                             var ps = ((INamedTypeSymbol)f.Type).DelegateInvokeMethod.Parameters.Select((p, k) => ("x$tot" + k, TypeOf(p.Type))).ToList();
-                            return Forall(ps, new KOp("$preS." + key, new[] { args[0], new KOp("$state") }.Concat(ps.Select(p => (KExpr)new KVar(p.Item1))).ToArray()));
+                            return Forall(ps, new KOp(DelegateFunction(FunctionKind.DelegatePreIn, key), new[] { args[0], new KOp("$state") }.Concat(ps.Select(p => (KExpr)new KVar(p.Item1))).ToArray()));
                         }
                         default: return new KOp("$nochange", args[0]);
                     }
@@ -648,14 +753,20 @@ namespace CsVerify.Verifier.Boogie
                     var xs = ps.Select(p => (KExpr)new KVar(p.name)).ToArray();
                     var d = Spec(f, result);
                     var set = inv.TargetMethod.Name == "Reads"
-                        ? new KOp("$readsS." + key, new[] { d, new KOp("$state") }.Concat(xs).ToArray())
-                        : new KOp("$frame." + key, new[] { d }.Concat(xs).ToArray());
+                        ? new KOp(DelegateFunction(FunctionKind.DelegateReadsIn, key), new[] { d, new KOp("$state") }.Concat(xs).ToArray())
+                        : new KOp(DelegateFunction(FunctionKind.DelegateFrame, key), new[] { d }.Concat(xs).ToArray());
                     return Forall(ps, new KOp("set.subset", set, within));
                 }
                 // (a foreach's index: of its element in the body, the number gone through at its head; through an
                 // enumerator too, as it counts the edges back to the head)
                 case "Index" when Unconverted(inv.Arguments[0].Value) is ILocalReferenceOperation ix && _forEachOf.TryGetValue(ix.Local, out var fx):
                     return new KVar(fx.Index);
+                // (a Guid made during the call, Guid.NewGuid's: not Guid.Empty, and its id's object not allocated before)
+                case "Fresh" when IsOpaqueId(Unconverted(inv.Arguments[0].Value).Type):
+                {
+                    var made = Spec(Unconverted(inv.Arguments[0].Value), result);
+                    return AndAlso(Ne(made, KLit.Zero), Not(Sel(Old(new KVar("$Alloc")), new KOp(GuidObject, made))));
+                }
                 // (allocated during the call)
                 case "Fresh" when IsRef(Unconverted(inv.Arguments[0].Value).Type) ||
                                   IsRef(ActualArray(Unconverted(inv.Arguments[0].Value).Type)) || IsRef(Constructed(Unconverted(inv.Arguments[0].Value).Type)):
@@ -718,7 +829,7 @@ namespace CsVerify.Verifier.Boogie
             }
             _p.AddStub(fm);
             var ordered = cm.Arguments.OrderBy(a => a.Parameter.Ordinal).ToList();
-            var args = ordered.Select(a => (KExpr)(CustomEquality(fm.Parameters[a.Parameter.Ordinal].Type) ? Spec(a.Value, result) : Keyed(Spec(a.Value, result), fm.Parameters[a.Parameter.Ordinal].Type))).ToArray();
+            var args = ordered.Select(a => Compared(Spec(a.Value, result), fm.Parameters[a.Parameter.Ordinal])).ToArray();
             return new KFnCall
             {
                 Callee = fm,
@@ -781,8 +892,92 @@ namespace CsVerify.Verifier.Boogie
             var v = "q$c" + _linq++;
             return AndAlso(NotNull(of), KQuant.Exists(
                 v,
-                SameValue(Sel(items.Name, of, new KVar(v)), x, lcl.TypeArguments[0]),
+                SameValue(ListItem(lcl, of, new KVar(v)), x, lcl.TypeArguments[0]),
                 range: AndAlso(Le(KLit.Zero, new KVar(v)), Lt(new KVar(v), Sel(SizeMap, of)))));
+        }
+
+        /// <summary>
+        /// The collection a ghost map is a model of, and the model (Members, Domain, Entries): the model itself, at an
+        /// earlier state, updated, one of two. Null of any other map. Such a map is the collection's storage's: its
+        /// keys and values are boxes where the storage keeps them so, as the elements of Dafny's sets and maps are.
+        /// </summary>
+        private (INamedTypeSymbol collection, string model)? ModelMap(IOperation e) => e switch
+        {
+            IConversionOperation c => ModelMap(c.Operand),
+            IParenthesizedOperation p => ModelMap(p.Operand),
+            IConditionalOperation q => ModelMap(q.WhenTrue) ?? ModelMap(q.WhenFalse),
+            IInvocationOperation { TargetMethod.Name: "Old", Arguments.Length: 1 } old when SpecSymbols.IsSpecClass(old.TargetMethod.ContainingType) => ModelMap(old.Arguments[0].Value),
+            IInvocationOperation { TargetMethod.Name: "Update", Instance: { } updated } mu when SpecSymbols.IsCsVerifyType(mu.TargetMethod.ContainingType, "Map`2") => ModelMap(updated),
+            IInvocationOperation { TargetMethod.Name: "Members" or "Domain" or "Entries", Arguments.Length: 1 } mo when SpecSymbols.IsModel(mo.TargetMethod.OriginalDefinition) &&
+                CollectionOf(Unconverted(mo.Arguments[0].Value).Type) is INamedTypeSymbol mc && ModelOf(mo.TargetMethod.Name, mc) != null => (mc, mo.TargetMethod.Name),
+            _ => null,
+        };
+
+        /// <summary>Map.Const's value; null of any other expression.</summary>
+        /// <summary>The map that is this value at every index of this type.</summary>
+        private static KExpr ConstantMap(string index, KExpr value) => KMapLambda.Of("k$", index, value);
+
+        private static IOperation ConstMap(IOperation e) => e switch
+        {
+            IConversionOperation c => ConstMap(c.Operand),
+            IParenthesizedOperation p => ConstMap(p.Operand),
+            IInvocationOperation { TargetMethod.Name: "Const", Arguments.Length: 1 } mk when SpecSymbols.IsCsVerifyType(mk.TargetMethod.ContainingType, "Map") => mk.Arguments[0].Value,
+            _ => null,
+        };
+
+        /// <summary>A map of a collection's model (ModelMap), or a constant one compared with it, as the storage has it.</summary>
+        private KExpr StoredMap(IOperation e, IParameterSymbol result, INamedTypeSymbol of, string model)
+        {
+            var (key, value) = (of.TypeArguments[0], model == "Entries" ? of.TypeArguments[1] : null);
+            switch (e)
+            {
+                case IConversionOperation c: return StoredMap(c.Operand, result, of, model);
+                case IParenthesizedOperation p: return StoredMap(p.Operand, result, of, model);
+                case IConditionalOperation q: return Ite(Spec(q.Condition, result), StoredMap(q.WhenTrue, result, of, model), StoredMap(q.WhenFalse, result, of, model));
+                case IInvocationOperation { TargetMethod.Name: "Old" } old when SpecSymbols.IsSpecClass(old.TargetMethod.ContainingType):
+                    _inOld++;
+                    try
+                    {
+                        return Old(StoredMap(old.Arguments[0].Value, result, of, model));
+                    }
+                    finally
+                    {
+                        _inOld--;
+                    }
+                case IInvocationOperation { TargetMethod.Name: "Update", Instance: { } updated } mu when SpecSymbols.IsCsVerifyType(mu.TargetMethod.ContainingType, "Map`2"):
+                {
+                    var to = Spec(mu.Arguments[1].Value, result);
+                    return Store(StoredMap(updated, result, of, model), ModelKey(Spec(mu.Arguments[0].Value, result), key), value == null ? to : ToItem(to, value));
+                }
+                case var _ when ConstMap(e) is IOperation constant:
+                {
+                    var to = Spec(constant, result);
+                    return ConstantMap(StoredType(key), value == null ? to : ToItem(to, value));
+                }
+                case IInvocationOperation mo: return Model(model, of, Spec(Unconverted(mo.Arguments[0].Value), result));
+                default: throw new NotTranslated("a map of a collection's model: " + e.Syntax);
+            }
+        }
+
+        /// <summary>
+        /// A key of a model's map as the storage has it. A collection's stub is given its keys as they are compared
+        /// (Call), so only the box is left to make there.
+        /// </summary>
+        private KExpr ModelKey(KExpr k, ITypeSymbol type) =>
+            _contract.IsStub && IsCollection(_m.ContainingType) ? (IsBoxElement(type) ? k : ToItem(k, type)) : Key(k, type);
+
+        /// <summary>
+        /// A model's map where the program takes a ghost map of the collection's values (not indexed, updated or
+        /// compared where it is): the storage's own, where that has the values as they are.
+        /// </summary>
+        private KExpr MapOfValues(KExpr stored, INamedTypeSymbol of, string model, SyntaxNode at)
+        {
+            var kept = model == "Entries" ? of.TypeArguments : of.TypeArguments.Take(1);
+            if (kept.Any(t => BoxStored(t) && !IsBoxElement(t)))
+            {
+                throw new NotTranslated("a collection's model as a map of its values, which its storage keeps as boxes: " + at);
+            }
+            return stored;
         }
 
         private KExpr SpecContainsKey(IInvocationOperation ck, INamedTypeSymbol cd, IParameterSymbol result)
@@ -790,7 +985,7 @@ namespace CsVerify.Verifier.Boogie
             var model = ModelOf(CollectionKind(cd) == "Dictionary" ? "Domain" : "Members", cd);
             _p.Models[model.Name] = model;
             var of = Spec(ck.Instance, result);
-            return AndAlso(NotNull(of), Sel(model.Name, of, Keyed(Spec(ck.Arguments[0].Value, result), ck.Arguments[0].Value.Type)));
+            return AndAlso(NotNull(of), Sel(model.Name, of, Key(Spec(ck.Arguments[0].Value, result), cd.TypeArguments[0])));
         }
 
         private KExpr SpecCollectionIndexer(IPropertyReferenceOperation li, INamedTypeSymbol ic, IParameterSymbol result)
@@ -800,16 +995,17 @@ namespace CsVerify.Verifier.Boogie
             var bound = ModelOf(dict ? "Domain" : "Size", ic);
             _p.Models[items.Name] = items;
             _p.Models[bound.Name] = bound;
-            return new KElem
+            var read = new KElem
             {
                 Model = items.Name,
                 Domain = dict ? bound.Name : null,
                 Array = Spec(li.Instance, result),
-                Index = dict ? Keyed(Spec(li.Arguments[0].Value, result), li.Arguments[0].Value.Type) : Spec(li.Arguments[0].Value, result),
+                Index = dict ? Key(Spec(li.Arguments[0].Value, result), ic.TypeArguments[0]) : Spec(li.Arguments[0].Value, result),
                 InSpec = true,
                 At = li.Syntax,
                 ArrayAt = li.Instance.Syntax,
             };
+            return FromItem(read, ic.TypeArguments[dict ? 1 : 0]);
         }
 
         private KExpr SpecImpureProperty(IPropertyReferenceOperation npr)
@@ -830,7 +1026,7 @@ namespace CsVerify.Verifier.Boogie
                 _p.AddWarning(new VerificationDiagnostic("CSV1901", true, $"property '{slp.Property.Name}' is not supported: only auto-properties, properties with code, and properties of immutable types are", span));
             }
             // (in an assertion, a value of its own; in a contract, which is outside the body, its type's default: the error stands either way)
-            if (slp.Syntax.Ancestors().OfType<InvocationExpressionSyntax>().FirstOrDefault(i => i.Expression.ToString() is "Spec.Assert" or "Spec.Assume") != null)
+            if (InAssertion(slp.Syntax))
             {
                 return new KVar(Declare("t$" + _temps++, slp.Type));
             }
@@ -949,7 +1145,6 @@ namespace CsVerify.Verifier.Boogie
                 Count = Spec(count, result),
                 ArrayType = arr.Type,
                 At = ms.Syntax,
-                Levels = count.ConstantValue.Value is int k && k >= 0 && k <= 32 ? Math.Max(k, 1) : 1,
             };
         }
 

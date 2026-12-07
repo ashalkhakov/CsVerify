@@ -99,6 +99,13 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>The program has arrays of floats (their maps declared), for the run this thread is in.</summary>
         [System.ThreadStatic] public static bool FloatArrays;
 
+        /// <summary>
+        /// No nonlinear arithmetic, for the run this thread is in (the default; VerifierOptions.NonlinearArithmetic
+        /// turns it on): a quotient and a remainder by what is no constant are functions the solver knows only the
+        /// sign and the bounds of.
+        /// </summary>
+        [System.ThreadStatic] public static bool LinearArithmetic;
+
         /// <summary>float and double: IEEE 754 binary32 and binary64, Boogie's float24e8 and float53e11.</summary>
         public static bool IsFloating(ITypeSymbol t) => t?.SpecialType is SpecialType.System_Single or SpecialType.System_Double;
         public static string FloatType(ITypeSymbol t) => t.SpecialType == SpecialType.System_Single ? "float24e8" : "float53e11";
@@ -108,6 +115,33 @@ namespace CsVerify.Verifier.Boogie
         public static KExpr FloatLiteral(object v, ITypeSymbol t) => KernelTerms.Of(MathTypes.FloatLiteral(v, t));
         private static readonly SpecialType[] Scalars = Widths.Keys.Append(SpecialType.System_Boolean).ToArray();
         private static readonly SpecialType[] WithReferences = Scalars.Append(SpecialType.System_Object).ToArray();
+
+        /// <summary>A special type's name in the names made of it ($E.Int32, a kind's): Roslyn's, less its namespace.</summary>
+        public static string NameOf(SpecialType t) => t.ToString().Substring("System_".Length);
+
+        /// <summary>A kind of value (Kind's): the name its functions carry, its Boogie type, and what it is.</summary>
+        public sealed class ValueKind
+        {
+            public string Name, Type;
+
+            /// <summary>An integer type's: its values are within the type's range. Null of any other kind.</summary>
+            public SpecialType? Integer;
+
+            /// <summary>What reads a box as one of its values ($unbox.): an integer type's own, bool's, a reference's.</summary>
+            public string Unbox;
+        }
+
+        private static readonly Dictionary<string, ValueKind> Kinds = Widths.Keys
+            .Select(t => new ValueKind { Name = NameOf(t), Type = "int", Integer = t, Unbox = NameOf(t) })
+            .Append(new ValueKind { Name = NameOf(SpecialType.System_Boolean), Type = "bool", Unbox = "bool" })
+            .Append(new ValueKind { Name = "Ref", Type = "Ref", Unbox = "Ref" })
+            .Append(new ValueKind { Name = BoxKindName, Type = "Box" })
+            .Append(new ValueKind { Name = OpaqueKind, Type = "int" })
+            .Append(new ValueKind { Name = GuidKind, Type = "int" })
+            .ToDictionary(k => k.Name);
+
+        /// <summary>The kind of this name (Kind's, a signature's part).</summary>
+        public static ValueKind KindNamed(string name) => Kinds[name];
 
         /// <summary>The program has arrays of references (its references' map, $E.Object, is declared), for the run this thread is in.</summary>
         [System.ThreadStatic] public static bool RefArrays;
@@ -136,10 +170,10 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>An element map's Boogie type of value.</summary>
         public static string ElementValue(SpecialType t) => t == SpecialType.System_Boolean ? "bool" : t == SpecialType.System_Object ? "Ref" :
             t == SpecialType.System_Single ? "float24e8" : t == SpecialType.System_Double ? "float53e11" : "int";
-        public static string ElementValue(string map) => ElementValue(ElementTypes.First(t => ElementMap(t) == map));
+        public static string ElementValue(string map) => MapOf(map).Value;
 
         /// <summary>An array's element type: a scalar, or a reference (an object, an interface's, a string, object).</summary>
-        public static bool IsElement(ITypeSymbol t) => Scalar(t) || FloatArrays && IsFloating(t) || RefArrays && (IsClass(t) || IsInterface(t) || IsString(t) || IsStruct(t) || IsData(t) || IsNullableValue(t) || t?.SpecialType == SpecialType.System_Object ||
+        public static bool IsElement(ITypeSymbol t) => IsBoxElement(t) || Scalar(t) || FloatArrays && IsFloating(t) || RefArrays && (IsClass(t) || IsInterface(t) || IsString(t) || IsStruct(t) || IsData(t) || IsNullableValue(t) || t?.SpecialType == SpecialType.System_Object ||
             // (an array of arrays, int[][]: its elements references, to arrays of their own)
             IsArray(t));
 
@@ -166,17 +200,106 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>A nullable value's functions' suffix: its scalar's (Int32), the opaque value's name (DateTime, Guid), or S$ and the struct's.</summary>
         public static string NullableKey(ITypeSymbol nullable) =>
-            Scalar(Underlying(nullable)) ? Sp(Underlying(nullable)).ToString().Substring("System_".Length)
-            : IsStruct(Underlying(nullable)) ? StructNullable + Ident(Underlying(nullable).ToDisplayString()) : Underlying(nullable).Name;
-
-        /// <summary>What a nullable struct's functions' suffix starts with: their values are references (a struct's), not ints.</summary>
-        public const string StructNullable = "S$";
+            Scalar(Underlying(nullable)) ? NameOf(Sp(Underlying(nullable)))
+            : IsStruct(Underlying(nullable)) ? "S$" + Ident(Underlying(nullable).ToDisplayString()) : Underlying(nullable).Name;
 
         public static ITypeSymbol Underlying(ITypeSymbol nullable) => ((INamedTypeSymbol)nullable).TypeArguments[0];
 
-        public static KExpr NullableValue(KExpr v, ITypeSymbol nullable) => new KOp("$nv." + NullableKey(nullable), v);
+        /// <summary>
+        /// What a function the engine makes for a type is: a tuple's maker, a part of one, a nullable's value, the
+        /// nullable of a value; of a delegate's signature, what one accepts, gives, accepts always and is of (the same
+        /// in every state), and in a state what it accepts, gives and reads, and what a call of it may change.
+        /// </summary>
+        public enum FunctionKind
+        {
+            TupleMaker, TuplePart, NullableValue, NullableMaker,
+            DelegatePre, DelegatePost, DelegateTotal, DelegateHas, DelegatePreIn, DelegatePostIn, DelegateReadsIn, DelegateFrame,
+            TypeArgument,
+        }
 
-        public static KExpr NullableOf(KExpr v, ITypeSymbol nullable) => new KOp("$nmk." + NullableKey(nullable), v);
+        /// <summary>
+        /// A function made for a type: its parameters' types and its result's; for a nullable's, its key, its
+        /// values' type (null: a struct's, a reference) and their Boogie type. Declared where its name is made, once a
+        /// run, and found by its name (FunctionOf), as a map of the heap is.
+        /// </summary>
+        public sealed class TypeFunction
+        {
+            public string Name, Result, Key, Value;
+            public FunctionKind Kind;
+            public string[] Params;
+            public ITypeSymbol Of;
+        }
+
+        [System.ThreadStatic] private static Dictionary<string, TypeFunction> _typeFunctions;
+
+        /// <summary>The function of this name made for a type (null: any other name).</summary>
+        public static TypeFunction FunctionOf(string name) => _typeFunctions != null && _typeFunctions.TryGetValue(name, out var f) ? f : null;
+
+        private static string Declared(TypeFunction f)
+        {
+            (_typeFunctions ??= new Dictionary<string, TypeFunction>()).TryAdd(f.Name, f);
+            return f.Name;
+        }
+
+        /// <summary>A delegate's signature: the kinds of what it takes, and of what it gives (null: nothing).</summary>
+        public sealed class DelegateSignature
+        {
+            public string Key, Result;
+            public string[] Params;
+        }
+
+        [System.ThreadStatic] private static Dictionary<string, DelegateSignature> _delegateSignatures;
+
+        /// <summary>The signature of this key (FuncKey's).</summary>
+        public static DelegateSignature SignatureOf(string key) => _delegateSignatures[key];
+
+        /// <summary>A function of the delegates of a signature: $pre.K, $post.K, $total.K, $has.K, $preS.K, $postS.K, $readsS.K, $frame.K.</summary>
+        public static string DelegateFunction(FunctionKind kind, string key) => Declared(new TypeFunction
+        {
+            Name = kind switch
+            {
+                FunctionKind.DelegatePre => "$pre.",
+                FunctionKind.DelegatePost => "$post.",
+                FunctionKind.DelegateTotal => "$total.",
+                FunctionKind.DelegateHas => "$has.",
+                FunctionKind.DelegatePreIn => "$preS.",
+                FunctionKind.DelegatePostIn => "$postS.",
+                FunctionKind.DelegateReadsIn => "$readsS.",
+                FunctionKind.DelegateFrame => "$frame.",
+                _ => throw new System.ArgumentException(kind.ToString()),
+            } + key,
+            Kind = kind,
+            Key = key,
+        });
+
+        /// <summary>A function of a delegate in a state, or of what a call of it may change: the state's maps are its arguments, or its frame's.</summary>
+        public static bool OfDelegateState(string function) =>
+            FunctionOf(function) is { Kind: FunctionKind.DelegatePreIn or FunctionKind.DelegatePostIn or FunctionKind.DelegateReadsIn or FunctionKind.DelegateFrame };
+
+        /// <summary>A nullable value's function: its value ($nv.K), or the nullable of a value ($nmk.K).</summary>
+        private static string NullableFunction(ITypeSymbol nullable, bool maker)
+        {
+            var u = Underlying(nullable);
+            // (its values: a struct's, references; a scalar's, of the scalar's type; any other's, of its own)
+            var of = Scalar(u) ? Compilation.GetSpecialType(Sp(u)) : IsStruct(u) ? null : u;
+            var (key, value) = (NullableKey(nullable), of == null ? "Ref" : TypeOf(of));
+            return Declared(new TypeFunction
+            {
+                Name = (maker ? "$nmk." : "$nv.") + key,
+                Kind = maker ? FunctionKind.NullableMaker : FunctionKind.NullableValue,
+                Key = key,
+                Value = value,
+                Params = new[] { maker ? value : "Ref" },
+                Result = maker ? "Ref" : value,
+                Of = of,
+            });
+        }
+
+        public static string NullableValueFunction(ITypeSymbol nullable) => NullableFunction(nullable, false);
+
+        public static KExpr NullableValue(KExpr v, ITypeSymbol nullable) => new KOp(NullableValueFunction(nullable), v);
+
+        public static KExpr NullableOf(KExpr v, ITypeSymbol nullable) => new KOp(NullableFunction(nullable, true), v);
 
         public static bool IsArray(ITypeSymbol t) => t is IArrayTypeSymbol a && a.IsSZArray && IsElement(a.ElementType);
 
@@ -201,7 +324,47 @@ namespace CsVerify.Verifier.Boogie
         }
 
         /// <summary>An array of references (Shape[], string?[]): its elements in $E.Object, null where it's made.</summary>
-        public static bool IsRefArray(ITypeSymbol t) => IsArray(t) && !Scalar(((IArrayTypeSymbol)t).ElementType) && !IsFloating(((IArrayTypeSymbol)t).ElementType);
+        public static bool IsRefArray(ITypeSymbol t) => IsArray(t) && !Scalar(((IArrayTypeSymbol)t).ElementType) && !IsFloating(((IArrayTypeSymbol)t).ElementType) && !IsBoxArray(t);
+
+        /// <summary>
+        /// An array of a type parameter's values: generic code reads and writes its cells as boxes, the boxes' rows of
+        /// the lists' (BoxItems: one view for a list's items and an array's cells, each an object of its own).
+        /// </summary>
+        public static bool IsBoxArray(ITypeSymbol t) => t is IArrayTypeSymbol { IsSZArray: true } a && IsBoxElement(a.ElementType);
+
+        public const string BoxItems = "$F.$M.Items." + BoxKindName;
+
+        /// <summary>
+        /// A collection generic code reads as boxes: an array, a List, a collection's interface or a sequence of a
+        /// type parameter.
+        /// </summary>
+        public static bool IsBoxCollection(ITypeSymbol t) =>
+            IsBoxArray(t) || t is INamedTypeSymbol { TypeArguments: [var of] } n && IsBoxElement(of) && (CollectionKind(n) == "List" || IsCollectionInterface(n) || IsSequence(n));
+
+        /// <summary>
+        /// A collection of a method's type parameter: a call from code that knows the element type hands its view of
+        /// the collection over to the method and takes it back (Lowering's calls), where the kind isn't a shared one.
+        /// </summary>
+        public static bool HandedOver(ITypeSymbol t) =>
+            IsBoxCollection(t) && (t is IArrayTypeSymbol a ? a.ElementType : ((INamedTypeSymbol)t).TypeArguments[0]) is ITypeParameterSymbol { TypeParameterKind: TypeParameterKind.Method };
+
+        /// <summary>
+        /// Does a type hold such a collection inside another value (an array of them, a tuple's part, a delegate's
+        /// argument)? Generic code reads the boxes' view of a collection it was handed (the call hands the view over),
+        /// made, or got from generic code. One inside another value is handed over by no call: it would be read as
+        /// nobody left it. So no signature of the subset has one.
+        /// </summary>
+        public static bool NestsBoxCollection(ITypeSymbol t)
+        {
+            IEnumerable<ITypeSymbol> parts = t switch
+            {
+                IArrayTypeSymbol a => new[] { a.ElementType },
+                INamedTypeSymbol { TypeKind: TypeKind.Delegate, DelegateInvokeMethod: { } invoke } => invoke.Parameters.Select(p => p.Type).Append(invoke.ReturnType),
+                INamedTypeSymbol n => n.TypeArguments,
+                _ => Enumerable.Empty<ITypeSymbol>(),
+            };
+            return parts.Any(p => HandedOver(p) || NestsBoxCollection(p));
+        }
 
         /// <summary>A type of the subset: a value's, an object's, a collection's, one of CsVerify's specifications', a library's the kernel models.</summary>
         public static bool InSubset(ITypeSymbol t) => IsValueType(t) || IsObjectType(t) || IsCollectionType(t) || IsSpecType(t) || IsModeledLibraryType(t);
@@ -357,8 +520,26 @@ namespace CsVerify.Verifier.Boogie
             t is INamedTypeSymbol { IsGenericType: true, TypeKind: TypeKind.Struct, IsTupleType: false } n ? StructFields(n.OriginalDefinition).Select(f => f.Type).ToList() : PartsOf(t);
 
         /// <summary>The function making a tuple of this type from its elements ($tupmk.int_int): its elements are its arguments.</summary>
-        public static string TupleMaker(ITypeSymbol tuple) =>
-            "$tupmk." + string.Join("_", LayoutOf(tuple).Select(e => TypeOf(e).Replace("[", "-").Replace("]", "-")));
+        public static string TupleMaker(ITypeSymbol tuple)
+        {
+            var types = LayoutOf(tuple).Select(TypeOf).ToArray();
+            return Declared(new TypeFunction
+            {
+                Name = "$tupmk." + string.Join("_", types.Select(t => t.Replace("[", "-").Replace("]", "-"))),
+                Kind = FunctionKind.TupleMaker,
+                Params = types,
+                Result = "Ref",
+            });
+        }
+
+        /// <summary>The function that is the i-th part, of this type, of a tuple ($tup.0.int).</summary>
+        public static string TuplePart(int i, string type) => Declared(new TypeFunction
+        {
+            Name = $"$tup.{i}.{type.Replace("[", "_").Replace("]", "_")}",
+            Kind = FunctionKind.TuplePart,
+            Params = new[] { "Ref" },
+            Result = type,
+        });
 
         /// <summary>A tuple or a struct of its parts, each boxed where its layout's is a type parameter's.</summary>
         public static KExpr MakeTuple(ITypeSymbol t, IReadOnlyList<KExpr> parts) =>
@@ -366,7 +547,7 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>A tuple's element i (unboxed where its layout's is a type parameter's).</summary>
         public static KExpr TupleItem(KExpr v, ITypeSymbol tuple, int i) =>
-            Unbox(new KOp($"$tup.{i}.{TypeOf(LayoutOf(tuple)[i]).Replace("[", "_").Replace("]", "_")}", v), LayoutOf(tuple)[i], PartsOf(tuple)[i]);
+            Unbox(new KOp(TuplePart(i, TypeOf(LayoutOf(tuple)[i])), v), LayoutOf(tuple)[i], PartsOf(tuple)[i]);
 
         /// <summary>A task one is given (Task, Task&lt;T&gt; of the subset's values): a reference to work running elsewhere.</summary>
         public static bool IsGivenTask(ITypeSymbol t) =>
@@ -518,7 +699,13 @@ namespace CsVerify.Verifier.Boogie
         public static ITypeSymbol GhostOf(ITypeSymbol t) => ((INamedTypeSymbol)t).TypeArguments[0];
 
         /// <summary>A data type's names: its case's constructor function, a field's function.</summary>
-        public static string CaseName(INamedTypeSymbol c) => "mk." + Ident(DataTypes.Def(c).ToDisplayString());
+        public static string CaseName(INamedTypeSymbol c) => "mk." + CaseKey(c);
+
+        /// <summary>A data case's name in its functions' names.</summary>
+        public static string CaseKey(INamedTypeSymbol c) => Ident(DataTypes.Def(c).ToDisplayString());
+
+        /// <summary>The test of a data value's case, by its tag.</summary>
+        public static string CaseTest(INamedTypeSymbol c) => "$is." + CaseKey(c);
         public static string FieldFunction(IPropertySymbol p) => "$d." + Ident(p.OriginalDefinition.ContainingType.OriginalDefinition.ToDisplayString() + "." + p.Name);
 
         /// <summary>A data type with [Invariant]s (its own or its bases'): its values are valid ($valid.T).</summary>
@@ -535,7 +722,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 return NotNull(v);
             }
-            var tags = Data.Cases(DataTypes.Def(type)).Select(c => (KExpr)new KOp("$is." + CaseName(c).Substring(3), v)).ToList();
+            var tags = Data.Cases(DataTypes.Def(type)).Select(c => (KExpr)new KOp(CaseTest(c), v)).ToList();
             var any = tags.Count == 0 ? KLit.False : OrAny(tags);
             return AndAlso(NotNull(v), any);
         }
@@ -559,8 +746,14 @@ namespace CsVerify.Verifier.Boogie
         public static KExpr Box(KExpr v, ITypeSymbol def, ITypeSymbol actual) =>
             IsTypeParameter(def) && !IsTypeParameter(actual) && actual != null ? new KOp("$box." + BoxKind(actual), v) : v;
         public static KExpr Unbox(KExpr v, ITypeSymbol def, ITypeSymbol actual) =>
-            IsTypeParameter(def) && !IsTypeParameter(actual) && actual != null ? new KOp("$unbox." + BoxKind(actual), v) : v;
+            IsTypeParameter(def) && !IsTypeParameter(actual) && actual != null ? new KOp("$unbox." + UnboxKind(actual), v) : v;
         public static string BoxKind(ITypeSymbol t) => t.SpecialType == SpecialType.System_Boolean ? "bool" : Scalar(t) ? "int" : "Ref";
+
+        /// <summary>
+        /// What reads a box as a type's value: an integer type's own ($unbox.Int32), whose values are within the type's
+        /// range whatever the box (a box of the type's value holds one, and the code that reads it knows no more).
+        /// </summary>
+        public static string UnboxKind(ITypeSymbol t) => KindNamed(Scalar(t) ? NameOf(Sp(t)) : "Ref").Unbox;
 
         /// <summary>A delegate of the subset's values: a Func or an Action, or a non-generic delegate type of the program's.</summary>
         public static bool IsDelegate(ITypeSymbol t) =>
@@ -600,22 +793,35 @@ namespace CsVerify.Verifier.Boogie
         public static bool IsFunc(ITypeSymbol t) =>
             t is INamedTypeSymbol { TypeKind: TypeKind.Delegate } d && d.ContainingNamespace?.ToDisplayString() == "System" && d.Name is "Func" or "Action" or "Predicate" or "Comparison" or "Converter" &&
             // (a data value of a generic record too: a reference, whatever its type arguments)
-            d.DelegateInvokeMethod is IMethodSymbol inv && inv.Parameters.All(p => p.RefKind == RefKind.None && (FuncValue(p.Type) || IsData(p.Type))) &&
-            (inv.ReturnsVoid || FuncValue(inv.ReturnType) || IsData(inv.ReturnType));
+            d.DelegateInvokeMethod is IMethodSymbol inv && inv.Parameters.All(p => p.RefKind == RefKind.None && DelegateValue(p.Type)) &&
+            (inv.ReturnsVoid || DelegateValue(inv.ReturnType));
 
         // (a data value, a record's, is a reference as an object is)
         private static bool FuncValue(ITypeSymbol t) =>
             Scalar(t) || IsArray(t) || IsClass(t) || IsInterface(t) || IsString(t) || IsToken(t) || IsGivenTask(t) || t?.SpecialType == SpecialType.System_Object ||
             t is INamedTypeSymbol { IsGenericType: false } && IsData(t);
 
+        /// <summary>
+        /// What a Func takes or gives: a value above, a data value, or a type parameter's, a box: the delegate is then
+        /// every instantiation's, seen through the parameter (FuncKey's Box; the printer's views say what it is of each).
+        /// </summary>
+        private static bool DelegateValue(ITypeSymbol t) => FuncValue(t) || IsData(t) || IsTypeParameter(t);
+
         /// <summary>A Func's or an Action's signature, as Boogie's types: its parameters', then its result's (or void).</summary>
         public static string FuncKey(ITypeSymbol t)
         {
             var inv = ((INamedTypeSymbol)t).DelegateInvokeMethod;
-            return string.Join(".", inv.Parameters.Select(p => FunctionKey(p.Type)).Append(inv.ReturnsVoid ? "void" : FunctionKey(inv.ReturnType)));
+            var signature = new DelegateSignature
+            {
+                Params = inv.Parameters.Select(p => FunctionKey(p.Type)).ToArray(),
+                Result = inv.ReturnsVoid ? null : FunctionKey(inv.ReturnType),
+            };
+            signature.Key = string.Join(".", signature.Params.Append(signature.Result ?? "void"));
+            (_delegateSignatures ??= new Dictionary<string, DelegateSignature>()).TryAdd(signature.Key, signature);
+            return signature.Key;
         }
 
-        private static string FunctionKey(ITypeSymbol x) => Scalar(x) ? Sp(x).ToString().Substring("System_".Length) : "Ref";
+        private static string FunctionKey(ITypeSymbol x) => Scalar(x) ? NameOf(Sp(x)) : IsTypeParameter(x) ? "Box" : "Ref";
 
         /// <summary>A string: a value (its length, its characters), a Ref only so that null is one; never allocated.</summary>
         public static bool IsString(ITypeSymbol t) => t?.SpecialType == SpecialType.System_String;
@@ -721,6 +927,12 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>A library member whose stub is async (Stream.ReadAsync's): awaited, its contract is of what its task gives.</summary>
         [System.ThreadStatic] public static System.Func<IMethodSymbol, bool> AsyncStub;
+
+        /// <summary>The [Comprehensions] method that defines a library member (Bcl/Linq.cs), or null: what Lowering.Queries reads.</summary>
+        [System.ThreadStatic] public static System.Func<IMethodSymbol, IMethodSymbol> QueryOf;
+
+        /// <summary>Is a lambda one of this run's procedures (not a helper's under --only, which the run doesn't translate)?</summary>
+        [System.ThreadStatic] public static System.Func<IMethodSymbol, bool> LambdaOfRun;
         [System.ThreadStatic] public static System.Func<Microsoft.CodeAnalysis.Operations.IInvocationOperation, bool> WritesFieldsAt;
         /// <summary>May a library member run the program's code (what it is handed, its receiver)? A stub's call changes what it says, and, where it may, anything.</summary>
         [System.ThreadStatic] public static System.Func<IMethodSymbol, bool> RunsUserCode;
@@ -813,6 +1025,49 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>The program has ownership trees ([Owns] fields): each object's tree root is the ghost map $root.</summary>
         [System.ThreadStatic] public static bool Trees;
 
+        /// <summary>
+        /// The program makes Guids (it names Guid.NewGuid), for the run this thread is in. A Guid is then allocated as
+        /// an object is: its id is one ($guid.obj), allocated where there is such a Guid, and Guid.NewGuid allocates
+        /// a new one's. So a new Guid is none there was (Spec.Fresh of it), as a new object is none.
+        /// </summary>
+        [System.ThreadStatic] public static bool FreshGuids;
+
+        public const string GuidObject = "$guid.obj";
+
+        /// <summary>A Guid in hand is one there is: Guid.Empty, or one whose object is allocated.</summary>
+        public static KExpr GuidThere(KExpr g) => OrElse(Eq(g, KLit.Zero), Sel(AllocMap, new KOp(GuidObject, g)));
+
+        /// <summary>
+        /// Each Guid a value of the type holds is one there is (GuidThere): a Guid, a nullable one that has a value,
+        /// those in a struct's fields or a tuple's items at any depth. An object such a part is, is null or allocated.
+        /// </summary>
+        public static IEnumerable<KExpr> GuidsThere(KExpr v, ITypeSymbol t, int depth = 0)
+        {
+            if (IsOpaqueId(t))
+            {
+                yield return GuidThere(v);
+            }
+            else if (IsNullableValue(t) && IsOpaqueId(Underlying(t)))
+            {
+                yield return Implies(NotNull(v), GuidThere(NullableValue(v, t)));
+            }
+            else if (depth > 0 && IsRef(t))
+            {
+                yield return OrElse(Eq(v, KLit.Null), Sel(AllocMap, v));
+            }
+            else if (depth <= 8 && (IsStruct(t) || IsTuple(t)))
+            {
+                var parts = PartsOf(t);
+                for (int k = 0; k < parts.Count; k++)
+                {
+                    foreach (var inner in GuidsThere(TupleItem(v, t, k), parts[k], depth + 1))
+                    {
+                        yield return inner;
+                    }
+                }
+            }
+        }
+
         /// <summary>The locks of the program (LockGuards: what guards what, the locks' invariants), for the run this thread is in.</summary>
         [System.ThreadStatic] public static LockGuards Locks;
 
@@ -820,8 +1075,8 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>
         /// An array, a sequence or a collection interface of a type parameter (a params T[], an IReadOnlyList&lt;T&gt;
-        /// field of a generic record): a reference, which generic code hands on and stores but doesn't read (its
-        /// elements are Box values, which no element map holds); where T is known, the caller's type reads it.
+        /// field of a generic record): a reference. Generic code reads its elements as boxes (IsBoxCollection); where
+        /// T is known, the caller's type reads it.
         /// </summary>
         public static bool IsGenericCollection(ITypeSymbol t) =>
             t is IArrayTypeSymbol { IsSZArray: true, ElementType: ITypeParameterSymbol } ||
@@ -831,11 +1086,15 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>
         /// An IEnumerable&lt;T&gt; of the subset's values: a reference, nothing known of what it gives where it isn't a LINQ
         /// query read where it's made (Lowering.Linq), so that what a lambda gives a SelectMany, or a group, can be one.
+        /// A sort's IOrderedEnumerable&lt;T&gt; is one: an IEnumerable&lt;T&gt; that a ThenBy can sort on.
         /// </summary>
         public static bool IsSequence(ITypeSymbol t) =>
-            t is INamedTypeSymbol { TypeKind: TypeKind.Interface, Arity: 1, Name: "IEnumerable" } n && n.ContainingNamespace?.ToDisplayString() == "System.Collections.Generic" &&
+            t is INamedTypeSymbol { TypeKind: TypeKind.Interface, Arity: 1 } n &&
+            (n.Name == "IEnumerable" && n.ContainingNamespace?.ToDisplayString() == "System.Collections.Generic" ||
+             n.Name == "IOrderedEnumerable" && n.ContainingNamespace?.ToDisplayString() == "System.Linq") &&
             // (a reference, of whatever values of the subset: nothing is read of them but by a query, which reads each as its type's)
-            (FuncValue(n.TypeArguments[0]) || IsData(n.TypeArguments[0]) || IsOpaqueElement(n.TypeArguments[0]) || IsDecimal(n.TypeArguments[0]) || IsStruct(n.TypeArguments[0]) || IsTuple(n.TypeArguments[0]));
+            (FuncValue(n.TypeArguments[0]) || IsData(n.TypeArguments[0]) || IsOpaqueElement(n.TypeArguments[0]) || IsDecimal(n.TypeArguments[0]) || IsStruct(n.TypeArguments[0]) || IsTuple(n.TypeArguments[0]) ||
+             IsBoxElement(n.TypeArguments[0]));
 
         /// <summary>
         /// A collection's interface (IList, IReadOnlyList, ICollection, IReadOnlyCollection) of the subset's values, or of
@@ -844,7 +1103,9 @@ namespace CsVerify.Verifier.Boogie
         public static bool IsCollectionInterface(ITypeSymbol t) =>
             t is INamedTypeSymbol { TypeKind: TypeKind.Interface, Arity: 1 } n && n.ContainingNamespace?.ToDisplayString() == "System.Collections.Generic" &&
             n.Name is "IList" or "IReadOnlyList" or "ICollection" or "IReadOnlyCollection" or "IReadOnlySet" or "ISet" &&
-            (FuncValue(n.TypeArguments[0]) || IsData(n.TypeArguments[0]) || IsOpaqueElement(n.TypeArguments[0]) || IsStruct(n.TypeArguments[0]) || IsTuple(n.TypeArguments[0]));
+            (FuncValue(n.TypeArguments[0]) || IsData(n.TypeArguments[0]) || IsOpaqueElement(n.TypeArguments[0]) || IsStruct(n.TypeArguments[0]) || IsTuple(n.TypeArguments[0]) ||
+             // (of a method's type parameter: generic code reads it as boxes, by what the object is)
+             IsBoxElement(n.TypeArguments[0]) && n.Name is "IList" or "IReadOnlyList" or "ICollection" or "IReadOnlyCollection");
 
         /// <summary>
         /// A Guid, a DateTime or a TimeSpan in a collection: the integer the kernel keeps for it (an id, its ticks), which
@@ -907,9 +1168,9 @@ namespace CsVerify.Verifier.Boogie
             {
                 return Ite(new KOp("$arr", x), Length(x), Ite(new KOp("$coll", x), Sel(SizeMap, x), new KOp("$ocount", x, new KOp("$state"))));
             }
-            var other = Ite(new KOp("$coll", x), Sel(ModelOf("Items", list).Name, x, index), new KOp("$oitem." + kind, x, index, new KOp("$state")));
+            var other = Ite(new KOp("$coll", x), FromItem(Sel(ModelOf("Items", list).Name, x, index), element), new KOp("$oitem." + kind, x, index, new KOp("$state")));
             // (an array of Guids has no element map: what it holds is the state's, as any other object's)
-            return kind == OpaqueKind ? other : Ite(new KOp("$arr", x), Sel(Elements((IArrayTypeSymbol)Compilation.CreateArrayTypeSymbol(element)), x, index), other);
+            return IsOpaqueKind(kind) ? other : Ite(new KOp("$arr", x), FromItem(Sel(Elements((IArrayTypeSymbol)Compilation.CreateArrayTypeSymbol(element)), x, index), element), other);
         }
 
         /// <summary>The BCL collections whose contents CsVerify.Bcl's models are (their stub contracts speak of them).</summary>
@@ -933,10 +1194,24 @@ namespace CsVerify.Verifier.Boogie
             CollectionKind(t) is string kind && ((INamedTypeSymbol)t).TypeArguments.Select((a, i) => FuncValue(a) || IsOpaqueElement(a) || IsComparedStruct(a) ||
                 // (a dictionary's values may be data, which it never compares; a list's elements too, where it doesn't
                 // compare them: Lowering refuses Contains, IndexOf and Remove of them)
-                kind == "Dictionary" && i == 1 && (IsData(a) || IsStruct(a)) || kind == "List" && (IsData(a) || IsTuple(a) || IsStruct(a))).All(x => x);
+                // (a type parameter's values: boxes, a key's compared as the parameter's Equals compares them)
+                IsBoxElement(a) || kind == "Dictionary" && i == 1 && (IsData(a) || IsStruct(a)) || kind == "List" && (IsData(a) || IsTuple(a) || IsStruct(a))).All(x => x);
 
         /// <summary>A collection's key (a dictionary's key, a set's member) as its models index it: a string marked as a key ($keyed), so that two of one content are one.</summary>
-        public static KExpr Keyed(KExpr k, ITypeSymbol t) => IsString(t) ? new KOp("$keyed", k) : CustomEquality(t) ? new KOp("$eqc", k) : k;
+        public static KExpr Keyed(KExpr k, ITypeSymbol t) =>
+            IsString(t) ? new KOp("$keyed", k) : CustomEquality(t) ? new KOp("$eqc", k)
+            // (a reference kept as a box: compared as it is, which the type says of it here; generic code compares its box)
+            : BoxStored(t) && SharedKind(t) == "Ref" ? new KOp("$refkey", k) : k;
+
+        /// <summary>
+        /// A key as a dictionary's or a set's storage has it: a type parameter's value is its class of equals ($eqk, what
+        /// the parameter's Equals compares); a value of a kind kept as boxes is its box, as Dafny's sets and maps have
+        /// their elements, and the box of an integer, of a string or of an object compared by reference is its own class.
+        /// </summary>
+        public static KExpr Key(KExpr k, ITypeSymbol t) => IsBoxElement(t) ? new KOp("$eqk", k) : ToItem(Keyed(k, t), t);
+
+        /// <summary>The Boogie type a collection's storage has a key or a value of this type at.</summary>
+        public static string StoredType(ITypeSymbol t) => BoxStored(t) ? "Box" : BoogieOf(Kind(t));
 
         /// <summary>
         /// A class of the program's with an Equals of its own: which of its objects that says are equal isn't known, but it
@@ -969,87 +1244,244 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>A dictionary's pair (a foreach's): a value whose Key and Value are functions of it.</summary>
         public static bool IsPair(ITypeSymbol t) =>
             t is INamedTypeSymbol { Arity: 2 } n && n.OriginalDefinition.ToDisplayString() == "System.Collections.Generic.KeyValuePair<TKey, TValue>" &&
-            n.TypeArguments.All(FuncValue);
+            n.TypeArguments.All(a => FuncValue(a) || IsBoxElement(a));
 
-        /// <summary>A value's kind, as Boogie keeps it: an integer type's name, Boolean, Value (a Guid's or a DateTime's integer), or Ref.</summary>
-        public static string Kind(ITypeSymbol t) => Scalar(t) ? Sp(t).ToString().Substring("System_".Length) : IsOpaqueElement(t) ? OpaqueKind : "Ref";
+        /// <summary>
+        /// A value's kind, as Boogie keeps it: an integer type's name, Boolean, Guid (its id), Value (a DateTime's
+        /// integer), Box (a type parameter's), or Ref.
+        /// </summary>
+        public static string Kind(ITypeSymbol t) => Scalar(t) ? NameOf(Sp(t)) : IsOpaqueId(t) ? GuidKind : IsOpaqueElement(t) ? OpaqueKind : IsTypeParameter(t) ? BoxKindName : "Ref";
+
+        public const string BoxKindName = "Box";
+
+        /// <summary>
+        /// A type parameter, as a collection's element: generic code reads and writes a list's items and an array's
+        /// cells as boxes (BoxItems). A method's collection is one it was given, made, or got from another generic
+        /// method (Lowering's calls hand the caller's view over and take it back); a class's may be one that code
+        /// which knows T holds too, so that code keeps its elements as boxes as well (SharedKinds).
+        /// </summary>
+        public static bool IsBoxElement(ITypeSymbol t) => t is ITypeParameterSymbol && IsTypeParameter(t);
+
+        /// <summary>
+        /// The kinds of element (Int32, Boolean, Ref) whose collections are kept as boxes by the code that knows the
+        /// element type too, for the run this thread is in: those a generic type that reads or writes a collection of
+        /// its own type parameter is constructed with (SharedItems). One storage for both, as Dafny has for all.
+        /// </summary>
+        [System.ThreadStatic] public static HashSet<string> SharedKinds;
+
+        /// <summary>
+        /// An element type's kind, as SharedKinds names it: an integer type's, Boolean, or Ref (a type parameter
+        /// constrained to references is one of those). Null of a type parameter whose values are boxes, and of a kind
+        /// no type parameter is given.
+        /// </summary>
+        public static string SharedKind(ITypeSymbol element) =>
+            element == null || IsBoxElement(element) || IsFloating(element) || IsOpaqueElement(element) || IsDecimal(element) ? null
+            : Scalar(element) ? NameOf(Sp(element)) : "Ref";
+
+        /// <summary>Is a collection of this element type kept as boxes: of a type parameter's values, or of a shared kind's?</summary>
+        public static bool BoxStored(ITypeSymbol element) =>
+            IsBoxElement(element) || SharedKinds != null && SharedKind(element) is string kind && SharedKinds.Contains(kind);
+
+        /// <summary>What a collection's storage holds, as its element type's value: unboxed where the code knows the type.</summary>
+        public static KExpr FromItem(KExpr stored, ITypeSymbol element) =>
+            BoxStored(element) && !IsBoxElement(element) ? new KOp("$unbox." + UnboxKind(element), stored) : stored;
+
+        /// <summary>A value of an element type as the collection's storage holds it.</summary>
+        public static KExpr ToItem(KExpr value, ITypeSymbol element) =>
+            BoxStored(element) && !IsBoxElement(element) ? new KOp("$box." + BoxKind(element), value) : value;
+
+        /// <summary>
+        /// The element kind of a collection object kept as boxes ($ek), by the type the code has it at: an array's or
+        /// a modeled collection's of an element type it knows. Every such collection is in one storage, so the
+        /// collections of two kinds are told apart as objects of two types are: by what they are. Null where the
+        /// type says no more than a collection (of a type parameter's values, behind an interface, not kept as boxes).
+        /// </summary>
+        public static int? ElementKind(ITypeSymbol t) =>
+            CollectionShape(t) is var (elements, sort) && !elements.Any(IsBoxElement) && elements.Any(BoxStored) ? KindTag(sort, elements.Select(KindNumber)) : (int?)null;
+
+        /// <summary>
+        /// An array's or a modeled collection's element types (a dictionary's key and value) and what it is (0: an
+        /// array, then List, Stack, Queue, HashSet, Dictionary); null of any other type.
+        /// </summary>
+        public static (ITypeSymbol[] elements, int sort)? CollectionShape(ITypeSymbol t) =>
+            t is IArrayTypeSymbol { IsSZArray: true } a && IsArray(t) ? (new[] { a.ElementType }, 0)
+            : t is INamedTypeSymbol n && IsCollection(n) && System.Array.IndexOf(new[] { "List", "Stack", "Queue", "HashSet", "Dictionary" }, CollectionKind(n)) is int k && k >= 0 ? (n.TypeArguments.ToArray(), 1 + k)
+            : ((ITypeSymbol[], int)?)null;
+
+        /// <summary>A collection's tag: what it is, then each element type's kind (two digits each).</summary>
+        public static int KindTag(int sort, IEnumerable<int> kinds) => kinds.Aggregate(sort, (tag, kind) => tag * 100 + kind);
+
+        /// <summary>A type's kind as a number: an integer type's or bool's own, 0 of any reference.</summary>
+        public static int KindNumber(ITypeSymbol t) => Scalar(t) ? (int)Sp(t) : 0;
+
+        /// <summary>
+        /// The kind of a generic class's type argument, of an object of the class ($targ.C.k, a function of the
+        /// object): what a field declared as a collection of the class's T holds is a collection of that kind
+        /// (the field's map says so), and the code that has the object at a type (Bag&lt;int&gt;) knows the kind.
+        /// </summary>
+        public static string TypeArgumentKind(ITypeParameterSymbol p) => Declared(new TypeFunction
+        {
+            Name = "$targ." + Ident(((INamedTypeSymbol)p.ContainingSymbol).OriginalDefinition.ToDisplayString()) + "." + p.Ordinal,
+            Kind = FunctionKind.TypeArgument,
+        });
+
+        /// <summary>A list's item at an index, as its element type's value.</summary>
+        public static KExpr ListItem(INamedTypeSymbol list, KExpr of, KExpr index) => FromItem(Sel(ModelOf("Items", list).Name, of, index), list.TypeArguments[0]);
+
+        /// <summary>A collection's whole row as its element type's values ($unrow: each one unboxed).</summary>
+        public static KExpr FromRow(KExpr stored, ITypeSymbol element) =>
+            BoxStored(element) && !IsBoxElement(element) ? new KOp("$unrow." + UnboxKind(element), stored) : stored;
 
         public const string OpaqueKind = "Value";
 
-        /// <summary>A kind's Boogie type.</summary>
-        public static string BoogieOf(string kind) => kind == "Ref" ? "Ref" : kind == "Boolean" ? "bool" : "int";
+        /// <summary>A Guid's kind: its id, an int of no range, in maps of its own (so that what they hold are Guids, GuidThere).</summary>
+        public const string GuidKind = "Guid";
 
-        /// <summary>A model map: its name, its Boogie type, and the kind of what it holds where that has a range (else null).</summary>
-        public sealed class ModelMap
+        /// <summary>A kind of integers that are no numbers (an id, ticks): an array of them has no element map.</summary>
+        public static bool IsOpaqueKind(string kind) => kind is OpaqueKind or GuidKind;
+
+        /// <summary>A kind's Boogie type.</summary>
+        public static string BoogieOf(string kind) => KindNamed(kind).Type;
+
+        /// <summary>What a map of the heap is of: what is allocated, a tree's roots, arrays' cells, a field, a collection's model, EF's tracker.</summary>
+        public enum MapKind { Allocated, Root, Elements, Field, Model, Tracker }
+
+        /// <summary>
+        /// A map of the heap, a global of the program: what it is of, the types of its indices after the object, its
+        /// values' type, and their kind where that has a range (else null). Declared where its name is made, once a
+        /// run (Declared), and found by its name (MapOf).
+        /// </summary>
+        public sealed class HeapMap
         {
-            public string Name, Type, Range;
+            public string Name, Range;
+            /// <summary>The kind of its key, where its rows are by a collection's values (a set's members, a dictionary's keys).</summary>
+            public string KeyKind;
+            public MapKind Kind;
+            public string[] Keys = new string[0];
+            /// <summary>A field's symbol.</summary>
+            public ISymbol Field;
+            private string _value;
+
+            public string Value
+            {
+                get => _value ??= TypeOf(FieldType(Field));
+                set => _value = value;
+            }
+
+            /// <summary>An object's row: its indices to its values.</summary>
+            public string Row => string.Concat(Keys.Select(k => $"[{k}]")) + Value;
+
+            public string Type => "[Ref]" + Row;
+
+            /// <summary>The index of its rows where they hold references or boxes, one index each (null of any other map).</summary>
+            public string HeldKey => Keys.Length == 1 && Value is "Ref" or "Box" && Keys[0] is "int" or "Ref" or "bool" or "Box" ? Keys[0] : null;
         }
 
-        public const string SizeMap = "$F.$M.Size", VersionMap = "$F.$M.Version";
+        public const string AllocMap = "$Alloc", RootMap = "$root";
+        public const string SizeMap = "$F.$M.Size", VersionMap = "$F.$M.Version", LengthMap = "$F.$M.Length";
+        public const string TrackerState = "$F.$ef.State", TrackerUnsaved = "$F.$ef.Unsaved", TrackerInTx = "$F.$ef.InTx";
+
+        /// <summary>In a set of maps written: any of a collection's models.</summary>
+        public const string AnyModel = "$M.";
+
+        [System.ThreadStatic] private static Dictionary<string, HeapMap> _heapMaps;
+
+        /// <summary>The maps every program may have: their names are constants.</summary>
+        private static Dictionary<string, HeapMap> NoMapsYet() => new[]
+        {
+            new HeapMap { Name = AllocMap, Kind = MapKind.Allocated, Value = "bool" },
+            new HeapMap { Name = RootMap, Kind = MapKind.Root, Value = "Ref" },
+            new HeapMap { Name = SizeMap, Kind = MapKind.Model, Value = "int" },
+            new HeapMap { Name = LengthMap, Kind = MapKind.Model, Value = "int" },
+            new HeapMap { Name = VersionMap, Kind = MapKind.Model, Value = "int" },
+            new HeapMap { Name = BoxItems, Kind = MapKind.Model, Keys = new[] { "int" }, Value = "Box", Range = BoxKindName },
+            new HeapMap { Name = TrackerState, Kind = MapKind.Tracker, Keys = new[] { "Ref" }, Value = "int" },
+            new HeapMap { Name = TrackerUnsaved, Kind = MapKind.Tracker, Value = "bool" },
+            new HeapMap { Name = TrackerInTx, Kind = MapKind.Tracker, Value = "bool" },
+        }.ToDictionary(m => m.Name);
+
+        /// <summary>A run starts: no map but those every program may have.</summary>
+        public static void ForgetHeapMaps()
+        {
+            _heapMaps = NoMapsYet();
+            _typeFunctions = null;
+            _delegateSignatures = null;
+        }
+
+        /// <summary>The heap's map of this name (null: the name of something else, a local's).</summary>
+        public static HeapMap MapOf(string name) => name != null && (_heapMaps ??= NoMapsYet()).TryGetValue(name, out var m) ? m : null;
+
+        /// <summary>The map of this name, declared by this where none was.</summary>
+        private static HeapMap Declared(HeapMap map)
+        {
+            if ((_heapMaps ??= NoMapsYet()).TryGetValue(map.Name, out var before))
+            {
+                return before;
+            }
+            _heapMaps.Add(map.Name, map);
+            return map;
+        }
+
+        /// <summary>A map of the heap, of any kind.</summary>
+        public static bool IsHeapMap(string name) => MapOf(name) != null;
+
+        /// <summary>A map from an object to its value or its row: a field's, a model's, the tracker's.</summary>
+        public static bool IsObjectMap(string name) => MapOf(name) is { Kind: MapKind.Field or MapKind.Model or MapKind.Tracker };
+
+        /// <summary>A map of arrays' cells.</summary>
+        public static bool IsElementMap(string name) => MapOf(name) is { Kind: MapKind.Elements };
+
+        /// <summary>A map an object's state is in: its fields' and models', its cells'.</summary>
+        public static bool IsObjectState(string name) => IsObjectMap(name) || IsElementMap(name);
+
+        /// <summary>A collection's model, or a stub's.</summary>
+        public static bool IsModelMap(string name) => MapOf(name) is { Kind: MapKind.Model };
 
         /// <summary>A collection's model by name (Size, Version, Items, Members, Domain, Entries), for its type's kinds.</summary>
-        public static ModelMap ModelOf(string model, INamedTypeSymbol collection)
+        public static HeapMap ModelOf(string model, INamedTypeSymbol collection)
         {
-            var args = collection.TypeArguments.Select(Kind).ToArray();
+            // (elements, keys and values kept as boxes: of a type parameter, of a shared kind)
+            var args = collection.TypeArguments.Select(a => BoxStored(a) ? BoxKindName : Kind(a)).ToArray();
+            HeapMap Model(string name, string value, string key = null, string range = null, string keyKind = null) => Declared(new HeapMap
+            {
+                Name = name,
+                Kind = MapKind.Model,
+                Keys = key == null ? new string[0] : new[] { key },
+                Value = value,
+                Range = range,
+                KeyKind = keyKind,
+            });
             return model switch
             {
                 // (a builder's length: a map of its own, so that no list is thought to be one)
-                "Size" when CollectionKind(collection) == "StringBuilder" => new ModelMap
-                {
-                    Name = "$F.$M.Length",
-                    Type = "[Ref]int",
-                },
-                "Size" => new ModelMap
-                {
-                    Name = SizeMap,
-                    Type = "[Ref]int",
-                },
-                "Version" => new ModelMap
-                {
-                    Name = VersionMap,
-                    Type = "[Ref]int",
-                },
-                "Items" => new ModelMap
-                {
-                    Name = "$F.$M.Items." + args[0],
-                    Type = $"[Ref][int]{BoogieOf(args[0])}",
-                    Range = args[0],
-                },
-                "Members" => new ModelMap
-                {
-                    Name = "$F.$M.Members." + args[0],
-                    Type = $"[Ref][{BoogieOf(args[0])}]bool",
-                },
-                "Domain" => new ModelMap
-                {
-                    Name = "$F.$M.Domain." + args[0],
-                    Type = $"[Ref][{BoogieOf(args[0])}]bool",
-                },
-                "Entries" => new ModelMap
-                {
-                    Name = $"$F.$M.Entries.{args[0]}.{args[1]}",
-                    Type = $"[Ref][{BoogieOf(args[0])}]{BoogieOf(args[1])}",
-                    Range = args[1],
-                },
+                "Size" when CollectionKind(collection) == "StringBuilder" => MapOf(LengthMap),
+                "Size" => MapOf(SizeMap),
+                "Version" => MapOf(VersionMap),
+                "Items" => Model("$F.$M.Items." + args[0], BoogieOf(args[0]), "int", args[0]),
+                "Members" => Model("$F.$M.Members." + args[0], "bool", BoogieOf(args[0]), keyKind: args[0]),
+                "Domain" => Model("$F.$M.Domain." + args[0], "bool", BoogieOf(args[0]), keyKind: args[0]),
+                "Entries" => Model($"$F.$M.Entries.{args[0]}.{args[1]}", BoogieOf(args[1]), BoogieOf(args[0]), args[1], args[0]),
                 _ => null,
             };
         }
 
         /// <summary>All of a collection's models (what a member that changes it may change).</summary>
         /// <summary>A model a stub declares ([Model] static R M(T o, int i, ...)): a map of objects (and its other arguments) to its values.</summary>
-        public static ModelMap UserModel(IMethodSymbol m)
+        public static HeapMap UserModel(IMethodSymbol m)
         {
-            var keys = string.Concat(m.Parameters.Skip(1).Select(p => "[" + TypeOf(p.Type) + "]"));
-            var kind = Scalar(m.ReturnType) ? Sp(m.ReturnType).ToString().Substring("System_".Length) : null;
-            return new ModelMap
+            var keys = m.Parameters.Skip(1).Select(p => TypeOf(p.Type)).ToArray();
+            var kind = Scalar(m.ReturnType) ? NameOf(Sp(m.ReturnType)) : null;
+            return Declared(new HeapMap
             {
                 Name = "$F.$M.User." + Ident(m.ContainingType.ToDisplayString() + "." + m.Name),
-                Type = "[Ref]" + keys + TypeOf(m.ReturnType),
+                Kind = MapKind.Model,
+                Keys = keys,
+                Value = TypeOf(m.ReturnType),
                 Range = keys.Length == 0 ? null : kind,
-            };
+            });
         }
 
-        public static IEnumerable<ModelMap> ModelsOf(INamedTypeSymbol collection) =>
+        public static IEnumerable<HeapMap> ModelsOf(INamedTypeSymbol collection) =>
             (CollectionKind(collection) switch
             {
                 "Dictionary" => new[] { "Size", "Version", "Domain", "Entries" },
@@ -1313,7 +1745,12 @@ namespace CsVerify.Verifier.Boogie
             : s.OriginalDefinition is IFieldSymbol f ? f.Type : ((IPropertySymbol)s.OriginalDefinition).Type;
 
         /// <summary>A field's map: object (null for a static field's one object) to value.</summary>
-        public static string FieldMap(ISymbol s) => "$F." + Ident(MetadataEntities.Instantiated(s).ContainingType.ToDisplayString() + "." + s.Name);
+        public static string FieldMap(ISymbol s) => Declared(new HeapMap
+        {
+            Name = "$F." + Ident(MetadataEntities.Instantiated(s).ContainingType.ToDisplayString() + "." + s.Name),
+            Kind = MapKind.Field,
+            Field = s,
+        }).Name;
 
         /// <summary>The fields of a class an object of it has (the static ones aren't its).</summary>
         public static IEnumerable<ISymbol> InstanceFields(ITypeSymbol t)
@@ -1407,10 +1844,16 @@ namespace CsVerify.Verifier.Boogie
             IsSeqValue(t) ? "[int]" + (((INamedTypeSymbol)t).TypeArguments[0].SpecialType == SpecialType.System_Boolean ? "bool" : "int") :
             IsRef(t) || IsView(t) || IsShare(t) || IsString(t) || IsException(t) || IsDelegate(t) || IsPair(t) || IsData(t) || IsToken(t) || IsGivenTask(t) || IsTuple(t) || IsStruct(t) || IsSpan(t) || IsNullableValue(t) || IsQueryHandle(t) || IsEfTransaction(t) || IsEfFactory(t) || IsSemaphore(t) ? "Ref" : t.SpecialType == SpecialType.System_Boolean ? "bool" : "int";
 
-        public static string ElementMap(SpecialType t) => "$E." + t.ToString().Substring("System_".Length);
+        public static string ElementMap(SpecialType t) => Declared(new HeapMap
+        {
+            Name = "$E." + NameOf(t),
+            Kind = MapKind.Elements,
+            Keys = new[] { "int" },
+            Value = ElementValue(t),
+        }).Name;
 
         /// <summary>The map of an array type's elements.</summary>
-        public static string Elements(ITypeSymbol array) => ElementMap(IsRefArray(array) ? SpecialType.System_Object : Sp(((IArrayTypeSymbol)array).ElementType));
+        public static string Elements(ITypeSymbol array) => BoxStored(((IArrayTypeSymbol)array).ElementType) ? BoxItems : ElementMap(IsRefArray(array) ? SpecialType.System_Object : Sp(((IArrayTypeSymbol)array).ElementType));
 
         public static (BigInteger lo, BigInteger hi) Range(SpecialType t)
         {
@@ -1548,6 +1991,17 @@ namespace CsVerify.Verifier.Boogie
         public static bool StaticContext(IMethodSymbol m) => m.IsStatic || IsNested(m) && Enclosing(m) is ISymbol e && (e.IsStatic || e is INamedTypeSymbol);
 
         public static string FunctionName(IMethodSymbol m) => "f$" + Name(m);
+
+        /// <summary>
+        /// The fuel of an [Opaque] function's applications: a constant of its own, which isn't known to be a successor,
+        /// so its definition, an axiom of applications at a successor, says nothing of them. Any other function's is one layer.
+        /// </summary>
+        public static string FuelOf(IMethodSymbol m) => SpecSymbols.IsOpaque(m?.OriginalDefinition) ? "$fuel." + FunctionName(m.OriginalDefinition) : OneLayer;
+
+        public const string OneLayer = "$LS($LZ)";
+
+        /// <summary>An [Opaque] function is revealed (Spec.Reveal assumes it): its fuel is one layer.</summary>
+        public static string Revealed(IMethodSymbol m) => "$reveal." + FunctionName(m.OriginalDefinition);
 
         public static string Ident(string s)
         {

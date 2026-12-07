@@ -47,7 +47,11 @@ is assumed, never in what is reported.
   handed) describe the library. They are checked against the real library by tests (`StubConformanceTests`,
   `QueryConformanceTests`), not proved. So is the model of Entity Framework Core: what a query's rows are, what the
   change tracker and transactions do, and what EF translates (checked against EF on SQLite and SQL Server by
-  `EfConformanceTests`; see [Entity Framework Core](entity-framework.md)). See N3.
+  `EfConformanceTests`; see [Entity Framework Core](entity-framework.md)). A library collection without a model
+  is changed only by a method that is handed it (not by one handed another object it is a view of, unless that is a
+  collection too). `Guid.NewGuid()` is taken to give a Guid
+  that no value of the program's, and no row of the database, held before: a collision of two random Guids is taken
+  for impossible. See N3.
 - **A6. Explicit trust.** `[Trusted]` bodies, `Spec.Assume`, the `Ieee` lemmas, `[TakesOwnership]` and
   `Spec.HandOver` are axioms by definition.
 - **A7. Options.** `--no-overflow` makes run-time integers mathematical, and a check profile (`--checks`) assumes the
@@ -89,7 +93,7 @@ holds, which CsVerify must (and does) meet.
 | Virtual calls | Behavioural subtyping (Liskov & Wing 1994) by specification inheritance (Dhara & Leavens 1996) | Every override is checked to require no more, promise no less, and stay within its base's frame |
 | Heap: one map per field; arrays as select/store | Burstall's component model, as in Bornat 2000; McCarthy's theory of arrays | Fields of different names never alias; a write updates one map |
 | `Spec.Modifies` / `Spec.Reads`, `Spec.Fresh` | Dynamic frames (Kassios 2006), as in Dafny | Writes are checked against the frame on entry; a function's value is kept only across changes disjoint from its reads |
-| `[Pure]` and `[GhostFunction]` definitions | Definitional extension: a function defined by a terminating recursion adds no theorems about old symbols (Shoenfield 1967). Unfolding one level per use is fuel (Amin, Leino & Rompf 2014), which loses completeness only | Every definition is proved total (CSV1011) and side-effect free (CSV0013), and is unfolded only within its precondition (CSV1012) |
+| `[Pure]` and `[GhostFunction]` definitions | Definitional extension: a function defined by a terminating recursion adds no theorems about old symbols (Shoenfield 1967). Unfolding one level per use is fuel (Amin, Leino & Rompf 2014), which loses completeness only; unfolding without fuel where the arguments are literals is the same paper's literal axiom, an instance of the definition | Every definition is proved total (CSV1011) and side-effect free (CSV0013), and is unfolded only within its precondition (CSV1012) |
 | Data records | The theory of algebraic data types (Barrett, Shikanian & Tinelli 2007): constructors injective, tags disjoint, size well-founded | The hierarchy is closed within the compilation (see N4) |
 | Permissions: `Spec.Acc`, single fields, array cells, predicates fold/unfold | Implicit dynamic frames (Smans, Jacobs & Piessens 2009) with fractional permissions (Boyland 2003), encoded as in Viper's Carbon (Müller, Schwerhoff & Summers 2016); abstract predicates (Parkinson & Bierman 2005) | Permission masks add up to at most one; predicate bodies self-frame (checked where declared); permissions are taken left to right |
 | Read shares | Counting permissions (Bornat, Calcagno, O'Hearn & Parkinson 2005) | Every share is the same ε; a view is whole only with all shares back |

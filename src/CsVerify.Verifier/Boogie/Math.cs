@@ -1,5 +1,7 @@
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
+using System.Numerics;
 using Microsoft.CodeAnalysis;
 
 namespace CsVerify.Verifier.Boogie
@@ -34,17 +36,32 @@ namespace CsVerify.Verifier.Boogie
     internal sealed class MLit : MExpr
     {
         public string Text;
+
+        /// <summary>Of an integer literal: its value.</summary>
+        public BigInteger? Number;
+
+        /// <summary>A number the program writes (KLit.Written).</summary>
+        public bool Written;
         public MLit(string text)
         {
             Text = text;
         }
 
+        /// <summary>An integer literal.</summary>
+        public static MLit Of(BigInteger n) =>
+            new MLit(n < 0 ? $"({n.ToString(CultureInfo.InvariantCulture)})" : n.ToString(CultureInfo.InvariantCulture)) { Number = n };
+
         public static MLit True => new MLit("true");
         public static MLit False => new MLit("false");
         public static MLit Null => new MLit("null");
-        public static MLit Zero => new MLit("0");
-        public static MLit One => new MLit("1");
-        public static MLit MinusOne => new MLit("(-1)");
+        public static MLit Zero => Of(0);
+        public static MLit One => Of(1);
+        public static MLit MinusOne => Of(-1);
+
+        /// <summary>The empty set of objects.</summary>
+        public const string NoObjectsText = "(lambda r$: Ref :: false)";
+        public static MLit NoObjects => new MLit(NoObjectsText);
+        public bool IsNoObjects => Text == NoObjectsText;
 
         /// <summary>A whole permission to a cell (Spec.Acc's, a write's).</summary>
         public static MLit FullPermission => new MLit("1.0");
@@ -146,6 +163,10 @@ namespace CsVerify.Verifier.Boogie
         public MExpr Range, Body;
         /// <summary>Its triggers, each one on its own (null: the solver's choice).</summary>
         public MExpr[] Trigger;
+        /// <summary>One quantifier block with the universal quantifier that is its body (KQuant.Block).</summary>
+        public bool Block;
+        /// <summary>Its weight for the solver (KQuant.Weight).</summary>
+        public int Weight;
 
         /// <summary>A quantifier of these parts, each already of its variable as index 0.</summary>
         public MQuant(bool forall, string type, MExpr range, MExpr body, MExpr[] trigger = null)
@@ -175,10 +196,10 @@ namespace CsVerify.Verifier.Boogie
         private static MQuant Quant(bool forall, string var, string type, MExpr body, MExpr range) => new MQuant(forall, type, Close(range, var), Close(body, var));
 
         /// <summary>Of the same kind and type as this, of these parts (each already of the variable as index 0).</summary>
-        public MQuant WithParts(MExpr range, MExpr body, MExpr[] trigger = null) => new MQuant(Forall, Type, range, body, trigger);
+        public MQuant WithParts(MExpr range, MExpr body, MExpr[] trigger = null) => new MQuant(Forall, Type, range, body, trigger) { Block = Block, Weight = Weight };
 
         /// <summary>A kernel quantifier at level 2, of these parts (each already of its variable as index 0).</summary>
-        public static MQuant Of(KQuant binder, MExpr range, MExpr body, MExpr[] trigger = null) => new MQuant(binder.Forall, binder.Type, range, body, trigger);
+        public static MQuant Of(KQuant binder, MExpr range, MExpr body, MExpr[] trigger = null) => new MQuant(binder.Forall, binder.Type, range, body, trigger) { Block = binder.Block, Weight = binder.Weight };
 
         /// <summary>A kernel quantifier at level 2, of these parts of its variable as this name (it opened at it): closed over it.</summary>
         public static MQuant Of(KQuant binder, string var, MExpr range, MExpr body, MExpr[] trigger = null) =>
@@ -510,10 +531,16 @@ namespace CsVerify.Verifier.Boogie
         public MExpr Array, Index, Value;
         public ITypeSymbol ArrayType;
         public SyntaxNode At, ArrayAt;
+        /// <summary>A memory cell (KStore.Memory): of its element type's own map, which no collection's storage is.</summary>
+        public bool Memory;
+
+        /// <summary>The map the cell is in: an array's storage, or memory's.</summary>
+        public string Map => Memory ? KernelTypes.ElementMap(KernelTypes.Sp(((IArrayTypeSymbol)ArrayType).ElementType)) : KernelTypes.Elements(ArrayType);
 
         /// <summary>A kernel store at level 2: of this cell, this value.</summary>
         public static MStore Of(KStore st, MExpr array, MExpr index, MExpr value) => new MStore
         {
+            Memory = st.Memory,
             Array = array,
             Index = index,
             Value = value,
@@ -717,6 +744,12 @@ namespace CsVerify.Verifier.Boogie
         public void AddMap(string map) => Maps.Add(map);
     }
 
+    /// <summary>A path of its own (KSide): what follows up to its end runs on a branch that ends there.</summary>
+    internal sealed class MSide : MStmt, IHeapStmt
+    {
+        public bool End;
+    }
+
     /// <summary>An await: other code may run, changing anything but the objects of these (confined) locals.</summary>
     internal sealed class MAwait : MStmt, IHeapStmt
     {
@@ -795,6 +828,9 @@ namespace CsVerify.Verifier.Boogie
 
         public void AddStmt(MStmt stmt) => Stmts.Add(stmt);
 
+        /// <summary>Is it where its graph's block begins: not a branch of it, nor a block made within it?</summary>
+        public bool Starts => Label == KBlock.Start(Ordinal);
+
         public static MBlock Of(string label, int ordinal, KJump jump = null) => new MBlock
         {
             Label = label,
@@ -849,6 +885,9 @@ namespace CsVerify.Verifier.Boogie
         public List<IHeapStmt> Stmts = new List<IHeapStmt>();
         public KJump Jump;
 
+        /// <summary>Is it where its graph's block begins: not a branch of it, nor a block made within it?</summary>
+        public bool Starts => Label == KBlock.Start(Ordinal);
+
         /// <summary>A level 2 block at level 3: its statements these.</summary>
         public static HBlock Of(MBlock b, List<IHeapStmt> stmts) => new HBlock
         {
@@ -864,19 +903,42 @@ namespace CsVerify.Verifier.Boogie
     }
 
     /// <summary>
-    /// At a loop head: the arrays the loop doesn't write (through a variable it doesn't change) are as they were when it
-    /// was entered; the program says which maps (none where the loop calls what writes arrays).
+    /// At a loop head: a loop keeps what it doesn't write. Of each map of the state, the objects allocated when the
+    /// loop was entered that none of its statements may write are as they were then. What a statement may write is its
+    /// own frame: a store's object, a callee's (its Spec.Modifies, or what its header says it keeps), a delegate's
+    /// ($frame). Heap reads the loop's statements; the program, which knows the callees, says what is kept.
     /// </summary>
     internal sealed class HLoopFrame : IHeapStmt
     {
         public int Head;
-        public List<MExpr> Writers = new List<MExpr>();
-        public HashSet<IMethodSymbol> Callees = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
-        public List<string> Maps = new List<string>();
+        /// <summary>A map written at an object (null: at any).</summary>
+        public List<(string map, MExpr at)> Stores = new List<(string, MExpr)>();
+        /// <summary>The calls in it; one of a constructor on the object it makes has no receiver here.</summary>
+        public List<(IMethodSymbol callee, MExpr receiver, MExpr[] args, bool known)> Calls = new List<(IMethodSymbol, MExpr, MExpr[], bool)>();
+        /// <summary>The delegates it calls, by signature.</summary>
+        public List<(MExpr called, string key)> Invokes = new List<(MExpr, string)>();
+        /// <summary>It runs code that may write anything (an await, a call of unknown code).</summary>
+        public bool Anything;
+        /// <summary>It may make objects: by its own statements, or by what it calls (the program says).</summary>
+        public bool Allocates;
+        /// <summary>The variables it assigns: a frame over one of them isn't the same at every iteration.</summary>
+        public HashSet<string> Assigned = new HashSet<string>();
+        /// <summary>What is kept: of a map, every object but these, these sets' and what these delegates' frames hold.</summary>
+        public List<Kept> Keeps = new List<Kept>();
 
-        public bool AddCallee(IMethodSymbol callee) => Callees.Add(callee);
-
-        public void AddWriter(MExpr writer) => Writers.Add(writer);
+        internal sealed class Kept
+        {
+            public string Map;
+            public List<MExpr> Objects = new List<MExpr>(), Sets = new List<MExpr>();
+            public List<(MExpr called, string key)> Delegates = new List<(MExpr, string)>();
+            /// <summary>
+            /// The loop writes the map only at Objects, each said of variables it doesn't assign: by stores, and by calls
+            /// of what makes no object and writes only its frame's. No delegate may write it, and no object made in the
+            /// loop has it written. Then the map at the head is the entry's with those rows as they are now, at every
+            /// object, said without a quantifier.
+            /// </summary>
+            public bool Exact = true;
+        }
     }
 
     /// <summary>On the way into a loop: the maps its frame keeps, as they are now.</summary>
@@ -892,7 +954,7 @@ namespace CsVerify.Verifier.Boogie
     internal sealed class HConfinedFrame : IHeapStmt
     {
         public int Head;
-        /// <summary>Each local (its Boogie name), with the maps the loop writes through it ("$M." for any of a collection's models).</summary>
+        /// <summary>Each local (its Boogie name), with the maps the loop writes through it (AnyModel for any of a collection's models).</summary>
         public Dictionary<string, HashSet<string>> Locals = new Dictionary<string, HashSet<string>>();
 
         public bool RemoveLocal(string key) => Locals.Remove(key);

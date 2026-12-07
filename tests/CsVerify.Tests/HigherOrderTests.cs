@@ -79,7 +79,7 @@ namespace CsVerify.Tests
         // a lambda that may change the list: what it is called with could be anything it put there
         [InlineData("CSV1029", C + "static void M(List<int> l) { Spec.Requires(Spec.Forall(0, l.Count, i => l[i] > 0)); var b = l.Exists(x => { Spec.Requires(x > 0); l.Add(0); return x > 1; }); } }")]
         // a lazy query, a lambda that may change the array, nothing known of the arguments: total
-        [InlineData("CSV1029", C + "static void M(int[] a) { Spec.Requires(Spec.Forall(0, a.Length, i => a[i] != 0)); var b = a.Where(x => { Spec.Requires(x != 0); return 10 / x > 1; }).ToList(); } }")]
+        [InlineData("CSV1029", C + "static IEnumerable<int> M(int[] a) { Spec.Requires(Spec.Forall(0, a.Length, i => a[i] != 0)); return a.Where(x => { Spec.Requires(x != 0); return 10 / x > 1; }); } }")]
         [InlineData("CSV1029", C + "static void M(int[] a) { Spec.Requires(a.Length > 0 && Spec.Forall(0, a.Length, i => a[i] != 0)); Array.ForEach(a, x => { Spec.Requires(x != 0); a[0] = 0; }); } }")]
         [InlineData("CSV1029", C + "static void M(int k) { Task.Run(() => { Spec.Requires(k > 0); }).Wait(); } }")]
         // a precondition that reads state can't be a Spec.Pre
@@ -89,6 +89,8 @@ namespace CsVerify.Tests
         // a library member that only reads changes what the code it runs changes: a lambda in sight that writes none keeps them
         [Theory]
         [InlineData(C + "static void M(int[] a) { Spec.Requires(Spec.Forall(0, a.Length, i => a[i] != 0)); var b = a.Any(x => { Spec.Requires(x != 0); return 10 / x > 1; }); var c = a.Count(x => { Spec.Requires(x != 0); return 10 / x > 1; }); } }")]
+        // (a query enumerated where it is made: its lambda is given the array's elements as they are there)
+        [InlineData(C + "static void M(int[] a) { Spec.Requires(Spec.Forall(0, a.Length, i => a[i] != 0)); var b = a.Where(x => { Spec.Requires(x != 0); return 10 / x > 1; }).ToList(); } }")]
         [InlineData(C + "static void M(int[] a, Cell c) { Spec.Requires(a.Length > 0); a[0] = 5; c.V = 3; var b = Array.Exists(a, x => x > 1); Spec.Assert(a[0] == 5); Spec.Assert(c.V == 3); } }")]
         [InlineData(C + "static void M(List<int> l, int[] a) { Spec.Requires(a.Length > 0 && l.Count > 0); a[0] = 5; var n = l.FindIndex(x => x > 2); Spec.Assert(a[0] == 5); Spec.Assert(l.Count > 0); } }")]
         public void ReadOnlyLibrary_Keeps(string code) => Assert.Empty(All(code));
