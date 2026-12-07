@@ -890,8 +890,8 @@ override only of the program's members, an abstract member's contract from its c
   must write nothing, and may call a helper of the program that builds the exception and writes nothing either
   (`Stored ?? throw Missing("phase")`). Left as code, known by its contract (none): one that reads itself; one whose
   arithmetic throws where it overflows (a `checked` operation, an integer's `/` or `%` by what may be zero or -1,
-  `Math.Abs`), which in code ends the path; one that reads a collection through an interface (a value of the whole
-  state: `[Pure]` makes it a function of the state); one whose expression isn't a specification's. A computed property that is none of these, in a contract,
+  `Math.Abs`), which in code ends the path; one whose expression isn't a specification's. One that reads a collection
+  through an interface is a function of the state (below, Functions of the state), as one marked `[Pure]` is. A computed property that is none of these, in a contract,
   is CSV1902, saying so; an abstract or virtual `[Pure]` member is a function of its contract alone (an
   override may answer the call), of the state (below, Functions of the state), with no definition; a call of one
   through its object, in code, assumes its result is the function's (as a call of Dafny's function is the function's
@@ -1767,7 +1767,7 @@ state, and its postconditions are axioms, as any function's:
 `f$C.Has(ly, maps, this, x) == lib$IReadOnlySet<int>.Contains($st(maps), hidden, hSeen[this], x)`. An application gives it
 the maps as they are (all of them, whatever the application's procedure reads), or a call frame's snapshots of them in
 `old(...)`. Its value is the same until something is written. A member taken as a function for its body alone (no
-`[Pure]`) that reads through an interface stays code.
+`[Pure]`) that reads through an interface is one of these too: `public bool HasRows => Rows.Count > 0;`.
 
 **Lifted arithmetic.** `+`, `-` and `*` of two nullable values of one integral type (`int? + int?`) are null where
 either is, else the operation of their values, checked as code's arithmetic is (the values 0 where either is null,

@@ -353,6 +353,49 @@ public sealed class Shelf
         }
 
         [Fact]
+        public void AMemberTakenAsAFunctionForItsBody_MayReadThroughAnInterface()
+        {
+            // (an expression function, with no [Pure]: of the state as one marked [Pure] is, where its expression reads
+            // through an interface)
+            var r = Harness.Verify(Common + @"
+public class Rack
+{
+    public IReadOnlyList<int> Rows { get; }
+    public IReadOnlySet<int> Seen { get; }
+    public Rack(IReadOnlyList<int> rows, IReadOnlySet<int> seen) { Rows = rows; Seen = seen; }
+    public bool HasRows => Rows.Count > 0;
+    public int Size => Rows.Count;
+    public bool Has(int x) => Seen.Contains(x);
+    public bool HasFirst => HasRows && Has(Rows[0]);
+    public static bool NonEmpty(IReadOnlyList<int> xs) => xs.Count > 0;
+
+    public int First() { Spec.Requires(HasRows); return Rows[0]; }
+    public void Uses(int x) { Spec.Requires(Has(x)); Spec.Assert(Seen.Contains(x)); }
+    public void InCode() { if (HasRows) { var f = First(); } }
+    public void Unfolds() { Spec.Requires(HasFirst); Spec.Assert(Seen.Contains(Rows[0])); }
+    public void OfAnArgument() { Spec.Requires(NonEmpty(Rows)); var f = Rows[0]; }
+    public void Kept() { var a = HasRows; Spec.Assert(a == HasRows); Spec.Assert(Size >= 0); }
+
+    public void AfterAWrite(List<int> other) { var a = Size; other.Add(1); Spec.Assert(a == Size); }
+    public void NotKnown() { Spec.Assert(HasRows); }
+    public void Unchecked() { var f = First(); }
+}
+public class Crate<T>
+{
+    public IReadOnlyList<T> Items { get; }
+    public Crate(IReadOnlyList<T> items) { Items = items; }
+    public bool Empty => Items.Count == 0;
+    public T Head() { Spec.Requires(!Empty); return Items[0]; }
+    public void Use() { if (!Empty) { var h = Head(); } }
+}");
+            foreach (var good in new[] { "Rack.First", "Rack.Uses", "Rack.InCode", "Rack.Unfolds", "Rack.OfAnArgument", "Rack.Kept", "Crate.Head", "Crate.Use" })
+                Assert.True(r[good].Verified, good + ": " + string.Join("; ", r[good].Diagnostics.Select(d => d.Message)));
+            foreach (var bad in new[] { "Rack.AfterAWrite", "Rack.NotKnown" })
+                Assert.Equal(new[] { "CSV1004" }, r.Errors(bad));
+            Assert.Equal(new[] { "CSV1001" }, r.Errors("Rack.Unchecked"));
+        }
+
+        [Fact]
         public void AVirtualPureMember_IsOneFunctionOfTheState_WhateverItsOverridesRead()
         {
             // (a member an override may answer takes the state, as an override that reads through an interface does: the

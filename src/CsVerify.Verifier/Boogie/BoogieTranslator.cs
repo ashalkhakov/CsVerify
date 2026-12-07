@@ -380,11 +380,7 @@ namespace CsVerify.Verifier.Boogie
                         bool defined;
                         try
                         {
-                            var body = Lowering.Signature(m, c, IsFunction, Literal, ContractOf).FunctionBody;
-                            var reads = new FunctionsCalled();
-                            reads.Visit(body);
-                            // (nor one that reads a collection through an interface: a value of the whole state)
-                            defined = body != null && !reads.WholeState;
+                            defined = Lowering.Signature(m, c, IsFunction, Literal, ContractOf).FunctionBody != null;
                         }
                         catch (NotTranslated)
                         {
