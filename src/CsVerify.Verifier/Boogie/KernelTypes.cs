@@ -1555,13 +1555,12 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>
         /// A class of the program whose objects are plain mutable state: not generic, not static, not a record (a data
         /// type), derived from object, with no virtual members, interfaces or overrides (which run code a call can't
-        /// see), and none of CsVerify's attributes on it or its fields ([Owned], [Invariant], locks, atomics, models).
+        /// see), and none of CsVerify's attributes on it or its fields but those HasSpecAttributes and MemberOfTheSubset
+        /// allow. An [Invariant] of one that is neither immutable nor [Owned] isn't used (HasObjectInvariant).
         /// </summary>
         public static bool IsClass(ITypeSymbol t) =>
             t is INamedTypeSymbol n && PlainClassOfTheProgram(n) && BaseOfTheSubset(n) && n.ContainingNamespace?.ToDisplayString() != SpecSymbols.Namespace &&
-            InterfacesOfTheSubset(n) && !SpecSymbols.IsContractsClass(n) && !HasSpecAttributes(n) && n.GetMembers().All(m => MemberOfTheSubset(n, m)) &&
-            // (an invariant of an [Owned] class travels with its view; any other's is an immutable object's, assumed of every one)
-            (SpecSymbols.IsOwned(n) || !HasInvariantMethods(n) || Immutable(n));
+            InterfacesOfTheSubset(n) && !SpecSymbols.IsContractsClass(n) && !HasSpecAttributes(n) && n.GetMembers().All(m => MemberOfTheSubset(n, m));
 
         /// <summary>
         /// A class declared in the program: not static, not a record but a sealed one that isn't data (a value object: an

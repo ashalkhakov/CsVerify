@@ -11,7 +11,7 @@ What "verified" claims, and the assumptions it rests on, are in [Soundness](soun
     - Virtual and interface calls, and library calls that can run user code, can't be checked against `Spec.Modifies`.
     - The frame rule for `[Pure]` functions follows at most 16 changes back.
     - Loops forget the fields they write for every object; restate what is kept in the invariant.
-  - **`[Invariant]` on an ordinary mutable class** (neither a data record, immutable nor `[Owned]`) is not used, with a warning.
+  - **`[Invariant]` on an ordinary mutable class** (neither a data record, immutable nor `[Owned]`) is not used, with a warning; the class is verified without it.
   - **Loops** that write owned fields, or move views, forget those fields and the tree roots for every object.
   - **`Own.Take` splits a tree imprecisely.** The container's other children stay with it, but which of their descendants went with the taken object is not tracked, so a call that touches either part may forget those.
   - **Proofs about trees can need a hint,** much like an ATS `prval` step: the unfolded fact stated where a child is taken out (`Spec.Assert(Size.Value == 1 + l.Size.Value + ...)`).

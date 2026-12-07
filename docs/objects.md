@@ -171,7 +171,7 @@ Verification is modular, with behavioural subtyping (Liskov), as in Dafny, Spec#
   - is proved where each constructor returns, and assumed wherever fields are read;
   - may not be relied on early: `this` may not escape a constructor before the invariant holds, nor may the constructor write a field after it has (CSV1015).
 
-An `[Invariant]` on a mutable class gets a warning and is not used. Use the immutable, `[Owned]` or Dafny `Valid()` style for those.
+An `[Invariant]` on a mutable class gets a warning and is not used: it is neither assumed nor proved, and the class is verified without it. Its method is still a predicate that contracts may name (`Spec.Requires(Ok())`, `Spec.Ensures(Ok())`), which is Dafny's `Valid()` style; the immutable and `[Owned]` styles are the ones where it is kept for you.
 
 **Dafny-style objects (dynamic frames).** For ordinary mutable classes, Dafny's `Valid()`/`Repr` idiom is available:
 - **The pieces.** An object keeps a ghost set of the objects it is made of, `Ghost<ObjSet> Repr`, which is erased like every ghost. `ObjSet` has `Empty`, `Of`, `Add`, `Union`, `Contains`, `IsSubsetOf` and `IsDisjointFrom`. A ghost `[GhostFunction] bool Valid()` states the object's invariant over `Repr`.

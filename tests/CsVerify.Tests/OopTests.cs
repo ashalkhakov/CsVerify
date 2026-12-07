@@ -99,6 +99,57 @@ public static class C {
         public void ImmutableClasses_KeepTheirInvariants() =>
             Assert.Empty(Errors("M", "static void M(Square s) { Spec.Assert(s.Side >= 0); }"));
 
+        /// <summary>#149: an [Invariant] of a mutable class isn't used (a warning says so); the class is verified without it.</summary>
+        [Fact]
+        public void AMutableClassWithAnInvariant_IsVerifiedWithoutIt()
+        {
+            var r = Harness.Verify(@"
+public sealed class Hall
+{
+    public int Seats { get; private set; }
+    public int Sold { get; private set; }
+
+    [Invariant] private bool Ok() => 0 <= Sold && Sold <= Seats;
+
+    public Hall(int seats) { Spec.Requires(seats >= 0); Spec.Ensures(Ok() && Sold == 0 && Seats == seats); Seats = seats; }
+
+    public bool Sell()
+    {
+        Spec.Requires(Ok());
+        Spec.Ensures<bool>(r => Ok() && Seats == Spec.Old(Seats) && r == (Spec.Old(Sold) < Seats) && Sold == Spec.Old(Sold) + (r ? 1 : 0));
+        if (Sold >= Seats) { return false; }
+        Sold++;
+        return true;
+    }
+
+    // (the predicate, stated: Dafny's Valid())
+    public int Left() { Spec.Requires(Ok()); Spec.Ensures<int>(r => r == Seats - Sold && r >= 0); return Seats - Sold; }
+    // (not assumed)
+    public int LeftOfAny() => Seats - Sold;
+    // (nor proved)
+    public void Oversell() { Spec.Requires(Seats < 1000); Sold = Seats + 1; }
+}
+public static class Use
+{
+    public static int Two(int seats)
+    {
+        Spec.Requires(seats >= 2);
+        Spec.Ensures<int>(r => r == seats - 2);
+        var h = new Hall(seats);
+        h.Sell();
+        h.Sell();
+        return h.Left();
+    }
+}");
+            Assert.Contains(r.Diagnostics, d => d.Id == "CSV1900" && d.Message.Contains("'Ok' is not used: Hall is mutable"));
+            Assert.DoesNotContain(r.Diagnostics, d => d.Id == "CSV1902");
+            foreach (var m in new[] { "Hall..ctor", "Sell", "Left", "Oversell", "Two" })
+            {
+                Assert.Empty(r.Errors(m));
+            }
+            Assert.Equal(new[] { "CSV1010" }, r.Errors("LeftOfAny"));
+        }
+
         [Fact]
         public void AConstructorMayLetThisEscape()
         {
