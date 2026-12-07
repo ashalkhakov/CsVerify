@@ -864,5 +864,127 @@ public static class T
             }
             Assert.Equal(new[] { "CSV1004" }, r.Errors("T.Counted"));
         }
+
+        private const string Zoo = @"using System.Collections.Generic;
+using System.Linq;
+public abstract class Animal { public int Legs { get; protected set; } }
+public sealed class Dog : Animal
+{
+    public int Age { get; }
+    public Dog(int age) { Spec.Ensures(Age == age); Age = age; }
+}
+public sealed class Cat : Animal { }
+public abstract record Shape;
+public sealed record Circle(int R) : Shape;
+public sealed record Square(int Side) : Shape;
+";
+
+        /// <summary>#147: OfType&lt;T&gt; is Where(x => x is T).Select(x => (T)x), over a sequence that doesn't say its elements' type.</summary>
+        [Fact]
+        public void OfType_KeepsTheElementsOfTheType_InOrder_AsThatType()
+        {
+            var r = Harness.Verify(Zoo + @"public sealed class Shelter
+{
+    private readonly List<Animal> animals = new();
+    public IEnumerable<Dog> Dogs => animals.OfType<Dog>();
+    public Dog? FirstPuppy() => Dogs.FirstOrDefault(d => d.Age < 1);
+    public int CountDogs() { Spec.Ensures<int>(r => 0 <= r && r <= animals.Count); return animals.OfType<Dog>().Count(); }
+    public void Admit(Animal a) { animals.Add(a); }
+    // (what it reads is the list as it is then)
+    public int AfterAdmit(Animal a)
+    {
+        var before = animals.OfType<Dog>().Count();
+        Admit(a);
+        var after = animals.OfType<Dog>().Count();
+        Spec.Assert(after == before);
+        return after;
+    }
+}
+public static class P
+{
+    public static void Mixed()
+    {
+        var mixed = new List<Animal> { new Dog(3), new Cat(), new Dog(0) };
+        var dogs = mixed.OfType<Dog>().ToList();
+        Spec.Assert(dogs.Count == 2);
+        Spec.Assert(dogs[0] == mixed[0] && dogs[1] == mixed[2]);
+        Spec.Assert(dogs[1].Age == 0);
+    }
+    public static void NoCatIsADog()
+    {
+        var mixed = new List<Animal> { new Dog(3), new Cat(), new Dog(0) };
+        var dogs = mixed.OfType<Dog>().ToList();
+        Spec.Assert(dogs.Count == 3);
+    }
+    public static void EachIsOne(List<Animal> xs)
+    {
+        var dogs = xs.OfType<Dog>().ToList();
+        Spec.Assert(dogs.Count <= xs.Count);
+        Spec.Assert(Spec.Forall(0, dogs.Count, i => dogs[i] != null));
+    }
+    public static void Composed(List<Animal> xs)
+    {
+        var old = xs.Where(a => a.Legs == 4).OfType<Dog>().Where(d => d.Age > 5).ToList();
+        Spec.Assert(Spec.Forall(0, old.Count, i => old[i].Age > 5));
+    }
+    public static int InALoop(List<Animal> xs)
+    {
+        Spec.Ensures<int>(r => 0 <= r && r <= 100);
+        int n = 0;
+        foreach (var d in xs.OfType<Dog>()) { Spec.Invariant(0 <= n && n <= 100); if (d.Age > 1 && n < 100) { n++; } }
+        return n;
+    }
+    public static void Records()
+    {
+        var xs = new List<Shape> { new Circle(1), new Square(2), new Circle(3) };
+        var circles = xs.OfType<Circle>().ToList();
+        Spec.Assert(circles.Count == 2 && circles[1].R == 3);
+    }
+    public static void NoSquareIsACircle()
+    {
+        var xs = new List<Shape> { new Circle(1), new Square(2), new Circle(3) };
+        Spec.Assert(xs.OfType<Square>().Count() == 2);
+    }
+    public static int OfAnArray(Shape[] xs) { Spec.Ensures<int>(r => r <= xs.Length); return xs.OfType<Circle>().Count(); }
+    // (a value as an object is a box of it: no element of the list)
+    public static int Boxes(List<object> xs) => xs.OfType<int>().Count();
+    public static int Values(List<int> xs) => xs.OfType<int>().Count();
+}");
+            Verifies(r, "Shelter.get_Dogs", "Shelter.FirstPuppy", "Shelter.CountDogs", "P.Mixed", "P.EachIsOne", "P.Composed", "P.InALoop", "P.Records", "P.OfAnArray");
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("AfterAdmit"));
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("NoCatIsADog"));
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("NoSquareIsACircle"));
+            Assert.Contains(r.Diagnostics, d => d.Id == "CSV1902" && d.Message.Contains("'P.Boxes' is not verified: a type test for int (a value type: its boxes aren't tested)"));
+            Assert.Contains(r.Diagnostics, d => d.Id == "CSV1902" && d.Message.Contains("'P.Values' is not verified: LINQ: a sequence of int read as objects"));
+        }
+
+        /// <summary>Cast&lt;T&gt; gives each element as a T, and throws where one isn't: up is free, down is to be shown.</summary>
+        [Fact]
+        public void Cast_GivesEachElementAsTheType_WhichEachMustBe()
+        {
+            var r = Harness.Verify(Zoo + @"public static class P
+{
+    public static void Up(List<Dog> ds)
+    {
+        var animals = ds.Cast<Animal>().ToList();
+        Spec.Assert(animals.Count == ds.Count);
+        Spec.Assert(Spec.Forall(0, ds.Count, i => animals[i] == ds[i]));
+    }
+    public static void Down(List<Animal> xs)
+    {
+        Spec.Requires(Spec.Forall(0, xs.Count, i => xs[i] is Dog));
+        var dogs = xs.Cast<Dog>().ToList();
+        Spec.Assert(dogs.Count == xs.Count);
+    }
+    public static int DownOfAny(List<Animal> xs) => xs.Cast<Dog>().Count();
+    public static int DownOfShapes(List<Shape> xs)
+    {
+        Spec.Requires(Spec.Forall(0, xs.Count, i => xs[i] is Circle));
+        return xs.Cast<Circle>().Count();
+    }
+}");
+            Verifies(r, "P.Up", "P.Down", "P.DownOfShapes");
+            Assert.Equal(new[] { "CSV1001" }, r.Errors("DownOfAny"));
+        }
     }
 }

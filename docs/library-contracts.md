@@ -222,7 +222,8 @@ public static T First<T>(IEnumerable<T> source, Func<T, bool> predicate)
 
 `Q.For(s, x => body)` is the body's elements for each x of s, one after another, `Q.If(c, q)` is q where c holds and
 nothing otherwise, and `Q.Yield(v)` is v alone; `Q.Count`, `Q.At`, `Q.Range`, `Q.Fold`, `Q.Scan`, `Q.Sort`/`Q.ThenSort`
-(stable) and `Q.Group(key, k => elements)` (a group: its key and its elements, one at least) are the rest. What a
+(stable), `Q.Group(key, k => elements)` (a group: its key and its elements, one at least) and `Q.Objects(s)` (a
+sequence that doesn't say its elements' type, `System.Collections.IEnumerable`, as one of objects) are the rest. What a
 body yields may itself be a comprehension or a group, one for each x (`GroupBy`'s groups, `GroupJoin`'s matches). A definition's Spec.Requires is where the member throws (proved at each call), and
 its Spec.Ensures are facts of its result (Min and Max are no larger, and no smaller, than every element: induction the
 solver would not do). The verifier reads a definition at what the call is given (Lowering.Linq): it puts the comprehension
@@ -232,6 +233,21 @@ used, so LINQ to Objects' order is kept), and compiles that into its encodings: 
 one after another for each nested For. The definitions are code that runs (`Q` is written without System.Linq), and
 `QueryConformanceTests` runs each against the member it defines on random inputs: the same elements in the same order,
 a throw exactly where its precondition fails, its Ensures holding. Adding a member is adding its definition there.
+
+`OfType` and `Cast` take a sequence that doesn't say its elements' type, so their definitions test and cast:
+
+```csharp
+public static IEnumerable<R> OfType<R>(System.Collections.IEnumerable source) =>
+    Q.For(Q.For(Q.Objects(source), x => Q.If(x is R, Q.Yield(x))), x => Q.Yield((R)x!));
+```
+
+which is `Where(x => x is R).Select(x => (R)x)`, as Dafny's `seq` of the `x as Dog` of the elements that are one.
+The reader has the elements at the type the call's source has them (`animals.OfType<Dog>()`: an `Animal` each), and
+`x is R` and `(R)x` at the type the call has for `R`: an instance of the class, or a case of the data type. A test
+for a type the source's elements already are is whether the element is null (`dogs.OfType<Animal>()`,
+`dogs.Cast<Animal>()`); `Cast`'s precondition is that every element is one or null (CSV1001 at the call, where the
+member would throw as it is enumerated). The elements must be references: a value as an object is a box of it, so
+`ints.OfType<int>()` and a test for a value type are not translated.
 
 A lambda a definition applies is checked where it is applied: on the element the comprehension binds, under the
 conditions before it. So `rows.Where(r => r.N != null).Select(r => r.N!.Value)` needs no precondition (what the
@@ -355,6 +371,8 @@ These make views too, read the same way:
   twice, in the order its enumerator gives, of which nothing else is known.
 - `Concat`, `Reverse`, `Append`, `Prepend`, `DefaultIfEmpty`, `TakeLast`, `SkipLast`, `TakeWhile`, `SkipWhile`,
   `Where` and `SelectMany` with an index, `Index`, and `Zip(other)` into tuples `(First, Second)`.
+- `OfType<T>()`: the elements that are a `T`, in order, each as one; `Cast<T>()`: each element as a `T`, which each
+  must be, or null (CSV1001). Of objects of the program's classes and data records.
 - `DistinctBy`, and the set operations `Union`, `Intersect`, `Except` (and their `By` forms): each value (key) once,
   in the order it first appears, by `EqualityComparer<T>.Default`.
 

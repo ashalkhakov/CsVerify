@@ -125,8 +125,23 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>Which elements of a comprehension are the first of their value (Q.Unseen), once for each comprehension.</summary>
         private readonly Dictionary<Qry, KAbs> _unseen = new Dictionary<Qry, KAbs>();
 
+        /// <summary>
+        /// The type the call has for a value a definition reads as an object: an element of a sequence that doesn't say
+        /// its elements' type (Q.Objects), which is of the type of the elements of the sequence the call gave.
+        /// </summary>
+        private readonly Dictionary<KExpr, ITypeSymbol> _elementTypes = new Dictionary<KExpr, ITypeSymbol>(ReferenceEqualityComparer.Instance);
+
+        private KExpr ElementOfType(KExpr element, ITypeSymbol declared, ITypeSymbol given)
+        {
+            if (declared?.SpecialType == SpecialType.System_Object && given != null && given.SpecialType != SpecialType.System_Object)
+            {
+                _elementTypes[element] = given;
+            }
+            return element;
+        }
+
         /// <summary>Q's constructs this reads: the comprehension's, a group, and a sequence's count and elements.</summary>
-        private static readonly HashSet<string> Constructs = new HashSet<string> { "For", "If", "Yield", "Empty", "Range", "Count", "At", "Sort", "ThenSort", "Fold", "Scan", "Unseen", "Group" };
+        private static readonly HashSet<string> Constructs = new HashSet<string> { "For", "If", "Yield", "Empty", "Range", "Count", "At", "Sort", "ThenSort", "Fold", "Scan", "Unseen", "Group", "Objects" };
 
         [ThreadStatic] private static Dictionary<IMethodSymbol, bool> _readable;
 
@@ -449,7 +464,8 @@ namespace CsVerify.Verifier.Boogie
                     _lambdaTerms[name] = lambda;
                     values.Add(new KVar(name));
                 }
-                else if (type is IArrayTypeSymbol || type is INamedTypeSymbol { Arity: 1 } && type.SpecialType != SpecialType.System_Nullable_T && !Scalar(type))
+                else if (type is IArrayTypeSymbol || type is INamedTypeSymbol { Arity: 1 } && type.SpecialType != SpecialType.System_Nullable_T && !Scalar(type) ||
+                         type.SpecialType == SpecialType.System_Collections_IEnumerable)
                 {
                     // (a call that is read by its definition too: its comprehension; any other source, its sequence)
                     var source = Unconverted(arg);
@@ -1022,13 +1038,14 @@ namespace CsVerify.Verifier.Boogie
                     var env = Captured();
                     var x = fn.Symbol.Parameters[0];
                     bool inTerm = TermOnly;
+                    var source = S(0);
                     return QueryTerm(new QFor
                     {
-                        Source = S(0),
+                        Source = source,
                         ElementType = element,
                         Body = e => InDefinition(env, () =>
                         {
-                            _boundParams[x] = e;
+                            _boundParams[x] = ElementOfType(e, x.Type, source.ElementType);
                             _termOnly += inTerm ? 1 : 0;
                             try
                             {
@@ -1204,7 +1221,21 @@ namespace CsVerify.Verifier.Boogie
                 case "Count":
                     return Compile(S(0), _defining.Peek().At).Length;
                 case "At":
-                    return Compile(S(0), _defining.Peek().At).Elem.At(A(1));
+                {
+                    var source = S(0);
+                    return ElementOfType(Compile(source, _defining.Peek().At).Elem.At(A(1)), m.ReturnType, source.ElementType);
+                }
+                // (a sequence as one of objects: the same one, where its elements are references; a value as an object is
+                // a box of it, a new object)
+                case "Objects":
+                {
+                    var objects = A(0);
+                    if (QryOf(objects)?.ElementType is not { } of || TypeOf(of) != "Ref")
+                    {
+                        throw new NotTranslated($"LINQ: a sequence of {QryOf(objects)?.ElementType?.ToDisplayString() ?? "values of a type not known"} read as objects");
+                    }
+                    return objects;
+                }
             }
             throw new NotTranslated("Q." + m.Name);
         }

@@ -69,6 +69,20 @@ namespace CsVerify.Verifier.Boogie
             {
                 return named;
             }
+            // (and a test for one of its type parameters, x is R, or a cast to one, (R)x: for the type the call has for it,
+            // of a value of the type the call has for that)
+            if (_defining.Count > 0 && e is IIsTypeOperation test && Resolve(test.TypeOperand) is ITypeSymbol tested && !SymbolEqualityComparer.Default.Equals(tested, test.TypeOperand))
+            {
+                var value = Spec(test.ValueOperand, result);
+                var isOne = InstanceOf(value, _elementTypes.TryGetValue(value, out var of) ? of : Resolve(test.ValueOperand.Type), tested);
+                return test.IsNegated ? Not(isOne) : isOne;
+            }
+            if (_defining.Count > 0 && e is IConversionOperation { IsImplicit: false, OperatorMethod: null } cast && Resolve(cast.Type) is ITypeSymbol target &&
+                !SymbolEqualityComparer.Default.Equals(target, cast.Type))
+            {
+                var value = Spec(cast.Operand, result);
+                return CastTo(value, _elementTypes.TryGetValue(value, out var of) ? of : Resolve(Unconverted(cast.Operand).Type), target, _defining.Peek().At);
+            }
             // (and the default of one of its type parameters: of the type the call has for it)
             if (_defining.Count > 0 && Unconverted(e) is IDefaultValueOperation none && Resolve(none.Type) is ITypeSymbol actual &&
                 !SymbolEqualityComparer.Default.Equals(actual, none.Type))
