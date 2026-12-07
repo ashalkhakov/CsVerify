@@ -439,7 +439,8 @@ namespace CsVerify.Verifier.Boogie
                 case IParenthesizedOperation: return ExprOfParenthesized(e);
                 case ISimpleAssignmentOperation: return ExprOfSimpleAssignment(e);
                 case IUnaryOperation: return ExprOfUnary(e);
-                case IBinaryOperation: return ExprOfBinary(e);
+                case IBinaryOperation: return ExprOfBinary(Operator.Of(e));
+                case ICompoundAssignmentOperation: return ExprOfCompoundAssignment(e);
                 case IArrayElementReferenceOperation: return ExprOfArrayElementReference(e);
                 case IIncrementOrDecrementOperation: return ExprOfIncrementOrDecrement(e);
                 case IArrayCreationOperation: return ExprOfArrayCreation(e);
@@ -959,27 +960,30 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
         }
 
         /// <summary>Expr of a binary: its forms, in order; any other as ExprOther.</summary>
-        private KExpr ExprOfBinary(IOperation e)
+        private KExpr ExprOfBinary(Operator x)
         {
-            switch (e)
+            switch (x)
             {
-                case IBinaryOperation bo when UserOperator(bo.OperatorMethod) && !bo.IsLifted:
+                case { } bo when UserOperator(bo.OperatorMethod) && !bo.IsLifted:
                     return OperatorCall(bo.OperatorMethod, bo.Syntax, bo.LeftOperand, bo.RightOperand);
-                case IBinaryOperation b when b.OperatorMethod == null && !(IsString(b.Type) && b.OperatorKind == BinaryOperatorKind.Add) && (InSubset(b.LeftOperand.Type) && InSubset(b.RightOperand.Type) ||
+                case { } b when b.OperatorMethod == null && !(IsString(b.Type) && b.OperatorKind == BinaryOperatorKind.Add) && (InSubset(b.LeftOperand.Type) && InSubset(b.RightOperand.Type) ||
                                              b.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals && (RefOperand(b.LeftOperand) || RefOperand(b.RightOperand))):
                     return Binary(b);
                 // (a string + something else, "line " + n: the other's text, ToString's, is a string not known)
-                case IBinaryOperation so when so.OperatorKind == BinaryOperatorKind.Add && IsString(so.Type) &&
+                case { } so when so.OperatorKind == BinaryOperatorKind.Add && IsString(so.Type) &&
                                               IsString(Unconverted(so.LeftOperand).Type) != IsString(Unconverted(so.RightOperand).Type):
                     return StringConcatenation(so);
-                case IBinaryOperation sb when IsString(sb.LeftOperand.Type) && IsString(sb.RightOperand.Type) &&
+                case { } sb when IsString(sb.LeftOperand.Type) && IsString(sb.RightOperand.Type) &&
                                              (sb.OperatorMethod == null || IsString(sb.OperatorMethod.ContainingType)) &&
                                              sb.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals or BinaryOperatorKind.Add:
                     return StringOperator(sb);
                 // (anonymous objects compared as objects: their references, not known (the kernel's values are one per contents))
-                case IBinaryOperation ac when ac.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals && AnonymousAsObject(ac.LeftOperand) && AnonymousAsObject(ac.RightOperand):
+                case { } ac when ac.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals && AnonymousAsObject(ac.LeftOperand) && AnonymousAsObject(ac.RightOperand):
                     return AnonymousObjectsCompared(ac);
-                default: return ExprOther(e);
+                // (a library's own operator of values, which the kernel has no model of: TimeSpan * double)
+                case { IsLifted: false, OperatorMethod: { } library } lb when LibraryOperatorOfValues(library, lb.LeftOperand, lb.RightOperand):
+                    return LibraryOperator(library, lb.LeftOperand, lb.RightOperand);
+                default: return ExprOther(x.Operation);
             }
         }
 
@@ -998,6 +1002,18 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             {
                 case IArrayElementReferenceOperation el when IsArray(el.ArrayReference.Type) && el.Indices.Length == 1:
                     return ArrayElement(el);
+                default: return ExprOther(e);
+            }
+        }
+
+        /// <summary>Expr of a compound assignment: its forms, in order; any other as ExprOther.</summary>
+        private KExpr ExprOfCompoundAssignment(IOperation e)
+        {
+            switch (e)
+            {
+                // (x += y as a value: assigned, as a statement assigns it, then its value)
+                case ICompoundAssignmentOperation ca when InSubset(ca.Type) && ca.Target is ILocalReferenceOperation or IParameterReferenceOperation or IFieldReferenceOperation or IArrayElementReferenceOperation:
+                    return AssignmentValue(ca);
                 default: return ExprOther(e);
             }
         }
@@ -1100,11 +1116,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                 Emit(KAssume.Of(NotNull(new KVar(q))));
                 return new KVar(q);
             }
-            // (a library's own operator of values, which the kernel has no model of: TimeSpan * double)
-            if (e is IBinaryOperation { IsLifted: false, OperatorMethod: { } binary } lb && LibraryOperatorOfValues(binary, lb.LeftOperand, lb.RightOperand))
-            {
-                return LibraryOperator(binary, lb.LeftOperand, lb.RightOperand);
-            }
+            // (a library's own operator of a value, which the kernel has no model of: -TimeSpan)
             if (e is IUnaryOperation { IsLifted: false, OperatorMethod: { } unary } lu && LibraryOperatorOfValues(unary, lu.Operand))
             {
                 return LibraryOperator(unary, lu.Operand);
@@ -1238,7 +1250,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             return new KVar(made);
         }
 
-        private KExpr AnonymousObjectsCompared(IBinaryOperation ac)
+        private KExpr AnonymousObjectsCompared(Operator ac)
         {
             Expr(Unconverted(ac.LeftOperand));
             Expr(Unconverted(ac.RightOperand));
@@ -1354,7 +1366,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             }
         }
 
-        private KExpr StringOperator(IBinaryOperation sb)
+        private KExpr StringOperator(Operator sb)
         {
             var v = Operands(sb.LeftOperand, sb.RightOperand);
             return RelationalStrings(sb, StringBinary(sb.OperatorKind, v[0], v[1]), v[0], v[1]);
@@ -1371,7 +1383,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             }
         }
 
-        private KExpr StringConcatenation(IBinaryOperation so)
+        private KExpr StringConcatenation(Operator so)
         {
             var stringLeft = IsString(Unconverted(so.LeftOperand).Type);
             var str = Expr(stringLeft ? so.LeftOperand : so.RightOperand);
@@ -1450,6 +1462,55 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             var t = Declare("t$" + _temps++, dobj.Type);
             Emit(KHavoc.Of(t));
             Emit(KAssume.Of(NotNull(new KVar(t))));
+            return new KVar(t);
+        }
+
+        /// <summary>
+        /// A binary operator applied to two operands: x op y, or the x op y that x op= y assigns (C# 12.21.4), at the
+        /// assignment's type.
+        /// </summary>
+        private sealed class Operator
+        {
+            public BinaryOperatorKind OperatorKind;
+            public IMethodSymbol OperatorMethod;
+            public bool IsLifted, IsChecked;
+            public IOperation LeftOperand, RightOperand, Operation;
+            public ITypeSymbol Type;
+            public SyntaxNode Syntax;
+
+            public static Operator Of(IOperation e) => e switch
+            {
+                IBinaryOperation b => new Operator
+                {
+                    OperatorKind = b.OperatorKind, OperatorMethod = b.OperatorMethod, IsLifted = b.IsLifted, IsChecked = b.IsChecked,
+                    LeftOperand = b.LeftOperand, RightOperand = b.RightOperand, Operation = b, Type = b.Type, Syntax = b.Syntax,
+                },
+                ICompoundAssignmentOperation c => new Operator
+                {
+                    OperatorKind = c.OperatorKind, OperatorMethod = c.OperatorMethod, IsLifted = c.IsLifted, IsChecked = c.IsChecked,
+                    LeftOperand = c.Target, RightOperand = c.Value, Operation = c, Type = c.Type, Syntax = c.Syntax,
+                },
+                _ => null,
+            };
+        }
+
+        /// <summary>What x op= y assigns: x op y, lowered as that binary expression is.</summary>
+        private KExpr Application(ICompoundAssignmentOperation ca)
+        {
+            // (through a conversion of the program's, x = (T)((U)x op y): the conversions are calls no operand stands for)
+            if (ca.InConversion.IsUserDefined || ca.OutConversion.IsUserDefined)
+            {
+                throw new NotTranslated("a compound assignment through a user-defined conversion");
+            }
+            var x = Operator.Of(ca);
+            return DataExprOfBinary(x) ?? ExprOfBinary(x);
+        }
+
+        private KExpr AssignmentValue(ICompoundAssignmentOperation ca)
+        {
+            var t = Declare("t$" + _temps++, ca.Type);
+            Emit(KAssign.Of(t, Application(ca)));
+            Assign(ca.Target, new KVar(t));
             return new KVar(t);
         }
 
@@ -1854,7 +1915,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             return KLit.Of(n, written: true);
         }
 
-        private KExpr Binary(IBinaryOperation b)
+        private KExpr Binary(Operator b)
         {
             var v = Operands(b.LeftOperand, b.RightOperand);
             var (l, r) = (v[0], v[1]);

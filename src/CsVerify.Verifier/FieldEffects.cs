@@ -510,26 +510,31 @@ namespace CsVerify.Verifier
             }
         }
 
+        /// <summary>The calls a binary operator applied stands for: the operator's own, and of a string made of an object, its ToString.</summary>
+        private void ImpliedByOperator(Direct d, BinaryOperatorKind kind, IMethodSymbol op, ITypeSymbol type, IOperation left, IOperation right)
+        {
+            AddOwn(d, op);
+            if (kind == BinaryOperatorKind.Add && type?.SpecialType == SpecialType.System_String && (op == null || op.ContainingType.SpecialType == SpecialType.System_String))
+            {
+                AddToString(d, left);
+                AddToString(d, right);
+            }
+        }
+
         /// <summary>The call an operation stands for, where it is one nobody wrote as a call.</summary>
         private void Implied(Direct d, IOperation op)
         {
             switch (op)
             {
                 case IBinaryOperation b:
-                    AddOwn(d, b.OperatorMethod);
-                    // (a string made of an object: its ToString)
-                    if (b.OperatorKind == BinaryOperatorKind.Add && b.Type?.SpecialType == SpecialType.System_String &&
-                        (b.OperatorMethod == null || b.OperatorMethod.ContainingType.SpecialType == SpecialType.System_String))
-                    {
-                        AddToString(d, b.LeftOperand);
-                        AddToString(d, b.RightOperand);
-                    }
+                    ImpliedByOperator(d, b.OperatorKind, b.OperatorMethod, b.Type, b.LeftOperand, b.RightOperand);
                     break;
                 case IUnaryOperation u:
                     AddOwn(d, u.OperatorMethod);
                     break;
+                // (x op= y: what x op y stands for)
                 case ICompoundAssignmentOperation ca:
-                    AddOwn(d, ca.OperatorMethod);
+                    ImpliedByOperator(d, ca.OperatorKind, ca.OperatorMethod, ca.Type, ca.Target, ca.Value);
                     break;
                 case IIncrementOrDecrementOperation id:
                     AddOwn(d, id.OperatorMethod);

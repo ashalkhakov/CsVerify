@@ -1732,7 +1732,16 @@ nullable one).
 
 **Lifted arithmetic.** `+`, `-` and `*` of two nullable values of one integral type (`int? + int?`) are null where
 either is, else the operation of their values, checked as code's arithmetic is (the values 0 where either is null,
-which can't overflow). Static properties' getters and setters are methods, as instance ones are.
+which can't overflow). `&`, `|` and `^` of two `bool?` are three-valued (C# 12.13.5): `&` is false where either is
+false, `|` true where either is true, else null where either is null, else the values'. Static properties' getters
+and setters are methods, as instance ones are.
+
+**Compound assignment.** `x op= y` is `x := x op y`, as Dafny's and Boogie's frontends desugar it: one lowering of
+a binary operator applied to two operands (`Lowering.Operator`) serves the binary expression and the compound
+assignment, so every operator the one has (a `bool`'s `|`, a string's `+`, a lifted one, a decimal's, a
+`DateTime`'s, the program's own, a library's) the other has. The assignment's type is the operator's result
+converted to the target's (`byte += int` is checked, or wraps, at `byte`); one through a user-defined conversion
+isn't translated. As an expression it is assigned to a variable of its own first, which is its value.
 
 `this` that the flow graph captures before a later operand that branches (`M(a ?? b)`, the receiver taken before
 the argument) is `this` where it is read, in a constructor and anywhere else.

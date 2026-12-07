@@ -1234,7 +1234,7 @@ namespace CsVerify.Verifier.Boogie
         /// == or != of strings in a database query's lambda, with SQL's nulls (UseRelationalNulls): where an operand that may
         /// be null (declared so, and not the literal null) is, unknown, for each comparison; else as it is.
         /// </summary>
-        private KExpr RelationalStrings(IBinaryOperation b, KExpr value, KExpr l, KExpr r)
+        private KExpr RelationalStrings(Operator b, KExpr value, KExpr l, KExpr r)
         {
             if (_inDatabase == 0 || KernelTypes.Ef?.RelationalNulls != true || !(b.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals))
             {

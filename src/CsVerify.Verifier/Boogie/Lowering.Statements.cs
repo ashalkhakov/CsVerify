@@ -554,9 +554,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 case ICompoundAssignmentOperation ca:
                 {
-                    var v = Operands(ca.Target, ca.Value);
-                    Assign(ca.Target, IsBitwise(ca.OperatorKind) && IsIntegral(ca.Type) ? Bitwise(ca.OperatorKind, v[0], v[1], ca.Type, inSpec: false)
-                                                                                         : Arith(Op(ca.OperatorKind), v[0], v[1], ca.Type, ca.Syntax, ca.IsChecked));
+                    Assign(ca.Target, Application(ca));
                     return;
                 }
                 default:

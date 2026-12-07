@@ -492,7 +492,7 @@ namespace CsVerify.Verifier.Boogie
                 case IBinaryOperation sb when IsString(sb.LeftOperand.Type) && IsString(sb.RightOperand.Type) &&
                                              (sb.OperatorMethod == null || IsString(sb.OperatorMethod.ContainingType)) &&
                                              sb.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals or BinaryOperatorKind.Add:
-                    return RelationalStrings(sb, StringBinary(sb.OperatorKind, Spec(sb.LeftOperand, result), Spec(sb.RightOperand, result)), Spec(sb.LeftOperand, result), Spec(sb.RightOperand, result));
+                    return RelationalStrings(Operator.Of(sb), StringBinary(sb.OperatorKind, Spec(sb.LeftOperand, result), Spec(sb.RightOperand, result)), Spec(sb.LeftOperand, result), Spec(sb.RightOperand, result));
                 // (two maps of one collection's model, or one and a constant map: as the storage has them)
                 case IBinaryOperation mb when mb.OperatorMethod != null && mb.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals &&
                                               SpecSymbols.IsCsVerifyType(mb.OperatorMethod.ContainingType, "Map`2") && (ModelMap(mb.LeftOperand) ?? ModelMap(mb.RightOperand)) is var (eqOf, eqModel) &&
