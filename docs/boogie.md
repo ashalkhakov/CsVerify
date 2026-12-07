@@ -325,6 +325,10 @@ that asks whether a name is a field's map or the cells', or what a model's row i
   as is a static one whose initializer makes an object, is a string literal or calls a method whose return type isn't
   nullable (a static one that starts null, `= null!`, promises nothing),
   unless it is `required`. A specification that reads one assumes it where it is evaluated.
+- A function's value has its type (Dafny's consequence axiom): a specification that applies a function whose result
+  type isn't nullable assumes the value isn't null, where the function is defined (its receiver not null, its
+  precondition holding), as code that calls it does. Not of `this` in its constructor, until it is built. So
+  `Spec.Requires(View.Contains(k))` is well-defined where `View` is a getter of a non-nullable type.
 - A local of non-nullable reference type has each write asserted not null (CSV1014).
 - An instance method is a procedure with `this` (not null, allocated) first; `o.M(...)` asserts `o != null`.
   A virtual call is a call of the static target's contract, which overrides are checked against (see Inheritance).
@@ -887,9 +891,11 @@ override only of the program's members, an abstract member's contract from its c
   (`Stored ?? throw Missing("phase")`). Left as code, known by its contract (none): one that reads itself; one whose
   arithmetic throws where it overflows (a `checked` operation, an integer's `/` or `%` by what may be zero or -1,
   `Math.Abs`), which in code ends the path; one that reads a collection through an interface (a value of the whole
-  state); one whose expression isn't a specification's. A computed property that is none of these, in a contract,
+  state: `[Pure]` makes it a function of the state); one whose expression isn't a specification's. A computed property that is none of these, in a contract,
   is CSV1902, saying so; an abstract or virtual `[Pure]` member is a function of its contract alone (an
-  override may answer the call), of every field the program names, with no definition;
+  override may answer the call), of the state (below, Functions of the state), with no definition; a call of one
+  through its object, in code, assumes its result is the function's (as a call of Dafny's function is the function's
+  value) where every override is `[Pure]`, and `base.M()`, the base's body, does not;
 - on `this`, a member whose override in this class (or a base) is sealed, or whose class is, is that override;
   a contract class's member is the member it specifies;
 - `Spec.Reads(R)` of a `[Pure]` member is Dafny's frame axiom: two memories that agree on every object in `R` give it
@@ -1006,6 +1012,9 @@ a new object is none of them.
 its contract alone for its callers (as an abstract member is), so they are Boogie's still; it may write what the
 effects analysis (`FieldEffects`) says it and its callees write (any field, where that says so), and every array
 unless it writes none (`MayWriteHeap`); a constructor, the fields of the new object it sets too, at that object only.
+A lemma or a ghost method whose body isn't translated (`Arith.MulMonotone`, a `[Trusted]` lemma) modifies nothing: its
+call is erased, so the state after it is the state before it (Dafny's `$Heap == old($Heap)` of a lemma), and what was
+read of the state before the call, a function of it or a collection behind an interface, is what it is after.
 The analysis reads what the code does, which is more than the calls written in it. A constructor runs its class's
 initializers and then the constructor it chains to (`this(...)`, or `base(...)`, written or not), so what those set
 and write, it sets and writes; a primary constructor and one nobody wrote are their initializers and their base's
@@ -1737,16 +1746,26 @@ function without a body, of the heap. Its postconditions are its axioms, where i
 maps read by their projections (`$st.$F.C.f(s)`). `$F.$M.Hidden` stands for the state of such objects, which no map of
 the program holds: it is not in `$st` (so a list interface's `$ocount` is not of it), a library call without a contract
 writes it at each such object it is handed (as it writes an unmodeled collection's `Version`), and a procedure of a
-stub's contract or of a body that isn't translated modifies it (not a lemma's or a ghost method's, which runs
+stub's contract or of a body that isn't translated modifies it (not a lemma's or a ghost method's, which modifies
 nothing). No `Spec.Modifies` frame is of it, as none is of what a library call changes. One function and one procedure per construction of
 the type (`lib$IReadOnlySet<int>.Contains`), as for a collection's members, since a contract names the type's other
 state functions (`TryGetValue`'s, `ContainsKey` and the indexer). Where one modeled collection of the subset implements
 the interface at these type arguments (found by matching: `Dictionary<K, V>` for
 `IReadOnlyCollection<KeyValuePair<K, V>>`) and its member is a function of its models, an axiom links them:
 `$coll(this) ==> lib$I.M(s, hidden, this, args) == lib$C.M(models, this, args)`, Dafny's override axiom. A member
-that an implementation in the program gives without `[Pure]` is no function: a call of it is a library call. A `[Pure]`
-member of the program whose body reads a state function, or a collection behind an interface, is a function of its
-contract alone, taking every map; a contract of it that reads one is CSV1902, since no map it takes is the state.
+that an implementation in the program gives without `[Pure]` is no function: a call of it is a library call.
+
+**Functions of the state.** A `[Pure]` member of the program that reads a state function, or a collection behind an
+interface, in its body or its contract is a function of the state, as Dafny's function that reads the heap takes the
+heap: it takes every map of the state (the arrays', each field's, each model's, and `$F.$M.Hidden`), so its axioms can
+name the state, `$st(h...)` of its parameters. So is one an override may answer (which reads what any of them might,
+and whose dispatch axiom equates it with each override's function, of the same maps), one with no definition whose
+declaration names such a collection, and one that calls a function of the state. Its body is its definition, of every
+state, and its postconditions are axioms, as any function's:
+`f$C.Has(ly, maps, this, x) == lib$IReadOnlySet<int>.Contains($st(maps), hidden, hSeen[this], x)`. An application gives it
+the maps as they are (all of them, whatever the application's procedure reads), or a call frame's snapshots of them in
+`old(...)`. Its value is the same until something is written. A member taken as a function for its body alone (no
+`[Pure]`) that reads through an interface stays code.
 
 **Lifted arithmetic.** `+`, `-` and `*` of two nullable values of one integral type (`int? + int?`) are null where
 either is, else the operation of their values, checked as code's arithmetic is (the values 0 where either is null,

@@ -335,7 +335,7 @@ namespace CsVerify.Verifier.Boogie
                 // callers have it (Signature), and its body is verified as the code it is)
                 try
                 {
-                    ofContractAlone = !DefinedBy(Spec(_contract.PureBody, null));
+                    DefinedBy(Spec(_contract.PureBody, null));
                 }
                 catch (NotTranslated) when (!SpecSymbols.IsPredicate(_m))
                 {
@@ -344,7 +344,7 @@ namespace CsVerify.Verifier.Boogie
             }
             else if (_isFunction(_m) && _contract.PureStatements != null && !Engine.IsOverridable(_m))
             {
-                ofContractAlone = !DefinedBy(PureStatements(_contract.PureStatements, 0));
+                DefinedBy(PureStatements(_contract.PureStatements, 0));
             }
             var heads = LoopHeads(cfg);
             foreach (var h in heads)
@@ -602,16 +602,13 @@ namespace CsVerify.Verifier.Boogie
             }
             FinallyEnds();
             LoopCauses();
-            // (a function of its contract alone is of the memory it takes: where its body reads a collection through an
-            // interface, whose value is of whatever is behind it, that must be the whole state)
-            if (ofContractAlone && _p.UsesState && KernelTypes.WholeStateFunction?.Invoke(_m) != true)
+            // (a function is of the memory it takes: where it reads a collection through an interface or a state
+            // function, whose value is of whatever is behind it, that must be the whole state)
+            bool readsState = ofContractAlone && _p.UsesState || _p.FunctionBody != null && OfWholeState(_p.FunctionBody);
+            readsState |= _isFunction(_m) && _m.DeclaringSyntaxReferences.Length > 0 && _p.Requires.Concat(_p.Ensures).Any(s => OfWholeState(s.Expr));
+            if (readsState && KernelTypes.WholeStateFunction?.Invoke(_m) != true)
             {
-                throw new NotTranslated("a [Pure] member whose expression reads a collection through an interface: a value of the whole state, which this function doesn't take");
-            }
-            // (nor does its contract read the state: a function's axioms are of the maps it takes, of which the state is none)
-            if (_isFunction(_m) && _m.DeclaringSyntaxReferences.Length > 0 && _p.Requires.Concat(_p.Ensures).Any(s => OfWholeState(s.Expr)))
-            {
-                throw new NotTranslated("a [Pure] member whose contract reads through an interface, a value of the whole state: without [Pure], it is a method with that contract");
+                throw new NotTranslated("a [Pure] member that reads through an interface, a value of the whole state, which this function doesn't take");
             }
             return _p;
         }

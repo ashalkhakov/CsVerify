@@ -940,10 +940,7 @@ namespace CsVerify.Verifier.Boogie
             }
             var r = Declare("t$" + _temps++, call.Type);
             Emit(KHavoc.Of(r));
-            // (a type parameter's, of a type argument not nullable: Dictionary<string, Item>'s GetOrAdd gives an Item)
-            bool argumentNotNull = m.OriginalDefinition.ReturnType is ITypeParameterSymbol && NotNullable(m.ReturnType) &&
-                                   !m.OriginalDefinition.GetReturnTypeAttributes().Any(a => a.AttributeClass?.Name == "MaybeNullAttribute");
-            if (IsNullable(call.Type) && (StaticChecks.IsNonNullableReturn(m) || argumentNotNull))
+            if (IsNullable(call.Type) && NotNullResult(m))
             {
                 Emit(KAssume.Of(NotNull(new KVar(r))));
                 // (an array of a type not nullable that the library hands back, Split's: none of what it holds is null, as it
@@ -1996,6 +1993,24 @@ namespace CsVerify.Verifier.Boogie
             {
                 CountFacts(callee, receiver, onThis, args, result, call.Syntax);
                 KindFact(callee, result, call.Syntax);
+            }
+            // (a [Pure] member an override may answer, called through its object: its value is the function's, as a call
+            // of Dafny's function is, each override's function being that of its own objects. Not base.M(), which is
+            // the base's body; nor where an override isn't [Pure], and so no function)
+            if (!list && _phase == 0 && result != null && boxed.Count == 0 && receiver != null && args.Length == callee.Parameters.Length &&
+                Engine.IsOverridable(callee) && _isFunction(callee.OriginalDefinition) && !Partial(callee.OriginalDefinition) &&
+                !callee.IsGenericMethod && !callee.ContainingType.IsGenericType && !(call.Instance?.Syntax is BaseExpressionSyntax) &&
+                (KernelTypes.OverridesOf?.Invoke(callee.OriginalDefinition) ?? Enumerable.Empty<IMethodSymbol>()).All(o => _contractOf?.Invoke(o.OriginalDefinition) is Contract { IsPure: true }))
+            {
+                Emit(KAssume.Of(Eq(new KVar(result), new KFnCall
+                {
+                    Callee = callee.OriginalDefinition,
+                    Receiver = receiver,
+                    ReceiverIsThis = onThis,
+                    ReceiverAt = call.Instance?.Syntax,
+                    Args = args,
+                    At = call.Syntax,
+                })));
             }
             foreach (var (_, rv) in refOuts)
             {

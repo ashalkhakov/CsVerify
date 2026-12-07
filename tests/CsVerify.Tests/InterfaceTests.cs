@@ -294,22 +294,150 @@ public sealed class F
         Spec.Assert(a == s.Contains(3));
     }
     public static int HowMany(IReadOnlySet<int> s, int[] xs) { Spec.Ensures<int>(r => r >= 0); return xs.Count(x => s.Contains(x)); }
-    // (a [Pure] member that reads through an interface is a function of its contract alone: its body isn't its definition;
-    // a method with a postcondition says what it gives)
-    public IReadOnlySet<int> Seen { get; private set; } = new HashSet<int>();
-    [Pure] public bool Has(int x) => Seen.Contains(x);
-    public bool HasIt(int x) { Spec.Ensures<bool>(r => r == Seen.Contains(x)); return Seen.Contains(x); }
-    [Pure] public bool Claims(int x) { Spec.Ensures<bool>(r => r == Seen.Contains(x)); return Seen.Contains(x); }
-    public void SameTwice(int x) { Spec.Assert(Has(x) == Has(x)); }
-    public void NotUnfolded(int x) { Spec.Requires(Has(x)); Spec.Assert(Seen.Contains(x)); }
-    public void ByItsContract(int x) { if (HasIt(x)) { Spec.Assert(Seen.Contains(x)); } }
     public static bool All(IReadOnlySet<int> s, int[] xs) { Spec.Ensures<bool>(r => r == Spec.Forall(0, xs.Length, i => s.Contains(xs[i]))); return xs.All(x => s.Contains(x)); }
+    // (a lemma's call runs nothing: the state after it is the state before it, as Dafny's lemma leaves the heap)
+    public static void AcrossALemma(IReadOnlySet<int> s, int i) { Spec.Requires(0 <= i && i <= 1000); var a = s.Contains(1); Arith.MulMonotone(i, i, 1000, 1000); Spec.Assert(a == s.Contains(1)); }
 }");
-            foreach (var good in new[] { "F.ALoopThatReads", "F.HowMany", "F.All", "F.Has", "F.HasIt", "F.SameTwice", "F.ByItsContract" })
+            foreach (var good in new[] { "F.ALoopThatReads", "F.HowMany", "F.All", "F.AcrossALemma" })
                 Assert.True(r[good].Verified, good + ": " + string.Join("; ", r[good].Diagnostics.Select(d => d.Message)));
-            foreach (var bad in new[] { "F.ThroughAHolder", "F.AnotherSetChanges", "F.AFieldWrite", "F.ALoopThatWrites", "F.NotUnfolded" })
+            foreach (var bad in new[] { "F.ThroughAHolder", "F.AnotherSetChanges", "F.AFieldWrite", "F.ALoopThatWrites" })
                 Assert.Equal(new[] { "CSV1004" }, r.Errors(bad));
-            Assert.Contains(r["F.Claims"].Diagnostics, d => d.Id == "CSV1902" && d.Message.Contains("whose contract reads through an interface"));
+        }
+
+        [Fact]
+        public void PureMembers_ThatReadThroughAnInterface_AreFunctionsOfTheState()
+        {
+            // (Dafny's function that reads the heap takes the heap: one that reads through an interface takes the state,
+            // every map of it, and its body is its definition, of every state)
+            var r = Harness.Verify(Common + @"
+public sealed class Shelf
+{
+    public IReadOnlySet<int> Seen { get; }
+    public IReadOnlyList<int> Rows { get; }
+    public IReadOnlyDictionary<string, int> Prices { get; }
+    public int Limit;
+    public Shelf(IReadOnlySet<int> seen, IReadOnlyList<int> rows, IReadOnlyDictionary<string, int> prices) { Seen = seen; Rows = rows; Prices = prices; }
+
+    [Pure] public bool Has(int x) => Seen.Contains(x);
+    [Pure] public bool HasBoth(int x, int y) => Has(x) && Has(y);
+    [Pure] public bool Full => Rows.Count >= Limit;
+    [Pure] public int First() { Spec.Requires(Rows.Count > 0); return Rows[0]; }
+    [Pure] public bool Priced(string k) { Spec.Ensures<bool>(r => r == Prices.ContainsKey(k)); return Prices.ContainsKey(k); }
+    [Pure] public static bool Any(IReadOnlySet<int> s, int x) => s.Contains(x);
+
+    public void Unfolds(int x, int y) { if (Seen.Contains(x) && Seen.Contains(y)) { Spec.Assert(HasBoth(x, y)); } }
+    public void Folds(int x) { if (Has(x)) { Spec.Assert(Seen.Contains(x)); } }
+    public bool ByContract(int x) { Spec.Ensures<bool>(r => r == Has(x)); return Seen.Contains(x); }
+    public void Needs(int x) { Spec.Requires(Has(x)); Spec.Assert(Any(Seen, x)); }
+    public void CallsNeeds(int x) { if (Seen.Contains(x)) { Needs(x); } }
+    public void FullByCount() { Spec.Requires(Rows.Count >= Limit); Spec.Assert(Full); }
+    public int FirstRow() { Spec.Requires(Rows.Count > 0); Spec.Ensures<int>(r => r == First()); return Rows[0]; }
+    public void PricedBy(string k) { Spec.Requires(Prices.ContainsKey(k)); Spec.Assert(Priced(k)); }
+    public void Twice(int x) { var a = Has(x); var b = Has(x); Spec.Assert(a == b); }
+    public void AcrossALemma(int x, int i) { Spec.Requires(0 <= i && i <= 1000); var a = Has(x); Arith.MulMonotone(i, i, 1000, 1000); Spec.Assert(a == Has(x)); }
+    public void InALoop(int n) { Spec.Requires(Has(1)); for (int i = 0; i < n; i++) { Spec.Invariant(Has(1)); } Spec.Assert(Seen.Contains(1)); }
+
+    // (of the state: unknown again after a write, and of another object)
+    public void AfterAWrite(int x) { var a = Has(x); Limit = 3; Spec.Assert(a == Has(x)); }
+    public void NotKnown(int x) { Spec.Assert(Has(x)); }
+    public void FirstUnchecked() { var f = First(); }
+    public void Other(int x, Shelf o) { Spec.Requires(Has(x)); Spec.Assert(o.Has(x)); }
+    public void ALoopThatWrites(int n) { Spec.Requires(Has(1)); for (int i = 0; i < n; i++) { Limit = i; } Spec.Assert(Has(1)); }
+}");
+            foreach (var good in new[] { "Shelf.Has", "Shelf.HasBoth", "Shelf.First", "Shelf.Priced", "Shelf.Any", "Shelf.Unfolds", "Shelf.Folds", "Shelf.ByContract", "Shelf.Needs", "Shelf.CallsNeeds",
+                                         "Shelf.FullByCount", "Shelf.FirstRow", "Shelf.PricedBy", "Shelf.Twice", "Shelf.AcrossALemma", "Shelf.InALoop" })
+                Assert.True(r[good].Verified, good + ": " + string.Join("; ", r[good].Diagnostics.Select(d => d.Message)));
+            foreach (var bad in new[] { "Shelf.AfterAWrite", "Shelf.NotKnown", "Shelf.Other", "Shelf.ALoopThatWrites" })
+                Assert.Equal(new[] { "CSV1004" }, r.Errors(bad));
+            Assert.Equal(new[] { "CSV1001" }, r.Errors("Shelf.FirstUnchecked"));
+        }
+
+        [Fact]
+        public void AVirtualPureMember_IsOneFunctionOfTheState_WhateverItsOverridesRead()
+        {
+            // (a member an override may answer takes the state, as an override that reads through an interface does: the
+            // dispatch axiom equates functions of the same maps. Called through its object in code, its value is the
+            // function's, as a call of Dafny's function is; base.M() is the base's body, and no function of this object)
+            var r = Harness.Verify(Common + @"
+public abstract class Rule
+{
+    [Pure] public abstract bool Allows(int x);
+}
+public sealed class Positive : Rule
+{
+    [Pure] public override bool Allows(int x) => x > 0;
+}
+public sealed class Listed : Rule
+{
+    private readonly HashSet<int> own = new HashSet<int>();
+    public IReadOnlySet<int> Seen { get; }
+    public Listed(IReadOnlySet<int> seen) { Seen = seen; }
+    [Pure] public override bool Allows(int x) => Seen.Contains(x);
+    public void Put(int x) { own.Add(x); }
+}
+public class Basis
+{
+    [Pure] public virtual int Weight() { Spec.Ensures<int>(r => r >= 0); return 0; }
+    public void Same() { var a = Weight(); Spec.Assert(a == Weight()); }
+    public void AnOverrideMayAnswer() { var a = Weight(); Spec.Assert(a == 0); }
+}
+public class Raised : Basis
+{
+    [Pure] public override int Weight() { Spec.Ensures<int>(r => r >= 0); return 1; }
+    public void ThroughBase() { var b = base.Weight(); Spec.Assert(b == Weight()); }
+    public void ThroughBaseByContract() { var b = base.Weight(); Spec.Assert(b >= 0); }
+}
+public static class Use
+{
+    [Pure] public static bool Both(Rule a, Rule b, int x) => a.Allows(x) && b.Allows(x);
+    public static void Direct(Positive e) { Spec.Assert(e.Allows(4)); }
+    public static void Required(Rule a, Rule b, int x) { Spec.Requires(a.Allows(x) && b.Allows(x)); Spec.Assert(Both(a, b, x)); }
+    public static void Tested(Rule a, Rule b, int x) { if (a.Allows(x) && b.Allows(x)) { Spec.Assert(Both(a, b, x)); } }
+    public static void Kept(Rule a, int x) { var v = a.Allows(x); Spec.Assert(v == a.Allows(x)); }
+    public static void Unknown(Rule a, int x) { Spec.Assert(a.Allows(x)); }
+    public static void AfterAWrite(Rule a, Listed l, int x) { var v = a.Allows(x); l.Put(x); Spec.Assert(v == a.Allows(x)); }
+}");
+            foreach (var good in new[] { "Positive.Allows", "Listed.Allows", "Basis.Same", "Raised.ThroughBaseByContract", "Use.Both", "Use.Direct", "Use.Required", "Use.Tested", "Use.Kept" })
+                Assert.True(r[good].Verified, good + ": " + string.Join("; ", r[good].Diagnostics.Select(d => d.Message)));
+            foreach (var bad in new[] { "Basis.AnOverrideMayAnswer", "Raised.ThroughBase", "Use.Unknown", "Use.AfterAWrite" })
+                Assert.Equal(new[] { "CSV1004" }, r.Errors(bad));
+        }
+
+        [Fact]
+        public void AFunctionsValue_HasItsType_InASpecification()
+        {
+            // (Dafny's consequence axiom: a function's value has its type. Here, not null where its type says so, where
+            // the function is defined; not of a constructor's own object before its fields are set)
+            var r = Harness.Verify(Common + @"
+public sealed class Tray
+{
+    private readonly HashSet<int> own = new HashSet<int>();
+    private string label;
+    public IReadOnlySet<int> View => own;
+    [Pure] public string Label => label;
+    [Pure] public static string LabelOf(Tray t) => t.label;
+    public Tray() { label = ""a""; }
+    public void ByGetter(int k) { Spec.Requires(View.Contains(k)); }
+    public void Named() { Spec.Assert(Label != null); Spec.Assert(LabelOf(this) != null); }
+    public static void Each(Tray[] ts) { Spec.Requires(Spec.Forall(0, ts.Length, i => ts[i] != null)); Spec.Assert(Spec.Forall(0, ts.Length, i => ts[i].Label != null)); }
+    public static void OfNull(Tray? t) { Spec.Assert(t == null || t.Label != null); }
+}
+public sealed class Early
+{
+    private string label;
+    [Pure] public string Label => label;
+    public Early() { Spec.Assert(Label != null); label = ""a""; }
+}
+public sealed class EarlyOf
+{
+    private string label;
+    [Pure] public static string LabelOf(EarlyOf t) => t.label;
+    public EarlyOf() { Spec.Assert(LabelOf(this) != null); label = ""a""; }
+}");
+            foreach (var good in new[] { "Tray.ByGetter", "Tray.Named", "Tray.Each", "Tray.OfNull" })
+                Assert.True(r[good].Verified, good + ": " + string.Join("; ", r[good].Diagnostics.Select(d => d.Message)));
+            foreach (var bad in new[] { "Early..ctor", "EarlyOf..ctor" })
+                Assert.Equal(new[] { "CSV1004" }, r.Errors(bad));
         }
     }
 }

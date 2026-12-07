@@ -100,21 +100,14 @@ namespace CsVerify.Verifier.Boogie
         /// A function's body is its definition. One that may throw (Partial) is defined where it doesn't: its domain,
         /// which its procedure, where it returns, was in.
         /// </summary>
-        private bool DefinedBy(KExpr body)
+        private void DefinedBy(KExpr body)
         {
-            // (one that reads the whole state, a collection behind an interface or a state function: of its contract
-            // alone, as no function takes the whole state by its definition)
-            if (body != null && !SpecSymbols.IsPredicate(_m) && OfWholeState(body))
-            {
-                return false;
-            }
             _p.FunctionBody = body;
             if (body != null && !SpecSymbols.IsPredicate(_m) && Partial(_m))
             {
                 _p.Partial = true;
                 _p.AddEnsures(KSpec.Of(new KOp("$domain", body), _contract.Declaration ?? _decl));
             }
-            return true;
         }
 
         /// <summary>A read of the whole state: of a collection behind an interface, of a state function.</summary>
@@ -132,7 +125,7 @@ namespace CsVerify.Verifier.Boogie
         }
 
         /// <summary>Does an expression read the whole state?</summary>
-        private static bool OfWholeState(KExpr e)
+        internal static bool OfWholeState(KExpr e)
         {
             var reads = new WholeStateReads();
             reads.Visit(e);

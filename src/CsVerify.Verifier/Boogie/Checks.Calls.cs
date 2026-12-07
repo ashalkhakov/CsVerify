@@ -419,6 +419,7 @@ namespace CsVerify.Verifier.Boogie
                     {
                         frame.AddOldGlobal(map);
                     }
+                    frame.OldState |= f.Callee != null && KernelTypes.WholeStateFunction?.Invoke(f.Callee) == true;
                     return f.ReadingMapsAt($"s{frame.Id}", ArgsBefore(f, frame));
                 case MFnApp f:
                     return f.AsPlain(ArgsBefore(f, frame));

@@ -158,6 +158,8 @@ Verification is modular, with behavioural subtyping (Liskov), as in Dafny, Spec#
   - **Overrides are queries too.** An override of a `[Pure]` member is `[Pure]` itself, and the analyzer checks its body.
   - **Postconditions.** An override's extra postconditions hold for instances of its class.
   - **Bodies.** Its body defines the query only where it is the one that runs, a `sealed` override, for instances of its class. So after `Shape s = new Square(3)`, `s.Area() == 9` is provable.
+  - **In code.** A call of a query through its object has the query's value: after `var v = rule.Allows(x);`, `v == rule.Allows(x)` holds in a specification until something the query reads is written. `base.Area()` runs the base's body, and is known by its contract.
+  - **What it reads.** A query an override may answer is a function of the whole state, since an override may read anything, a collection behind an interface included (`InterfaceTests.AVirtualPureMember_IsOneFunctionOfTheState_WhateverItsOverridesRead`).
 - **Dynamic types.**
   - **What is known.** A value of a static type is an instance of it and its supertypes, and an object made by `new C()` is exactly a `C`.
   - **Disjointness.** Unrelated classes share no instances (single inheritance), and neither do a sealed class and anything not above it.

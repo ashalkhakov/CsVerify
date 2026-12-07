@@ -917,7 +917,7 @@ namespace CsVerify.Verifier.Boogie
                         _stateWritten = false;
                     }
                 }
-                return _stateReads == 0 ? s : $"(var {StateNow} := {State}; {s})";
+                return _stateReads == 0 ? s : $"(var {StateNow} := {StateAt(cx)}; {s})";
             }
             finally
             {
@@ -988,7 +988,7 @@ namespace CsVerify.Verifier.Boogie
                         parts.AddRange(own.Select(o => f.MapsAt != null ? $"{MapAt(o.map, f, cx)}[{E(f.Args[o.arg], cx)}]" : Elements(o.map, f.Args[o.arg], cx)));
                     }
                     // (one that reads the boxes' map only at its own arrays takes their rows, above, not the map)
-                    parts.AddRange(f.Fields.Where(map => map != BoxItems || own == null).Select(map => MapAt(map, f, cx)));
+                    parts.AddRange(FieldsOf(f).Where(map => map != BoxItems || own == null).Select(map => MapAt(map, f, cx)));
                     parts.AddRange(f.Args.Select(a => E(a, cx)));
                     var applied = $"{f.Function}({string.Join(", ", parts)})";
                     // (Dafny's: a function's application to literals alone is a literal, so one applied to it unfolds too)
@@ -1142,7 +1142,7 @@ namespace CsVerify.Verifier.Boogie
                             _namedState = true;
                             if (_stateElsewhere > 0 || _stateWritten)
                             {
-                                return State;
+                                return StateAt(cx);
                             }
                             _stateReads++;
                             return StateNow;
@@ -1793,6 +1793,17 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>This state, as delegates take it.</summary>
         private string State => $"$st({string.Join(", ", _stateMaps.Select(m => m.Name))})";
+
+        /// <summary>The state where it is read: in a function's axioms, of the maps the function takes, which are all of it.</summary>
+        private string StateAt(Context cx) => cx.InFunction ? $"$st({string.Join(", ", _stateMaps.Select(m => Map(m.Name, cx)))})" : State;
+
+        /// <summary>The state's maps a function of it takes, the arrays' aside: every field's and model's, and what the kernel has no model of.</summary>
+        public List<string> StateFields =>
+            _stateMaps.Select(m => m.Name).Where(x => !IsElementMap(x)).Concat(_modelTypes.ContainsKey(HiddenMap) ? new[] { HiddenMap } : new string[0])
+                .OrderBy(x => x, System.StringComparer.Ordinal).ToList();
+
+        /// <summary>The maps a function's application gives it: the state's, of a function of the state (which may have grown since the application was made).</summary>
+        private List<string> FieldsOf(MFnApp f) => f.Callee != null && KernelTypes.WholeStateFunction?.Invoke(f.Callee) == true ? StateFields : f.Fields;
 
         /// <summary>
         /// The collections' models: maps as fields are (a size never negative, what an integer's holds in its range); and

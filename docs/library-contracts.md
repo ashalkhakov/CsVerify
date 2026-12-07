@@ -227,7 +227,9 @@ after `IReadOnlySet<int> s = h;`, `s.Contains(1)` is `h.Contains(1)`. The indexe
 interface's. `ISet<T>`'s writes (`Add`, `Remove`, `UnionWith`) are calls without a contract, which may change
 anything. What a copy of a set behind an interface holds (`new HashSet<int>(Seen)`) is not said, since the comparer of
 what is behind it is unknown; a copy of a `HashSet<T>` holds what that one holds
-(`InterfaceTests.SetsAndDictionaries_AreRead_ThroughTheirInterfaces`).
+(`InterfaceTests.SetsAndDictionaries_AreRead_ThroughTheirInterfaces`). A `[Pure]` member of yours that reads one
+(`[Pure] bool Has(int x) => Seen.Contains(x)`) is a function of the state as well, defined by its body, and may state a
+contract that reads it. A lemma's call changes nothing, so what a query answered before it, it answers after.
 
 **LINQ's definitions.** LINQ is not specified with contracts but defined: each `System.Linq.Enumerable` member
 (and `List`'s predicate methods) has a definition in `CsVerify.Bcl` (`src/CsVerify.Spec/Bcl/Linq.cs`), a method of a

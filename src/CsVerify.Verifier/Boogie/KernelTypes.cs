@@ -988,7 +988,7 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>May a value of this type's ToString change something of the program's (the Engine's effects analysis)?</summary>
         [System.ThreadStatic] public static System.Func<ITypeSymbol, bool> StringOfWrites, HandsOver;
 
-        /// <summary>A function that reads a collection behind an interface, so takes the whole state (BoogieTranslator.ReadsWholeState).</summary>
+        /// <summary>A function of the state, which takes every map of it (BoogieTranslator.TakesState).</summary>
         [System.ThreadStatic] public static System.Func<IMethodSymbol, bool> WholeStateFunction;
         /// <summary>The semantic model of a tree of the program's (the Engine's, made once).</summary>
         [System.ThreadStatic] public static System.Func<SyntaxTree, SemanticModel> TreeModel;
@@ -1803,6 +1803,12 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>A non-nullable reference type, in an enabled nullable context (an oblivious one promises nothing).</summary>
         /// (Not a type parameter's: where T : class may be instantiated with K?.)
         public static bool NotNullable(ITypeSymbol t) => IsGhost(t) ? NotNullable(GhostOf(t)) : t.IsReferenceType && t.NullableAnnotation == NullableAnnotation.NotAnnotated && !(t is ITypeParameterSymbol);
+
+        /// <summary>A member whose result is never null: by its type, or a type parameter's by its type argument (Dictionary&lt;string, Item&gt;'s GetOrAdd gives an Item).</summary>
+        public static bool NotNullResult(IMethodSymbol m) =>
+            StaticChecks.IsNonNullableReturn(m) ||
+            m.OriginalDefinition.ReturnType is ITypeParameterSymbol && NotNullable(m.ReturnType) &&
+            !m.OriginalDefinition.GetReturnTypeAttributes().Any(a => a.AttributeClass?.Name == "MaybeNullAttribute");
 
         /// <summary>
         /// A parameter not null: of a non-nullable type, or oblivious (a nullable-disabled context's) where a method it
