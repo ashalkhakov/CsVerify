@@ -1186,7 +1186,7 @@ CSV1001): a key is one it has, never null; a value isn't known. `Keys.Count` and
 `Values.Count` are its `Count`.
 
 Through their interfaces (`IList<T>`, `IReadOnlyList<T>`, `ICollection<T>`, `IReadOnlyCollection<T>`, and a set's,
-`IReadOnlySet<T>` and `ISet<T>`, whose `Contains` is the `HashSet`'s where it is one), a collection is
+`IReadOnlySet<T>` and `ISet<T>`, whose queries are state functions, below), a collection is
 a reference of one of three kinds: an array (`$arr`), a modeled collection (`$coll`: a `List`'s, or another's whose
 `Count` is `Size`), or anything else; a conversion from an array or a collection says which, and a value of an array's
 or a modeled collection's type is one wherever it comes from: one made, a parameter, a result, a field (its map's
@@ -1729,6 +1729,24 @@ unknown there, with a warning (CSV1900), and so is a computed property's that is
 stub a proof assumes is listed with the method. In a specification, `a ?? b` is `a`
 where it isn't null (a nullable value's value), and `a?.m` null where `a` is, else `m` of it (a value made a
 nullable one).
+
+**State functions.** A `[Pure]` stub of an instance member of an object the kernel has no model of (a library class
+that is no collection, a library's interface; not one the kernel reads itself, a collection interface's `Count` and
+indexer) is a function `lib$T.M(s: St, hidden: [Ref]int, this, args)`, applied to `$st(...)` and `$F.$M.Hidden`: Dafny's
+function without a body, of the heap. Its postconditions are its axioms, where its preconditions hold, with the state's
+maps read by their projections (`$st.$F.C.f(s)`). `$F.$M.Hidden` stands for the state of such objects, which no map of
+the program holds: it is not in `$st` (so a list interface's `$ocount` is not of it), a library call without a contract
+writes it at each such object it is handed (as it writes an unmodeled collection's `Version`), and a procedure of a
+stub's contract or of a body that isn't translated modifies it (not a lemma's or a ghost method's, which runs
+nothing). No `Spec.Modifies` frame is of it, as none is of what a library call changes. One function and one procedure per construction of
+the type (`lib$IReadOnlySet<int>.Contains`), as for a collection's members, since a contract names the type's other
+state functions (`TryGetValue`'s, `ContainsKey` and the indexer). Where one modeled collection of the subset implements
+the interface at these type arguments (found by matching: `Dictionary<K, V>` for
+`IReadOnlyCollection<KeyValuePair<K, V>>`) and its member is a function of its models, an axiom links them:
+`$coll(this) ==> lib$I.M(s, hidden, this, args) == lib$C.M(models, this, args)`, Dafny's override axiom. A member
+that an implementation in the program gives without `[Pure]` is no function: a call of it is a library call. A `[Pure]`
+member of the program whose body reads a state function, or a collection behind an interface, is a function of its
+contract alone, taking every map; a contract of it that reads one is CSV1902, since no map it takes is the state.
 
 **Lifted arithmetic.** `+`, `-` and `*` of two nullable values of one integral type (`int? + int?`) are null where
 either is, else the operation of their values, checked as code's arithmetic is (the values 0 where either is null,

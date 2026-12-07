@@ -336,6 +336,13 @@ namespace CsVerify.Verifier.Boogie
                 {
                     _wholeState.Add(m.OriginalDefinition);
                 }
+                // (one that names a state function, a library object's [Pure] member: of the whole state too, and of what
+                // the kernel has no model of)
+                if (named.Concat(decl.DescendantNodes().OfType<ElementAccessExpressionSyntax>().Select(n => model.GetSymbolInfo(n).Symbol)).Any(StateFunctionNamed))
+                {
+                    _wholeState.Add(m.OriginalDefinition);
+                    _readsHidden = true;
+                }
                 // (the collections it names, by their types: their models are memory a function of it reads, as fields are)
                 _modelsRead[m.OriginalDefinition] = named.Select(TypeNamed).Concat(m.Parameters.Select(x => x.Type)).Append(m.ContainingType)
                     .SelectMany(ModelsNamed).GroupBy(x => x.Name).Select(g => g.First()).ToList();
@@ -414,6 +421,13 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>The procedures whose declarations read a collection behind an interface: a function of one is of the whole state.</summary>
         private readonly HashSet<IMethodSymbol> _wholeState = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
 
+        /// <summary>Some procedure's declaration names a state function: a function of the whole state takes what the kernel has no model of.</summary>
+        private bool _readsHidden;
+
+        /// <summary>A state function, named: a [Pure] member, by its stub, of an object the kernel has no model of (or the property it gets).</summary>
+        private bool StateFunctionNamed(ISymbol s) =>
+            (s is IPropertySymbol p ? p.GetMethod : s as IMethodSymbol) is IMethodSymbol g && ReadsState(g) && ContractOf?.Invoke(g) is Contract { IsStub: true, IsPure: true };
+
         /// <summary>
         /// Does a function read the whole state: it, or a function it calls, is of its contract alone (no definition says
         /// what it reads) and names a collection behind an interface?
@@ -463,7 +477,7 @@ namespace CsVerify.Verifier.Boogie
         private IEnumerable<string> ModelsRead(IMethodSymbol m)
         {
             m = m.OriginalDefinition;
-            var of = Engine.IsOverridable(m) || ReadsWholeState(m) ? _modelsRead.Values.SelectMany(x => x)
+            var of = Engine.IsOverridable(m) || ReadsWholeState(m) ? _modelsRead.Values.SelectMany(x => x).Concat(_readsHidden ? new[] { MapOf(HiddenMap) } : new HeapMap[0])
                 : new[] { m }.Concat(_reaches.TryGetValue(m, out var r) ? r : Enumerable.Empty<IMethodSymbol>()).SelectMany(x => _modelsRead.TryGetValue(x, out var ms) ? ms : Enumerable.Empty<HeapMap>());
             foreach (var model in of.Where(x => x != null))
             {
@@ -524,7 +538,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     Found.Add(callee.OriginalDefinition);
                 }
-                WholeState |= e is KIfc || e is KOp { Op: "$state" };
+                WholeState |= Lowering.WholeStateRead(e);
                 BoxCells |= e is KElem { String: false, Model: null, ArrayType: IArrayTypeSymbol read } && Elements(read) == BoxItems ||
                             e is KMultiset { ArrayType: IArrayTypeSymbol bag } && Elements(bag) == BoxItems;
                 return base.Rebuild(e);
@@ -706,7 +720,8 @@ namespace CsVerify.Verifier.Boogie
 
         KProcedure IProgramFacts.Signature(IMethodSymbol m)
         {
-            if (!IsCollection(m.ContainingType))
+            // (a collection's member, and a state function, as its type is constructed: its contract of that type's values)
+            if (!PerConstruction(m))
             {
                 m = m.OriginalDefinition;
             }
@@ -970,7 +985,8 @@ namespace CsVerify.Verifier.Boogie
             foreach (var a in _pending.SelectMany(p => p.Blocks).SelectMany(b => b.Stmts).OfType<MAssert>().Where(a => a.UnlessWritesArrays != null))
             {
                 var cw = writes.TryGetValue(a.UnlessWritesArrays, out var w) || writes.TryGetValue(a.UnlessWritesArrays.OriginalDefinition, out w) ? w : new HashSet<string>();
-                bool arrays = cw.Any(x => IsElementMap(x) || x == BoxItems), writesFields = cw.Any(x => IsObjectMap(x) && !_printer.OwnedMaps.Contains(x));
+                // (what the kernel has no model of is no object's field: no frame is of it, as none is of what a library call changes)
+                bool arrays = cw.Any(x => IsElementMap(x) || x == BoxItems), writesFields = cw.Any(x => IsObjectMap(x) && x != HiddenMap && !_printer.OwnedMaps.Contains(x));
                 // (a callee of the program's that writes only arrays it makes, as the Engine's MayWriteHeap infers it: none of ours)
                 var uw = a.UnlessWritesArrays;
                 if (arrays && uw.DeclaringSyntaxReferences.Length > 0 && KernelTypes.MayWriteHeap != null && !KernelTypes.MayWriteHeap(uw))
@@ -1586,8 +1602,10 @@ namespace CsVerify.Verifier.Boogie
                 // (a call that may run an override changes what the member's Spec.Modifies
                 // allows, and without one, anything)
                 // (a library member's stub: what it says, unless it may run the program's code)
+                // (a [Pure] stub says it changes nothing, whichever of the library's runs: trusted, like all it says)
                 bool library = p.Source.Method.DeclaringSyntaxReferences.Length == 0 && ContractOf(p.Source.Method) is Contract pc && pc.IsStub;
-                if (Engine.IsOverridable(p.Source.Method) && p.Frame == null && !(library && KernelTypes.RunsUserCode != null && !KernelTypes.RunsUserCode(p.Source.Method)))
+                if (Engine.IsOverridable(p.Source.Method) && p.Frame == null &&
+                    !(library && (ContractOf(p.Source.Method).IsPure || KernelTypes.RunsUserCode != null && !KernelTypes.RunsUserCode(p.Source.Method))))
                 {
                     sets[p.Source.Method].UnionWith(_allMaps);
                 }
@@ -1604,7 +1622,10 @@ namespace CsVerify.Verifier.Boogie
                     continue;
                 }
                 // (the boxes' map holds arrays' cells too: kept only where the body writes no array a caller had)
-                var kept = all ? new HashSet<string>() : new HashSet<string>(_allMaps.Where(x => IsObjectMap(x) &&
+                // (nor what the kernel has no model of: a library's member, or a body that calls one, may change it; a
+                // lemma's or a ghost method's runs nothing)
+                bool ghost = SpecSymbols.IsGhostMethod(p.Source.Method);
+                var kept = all ? new HashSet<string>() : new HashSet<string>(_allMaps.Where(x => IsObjectMap(x) && (x != HiddenMap || ghost) &&
                     (x != BoxItems || KernelTypes.MayWriteHeap != null && !KernelTypes.MayWriteHeap(p.Source.Method))));
                 if (!all)
                 {

@@ -53,7 +53,7 @@ namespace CsVerify.Verifier.Boogie
             _contractOf = contractOf;
             _p = new KProcedure
             {
-                Method = IsCollection(m.ContainingType) ? m : m.OriginalDefinition,
+                Method = PerConstruction(m) ? m : m.OriginalDefinition,
                 Contract = contract,
                 Result = result,
                 Name = Name(m),
@@ -335,7 +335,7 @@ namespace CsVerify.Verifier.Boogie
                 // callers have it (Signature), and its body is verified as the code it is)
                 try
                 {
-                    DefinedBy(Spec(_contract.PureBody, null));
+                    ofContractAlone = !DefinedBy(Spec(_contract.PureBody, null));
                 }
                 catch (NotTranslated) when (!SpecSymbols.IsPredicate(_m))
                 {
@@ -344,7 +344,7 @@ namespace CsVerify.Verifier.Boogie
             }
             else if (_isFunction(_m) && _contract.PureStatements != null && !Engine.IsOverridable(_m))
             {
-                DefinedBy(PureStatements(_contract.PureStatements, 0));
+                ofContractAlone = !DefinedBy(PureStatements(_contract.PureStatements, 0));
             }
             var heads = LoopHeads(cfg);
             foreach (var h in heads)
@@ -607,6 +607,11 @@ namespace CsVerify.Verifier.Boogie
             if (ofContractAlone && _p.UsesState && KernelTypes.WholeStateFunction?.Invoke(_m) != true)
             {
                 throw new NotTranslated("a [Pure] member whose expression reads a collection through an interface: a value of the whole state, which this function doesn't take");
+            }
+            // (nor does its contract read the state: a function's axioms are of the maps it takes, of which the state is none)
+            if (_isFunction(_m) && _m.DeclaringSyntaxReferences.Length > 0 && _p.Requires.Concat(_p.Ensures).Any(s => OfWholeState(s.Expr)))
+            {
+                throw new NotTranslated("a [Pure] member whose contract reads through an interface, a value of the whole state: without [Pure], it is a method with that contract");
             }
             return _p;
         }

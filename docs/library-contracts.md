@@ -97,6 +97,17 @@ public static class ListContracts<T>
   If one has a postcondition `r == E`, or `Ghost.Of(r) == E`, its value is E itself. So `l[i]` is the model's element,
   and a quantified fact about `l[j]` carries across a change to another element. A `[Pure]` stub has no effects
   (trusted).
+- **`[Pure]` stubs of objects without a model.** A `[Pure]` stub of an instance member of a library class the
+  verifier has no model of (`Uri.IsBaseOf`, `Stopwatch.IsRunning`), or of a library interface
+  (`IReadOnlySet<T>.Contains`, `IFormatProvider.GetFormat`), is a function of its receiver, its arguments and the
+  state, as a Dafny function without a body is a function of the heap. A call changes nothing, two calls in the same
+  state give the same value, it may be used in specifications, and its postconditions are axioms of the function.
+  Nothing says what such an object reads, so its value is known only until the state changes: a write to a field, an
+  array or a collection, or a call that may write. A library call without a contract that is handed the object (or
+  any other object without a model) may change it too, whatever the caller's `Spec.Modifies` says: a frame is of
+  model state. If a class of yours overrides the member without `[Pure]`,
+  the member is no function, and a call of it may change anything
+  (`StubTests.PureStubs_OfLibraryObjects_AreFunctionsOfTheState`).
 - **Bodies** are never run or verified. Write `throw null!`, assigning `out` parameters first if a postcondition names
   them (C#'s definite assignment applies under `CSVERIFY_SPEC`).
 - **Precedence.** A stub in your sources wins over CsVerify's for the same member.
@@ -204,6 +215,19 @@ A `foreach` over an `IReadOnlyList<T>` or `IList<T>` whose loop changes no state
 list of its own) runs over `Count` and the indexer, like a foreach over an array: `Spec.Index(x)` is its index, it ends
 by itself, and its enumerator's `Dispose` is taken to do nothing. Library collections are trusted to enumerate as they
 index.
+
+**Sets and dictionaries through their interfaces.** The queries of `IReadOnlySet<T>` and `ISet<T>` (`Contains`,
+`IsSubsetOf`, `IsSupersetOf`, `IsProperSubsetOf`, `IsProperSupersetOf`, `Overlaps`, `SetEquals`) and of
+`IReadOnlyDictionary<K, V>` (`ContainsKey`, the indexer, `TryGetValue`, `Count`) are `[Pure]` stubs of that kind:
+functions of the state. So `if (Seen.Contains(id)) return;` changes nothing, and `Seen = new HashSet<int>(Seen) { id }`
+changes only the new set. Where the object is known to be a `HashSet<T>` or a `Dictionary<K, V>` (it was made in the
+method, or is a field of that type returned as the interface), a query's value is that collection's own:
+after `IReadOnlySet<int> s = h;`, `s.Contains(1)` is `h.Contains(1)`. The indexer requires `ContainsKey(key)`
+(CSV1001), and `TryGetValue` gives the indexer's value where it returns true. A set's `Count` is read as a list
+interface's. `ISet<T>`'s writes (`Add`, `Remove`, `UnionWith`) are calls without a contract, which may change
+anything. What a copy of a set behind an interface holds (`new HashSet<int>(Seen)`) is not said, since the comparer of
+what is behind it is unknown; a copy of a `HashSet<T>` holds what that one holds
+(`InterfaceTests.SetsAndDictionaries_AreRead_ThroughTheirInterfaces`).
 
 **LINQ's definitions.** LINQ is not specified with contracts but defined: each `System.Linq.Enumerable` member
 (and `List`'s predicate methods) has a definition in `CsVerify.Bcl` (`src/CsVerify.Spec/Bcl/Linq.cs`), a method of a
@@ -439,11 +463,13 @@ The model functions get their run-time meanings: `Items()` is the list's element
 its keys. Where a model means nothing (`Items()` past `Size()`, `Entries()` at a missing key) its value is
 undetermined, and matches anything.
 
-A `[Pure]` stub's member must not throw where its preconditions hold, because the verifier assumes it returns. Any
+A `[Pure]` stub's member must not throw where its preconditions hold, because the verifier assumes it returns, and a
+second call must give the same value, because the verifier takes it for a function. Any
 other member may throw, since every call may in CsVerify's model; then its `EnsuresOnThrow` and its frame are checked.
-Type parameters are `int`, and `string` for a dictionary's keys. `WrongStubs_AreCaught` checks that the checkers
-catch wrong stubs: a wrong count, a write outside the frame, a `[Pure]` member that throws, a wrong `Spec.Old` under a
-quantifier. A stub added to `CsVerify.Bcl` is tested the same way, with no test to write, as long as its parameter
+Type parameters are `int`, and `string` for a dictionary's keys. An interface's stub is run on more than one class
+behind it (a `HashSet` and a `SortedSet`, a `Dictionary` and a `SortedDictionary`). `WrongStubs_AreCaught` checks that
+the checkers catch wrong stubs: a wrong count, a write outside the frame, a `[Pure]` member that throws, one that
+answers differently the second time, a wrong `Spec.Old` under a quantifier. A stub added to `CsVerify.Bcl` is tested the same way, with no test to write, as long as its parameter
 types have random inputs in the test.
 
 Where the contracts are weaker than the library, or trusted for more than they say, see

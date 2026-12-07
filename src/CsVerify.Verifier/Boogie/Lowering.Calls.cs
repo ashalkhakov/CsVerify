@@ -27,6 +27,124 @@ namespace CsVerify.Verifier.Boogie
             m.Parameters.All(x => x.RefKind == RefKind.None && InSubset(x.Type)) && c.Stub.Parameters.All(x => x.RefKind == RefKind.None && InSubset(x.Type));
 
         /// <summary>
+        /// A [Pure] member, by its stub, of an object whose state the kernel has no model of (a library object, a
+        /// library's interface): a function of its receiver, its arguments and the state, which its contract describes
+        /// (as Dafny's function without a body is of the heap). It changes nothing, whichever implementation runs: the
+        /// library's are trusted to be as the contract says; the program's inherit it, and are [Pure] themselves (where
+        /// one isn't, the member is called as a procedure, which may run it).
+        /// </summary>
+        private bool IsStateFunction(IMethodSymbol m) =>
+            ReadsState(m) && _contractOf?.Invoke(m) is Contract c && c.IsStub && c.IsPure && c.Stub != null && !c.Stub.IsAsync && !m.ReturnsVoid && InSubset(m.ReturnType) &&
+            m.Parameters.All(x => x.RefKind == RefKind.None && InSubset(x.Type)) &&
+            (KernelTypes.OverridesOf?.Invoke(m.OriginalDefinition) ?? Enumerable.Empty<IMethodSymbol>()).All(o => _contractOf(o) is Contract oc && oc.IsPure);
+
+        /// <summary>
+        /// The modeled collection's member that implements a collection interface's, where one modeled collection
+        /// implements the interface (a set's: HashSet's; a dictionary's: Dictionary's) and its member is a function of
+        /// its models.
+        /// </summary>
+        private IMethodSymbol ModeledImplementation(IMethodSymbol m)
+        {
+            if (!(m.ContainingType is INamedTypeSymbol { TypeKind: TypeKind.Interface, IsGenericType: true } ifc) || KernelTypes.Compilation == null)
+            {
+                return null;
+            }
+            var found = new List<IMethodSymbol>();
+            foreach (var d in ModeledCollections())
+            {
+                // (one outside the subset is no modeled collection: nothing says $coll of it)
+                if (Implementing(d, ifc) is INamedTypeSymbol c && IsCollection(c))
+                {
+                    if (!(c.FindImplementationForInterfaceMember(m) is IMethodSymbol own && CollectionFunction(own) is IMethodSymbol function))
+                    {
+                        return null;
+                    }
+                    found.Add(function);
+                }
+            }
+            return found.Count == 1 ? found[0] : null;
+        }
+
+        /// <summary>A generic class, at the type arguments where it implements an interface (Dictionary&lt;K, V&gt; for IReadOnlyCollection&lt;KeyValuePair&lt;K, V&gt;&gt;), or null.</summary>
+        private static INamedTypeSymbol Implementing(INamedTypeSymbol d, INamedTypeSymbol ifc)
+        {
+            foreach (var i in d.AllInterfaces.Where(i => SymbolEqualityComparer.Default.Equals(i.OriginalDefinition, ifc.OriginalDefinition)))
+            {
+                var given = new Dictionary<ITypeSymbol, ITypeSymbol>(SymbolEqualityComparer.Default);
+                if (i.TypeArguments.Zip(ifc.TypeArguments, (a, b) => Matches(a, b, given)).All(x => x) && d.TypeParameters.All(given.ContainsKey))
+                {
+                    return d.Construct(d.TypeParameters.Select(x => given[x]).ToArray());
+                }
+            }
+            return null;
+        }
+
+        /// <summary>First-order matching: a type with type parameters against a type, the parameters' values collected.</summary>
+        private static bool Matches(ITypeSymbol pattern, ITypeSymbol actual, Dictionary<ITypeSymbol, ITypeSymbol> given) => pattern switch
+        {
+            ITypeParameterSymbol p => given.TryGetValue(p, out var was) ? SymbolEqualityComparer.Default.Equals(was, actual) : given.TryAdd(p, actual),
+            INamedTypeSymbol { IsGenericType: true } n => actual is INamedTypeSymbol a && SymbolEqualityComparer.Default.Equals(n.OriginalDefinition, a.OriginalDefinition) &&
+                                                          n.TypeArguments.Zip(a.TypeArguments, (x, y) => Matches(x, y, given)).All(x => x),
+            _ => SymbolEqualityComparer.Default.Equals(pattern, actual),
+        };
+
+        /// <summary>
+        /// A state function's call: its receiver (not null) and arguments; its precondition checked, its value the
+        /// function's of the state here.
+        /// </summary>
+        private KExpr StateFunctionCall(IMethodSymbol m, IOperation instance, IEnumerable<IOperation> arguments, SyntaxNode at, LowerMode mode)
+        {
+            // (in a stub's own contract, of its type parameters: the member of the type this stub's member is of)
+            if (Constructed(m.ContainingType) is INamedTypeSymbol actual && !SymbolEqualityComparer.Default.Equals(actual, m.ContainingType))
+            {
+                m = actual.GetMembers(m.Name).OfType<IMethodSymbol>().First(x => SymbolEqualityComparer.Default.Equals(x.OriginalDefinition, m.OriginalDefinition));
+            }
+            _p.AddStub(m);
+            _p.UsesState = true;
+            _p.Models[HiddenMap] = MapOf(HiddenMap);
+            var ordered = arguments.ToArray();
+            KExpr receiver;
+            KExpr[] args;
+            if (!mode.InSpec)
+            {
+                var v = Operands(new[] { instance }.Concat(ordered).ToArray());
+                receiver = v[0];
+                args = v.Skip(1).ToArray();
+            }
+            else
+            {
+                receiver = Lower(instance, mode);
+                args = ordered.Select(x => Lower(x, mode)).ToArray();
+            }
+            // (the modeled collection's member, which its value is where the object is one: declared, with its models)
+            Implemented(m);
+            return new KFnCall
+            {
+                Callee = m,
+                Receiver = receiver,
+                ReceiverAt = instance.Syntax,
+                Args = args,
+                At = at,
+                Stub = true,
+            };
+        }
+
+        /// <summary>The modeled collection's member that implements a state function, if one does: a stub this procedure names, of models it has.</summary>
+        private IMethodSymbol Implemented(IMethodSymbol m)
+        {
+            if (!(ModeledImplementation(m) is IMethodSymbol own))
+            {
+                return null;
+            }
+            foreach (var model in ModelsOf((INamedTypeSymbol)own.ContainingType).Concat(Checks.StubModels(own, _contractOf?.Invoke(own))))
+            {
+                _p.Models[model.Name] = model;
+            }
+            _p.AddStub(own);
+            return own;
+        }
+
+        /// <summary>
         /// A library property without a stub that may change (not a field, nor a string's, an array's, a collection's or
         /// anything the kernel reads otherwise), of the subset's types: unknown where code reads it.
         /// </summary>
@@ -615,12 +733,18 @@ namespace CsVerify.Verifier.Boogie
             var cellArrays = new List<(KExpr array, ITypeSymbol type)>();
             // (the library's collections it's handed, which the kernel has no model of)
             var unmodeled = new List<KExpr>();
+            // (and the objects whose state the kernel has no model of)
+            var hidden = new List<KExpr>();
             if (call.Instance != null && !lockObject)
             {
                 var receiver = Expr(call.Instance);
                 if (UnmodeledCollection(Unconverted(call.Instance).Type))
                 {
                     unmodeled.Add(receiver);
+                }
+                if (HasHiddenState(Unconverted(call.Instance).Type))
+                {
+                    hidden.Add(receiver);
                 }
                 if (!m.IsStatic && !call.Instance.Type.IsValueType)
                 {
@@ -649,6 +773,10 @@ namespace CsVerify.Verifier.Boogie
                 if (UnmodeledCollection(Unconverted(a.Value).Type))
                 {
                     unmodeled.Add(av);
+                }
+                if (HasHiddenState(Unconverted(a.Value).Type))
+                {
+                    hidden.Add(av);
                 }
                 // (a parameter not nullable: the caller proves its argument isn't null, CSV1014)
                 if (a.Parameter.RefKind == RefKind.None && IsNullable(a.Value.Type) && StaticChecks.IsNonNullable(a.Parameter))
@@ -749,6 +877,18 @@ namespace CsVerify.Verifier.Boogie
                     var version = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Int32));
                     Emit(KHavoc.Of(version));
                     Emit(KRow.Of(VersionMap, given, new KVar(version)));
+                }
+            }
+            // (an object it's handed whose state the kernel has no model of: what a [Pure] member reads of it may be
+            // another after, and of any other such object, as one may hold another)
+            if (!fields)
+            {
+                foreach (var given in hidden)
+                {
+                    _p.Models[HiddenMap] = MapOf(HiddenMap);
+                    var after = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Int32));
+                    Emit(KHavoc.Of(after));
+                    Emit(KRow.Of(HiddenMap, given, new KVar(after)));
                 }
             }
             // (the library's nullability: a non-nullable out is not null, a [MaybeNullWhen(b)]
@@ -1033,6 +1173,12 @@ namespace CsVerify.Verifier.Boogie
             if (CompiledQueryCall(call) is KExpr compiled)
             {
                 return compiled;
+            }
+            // (a [Pure] member of a library object or interface, by its stub: a function of the state)
+            if (call.Instance != null && IsStateFunction(call.TargetMethod))
+            {
+                Assumed(call.TargetMethod.OriginalDefinition);
+                return StateFunctionCall(call.TargetMethod, call.Instance, call.Arguments.OrderBy(a => a.Parameter.Ordinal).Select(a => a.Value), call.Syntax, LowerMode.Code);
             }
             // (a collection's member through IList or ICollection that changes it: by what the object is)
             if (IfcCall(call) is var (ifcHandled, ifcValue) && ifcHandled)
@@ -1508,9 +1654,12 @@ namespace CsVerify.Verifier.Boogie
             var constructed = callee;
             // (a list's member: the procedure of its stub, as it is for this list's kind)
             bool list = IsCollection(callee.ContainingType);
+            // (so is a stub of a member of an object the kernel has no model of: its contract may name that type's state
+            // functions, which are of the type's arguments too)
+            bool typed = !list && ReadsState(callee);
             // (a collection of a type parameter's values: one stub for them all, of boxes where the collection's own
             // type parameter stands for it)
-            if (list && callee.ContainingType is INamedTypeSymbol { TypeArguments: var typeArguments } of && typeArguments.Any(IsBoxElement))
+            if ((list || typed) && callee.ContainingType is INamedTypeSymbol { TypeArguments: var typeArguments } of && typeArguments.Any(IsBoxElement))
             {
                 var own = of.OriginalDefinition.Construct(typeArguments.Select((a, k) => IsBoxElement(a) ? of.OriginalDefinition.TypeParameters[k] : a).ToArray());
                 callee = own.GetMembers(callee.Name).OfType<IMethodSymbol>().First(m => SymbolEqualityComparer.Default.Equals(m.OriginalDefinition, callee.OriginalDefinition));
@@ -1550,7 +1699,7 @@ namespace CsVerify.Verifier.Boogie
                     _p.Models[model.Name] = model;
                 }
             }
-            else
+            else if (!typed)
             {
                 callee = callee.OriginalDefinition;
             }
@@ -1624,7 +1773,7 @@ namespace CsVerify.Verifier.Boogie
             for (int i = 0; i < refOuts.Count && !list; i++)
             {
                 var (ordinal, variable) = refOuts[i];
-                var (taken, given) = (callee.OriginalDefinition.Parameters[ordinal].Type, constructed.Parameters[ordinal].Type);
+                var (taken, given) = (callee.Parameters[ordinal].Type, constructed.Parameters[ordinal].Type);
                 if (IsTypeParameter(taken) && !IsTypeParameter(given))
                 {
                     var box = Declare("t$" + _temps++, taken);
@@ -1675,7 +1824,7 @@ namespace CsVerify.Verifier.Boogie
             var viewed = new HashSet<int>();
             for (int k = 0; k < ins.Count && !list; k++)
             {
-                var (taken, given) = (callee.OriginalDefinition.Parameters[ins[k].Parameter.Ordinal].Type, ins[k].Parameter.Type);
+                var (taken, given) = (callee.Parameters[ins[k].Parameter.Ordinal].Type, ins[k].Parameter.Type);
                 if (ThroughTypeParameter(taken, given) && Unconverted(ins[k].Value) is ILocalReferenceOperation or IParameterReferenceOperation &&
                     (Unconverted(ins[k].Value) is ILocalReferenceOperation l ? (ISymbol)l.Local : ((IParameterReferenceOperation)Unconverted(ins[k].Value)).Parameter) is ISymbol variable &&
                     NeverWrittenIn(call.Syntax, variable))
@@ -1692,11 +1841,11 @@ namespace CsVerify.Verifier.Boogie
             {
                 var ordinal = ins[k].Parameter.Ordinal;
                 // (a collection's key, of a dictionary or a set: as it compares them; a list's elements are what they are)
-                args[ordinal] = list ? Compared(inValues[k], callee.Parameters[ordinal]) : Box(inValues[k], callee.OriginalDefinition.Parameters[ordinal].Type, ins[k].Parameter.Type);
+                args[ordinal] = list ? Compared(inValues[k], callee.Parameters[ordinal]) : Box(inValues[k], callee.Parameters[ordinal].Type, ins[k].Parameter.Type);
             }
             if (value != null)
             {
-                args[ordered.Count] = list ? value : Box(value, callee.OriginalDefinition.Parameters.Last().Type, constructed.Parameters.Last().Type);
+                args[ordered.Count] = list ? value : Box(value, callee.Parameters.Last().Type, constructed.Parameters.Last().Type);
             }
             foreach (var (ordinal, v) in refOuts)
             {
@@ -1707,7 +1856,7 @@ namespace CsVerify.Verifier.Boogie
             var handed = new List<(KExpr list, ITypeSymbol known, ITypeSymbol generic)>();
             for (int k = 0; k < ins.Count && !list; k++)
             {
-                var (taken, given) = (callee.OriginalDefinition.Parameters[ins[k].Parameter.Ordinal].Type, ins[k].Parameter.Type);
+                var (taken, given) = (callee.Parameters[ins[k].Parameter.Ordinal].Type, ins[k].Parameter.Type);
                 if (IsFunc(taken) && IsFunc(given) && FuncKey(taken) != FuncKey(given))
                 {
                     _p.AddDelegateKey(FuncKey(taken));
@@ -1743,7 +1892,7 @@ namespace CsVerify.Verifier.Boogie
                 argsAt = argsAt.Concat(localCaptures.Select(_ => at)).ToArray();
             }
             var gives = Returns(constructed);
-            var result = listCtor ? Declare("t$" + _temps++, callee.ContainingType) : gives == null ? null : Declare("t$" + _temps++, !list && Returns(callee.OriginalDefinition) is ITypeParameterSymbol tp ? tp : gives);
+            var result = listCtor ? Declare("t$" + _temps++, callee.ContainingType) : gives == null ? null : Declare("t$" + _temps++, !list && Returns(callee) is ITypeParameterSymbol tp ? tp : gives);
             // (where exceptions are seen, a call of what may throw (not a proof) throws, or returns)
             // (a function that may throw does, outside its domain: a proof may not, unless it is such a function too)
             bool partial = Partial(callee);
@@ -1881,20 +2030,20 @@ namespace CsVerify.Verifier.Boogie
                 return null;
             }
             // (a list generic code gives back: its items here are its boxes, unboxed)
-            if (!list && gives != null && ThroughTypeParameter(Returns(callee.OriginalDefinition), gives))
+            if (!list && gives != null && ThroughTypeParameter(Returns(callee), gives))
             {
-                ItemsAs(new KVar(result), gives, Returns(callee.OriginalDefinition), boxes: false, at, returned: true);
+                ItemsAs(new KVar(result), gives, Returns(callee), boxes: false, at, returned: true);
             }
             if (gives != null && HasInvariants(gives))
             {
                 AssumeValid(new KVar(result), gives);
             }
             // (a T given back as an integer or a bool: a box of one, which its laws read)
-            if (!list && gives != null && IsTypeParameter(Returns(callee.OriginalDefinition)) && Scalar(gives))
+            if (!list && gives != null && IsTypeParameter(Returns(callee)) && Scalar(gives))
             {
-                Emit(KAssume.Of(Eq(new KVar(result), Box(Unbox(new KVar(result), Returns(callee.OriginalDefinition), gives), Returns(callee.OriginalDefinition), gives))));
+                Emit(KAssume.Of(Eq(new KVar(result), Box(Unbox(new KVar(result), Returns(callee), gives), Returns(callee), gives))));
             }
-            return list || gives == null ? new KVar(result) : Unbox(new KVar(result), Returns(callee.OriginalDefinition), gives);
+            return list || gives == null ? new KVar(result) : Unbox(new KVar(result), Returns(callee), gives);
         }
 
         /// <summary>

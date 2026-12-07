@@ -5,8 +5,9 @@ namespace CsVerify.Tests
 {
     /// <summary>
     /// Lists through their interfaces (IReadOnlyList, IList, IReadOnlyCollection, ICollection): a List's facts cross the
-    /// conversion, an array is its cells, and anything else is stable only as long as nothing changes. And the Dictionary
-    /// extras (TryAdd, the capacity constructor, Remove with the value out).
+    /// conversion, an array is its cells, and anything else is stable only as long as nothing changes. Sets and
+    /// dictionaries through theirs (IReadOnlySet, ISet, IReadOnlyDictionary): their queries are functions of the state.
+    /// And the Dictionary extras (TryAdd, the capacity constructor, Remove with the value out).
     /// </summary>
     public class InterfaceTests
     {
@@ -189,6 +190,126 @@ public static class P
             Assert.Empty(r.Errors("P.Has"));
             Assert.Empty(r.Errors("P.Last"));
             Assert.Equal(new[] { "CSV1004" }, r.Errors("P.Guess"));
+        }
+
+        [Fact]
+        public void SetsAndDictionaries_AreRead_ThroughTheirInterfaces()
+        {
+            // (a query of IReadOnlySet, ISet or IReadOnlyDictionary is a function of the state: it changes nothing, and
+            // asked again in the same state it answers the same)
+            var r = Harness.Verify(Common + @"
+public sealed class Ledger
+{
+    private readonly List<string> lines = new();
+    public IReadOnlySet<int> Done { get; private set; } = new HashSet<int>();
+    public IReadOnlyDictionary<int, string> Names { get; private set; } = new Dictionary<int, string>();
+    public void Mark(int id, string line)
+    {
+        Spec.Ensures(lines.Count >= Spec.Old(lines.Count));
+        if (Done.Contains(id)) { return; }
+        Done = new HashSet<int>(Done) { id };
+        lines.Add(line);
+    }
+    public bool Twice(int id) { Spec.Ensures<bool>(r => r); return Done.Contains(id) == Done.Contains(id); }
+    public bool Covers(int[] xs) { Spec.Ensures(lines.Count == Spec.Old(lines.Count)); Spec.Ensures<bool>(r => r); return Done.IsSupersetOf(xs) == Done.IsSupersetOf(xs); }
+    public string? NameOf(int id) { Spec.Ensures(lines.Count == Spec.Old(lines.Count)); return Names.TryGetValue(id, out var v) ? v : null; }
+    public string Named(int id) { Spec.Requires(Names.ContainsKey(id)); Spec.Ensures(lines.Count == Spec.Old(lines.Count)); return Names[id]; }
+    public string Unnamed(int id) => Names[id];
+    public int HowMany() { Spec.Ensures<int>(r => r >= 0 && r == Names.Count); return Names.Count; }
+    public void Kept(int id) { Spec.Ensures(Done.Contains(id) == Spec.Old(Done.Contains(id))); var x = Done.Contains(0); }
+    public void Replaced(int id) { Spec.Ensures(Done.Contains(id)); Done = new HashSet<int> { id }; }
+    public void Guessed(int id) { Spec.Ensures(Done.Contains(id)); }
+    // (what a copy of a set behind an interface holds isn't said: the comparer of what is behind it is unknown)
+    public void Copied(int id, int other) { Spec.Requires(Done.Contains(other)); Spec.Ensures(Done.Contains(other)); Done = new HashSet<int>(Done) { id }; }
+}
+// (a set of known class behind a getter: the HashSet's own facts, kept across writes to other objects)
+public sealed class Shelf
+{
+    private readonly HashSet<int> own = new();
+    private int writes;
+    public IReadOnlySet<int> View => own;
+    public void Put(int k) { Spec.Ensures(View.Contains(k)); own.Add(k); }
+    public void Counted(int k) { Spec.Requires(own.Contains(k)); writes = 1; var has = View.Contains(k); Spec.Assert(has); }
+    public void Copy(int k) { Spec.Requires(own.Contains(k)); var c = new HashSet<int>(own) { 0 }; Spec.Assert(c.Contains(k)); }
+}
+public static class W
+{
+    public static bool Writable(ISet<int> s, int[] xs) { Spec.Ensures<bool>(r => r); return s.Overlaps(xs) == s.Overlaps(xs); }
+    public static bool Needs(IReadOnlySet<int> s, int k) { Spec.Requires(s.Contains(k)); Spec.Ensures<bool>(r => r); return s.Contains(k); }
+    public static void Meets(IReadOnlySet<int> s) { if (s.Contains(2)) { Needs(s, 2); } }
+    public static void Misses(IReadOnlySet<int> s) { Needs(s, 2); }
+}");
+            foreach (var good in new[] { "Ledger.Mark", "Ledger.Twice", "Ledger.Covers", "Ledger.NameOf", "Ledger.Named", "Ledger.HowMany", "Ledger.Kept", "Ledger.Replaced", "W.Writable", "W.Needs", "W.Meets", "Shelf.Put", "Shelf.Counted", "Shelf.Copy" })
+                Assert.True(r[good].Verified, good + ": " + string.Join("; ", r[good].Diagnostics.Select(d => d.Message)));
+            Assert.Equal(new[] { "CSV1001" }, r.Errors("Ledger.Unnamed"));
+            Assert.Equal(new[] { "CSV1002" }, r.Errors("Ledger.Guessed"));
+            Assert.Equal(new[] { "CSV1002" }, r.Errors("Ledger.Copied"));
+            Assert.Equal(new[] { "CSV1001" }, r.Errors("W.Misses"));
+            Assert.Contains("System.Collections.Generic.IReadOnlySet<T>.Contains(T)", r.Assumptions);
+        }
+
+        [Fact]
+        public void AModeledCollectionBehindTheInterface_AnswersAsItself()
+        {
+            var r = Harness.Verify(Common + @"
+public static class B
+{
+    public static void Set() { var h = new HashSet<int> { 1 }; IReadOnlySet<int> s = h; Spec.Assert(s.Contains(1) && !s.Contains(5) && s.Count == 1); h.Add(5); Spec.Assert(s.Contains(5)); }
+    public static void Stale() { var h = new HashSet<int> { 1 }; IReadOnlySet<int> s = h; var a = s.Contains(5); h.Add(5); Spec.Assert(a == s.Contains(5)); }
+    public static void Names() { var h = new HashSet<string> { ""a"" }; IReadOnlySet<string> s = h; Spec.Assert(s.Contains(""a"") && !s.Contains(""b"")); }
+    public static void Map() { var d = new Dictionary<int, string> { [1] = ""a"" }; IReadOnlyDictionary<int, string> r = d; Spec.Assert(r.ContainsKey(1) && !r.ContainsKey(2) && r.Count == 1); }
+    public static void MapValue() { var d = new Dictionary<int, int> { [1] = 7 }; IReadOnlyDictionary<int, int> r = d; Spec.Assert(r[1] == 7); }
+    public static void MapLookup() { var d = new Dictionary<int, int> { [1] = 7 }; IReadOnlyDictionary<int, int> r = d; var has = r.TryGetValue(1, out var v); Spec.Assert(has && v == 7); }
+}");
+            foreach (var good in new[] { "B.Set", "B.Names", "B.Map", "B.MapValue", "B.MapLookup" })
+                Assert.True(r[good].Verified, good + ": " + string.Join("; ", r[good].Diagnostics.Select(d => d.Message)));
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("B.Stale"));
+        }
+
+        [Fact]
+        public void AStateChange_ForgetsWhatAnInterfaceAnswered()
+        {
+            // (what is behind the interface is unknown, so what it answers is of the whole state: kept where nothing is
+            // written (a loop that only reads, a query in a LINQ lambda), unknown again after any write or call that writes)
+            var r = Harness.Verify(@"using System.Linq;
+" + Common + @"
+public sealed class Holder { private readonly HashSet<int> own = new(); public IReadOnlySet<int> View => own; public void Put(int n) { own.Add(n); } }
+public sealed class F
+{
+    private int k;
+    public static void ThroughAHolder(Holder x) { var a = x.View.Contains(3); x.Put(3); Spec.Assert(a == x.View.Contains(3)); }
+    public static void AnotherSetChanges(IReadOnlySet<int> s, ISet<int> m) { var a = s.Contains(3); m.Add(3); Spec.Assert(a == s.Contains(3)); }
+    public void AFieldWrite(IReadOnlySet<int> s) { var a = s.Contains(1); k = 1; Spec.Assert(a == s.Contains(1)); }
+    public static void ALoopThatReads(IReadOnlySet<int> s, int[] xs)
+    {
+        var a = s.Contains(3);
+        int n = 0;
+        for (int i = 0; i < xs.Length; i++) { Spec.Invariant(0 <= i && i <= xs.Length && 0 <= n && n <= i); if (s.Contains(xs[i])) { n++; } }
+        Spec.Assert(a == s.Contains(3));
+    }
+    public static void ALoopThatWrites(IReadOnlySet<int> s, int[] xs)
+    {
+        var a = s.Contains(3);
+        for (int i = 0; i < xs.Length; i++) { Spec.Invariant(0 <= i && i <= xs.Length); xs[i] = 0; }
+        Spec.Assert(a == s.Contains(3));
+    }
+    public static int HowMany(IReadOnlySet<int> s, int[] xs) { Spec.Ensures<int>(r => r >= 0); return xs.Count(x => s.Contains(x)); }
+    // (a [Pure] member that reads through an interface is a function of its contract alone: its body isn't its definition;
+    // a method with a postcondition says what it gives)
+    public IReadOnlySet<int> Seen { get; private set; } = new HashSet<int>();
+    [Pure] public bool Has(int x) => Seen.Contains(x);
+    public bool HasIt(int x) { Spec.Ensures<bool>(r => r == Seen.Contains(x)); return Seen.Contains(x); }
+    [Pure] public bool Claims(int x) { Spec.Ensures<bool>(r => r == Seen.Contains(x)); return Seen.Contains(x); }
+    public void SameTwice(int x) { Spec.Assert(Has(x) == Has(x)); }
+    public void NotUnfolded(int x) { Spec.Requires(Has(x)); Spec.Assert(Seen.Contains(x)); }
+    public void ByItsContract(int x) { if (HasIt(x)) { Spec.Assert(Seen.Contains(x)); } }
+    public static bool All(IReadOnlySet<int> s, int[] xs) { Spec.Ensures<bool>(r => r == Spec.Forall(0, xs.Length, i => s.Contains(xs[i]))); return xs.All(x => s.Contains(x)); }
+}");
+            foreach (var good in new[] { "F.ALoopThatReads", "F.HowMany", "F.All", "F.Has", "F.HasIt", "F.SameTwice", "F.ByItsContract" })
+                Assert.True(r[good].Verified, good + ": " + string.Join("; ", r[good].Diagnostics.Select(d => d.Message)));
+            foreach (var bad in new[] { "F.ThroughAHolder", "F.AnotherSetChanges", "F.AFieldWrite", "F.ALoopThatWrites", "F.NotUnfolded" })
+                Assert.Equal(new[] { "CSV1004" }, r.Errors(bad));
+            Assert.Contains(r["F.Claims"].Diagnostics, d => d.Id == "CSV1902" && d.Message.Contains("whose contract reads through an interface"));
         }
     }
 }

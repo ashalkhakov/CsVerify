@@ -1023,6 +1023,7 @@ namespace CsVerify.Verifier
             Boogie.KernelTypes.NestedGraphs = new Dictionary<IMethodSymbol, ControlFlowGraph>(SymbolEqualityComparer.Default);
             Boogie.KernelTypes.WritesFieldsAt = engine.Fields.WritesFieldsAt;
             Boogie.KernelTypes.RunsUserCode = engine.Fields.RunsUserCode;
+            Boogie.KernelTypes.OverridesOf = engine.Fields.Overrides;
             Boogie.KernelTypes.Ef = engine.Ef;
             Boogie.KernelTypes.FieldWrites = m => engine.Fields.WritesOf(m).fields;
             Boogie.KernelTypes.FieldReads = engine.Fields.ReadsOf;

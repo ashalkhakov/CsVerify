@@ -195,7 +195,7 @@ namespace CsVerify.Verifier.Boogie
                 ? n.OriginalDefinition.Construct(args) : t;
 
         private ITypeSymbol Actual(ITypeSymbol t) =>
-            t is ITypeParameterSymbol tp && _contract.IsStub && IsCollection(_m.ContainingType) && tp.Ordinal < ((INamedTypeSymbol)_m.ContainingType).TypeArguments.Length
+            t is ITypeParameterSymbol tp && _contract.IsStub && (IsCollection(_m.ContainingType) || ReadsState(_m)) && tp.Ordinal < ((INamedTypeSymbol)_m.ContainingType).TypeArguments.Length
                 ? ((INamedTypeSymbol)_m.ContainingType).TypeArguments[tp.Ordinal] : t;
 
         /// <summary>A collection interface's Count over a type parameter (an IReadOnlyList&lt;T&gt;'s): its elements aren't read, its Count is.</summary>
@@ -503,6 +503,10 @@ namespace CsVerify.Verifier.Boogie
                     }
                     return new KVar(v);
                 }
+                // (a [Pure] getter of a library object or interface, by its stub: a function of the state)
+                case IPropertyReferenceOperation sp when sp.Instance != null && sp.Property.GetMethod is IMethodSymbol sg && IsStateFunction(sg):
+                    Assumed(sg.OriginalDefinition);
+                    return StateFunctionCall(sg, sp.Instance, sp.Arguments.OrderBy(a => a.Parameter.Ordinal).Select(a => a.Value), sp.Syntax, LowerMode.Code);
                 // (a computed property: its getter, called)
                 case IPropertyReferenceOperation cp when IsComputed(cp.Property) && cp.Property.GetMethod != null:
                     return Invoke(cp.Property.GetMethod, cp.Instance, cp.Arguments, cp.Syntax, null);
@@ -517,8 +521,7 @@ namespace CsVerify.Verifier.Boogie
                 case IPropertyReferenceOperation pf when !(pf.Property.Name == "Length" && IsArray(ActualArray(pf.Instance?.Type))) && !IsString(pf.Instance?.Type) && CollectionOf(pf.Instance?.Type) == null && !IsPair(pf.Instance?.Type) && !SpecSymbols.IsCsVerifyType(pf.Instance?.Type, "Seq`1") &&
                                                       !SpecSymbols.IsCsVerifyType(pf.Instance?.Type, "Ghost`1") && !SpecSymbols.IsCsVerifyType(pf.Instance?.Type, "Map`2") && !IsCollectionInterface(pf.Property.ContainingType) && !GenericCount(pf) && !IsMemValue(pf.Instance?.Type) && !IsGivenTask(pf.Instance?.Type):
                     return FieldRead(e);
-                case IPropertyReferenceOperation ir when ir.Instance != null && (IsCollectionInterface(ir.Property.ContainingType) &&
-                                                         (ir.Property.Name == "Count" && ir.Arguments.Length == 0 || ir.Property.IsIndexer && ir.Arguments.Length == 1) || GenericCount(ir)):
+                case IPropertyReferenceOperation ir when ir.Instance != null && (IfcReads(ir.Property) || GenericCount(ir)):
                     return Ifc(ir, ir.Property.IsIndexer ? Expr(ir.Arguments[0].Value) : null, Expr(ir.Instance), inSpec: false);
                 case IPropertyReferenceOperation { Property.Name: "Result", Instance: ILocalReferenceOperation rl } when _tasks.TryGetValue(rl.Local, out var rt):
                     return ResultOf(rt, e.Syntax);

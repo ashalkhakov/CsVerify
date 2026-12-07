@@ -1208,8 +1208,18 @@ namespace CsVerify.Verifier.Boogie
             var name = Checks.StubName(m);
             // (a collection's: of its models first, its parameters of its type here)
             var models = Checks.StubModels(m, contract);
-            var given = models.Select((x, k) => (name: "m$" + k, type: x.Type)).ToList();
-            var ps = given.Concat(contract.Stub.Parameters.Select((x, k) => (name: Local(x), type: TypeOf(models.Count == 0 ? x.Type : k == 0 ? m.ContainingType : m.Parameters[k - 1].Type)))).ToList();
+            // (one of the state: the state first, which its contract reads what it reads of)
+            bool state = ReadsState(m);
+            var given = (state ? new[] { (name: "s$", type: "St") } : new (string name, string type)[0]).Concat(models.Select((x, k) => (name: "m$" + k, type: x.Type))).ToList();
+            // (one of the state: its receiver an object, whatever its interface is of)
+            var ps = given.Concat(contract.Stub.Parameters.Select((x, k) => (name: Local(x), type: state && k == 0 ? "Ref" : TypeOf(models.Count == 0 && !state ? x.Type : k == 0 ? m.ContainingType : m.Parameters[k - 1].Type)))).ToList();
+            if (state)
+            {
+                UsesState = true;
+                MExpr There(MExpr e) => e.Rewrite(x => x is MOp { Op: "$state" } ? new MVar("s$") : null);
+                requires = requires.Select(There).ToList();
+                ensures = ensures.Select(There).ToList();
+            }
             if (models.Count > 0)
             {
                 var at = models.Select((x, k) => (x.Name, k)).ToDictionary(x => x.Name, x => (MExpr)new MVar("m$" + x.k));
@@ -1220,7 +1230,7 @@ namespace CsVerify.Verifier.Boogie
             var bound = string.Join(", ", ps.Select(x => $"{x.name}: {x.type}"));
             var app = $"{name}({string.Join(", ", ps.Select(x => x.name))})";
             Line($"function {name}({bound}): {TypeOf(m.ReturnType)};");
-            var cx = new Context { Result = app };
+            var cx = new Context { Result = app, MapAt = state ? map => $"$st.{map}(s$)" : null };
             var pre = requires.Count == 0 ? "true" : string.Join(" && ", requires.Select(r => E(r, cx)));
             foreach (var e in ensures)
             {
@@ -1830,7 +1840,11 @@ namespace CsVerify.Verifier.Boogie
                     where = $" where {GoodTracker}";
                 }
                 Line($"var {m.Name}: {m.Type}{where};");
-                _stateMaps.Add(m);
+                // (what the kernel has no model of is no part of the state the collections behind interfaces are read of)
+                if (m.Name != HiddenMap)
+                {
+                    _stateMaps.Add(m);
+                }
                 _modelTypes[m.Name] = m.Type;
             }
             foreach (var k in pairs.Select(p => p.key).Distinct().OrderBy(x => x, System.StringComparer.Ordinal))

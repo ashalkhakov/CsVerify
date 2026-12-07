@@ -249,7 +249,7 @@ namespace CsVerify.Verifier.Boogie
                                                          p.Parameter.Ordinal < _m.Parameters.Length:
                     return new KVar(Local(_m.Parameters[p.Parameter.Ordinal]));
                 // (a list member's stub: its @this is the receiver, the rest the member's own parameters)
-                case IParameterReferenceOperation p when _contract.IsStub && (IsCollection(_m.ContainingType) || LibraryStub(_m)) && _contract.Stub != null &&
+                case IParameterReferenceOperation p when _contract.IsStub && (IsCollection(_m.ContainingType) || LibraryStub(_m) || IsStateFunction(_m)) && _contract.Stub != null &&
                                                          SymbolEqualityComparer.Default.Equals(p.Parameter.ContainingSymbol.OriginalDefinition, _contract.Stub.OriginalDefinition):
                     return SpecStubParameter(p);
                 // (one it assigns: its variable; as it was on entry, in Spec.Old, the parameter itself)
@@ -295,6 +295,13 @@ namespace CsVerify.Verifier.Boogie
                     return Spec(obj.Instance, result);
                 // (a [Pure] computed property: its getter, a function; in a contract class, the member it specifies)
                 // (of a type parameter's type, read where the type is known: the value in the box, as a field's is)
+                // (a [Pure] getter of a library object or interface, by its stub: a function of the state)
+                case IPropertyReferenceOperation fp when fp.Instance != null && fp.Property.GetMethod is IMethodSymbol fg && IsStateFunction(fg):
+                    if (InAssertion(fp.Syntax))
+                    {
+                        Assumed(fg.OriginalDefinition);
+                    }
+                    return StateFunctionCall(fg, fp.Instance, fp.Arguments.OrderBy(a => a.Parameter.Ordinal).Select(a => a.Value), fp.Syntax, LowerMode.Spec(result));
                 case IPropertyReferenceOperation cp when Specified(cp.Property) is IPropertySymbol sp && IsComputed(sp) && sp.GetMethod != null && _isFunction(sp.GetMethod):
                     return Unbox(new KFnCall
                     {
@@ -354,8 +361,7 @@ namespace CsVerify.Verifier.Boogie
                 // (a started task's Result, in a specification: what it gave (its join, and that it has finished, are code's))
                 case IPropertyReferenceOperation { Property.Name: "Result", Instance: ILocalReferenceOperation srl } when _tasks.TryGetValue(srl.Local, out var srt) && srt.Result != null:
                     return new KVar(srt.Result);
-                case IPropertyReferenceOperation sr when sr.Instance != null && (IsCollectionInterface(sr.Property.ContainingType) &&
-                                                         (sr.Property.Name == "Count" && sr.Arguments.Length == 0 || sr.Property.IsIndexer && sr.Arguments.Length == 1) || GenericCount(sr)):
+                case IPropertyReferenceOperation sr when sr.Instance != null && (IfcReads(sr.Property) || GenericCount(sr)):
                     return Ifc(sr, sr.Property.IsIndexer ? Spec(sr.Arguments[0].Value, result) : null, Spec(sr.Instance, result), inSpec: true);
                 case IPropertyReferenceOperation { Property.Name: "Count", Instance: IPropertyReferenceOperation { Property.Name: "Keys" or "Values", Instance: { } sd } } when CollectionOf(sd.Type) is INamedTypeSymbol sdc && CollectionKind(sdc) == "Dictionary":
                     return Model("Size", sdc, Spec(sd, result));
@@ -555,6 +561,13 @@ namespace CsVerify.Verifier.Boogie
                 // (a collection's [Pure] member, List.IndexOf, Stack.Peek: a function of its models, its stub's contract its axioms)
                 case IInvocationOperation cm when cm.Instance != null && CollectionFunction(cm.TargetMethod) is IMethodSymbol fm:
                     return SpecCollectionMethod(cm, fm, result);
+                // (a [Pure] member of a library object or interface, by its stub: a function of the state)
+                case IInvocationOperation sf when sf.Instance != null && IsStateFunction(sf.TargetMethod):
+                    if (InAssertion(sf.Syntax))
+                    {
+                        Assumed(sf.TargetMethod.OriginalDefinition);
+                    }
+                    return StateFunctionCall(sf.TargetMethod, sf.Instance, sf.Arguments.OrderBy(a => a.Parameter.Ordinal).Select(a => a.Value), sf.Syntax, LowerMode.Spec(result));
                 case IInvocationOperation st when !_isFunction(st.TargetMethod) && IsStub(st.TargetMethod.OriginalDefinition):
                     // (in an assertion of the body's: the proof assumes the stub)
                     if (InAssertion(st.Syntax))

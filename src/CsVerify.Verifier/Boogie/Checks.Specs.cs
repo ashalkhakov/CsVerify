@@ -120,13 +120,20 @@ namespace CsVerify.Verifier.Boogie
                 Callee = callee,
                 Function = StubName(callee),
                 Plain = true,
-                Args = StubModels(callee, _program.ContractOf(callee)).Select(m => (MExpr)new MVar(m.Name)).Concat(receiver == null ? args : new[] { receiver }.Concat(args)).ToArray(),
+                // (one of the state: the state first)
+                Args = (ReadsState(callee) ? new MExpr[] { new MOp("$state") } : new MExpr[0])
+                    .Concat(StubModels(callee, _program.ContractOf(callee)).Select(m => (MExpr)new MVar(m.Name))).Concat(receiver == null ? args : new[] { receiver }.Concat(args)).ToArray(),
             };
 
-        /// <summary>The models a collection's [Pure] member is a function of (its version aside); none for another stub's.</summary>
+        /// <summary>The models a collection's [Pure] member is a function of (its version aside); none for a string's or a static stub's.</summary>
         public static List<HeapMap> StubModels(IMethodSymbol callee, Contract contract)
         {
             var models = IsCollection(callee.ContainingType) ? ModelsOf((INamedTypeSymbol)callee.ContainingType).Where(m => m.Name != VersionMap).ToList() : new List<HeapMap>();
+            // (one of the state: and of what the kernel has no model of)
+            if (ReadsState(callee))
+            {
+                models.Add(MapOf(HiddenMap));
+            }
             // (and the models its stub declares, that its contract reads)
             if (contract != null)
             {

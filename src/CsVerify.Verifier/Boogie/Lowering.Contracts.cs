@@ -100,14 +100,43 @@ namespace CsVerify.Verifier.Boogie
         /// A function's body is its definition. One that may throw (Partial) is defined where it doesn't: its domain,
         /// which its procedure, where it returns, was in.
         /// </summary>
-        private void DefinedBy(KExpr body)
+        private bool DefinedBy(KExpr body)
         {
+            // (one that reads the whole state, a collection behind an interface or a state function: of its contract
+            // alone, as no function takes the whole state by its definition)
+            if (body != null && !SpecSymbols.IsPredicate(_m) && OfWholeState(body))
+            {
+                return false;
+            }
             _p.FunctionBody = body;
             if (body != null && !SpecSymbols.IsPredicate(_m) && Partial(_m))
             {
                 _p.Partial = true;
                 _p.AddEnsures(KSpec.Of(new KOp("$domain", body), _contract.Declaration ?? _decl));
             }
+            return true;
+        }
+
+        /// <summary>A read of the whole state: of a collection behind an interface, of a state function.</summary>
+        internal static bool WholeStateRead(KExpr e) => e is KIfc || e is KOp { Op: "$state" } || e is KFnCall { Stub: true, Callee: { } read } && ReadsState(read);
+
+        private sealed class WholeStateReads : KRewriter
+        {
+            public bool Found;
+
+            protected override KExpr Rebuild(KExpr e)
+            {
+                Found |= WholeStateRead(e);
+                return base.Rebuild(e);
+            }
+        }
+
+        /// <summary>Does an expression read the whole state?</summary>
+        private static bool OfWholeState(KExpr e)
+        {
+            var reads = new WholeStateReads();
+            reads.Visit(e);
+            return reads.Found;
         }
 
         /// <summary>
@@ -211,6 +240,22 @@ namespace CsVerify.Verifier.Boogie
                     post = Implies(Old(AndAll(e.Guard.Select(g => l.Spec(g, null)))), post);
                 }
                 l._p.AddEnsures(KSpec.Of(post, e.Syntax));
+            }
+            // (a state function that a modeled collection implements, a set's Contains: where the object is one, its
+            // value is the collection's own member's; as an override's is its base's, in Dafny)
+            if (l.IsStateFunction(l._m) && l.Implemented(l._m) is IMethodSymbol own)
+            {
+                var at = contract.Stub.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax();
+                l._p.AddEnsures(KSpec.Of(
+                    at: at,
+                    expr: Implies(new KOp("$coll", new KVar("this")), Eq(new KVar("result"), new KFnCall
+                    {
+                        Callee = own,
+                        Receiver = new KVar("this"),
+                        Args = l._m.Parameters.Select((x, k) => Compared(new KVar(Local(x)), own.Parameters[k])).ToArray(),
+                        At = at,
+                        Stub = true,
+                    }))));
             }
             // (a function over a predicate, with its body: its procedure gives its value, of the instance's snapshot, as
             // the body says where it unfolds it; so a call of it in code tells what a specification's use of it reads)

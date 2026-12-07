@@ -936,6 +936,8 @@ namespace CsVerify.Verifier.Boogie
         [System.ThreadStatic] public static System.Func<Microsoft.CodeAnalysis.Operations.IInvocationOperation, bool> WritesFieldsAt;
         /// <summary>May a library member run the program's code (what it is handed, its receiver)? A stub's call changes what it says, and, where it may, anything.</summary>
         [System.ThreadStatic] public static System.Func<IMethodSymbol, bool> RunsUserCode;
+        /// <summary>The program's methods that override or implement a member (the Engine's).</summary>
+        [System.ThreadStatic] public static System.Func<IMethodSymbol, IEnumerable<IMethodSymbol>> OverridesOf;
         /// <summary>The program's Entity Framework model (the Engine's), where it references EF Core.</summary>
         [System.ThreadStatic] public static EfModel Ef;
 
@@ -1016,6 +1018,26 @@ namespace CsVerify.Verifier.Boogie
         public static bool IsReadOnlyDictionary(ITypeSymbol t) =>
             t is INamedTypeSymbol { TypeKind: TypeKind.Interface, Arity: 2, Name: "IReadOnlyDictionary" } d && d.ContainingNamespace?.ToDisplayString() == "System.Collections.Generic" &&
             d.TypeArguments.All(InSubset);
+
+        /// <summary>
+        /// A member of an object whose state the kernel has no model of (a library object, a library's interface): where
+        /// its contract is [Pure], a function of its receiver, its arguments and the state (as Dafny's function without
+        /// a body is of the heap).
+        /// </summary>
+        public static bool ReadsState(IMethodSymbol m) =>
+            m != null && !m.IsStatic && !m.IsGenericMethod && m.DeclaringSyntaxReferences.Length == 0 && m.MethodKind is MethodKind.Ordinary or MethodKind.PropertyGet &&
+            m.ContainingType is INamedTypeSymbol t && (t.TypeKind == TypeKind.Interface && t.DeclaringSyntaxReferences.Length == 0 || IsLibraryObject(t)) &&
+            !IfcReads(m.AssociatedSymbol as IPropertySymbol);
+
+        /// <summary>
+        /// A library member that is one procedure or function per construction of its type (not one for all its type's
+        /// arguments): a collection's, and one that reads the state, whose contract names that type's state functions.
+        /// </summary>
+        public static bool PerConstruction(IMethodSymbol m) => IsCollection(m.ContainingType) || ReadsState(m);
+
+        /// <summary>A collection interface's Count or element: the kernel has a model of these (IfcRead).</summary>
+        public static bool IfcReads(IPropertySymbol p) =>
+            p != null && IsCollectionInterface(p.ContainingType) && (p.Name == "Count" && p.Parameters.Length == 0 || p.IsIndexer && p.Parameters.Length == 1);
 
         /// <summary>A library class the kernel models another way: a collection (or a generic one of System.Collections.Generic), an exception, a delegate, a string, a task, a semaphore.</summary>
         private static bool ModeledOtherwise(INamedTypeSymbol n) =>
@@ -1119,10 +1141,6 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         public static bool IsComparedStruct(ITypeSymbol t) => IsStruct(t) && HasStructEquality(t);
 
-        /// <summary>A set through its interface (IReadOnlySet&lt;T&gt;, ISet&lt;T&gt;): a HashSet's model where it is one, else the state's.</summary>
-        public static bool IsSetInterface(ITypeSymbol t) =>
-            t is INamedTypeSymbol { TypeKind: TypeKind.Interface, Arity: 1, Name: "IReadOnlySet" or "ISet" } n && n.ContainingNamespace?.ToDisplayString() == "System.Collections.Generic";
-
         /// <summary>The program's own classes or structs that implement a collection interface: then a read through it is unknown at each read.</summary>
         public static bool ImplementedHere(INamedTypeSymbol ifc)
         {
@@ -1179,6 +1197,10 @@ namespace CsVerify.Verifier.Boogie
             "System.Collections.Generic.List<T>", "System.Collections.Generic.Dictionary<TKey, TValue>",
             "System.Collections.Generic.HashSet<T>", "System.Collections.Generic.Stack<T>", "System.Collections.Generic.Queue<T>",
         };
+
+        /// <summary>The modeled collections' definitions.</summary>
+        public static IEnumerable<INamedTypeSymbol> ModeledCollections() =>
+            Collections.Select(c => Compilation?.GetTypeByMetadataName(c.Substring(0, c.IndexOf('<')) + "`" + (c.Count(x => x == ',') + 1))).Where(t => t != null);
 
         /// <summary>The collection's kind: List, Dictionary, HashSet, Stack, Queue (null: not one).</summary>
         public static string CollectionKind(ITypeSymbol t) =>
@@ -1381,6 +1403,17 @@ namespace CsVerify.Verifier.Boogie
         public const string SizeMap = "$F.$M.Size", VersionMap = "$F.$M.Version", LengthMap = "$F.$M.Length";
         public const string TrackerState = "$F.$ef.State", TrackerUnsaved = "$F.$ef.Unsaved", TrackerInTx = "$F.$ef.InTx";
 
+        /// <summary>
+        /// The state the kernel has no model of, of each library object: what a library's [Pure] member reads of one
+        /// (ReadsState) is a function of this and the rest of the state. A library member that isn't [Pure] may change
+        /// that of the objects it is handed. Not a part of the state that the collections read through interfaces are of.
+        /// </summary>
+        public const string HiddenMap = "$F.$M.Hidden";
+
+        /// <summary>A value whose state the kernel has no model of: a library object, a library's interface.</summary>
+        public static bool HasHiddenState(ITypeSymbol t) =>
+            t != null && (IsLibraryObject(t) || t.TypeKind == TypeKind.Interface && t.DeclaringSyntaxReferences.Length == 0);
+
         /// <summary>In a set of maps written: any of a collection's models.</summary>
         public const string AnyModel = "$M.";
 
@@ -1394,6 +1427,7 @@ namespace CsVerify.Verifier.Boogie
             new HeapMap { Name = SizeMap, Kind = MapKind.Model, Value = "int" },
             new HeapMap { Name = LengthMap, Kind = MapKind.Model, Value = "int" },
             new HeapMap { Name = VersionMap, Kind = MapKind.Model, Value = "int" },
+            new HeapMap { Name = HiddenMap, Kind = MapKind.Model, Value = "int" },
             new HeapMap { Name = BoxItems, Kind = MapKind.Model, Keys = new[] { "int" }, Value = "Box", Range = BoxKindName },
             new HeapMap { Name = TrackerState, Kind = MapKind.Tracker, Keys = new[] { "Ref" }, Value = "int" },
             new HeapMap { Name = TrackerUnsaved, Kind = MapKind.Tracker, Value = "bool" },

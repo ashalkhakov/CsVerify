@@ -591,6 +591,8 @@ namespace CsVerify.Verifier.Boogie
                                                         IsStub(inv.TargetMethod.OriginalDefinition) || StringEquals(inv) != null || DatabaseFunction(inv) || EfProperty(inv) != null ||
                                                         // (a collection's [Pure] member: a set's Contains, a dictionary's ContainsKey, a stack's Peek)
                                                         inv.Instance != null && _inDatabase == 0 && CollectionFunction(inv.TargetMethod) != null ||
+                                                        // (a state function: a set's Contains through its interface)
+                                                        inv.Instance != null && _inDatabase == 0 && IsStateFunction(inv.TargetMethod) ||
                                                         inv.Instance != null && CollectionKind(CollectionOf(inv.Instance.Type)) == "List" && inv.TargetMethod.Name == "Contains" && inv.Arguments.Length == 1):
                         return false;
                 }
