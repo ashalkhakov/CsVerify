@@ -940,7 +940,9 @@ A `[Pure]` member whose every override is `[Pure]` writes nothing when called, w
 **Dynamic types.** Objects of the program's classes and interfaces (not generic, not `object`, a record, an exception
 or a delegate) have the exceptions' `dtype` and `sub`: `o is C` is `o != null &&
 sub(dtype(o), T#C)`; `new C(...)` is exactly a C (`dtype(o) == T#C`); in code, a value of a static type is an instance
-of it where it's tested (a fact assumed there; in a specification none is needed). `sub` is C#'s derivation, base
+of it where it's tested, and where it is converted to a base type (`Rule r = e;`: Dafny's `$Is` of the value, given
+where its static type is given up, so a member an override may answer, read of `r`, is the sealed class's) (a fact
+assumed there; in a specification none is needed). `sub` is C#'s derivation, base
 types and interfaces; unrelated classes have no instance in common, nor have a sealed type and one not above it, and a
 sealed type's instances are of it exactly. Which named types derive from which is said of each pair
 (`sub(T#D, T#B)`, `!sub(T#B, T#D)`), and a type below one is below what that one derives from, one axiom for each

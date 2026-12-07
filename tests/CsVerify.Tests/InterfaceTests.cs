@@ -391,15 +391,19 @@ public static class Use
 {
     [Pure] public static bool Both(Rule a, Rule b, int x) => a.Allows(x) && b.Allows(x);
     public static void Direct(Positive e) { Spec.Assert(e.Allows(4)); }
+    // (a value converted to a base type is still an instance of the type it had: of a sealed class, exactly of it)
+    public static void Converted(Positive e) { Rule r = e; Spec.Assert(r.Allows(4)); Spec.Assert(!r.Allows(0)); }
+    public static void ConvertedListed(Listed l, int x) { Rule r = l; if (l.Seen.Contains(x)) { Spec.Assert(r.Allows(x)); } }
+    public static void NotSealed(Raised d) { Basis b = d; Spec.Assert(b.Weight() == 1); }
     public static void Required(Rule a, Rule b, int x) { Spec.Requires(a.Allows(x) && b.Allows(x)); Spec.Assert(Both(a, b, x)); }
     public static void Tested(Rule a, Rule b, int x) { if (a.Allows(x) && b.Allows(x)) { Spec.Assert(Both(a, b, x)); } }
     public static void Kept(Rule a, int x) { var v = a.Allows(x); Spec.Assert(v == a.Allows(x)); }
     public static void Unknown(Rule a, int x) { Spec.Assert(a.Allows(x)); }
     public static void AfterAWrite(Rule a, Listed l, int x) { var v = a.Allows(x); l.Put(x); Spec.Assert(v == a.Allows(x)); }
 }");
-            foreach (var good in new[] { "Positive.Allows", "Listed.Allows", "Basis.Same", "Raised.ThroughBaseByContract", "Use.Both", "Use.Direct", "Use.Required", "Use.Tested", "Use.Kept" })
+            foreach (var good in new[] { "Positive.Allows", "Listed.Allows", "Basis.Same", "Raised.ThroughBaseByContract", "Use.Both", "Use.Direct", "Use.Converted", "Use.ConvertedListed", "Use.Required", "Use.Tested", "Use.Kept" })
                 Assert.True(r[good].Verified, good + ": " + string.Join("; ", r[good].Diagnostics.Select(d => d.Message)));
-            foreach (var bad in new[] { "Basis.AnOverrideMayAnswer", "Raised.ThroughBase", "Use.Unknown", "Use.AfterAWrite" })
+            foreach (var bad in new[] { "Basis.AnOverrideMayAnswer", "Raised.ThroughBase", "Use.NotSealed", "Use.Unknown", "Use.AfterAWrite" })
                 Assert.Equal(new[] { "CSV1004" }, r.Errors(bad));
         }
 

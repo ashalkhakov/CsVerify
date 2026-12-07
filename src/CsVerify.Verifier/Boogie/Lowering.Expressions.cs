@@ -760,7 +760,20 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                 case IConversionOperation ci when ci.IsImplicit && IsCollectionInterface(ci.Type) && (IsArray(ci.Operand.Type) || IsCollection(ci.Operand.Type)):
                     return AsCollectionInterface(ci);
                 case IConversionOperation conv when Upcast(conv):
-                    return conv.Operand.ConstantValue.HasValue ? KLit.Null : Expr(conv.Operand);
+                {
+                    if (conv.Operand.ConstantValue.HasValue)
+                    {
+                        return KLit.Null;
+                    }
+                    var up = Expr(conv.Operand);
+                    // (the static type it gives up: its value is an instance of it, which says what answers a member an
+                    // override may answer, read of it from here on)
+                    if (conv.Conversion.IsReference && IsModeledClass(conv.Type))
+                    {
+                        StaticType(up, conv.Operand.Type, inSpec: false);
+                    }
+                    return up;
+                }
                 // (a target-typed conditional, Sh s = c ? new S1() : new S2(): each branch already converted)
                 case IConversionOperation tt when tt.IsImplicit && tt.OperatorMethod == null && SymbolEqualityComparer.Default.Equals(tt.Type, tt.Operand.Type):
                     return Expr(tt.Operand);

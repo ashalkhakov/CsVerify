@@ -161,7 +161,7 @@ Verification is modular, with behavioural subtyping (Liskov), as in Dafny, Spec#
   - **In code.** A call of a query through its object has the query's value: after `var v = rule.Allows(x);`, `v == rule.Allows(x)` holds in a specification until something the query reads is written. `base.Area()` runs the base's body, and is known by its contract.
   - **What it reads.** A query an override may answer is a function of the whole state, since an override may read anything, a collection behind an interface included (`InterfaceTests.AVirtualPureMember_IsOneFunctionOfTheState_WhateverItsOverridesRead`).
 - **Dynamic types.**
-  - **What is known.** A value of a static type is an instance of it and its supertypes, and an object made by `new C()` is exactly a `C`.
+  - **What is known.** A value of a static type is an instance of it and its supertypes, and an object made by `new C()` is exactly a `C`. This is stated where it is used: at a test, a cast, and a conversion to a base type (`Rule r = positive;`), so a query read through `r` is the sealed class's.
   - **Disjointness.** Unrelated classes share no instances (single inheritance), and neither do a sealed class and anything not above it.
   - **Tests and casts.** `is`, `as`, patterns and casts use this. A downcast is assumed in ordinary code (a failed cast throws) and must be proved in proofs (CSV1011).
   - **Generics.** Generic types are not modelled.
