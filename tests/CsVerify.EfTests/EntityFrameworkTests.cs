@@ -3231,6 +3231,125 @@ public sealed class Store(Db db)
         }
 
         [Fact]
+        public void AnIncludedCollection_HasNoTwoRowsAlikeByAKey()
+        {
+            // #152: the rows an Include loads are rows of one table, read at once, so no two are alike by a key of their
+            // type, a filtered unique index among them. What an entity needs of its collection is a precondition of
+            // its method (a predicate, as Dafny's Valid()), which the code that loads the entity proves
+            var r = VerifyEf(@"using CsVerify.Ef;
+public sealed class Lease
+{
+    public long Id { get; set; }
+    public long UnitId { get; set; }
+    public int Floor { get; set; }
+    public bool IsCurrent { get; set; }
+}
+public sealed class Meter
+{
+    public long Id { get; set; }
+    public long UnitId { get; set; }
+    public bool IsMain { get; set; }
+}
+public sealed class Unit
+{
+    public long Id { get; set; }
+    public List<Lease> Leases { get; set; } = new List<Lease>();
+    public HashSet<Meter> Meters { get; set; } = new HashSet<Meter>();
+
+    [GhostFunction] public bool OneCurrent() => Spec.Forall(0, Leases.Count, i => Spec.Forall(0, Leases.Count, j => i == j || !Leases[i].IsCurrent || !Leases[j].IsCurrent));
+
+    public Lease? Current()
+    {
+        Spec.Requires(OneCurrent());
+        return Leases.SingleOrDefault(l => l.IsCurrent);
+    }
+}
+public sealed class Db(DbContextOptions<Db> options) : DbContext(options)
+{
+    protected override void OnModelCreating(ModelBuilder b)
+    {
+        b.Entity<Unit>().HasMany(u => u.Leases).WithOne().HasForeignKey(l => l.UnitId);
+        b.Entity<Lease>().HasIndex(l => l.UnitId).IsUnique().HasFilter(""[IsCurrent] = 1"");
+        b.Entity<Lease>().HasIndex(l => new { l.UnitId, l.Floor }).IsUnique();
+        b.Entity<Unit>().HasMany(u => u.Meters).WithOne().HasForeignKey(m => m.UnitId);
+        b.Entity<Meter>().HasIndex(m => m.UnitId).IsUnique().HasFilter(""[IsMain] = 1"");
+    }
+}
+public sealed class Store(Db db)
+{
+    public async Task<Lease?> CurrentOf(long id)
+    {
+        var u = await db.Set<Unit>().AsNoTracking().Include(x => x.Leases).SingleOrDefaultAsync(x => x.Id == id);
+        return u == null ? null : u.Current();
+    }
+    public async Task<Lease?> Direct(long id)
+    {
+        var u = await db.Set<Unit>().AsNoTracking().Include(x => x.Leases).SingleOrDefaultAsync(x => x.Id == id);
+        return u == null ? null : u.Leases.SingleOrDefault(l => l.IsCurrent);
+    }
+    public async Task<Lease?> OnFloor(long id, int floor)
+    {
+        var u = await db.Set<Unit>().AsNoTracking().Include(x => x.Leases).SingleOrDefaultAsync(x => x.Id == id);
+        return u == null ? null : u.Leases.SingleOrDefault(l => l.Floor == floor);
+    }
+    public async Task<Lease?> ById(long id, long lease)
+    {
+        var u = await db.Set<Unit>().AsNoTracking().Include(x => x.Leases).SingleOrDefaultAsync(x => x.Id == id);
+        return u == null ? null : u.Leases.SingleOrDefault(l => l.Id == lease);
+    }
+    public async Task<Meter?> Main(long id)
+    {
+        var u = await db.Set<Unit>().AsNoTracking().Include(x => x.Meters).SingleOrDefaultAsync(x => x.Id == id);
+        return u == null ? null : u.Meters.SingleOrDefault(m => m.IsMain);
+    }
+    public async Task<Lease?> Past(long id)
+    {
+        var u = await db.Set<Unit>().AsNoTracking().Include(x => x.Leases).SingleOrDefaultAsync(x => x.Id == id);
+        return u == null ? null : u.Leases.SingleOrDefault(l => !l.IsCurrent);
+    }
+    public async Task<Lease?> Changed(long id)
+    {
+        var u = await db.Set<Unit>().AsNoTracking().Include(x => x.Leases).SingleOrDefaultAsync(x => x.Id == id);
+        if (u == null || u.Leases.Count < 2)
+        {
+            return null;
+        }
+        u.Leases[0].IsCurrent = true;
+        return u.Current();
+    }
+    public async Task<Lease?> Tracked(long id)
+    {
+        var u = await db.Set<Unit>().Include(x => x.Leases).SingleOrDefaultAsync(x => x.Id == id);
+        return u == null ? null : u.Current();
+    }
+    public async Task<Lease?> TrackedFirst(long id)
+    {
+        Spec.Requires(!db.Tracks<Unit>(x => true) && !db.Tracks<Lease>(x => true));
+        var u = await db.Set<Unit>().Include(x => x.Leases).SingleOrDefaultAsync(x => x.Id == id);
+        return u == null ? null : u.Current();
+    }
+}");
+            var wrong = new System.Collections.Generic.List<string>();
+            foreach (var ok in new[] { "Unit.OneCurrent", "Unit.Current", "Store.CurrentOf", "Store.Direct", "Store.OnFloor", "Store.ById", "Store.TrackedFirst", "Store.Main" })
+            {
+                if (r.Errors(ok).Length != 0)
+                {
+                    wrong.Add(r.Explain(ok));
+                }
+            }
+            // (no key says it; the program changed a row since; a context that may have tracked the rows, as the
+            // program left them)
+            foreach (var bad in new[] { "Past", "Changed", "Tracked" })
+            {
+                if (!r.Errors("Store." + bad).SequenceEqual(new[] { "CSV1001" }))
+                {
+                    wrong.Add(bad + ": " + r.Explain("Store." + bad));
+                }
+            }
+            Assert.True(wrong.Count == 0, string.Join("\n", wrong));
+        }
+
+        [Fact]
         public void AnAlternateKey_OfAnInternalProperty_OfAReferencedProject()
         {
             // #137, AD: a key column the entity's project keeps internal, which the program's assembly may read

@@ -185,7 +185,7 @@ query keeps, isn't said.
   empty where its initializer is an empty list (`= new List<Order>()`), null where there is none;
 - an included reference is the row its foreign key names, and not null when the key can't be null; an included
   `List` (or `IList`, or another collection interface whose initializer makes a `List`) or `HashSet` holds only rows
-  whose foreign key is this row's key. Each passes its type's query filters, unless the query ignores them. So does each level an
+  whose foreign key is this row's key, no two of them alike by a key of their type (below). Each passes its type's query filters, unless the query ignores them. So does each level an
   `Include` path loads (`Include(o => o.Lines).ThenInclude(l => l.Product)`). Foreign keys are read as EF finds them:
   `HasOne(...).WithMany(...).HasForeignKey(...)` (or from `HasMany`), `[ForeignKey]`, or EF's convention (`CustomerId`
   for a navigation `Customer` to a key `Id`; the principal's name and its key's, for a collection with no navigation
@@ -195,6 +195,36 @@ query keeps, isn't said.
   another (the order an included collection holds has its `Customer`);
 - an `Include` by name, or a filtered one (`Include(c => c.Orders.Where(...))`), says nothing of navigations, nor does
   `AsNoTrackingWithIdentityResolution()`, whose navigations EF fixes up from the other rows it loads.
+
+**An included collection's keys.** The rows an `Include` loads into a collection are rows of one table, read at
+once, so they meet its keys: no two hold the same key, the same alternate key, or the same columns of a unique index
+(where those aren't null), a filtered one's among the rows its filter keeps. They share the foreign key, so an index
+of it and other columns says they differ in the others, and an index of it alone, filtered, that one row at most
+meets the filter:
+
+```csharp
+// b.Entity<Lease>().HasIndex(l => l.UnitId).IsUnique().HasFilter("[IsCurrent] = 1");
+var u = await db.Units.AsNoTracking().Include(x => x.Leases).SingleAsync(x => x.Id == id);
+var current = u.Leases.SingleOrDefault(l => l.IsCurrent);   // one at most: the index
+```
+
+This is a fact of the objects as loaded, as the rest of what a query gives is: a later write to one of them is the
+program's. An entity whose own method needs it states it as a precondition, a predicate over its collection (as
+Dafny's `Valid()`), which the code that loads the entity proves from the `Include`, and code that changes the
+collection keeps:
+
+```csharp
+[GhostFunction] public bool OneCurrent() =>
+    Spec.Forall(0, Leases.Count, i => Spec.Forall(0, Leases.Count, j => i == j || !Leases[i].IsCurrent || !Leases[j].IsCurrent));
+
+public Lease? Current() { Spec.Requires(OneCurrent()); return Leases.SingleOrDefault(l => l.IsCurrent); }
+```
+
+(An `[Invariant]` can't say it: it is the row's, and reads only the row's own columns. Nor does a `[Pure]` method that
+counts, `Leases.Count(l => l.IsCurrent) <= 1`, serve as that predicate: a count in one method isn't known to be the
+count in another.) Not claimed: a key with a
+column that is no auto-property of the class (a shadow column other than the shared foreign key, a property with
+code), and a filter on a nullable column.
 
 A column that no code writes once its object is made (no setter, an `init` one, or a private one its type assigns only
 in its constructors) is as it was after an `await`, whatever the method lets out: only EF writes it after, when a

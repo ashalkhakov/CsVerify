@@ -789,7 +789,8 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>
         /// What the paths load of each object of a level: an included reference is the row its
         /// foreign key names (not null where the key can't be), an included List holds only rows with this object's key,
-        /// each through its type's filters; new objects, each; and so on down each path.
+        /// each through its type's filters; new objects, each; no two of them alike by a key of their type (AlikeByAKey:
+        /// they are rows of one table, read at once); and so on down each path.
         /// </summary>
         private void Loaded(DbTable t, Made level, List<List<IPropertySymbol>> paths, List<Made> made, SyntaxNode at)
         {
@@ -836,6 +837,15 @@ namespace CsVerify.Verifier.Boogie
                     var x3 = Atom();
                     LinqFact(All(level, x3, Over(KLit.Zero, Sel(SizeMap, Column(nav, x3)), j2, AndAlso(AndAlso(Ne(ListItem(list, Column(nav, x3), j2), Null), Not(Sel("$Alloc", ListItem(list, Column(nav, x3), j2)))),
                         AndAlso(AndAlso(Isa(ListItem(list, Column(nav, x3), j2), d), ForeignKey(cfk, ListItem(list, Column(nav, x3), j2), e.Key[0], x3)), Filtered(t, d, ListItem(list, Column(nav, x3), j2)))))), at);
+                    foreach (var alike in AlikeByAKey(d, cfk, !t.IgnoreFilters))
+                    {
+                        var x4 = Atom();
+                        var first = Atom();
+                        var second = Atom();
+                        var items = Column(nav, x4);
+                        LinqFact(All(level, x4, Over(KLit.Zero, Sel(SizeMap, items), first, Over(KLit.Zero, Sel(SizeMap, items), second,
+                            Implies(Ne(first, second), Not(alike(ListItem(list, items, first), ListItem(list, items, second))))))), at);
+                    }
                     var x = Atom();
                     var lists = ChildOf(level, KAbs.Of(x, Column(nav, x)), false, null, at);
                     made.Add(lists);
@@ -860,6 +870,16 @@ namespace CsVerify.Verifier.Boogie
                     var fresh = AndAlso(Ne(z, Null), Not(Sel("$Alloc", z)));
                     var row = AndAlso(AndAlso(Isa(z, sd), ForeignKey(sfk, z, e.Key[0], x3)), Filtered(t, sd, z));
                     LinqFact(All(level, x3, Objects(z, Implies(Sel(members, Column(nav, x3), Key(z, set.TypeArguments[0])), AndAlso(fresh, row)))), at);
+                    foreach (var alike in AlikeByAKey(sd, sfk, !t.IgnoreFilters))
+                    {
+                        var x4 = Atom();
+                        var first = Atom();
+                        var second = Atom();
+                        var held = Column(nav, x4);
+                        LinqFact(All(level, x4, Objects(first, Objects(second, Implies(
+                            AndAlso(AndAlso(Sel(members, held, Key(first, set.TypeArguments[0])), Sel(members, held, Key(second, set.TypeArguments[0]))), Ne(first, second)),
+                            Not(alike(first, second)))))), at);
+                    }
                     var x = Atom();
                     var sets = ChildOf(level, KAbs.Of(x, Column(nav, x)), false, null, at);
                     made.Add(sets);

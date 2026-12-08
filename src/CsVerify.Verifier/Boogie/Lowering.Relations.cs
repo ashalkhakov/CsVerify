@@ -373,28 +373,72 @@ namespace CsVerify.Verifier.Boogie
             {
                 return null;
             }
-            KExpr same;
-            if (value.Kind == EfRuntimeModel.StoredValue.Kinds.Default && v.Type.IsValueType)
+            return Same(() => Expr(v), v.Type, value) is KExpr same ? (equal ? same : Not(same)) : null;
+        }
+
+        /// <summary>That a value of a type (not null) is the one the model names; null where that can't be said.</summary>
+        private static KExpr Same(System.Func<KExpr> v, ITypeSymbol type, EfRuntimeModel.StoredValue value) => value.Kind switch
+        {
+            EfRuntimeModel.StoredValue.Kinds.Default when type.IsValueType => Eq(v(), KernelTypes.Default(type)),
+            EfRuntimeModel.StoredValue.Kinds.True when type.SpecialType == SpecialType.System_Boolean => v(),
+            EfRuntimeModel.StoredValue.Kinds.Number when IsIntegral(type) || type.TypeKind == TypeKind.Enum => Eq(v(), KLit.Of(value.Number)),
+            EfRuntimeModel.StoredValue.Kinds.EmptyString when IsString(type) => Eq(new KOp("slen", v()), KLit.Zero),
+            _ => null,
+        };
+
+        /// <summary>
+        /// What no two rows of an entity that share a foreign key both meet, by each of the entity's own keys (its
+        /// key, alternate keys, unique indexes): they hold the key's other columns alike, not null, and each is among
+        /// the rows the key is one of (an index's filter, RelKey.Among). A key with a column that is no field of the
+        /// class (a shadow column, a property with code), or a filter on a nullable column: none.
+        /// </summary>
+        private IEnumerable<System.Func<KExpr, KExpr, KExpr>> AlikeByAKey(EfModel.Entity d, IPropertySymbol shared, bool filtered)
+        {
+            foreach (var key in KeysOf(d, ColumnPath.Row, 0, true, filtered).Where(k => k.Columns.All(c => c.Names.Count == 1) && k.Among.All(a => a.column.Names.Count == 1)))
             {
-                same = Eq(Expr(v), KernelTypes.Default(v.Type));
+                var columns = key.Columns.Select(c => c.Names[0]).Where(c => c != shared.Name).Select(c => ColumnNamed(d, c)).ToList();
+                var among = key.Among.Select(a => (column: ColumnNamed(d, a.column.Names[0]), a.value, a.holds)).ToList();
+                // (read of the objects: a column that is a field of theirs)
+                if (columns.Any(c => c?.Property == null || !IsField(c.Property) || !c.Scalar) ||
+                    among.Any(a => a.column?.Property == null || !IsField(a.column.Property) || !a.column.NotNull || IsNullableValue(a.column.Type)))
+                {
+                    continue;
+                }
+                KExpr InIndex(KExpr row)
+                {
+                    KExpr all = KLit.True;
+                    foreach (var (column, value, holds) in among)
+                    {
+                        // (no value is stored as it: every row isn't it; null: no row is equal to it, or unequal)
+                        var met = value.Kind == EfRuntimeModel.StoredValue.Kinds.None ? (holds ? null : KLit.True)
+                            : Same(() => Column(column.Property, row), column.Type, value) is KExpr same ? (holds ? same : Not(same)) : null;
+                        if (met == null)
+                        {
+                            return null;
+                        }
+                        all = AndAlso(all, met);
+                    }
+                    return all;
+                }
+                if (InIndex(KLit.Null) == null)
+                {
+                    continue;
+                }
+                foreach (var c in columns)
+                {
+                    _p.AddField(c.Property.OriginalDefinition);
+                }
+                foreach (var a in among)
+                {
+                    _p.AddField(a.column.Property.OriginalDefinition);
+                }
+                yield return (a, b) => columns.Aggregate(AndAlso(InIndex(a), InIndex(b)), (alike, c) =>
+                {
+                    var (va, vb) = (Column(c.Property, a), Column(c.Property, b));
+                    var same = IsString(c.Type) ? new KOp("streq", va, vb) : Eq(va, vb);
+                    return AndAlso(alike, c.NotNull ? same : AndAlso(AndAlso(NotNull(va), NotNull(vb)), same));
+                });
             }
-            else if (value.Kind == EfRuntimeModel.StoredValue.Kinds.True && v.Type.SpecialType == SpecialType.System_Boolean)
-            {
-                same = Expr(v);
-            }
-            else if (value.Kind == EfRuntimeModel.StoredValue.Kinds.Number && (IsIntegral(v.Type) || v.Type.TypeKind == TypeKind.Enum))
-            {
-                same = Eq(Expr(v), KLit.Of(value.Number));
-            }
-            else if (value.Kind == EfRuntimeModel.StoredValue.Kinds.EmptyString && IsString(v.Type))
-            {
-                same = Eq(new KOp("slen", Expr(v)), KLit.Zero);
-            }
-            else
-            {
-                return null;
-            }
-            return equal ? same : Not(same);
         }
 
         /// <summary>A projection: the rows, one to one, in their order; its members read back to the columns they are.</summary>
