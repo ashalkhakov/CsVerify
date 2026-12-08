@@ -79,6 +79,35 @@ public sealed class Pantry : DbContext
         }
 
         [Fact]
+        public void AnEntityOfAReferencedProject_TheSame()
+        {
+            // (the entity and its invariant in a domain project that has no context; the context and the saves here)
+            var r = VerifyEfWithProjects(@"using Stock;
+public sealed class Yard : DbContext { public DbSet<Crate> Crates => Set<Crate>(); }
+public static class C
+{
+    public static void Emptied(int id) { using var db = new Yard(); var c = db.Crates.FirstOrDefault(x => x.Id == id); if (c == null) return; c.Empty(); db.SaveChanges(); }
+    public static void Overfilled(int id) { using var db = new Yard(); var c = db.Crates.FirstOrDefault(x => x.Id == id); if (c == null) return; c.Full = 9; c.Of = 1; db.SaveChanges(); }
+    public static void OfAny(Yard db, int id) { var c = db.Crates.FirstOrDefault(x => x.Id == id); if (c == null) return; c.Empty(); db.SaveChanges(); }
+}",
+                new Project("Stock", @"using CsVerify;
+namespace Stock
+{
+    public sealed class Crate
+    {
+        public int Id { get; set; }
+        public int Full { get; set; }
+        public int Of { get; set; }
+        [Invariant, Pure] public bool Valid() => 0 <= Full && Full <= Of;
+        public void Empty() { Spec.Requires(Valid()); Spec.Modifies(ObjSet.Of(this)); Spec.Ensures(Valid()); Full = 0; }
+    }
+}", new string[0], Ef: false, Spec: true));
+            Assert.True(r.Errors("Emptied").Length == 0, r.Explain("Emptied"));
+            Assert.Equal(new[] { "CSV1015" }, r.Errors("Overfilled"));
+            Assert.Equal(new[] { "CSV1001" }, r.Errors("OfAny"));
+        }
+
+        [Fact]
         public void WhatASaveWrites_IsProvedValid()
         {
             Assert.Empty(Errors("M", "public static void M(int id) { using var db = new Depot(); var p = db.Parcels.FirstOrDefault(x => x.Id == id); if (p == null) return; p.Recall(); db.SaveChanges(); }"));
