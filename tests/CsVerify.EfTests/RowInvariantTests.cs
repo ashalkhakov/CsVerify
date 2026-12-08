@@ -119,6 +119,55 @@ namespace Stock
             Assert.Empty(Errors("M", "public static void M(int id) { using var db = new Depot(); var p = db.Parcels.FirstOrDefault(x => x.Id == id); if (p == null) return; p.Tear(); p.Send(\"a\", 1); db.SaveChanges(); }"));
         }
 
+        private static readonly string Mixed = Model.Replace("public sealed class Depot : DbContext", @"public sealed class Label
+{
+    public int Id { get; set; }
+    public int Updated { get; set; }
+    public int CrateId { get; set; }
+    public Crate? Crate { get; set; }
+}
+public sealed class Crate
+{
+    public int Id { get; set; }
+    public List<Label> Labels { get; set; } = new List<Label>();
+}
+public sealed class Depot : DbContext").Replace("public DbSet<Parcel> Parcels => Set<Parcel>();", "public DbSet<Parcel> Parcels => Set<Parcel>(); public DbSet<Label> Labels => Set<Label>(); public DbSet<Crate> Crates => Set<Crate>();");
+
+        /// <summary>
+        /// A save answers for the entities of a type that has an invariant. The method's record holds each object as
+        /// an entity of a type its change could be of, so one of another type is none of them: a column written, a
+        /// graph added or attached, what a loop changed, what a call that reads or adds made (#151).
+        /// </summary>
+        [Fact]
+        public void ASaveOfAnotherType_HasNothingToProveOfThisOne()
+        {
+            string[] Of(string body) => VerifyEf(Mixed + "public static class C { " + body + " }").Errors("M");
+            // a column of another entity
+            Assert.Empty(Of("public static void M(Depot db, Label l) { l.Updated = 1; db.SaveChanges(); }"));
+            Assert.Empty(Of("public static async Task M(Depot db, Label l) { l.Updated = 1; await db.SaveChangesAsync(); }"));
+            // a graph: what its navigations may hold
+            Assert.Empty(Of("public static void M(Crate c) { using var db = new Depot(); db.Crates.Add(c); db.SaveChanges(); }"));
+            Assert.Empty(Of("public static void M(Depot db, Crate c) { Spec.Requires(!db.Tracks<Crate>(x => true)); db.Add(c); db.SaveChanges(); }"));
+            Assert.Empty(Of("public static void M(Label l) { using var db = new Depot(); db.Labels.Add(l); db.SaveChanges(); }"));
+            Assert.Empty(Of("public static void M(Crate c) { using var db = new Depot(); db.Crates.Attach(c); db.SaveChanges(); }"));
+            Assert.Empty(Of("public static void M(List<Label> ls) { Spec.Requires(Spec.Forall(0, ls.Count, i => ls[i] != null && ls[i].Id == 0)); using var db = new Depot(); db.Labels.AddRange(ls); db.SaveChanges(); }"));
+            // a loop over what an Include loaded, with no invariant of the other type
+            Assert.Empty(Of("public static void M(Depot db, int id) { var c = db.Crates.Include(x => x.Labels).FirstOrDefault(x => x.Id == id); if (c == null) return; foreach (var l in c.Labels) { l.Updated = 1; } db.SaveChanges(); }"));
+            // after a call that reads, one that gives a query's task, and one that adds another type
+            Assert.Empty(Of("public static Label? Find(Depot db, int id) => db.Labels.FirstOrDefault(x => x.Id == id); public static void M(Depot db, int id) { var l = Find(db, id); if (l == null) return; l.Updated = 1; db.SaveChanges(); }"));
+            Assert.Empty(Of("public static Task<Label?> Find(Depot db, int id) => db.Labels.FirstOrDefaultAsync(x => x.Id == id); public static async Task M(Depot db, int id) { var l = await Find(db, id); if (l == null) return; l.Updated = 1; await db.SaveChangesAsync(); }"));
+            Assert.Empty(Of("public static void AddIt(Depot db, Label l) { Spec.Requires(!db.Tracks<Label>(x => true) && !db.Tracks<Crate>(x => true)); db.Labels.Add(l); } public static void M(Label l) { using var db = new Depot(); AddIt(db, l); db.SaveChanges(); }"));
+            // the type with the invariant is answered for as before: written beside another, added, or made by a call
+            Assert.Equal(new[] { "CSV1015" }, Of("public static void M(Depot db, Parcel p, Label l) { l.Updated = 1; p.Tear(); db.SaveChanges(); }"));
+            Assert.Equal(new[] { "CSV1015" }, Of("public static void M(Label l) { using var db = new Depot(); var p = new Parcel(); p.Tear(); db.Parcels.Add(p); l.Updated = 1; db.SaveChanges(); }"));
+            Assert.Equal(new[] { "CSV1015" }, Of("public static void AddIt(Depot db) { var p = new Parcel(); p.Tear(); db.Parcels.Add(p); } public static void M() { using var db = new Depot(); AddIt(db); db.SaveChanges(); }"));
+            Assert.Equal(new[] { "CSV1015" }, Of("public static void M(Depot db, List<Parcel> ps) { foreach (var p in ps) { p.Tear(); } db.SaveChanges(); }"));
+            // (two methods that call each other: what one hands over, the other does too, whichever is read first)
+            Assert.Equal(new[] { "CSV1015" }, Of("public static void Odd(Depot db, int n) { if (n > 0) { Even(db, n - 1); } var p = new Parcel(); p.Tear(); db.Parcels.Add(p); } " +
+                "public static void Even(Depot db, int n) { if (n > 0) { Odd(db, n - 1); } } " +
+                "public static void M(int n) { using var db = new Depot(); if (n < 0) { Odd(db, 0); return; } Even(db, n); db.SaveChanges(); }"));
+        }
+
         [Fact]
         public void AContextPassedIn_AnswersForWhatThisMethodChanged()
         {

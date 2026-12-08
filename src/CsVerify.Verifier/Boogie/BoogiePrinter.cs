@@ -2627,7 +2627,9 @@ namespace CsVerify.Verifier.Boogie
             _mapIndices = p.Source.Locals.Where(l => l.Indices != null).ToDictionary(l => l.Name, l => l.Indices);
             foreach (var l in p.Source.Locals)
             {
-                Line(l.Raw != null ? $"  var {l.Name}: {l.Raw};" :
+                // (a set with members of known kinds: stated where it has any, so that a proof with none has no quantifier of it)
+                Line(l.Raw != null && l.Among is { Count: > 0 } ? $"  var {l.Name}: {l.Raw} where (forall o$w: Ref :: {{ {l.Name}[o$w] }} {l.Name}[o$w] ==> {string.Join(" || ", l.Among.Select(f => Apply(f, "o$w")))});" :
+                     l.Raw != null ? $"  var {l.Name}: {l.Raw};" :
                      l.Type != null && Ranges(new MVar(l.Name), l.Type, cx).Concat(GuidsOf(l, cx)).ToList() is { Count: > 0 } ranges ? $"  var {l.Name}: {TypeOf(l.Type)} where {string.Join(" && ", ranges)};" :
                      l.Symbol is { } and not IParameterSymbol && (IsData(l.Type) || IsGhost(l.Type) && IsData(GhostOf(l.Type))) && _caseTags != null ? $"  var {l.Name}: Ref where {ByTag(MathTypes.OfType(new MVar(l.Name), l.Type), cx)};" :
                      l.Symbol is { } and not IParameterSymbol && IsNullable(l.Type) && NotNullable(l.Type) && TypeOf(l.Type) == "Ref" ? $"  var {l.Name}: Ref where {l.Name} != null;" :

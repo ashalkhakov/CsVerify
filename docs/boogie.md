@@ -920,7 +920,12 @@ the subset like any other: its objects are passed and kept, its methods are call
 Framework is trusted code too: a row read holds them (`RowValid`, and the rows of `ReadTable`), and a save proves
 them of the entities the method changed (`SavedValid`, over `ef$touched`, the method's record: set where it writes a
 column, where it tracks an entity, and after a call, of the objects whose columns differ from a snapshot taken
-before it or that the call allocated). A procedure that runs no operation of EF's (`Lowering.OnlyWritesColumns`,
+before it or that the call allocated). The record holds an object only as an entity of a type the change could be
+of: each update is `ef$touched[o] := ef$touched[o] || $isa.T(o) || ...`, of the written expression's type, of the
+types an `Add`'s graph reaches (`Lowering.Reached`), of those and a `Remove`'s dependents by foreign key
+(`Lowering.Changed`), of the types a callee's code hands to a context (`EfEffects.Marks`; any, where the call is
+dispatched). Its variable says so in a `where` clause (`KLocal.Among`), which a loop's head and a call keep, so
+`SavedValid` of an entity type the method changed none of is proved from the record alone. A procedure that runs no operation of EF's (`Lowering.OnlyWritesColumns`,
 from its code and its callees') ensures, of the tracker's states, that each entry is as it was or went from unchanged
 to modified, of an entity in its frame where it has one.
 
@@ -994,8 +999,9 @@ makes nothing, `rest` is the slice itself: its `Length` the count between, `rest
 `0 <= i < rest.Length` (CSV1012), nothing else of it; `a is [1, ..] b` binds `b` to the array); a string's constant pattern (`s is "a"`, a string's value). A boxed value is an object of
 its own. A box of an integer, a `bool`, a `char` or an enum holds its value: boxing says so, and a pattern that tests
 an `object` (or an interface) as that type (`o is 2601`, `o is int n`, `o is > 0`, `o is Status.Open`) holds where the
-object isn't null, is a box of that type, and the value it holds is as the pattern says. A box of another value type
-(a `decimal`, a struct, a nullable) is not modeled: a pattern that unboxes one is not translated (CSV1902, unboxing).
+object isn't null, is a box of that type, and the value it holds is as the pattern says. A nullable value boxes as
+C# has it: to null where it has no value, to its value's box where it has one (`Lowering.Boxed`). A box of another
+value type (a `decimal`, a struct) is not modeled: a pattern that unboxes one is not translated (CSV1902, unboxing).
 
 **Frames.** `Spec.Modifies(W)`, Dafny's dynamic frames: `W` is an `ObjSet` (`ObjSet.Empty`, `ObjSet.Of(x)`, `.Add(x)`,
 `.Union(s)`, `.Contains(x)`), a `[Ref]bool`. Its procedure writes a field or an array's cell only of an object in `W`

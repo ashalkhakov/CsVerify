@@ -62,7 +62,9 @@ namespace CsVerify.Verifier.Boogie
             if (EntitiesWithInvariants().Any())
             {
                 _touched = "ef$touched";
-                _p.AddLocal(KLocal.Of(_touched, "[Ref]bool"));
+                _touchedAs = KLocal.Of(_touched, "[Ref]bool");
+                _touchedAs.Among = new List<string>();
+                _p.AddLocal(_touchedAs);
             }
         }
 
@@ -87,20 +89,46 @@ namespace CsVerify.Verifier.Boogie
             }
         }
 
-        private void Touched(KExpr o)
+        /// <summary>
+        /// The record's declaration. It holds an object as an entity of a type the change could be of (the written
+        /// expression's, the operation's, a callee's), so each member is of one of the types the method's changes
+        /// name: its where clause, which holds after a loop too. None once a change is of any type.
+        /// </summary>
+        private KLocal _touchedAs;
+
+        /// <summary>Is the object of one of these types (true for null: any)? Noted for the record's where clause.</summary>
+        private KExpr OfTypes(KExpr o, IEnumerable<EfModel.Entity> of)
+        {
+            if (of == null)
+            {
+                _touchedAs.Among = null;
+                return KLit.True;
+            }
+            var types = of.Distinct().ToList();
+            foreach (var name in types.Select(t => IsaFunction(t.Type)))
+            {
+                if (_touchedAs.Among != null && !_touchedAs.Among.Contains(name))
+                {
+                    _touchedAs.Among.Add(name);
+                }
+            }
+            return OrAny(types.Select(t => Isa(o, t)));
+        }
+
+        private void Touched(KExpr o, IEnumerable<EfModel.Entity> of)
         {
             if (_touched != null)
             {
-                Emit(KAssign.Of(_touched, Store(_touched, o, KLit.True)));
+                Emit(KAssign.Of(_touched, Store(_touched, o, OrElse(Sel(_touched, o), OfTypes(o, of)))));
             }
         }
 
-        private void TouchedWhere(System.Func<KVar, KExpr> changed)
+        private void TouchedWhere(System.Func<KVar, KExpr> changed, IEnumerable<EfModel.Entity> of)
         {
             if (_touched != null)
             {
                 var y = new KVar("y$");
-                Emit(KAssign.Of(_touched, MapLambda("y$", "Ref", OrElse(Sel(_touched, y), changed(y)))));
+                Emit(KAssign.Of(_touched, MapLambda("y$", "Ref", OrElse(Sel(_touched, y), AndAlso(changed(y), OfTypes(y, of))))));
             }
         }
 
@@ -113,7 +141,7 @@ namespace CsVerify.Verifier.Boogie
         /// Before a call of the program's that may write a column an invariant reads, or run EF's operations: the
         /// columns and the allocation as they are, to tell after it which entities it changed or made.
         /// </summary>
-        private (List<(IPropertySymbol column, string was)> columns, string allocated)? EntitiesBeforeACall(IMethodSymbol callee)
+        private (List<(IPropertySymbol column, string was)> columns, string allocated, IMethodSymbol callee)? EntitiesBeforeACall(IMethodSymbol callee)
         {
             if (_touched == null || callee == null || callee.DeclaringSyntaxReferences.Length == 0)
             {
@@ -121,7 +149,7 @@ namespace CsVerify.Verifier.Boogie
             }
             var columns = InvariantColumns();
             var (written, all) = KernelTypes.FieldEffectsOf?.Invoke(callee.OriginalDefinition) ?? (null, true);
-            if (!all && !EfEffectsOf(callee).Operates && !(written ?? Enumerable.Empty<ISymbol>()).Any(w => columns.Any(c => SymbolEqualityComparer.Default.Equals(c, w.OriginalDefinition))))
+            if (!all && !Dispatched(callee) && !EfEffectsOf(callee).Operates && !(written ?? Enumerable.Empty<ISymbol>()).Any(w => columns.Any(c => SymbolEqualityComparer.Default.Equals(c, w.OriginalDefinition))))
             {
                 return null;
             }
@@ -135,16 +163,31 @@ namespace CsVerify.Verifier.Boogie
             }
             var allocated = LinqMap("[Ref]bool");
             Emit(KAssign.Of(allocated, new KVar(AllocMap)));
-            return (kept, allocated);
+            return (kept, allocated, callee);
         }
 
-        private void EntitiesAfterACall((List<(IPropertySymbol column, string was)> columns, string allocated)? before)
+        /// <summary>
+        /// What the call changed is this method's to answer for: an entity with a column (one an invariant reads)
+        /// that differs, and one the call made, where its code may hand an entity of that type to a context (any
+        /// type, where its code isn't the one that runs, or its operations aren't known by type).
+        /// </summary>
+        private void EntitiesAfterACall((List<(IPropertySymbol column, string was)> columns, string allocated, IMethodSymbol callee)? before)
         {
-            if (before is var (columns, allocated))
+            if (before is var (columns, allocated, callee))
             {
-                TouchedWhere(y => OrElse(
-                    AndAlso(Sel(AllocMap, y), Not(Sel(allocated, y))),
-                    OrAny(columns.Select(c => Ne(Sel(FieldMap(c.column), y), Sel(c.was, y))))));
+                var effects = EfEffectsOf(callee);
+                var handed = effects.MarksAny || Dispatched(callee) ? null : Reached(effects.Marks);
+                // (in one map: each one more is an axiom of its own in every proof of the program)
+                var y = new KVar("y$");
+                var parts = columns.Select(c => AndAlso(Ne(Sel(FieldMap(c.column), y), Sel(c.was, y)), OfTypes(y, KernelTypes.Ef.Entities.Where(x => Inherits(x.Type, c.column.ContainingType))))).ToList();
+                if (handed == null || handed.Count > 0)
+                {
+                    parts.Insert(0, AndAlso(AndAlso(Sel(AllocMap, y), Not(Sel(allocated, y))), OfTypes(y, handed)));
+                }
+                if (parts.Count > 0)
+                {
+                    Emit(KAssign.Of(_touched, MapLambda("y$", "Ref", OrElse(Sel(_touched, y), OrAny(parts)))));
+                }
             }
         }
 
@@ -921,7 +964,7 @@ namespace CsVerify.Verifier.Boogie
             TracksAllocated(others, at);
             var before = StatesNow(c);
             SetStates(c, Store(Ite(new KVar(empty), States(c), others), o, next));
-            TouchedWhere(y => Ne(State(c, y), Sel(before, y)));
+            TouchedWhere(y => Ne(State(c, y), Sel(before, y)), Changed(how, e));
             SetUnsaved(c, how == "Attach" ? OrElse(OrElse(Unsaved(c), new KVar(unsetNow)), Not(new KVar(empty))) : KLit.True);
             Generate(c, before, Graph(e), at);
         }
@@ -975,7 +1018,7 @@ namespace CsVerify.Verifier.Boogie
             SetUnsaved(c, OrElse(Unsaved(c), Gt(n, KLit.Zero)));
             var before = StatesNow(c);
             SetStates(c, next);
-            TouchedWhere(y => Ne(State(c, y), Sel(before, y)));
+            TouchedWhere(y => Ne(State(c, y), Sel(before, y)), Changed("Add", e));
             Generate(c, before, Graph(e), at);
         }
 
@@ -1382,7 +1425,7 @@ namespace CsVerify.Verifier.Boogie
             }
             // (a state not known here: anything)
             SetStates(c, Store(States(c), o, value));
-            Touched(o);
+            Touched(o, new[] { e });
             var u = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Boolean));
             Emit(KHavoc.Of(u));
             SetUnsaved(c, new KVar(u));
@@ -1402,7 +1445,7 @@ namespace CsVerify.Verifier.Boogie
             }
             var before = StatesNow(c);
             SetStates(c, Store(States(c), o, I(state)));
-            Touched(o);
+            Touched(o, new[] { e });
             if (state == Modified)
             {
                 SetUnsaved(c, KLit.True);
@@ -1414,7 +1457,7 @@ namespace CsVerify.Verifier.Boogie
         /// A write of an entity's column: for every context tracking the entity unchanged, it is now modified, with changes
         /// to save. (A row version's write is checked in Lowering.Ef, CSV1034.)
         /// </summary>
-        private void TrackerFieldWrite(ISymbol field, KExpr o, SyntaxNode at, bool building = false)
+        private void TrackerFieldWrite(ISymbol field, KExpr o, ITypeSymbol of, SyntaxNode at, bool building = false)
         {
             if (_failed == null || o == null || !(field is IPropertySymbol p))
             {
@@ -1458,7 +1501,14 @@ namespace CsVerify.Verifier.Boogie
             {
                 return;
             }
-            Touched(o);
+            // (the object written is of its expression's type: an entity of that type, or of the nearest entity above
+            // it; of a class that is none, one of the entities that have the column)
+            EfModel.Entity typed = null;
+            for (var b = of; b != null && typed == null; b = b.BaseType)
+            {
+                typed = KernelTypes.Ef.EntityOf(b);
+            }
+            Touched(o, typed != null ? new[] { typed } : entities);
             var c = new KVar("c$");
             Emit(KRow.Of(UnsavedMap, null, MapLambda("c$", "Ref", OrElse(Ne(Sel(StateMap, c, o), I(EfDetached)), Unsaved(c)))));
             Emit(KRow.Of(
@@ -1532,6 +1582,139 @@ namespace CsVerify.Verifier.Boogie
             public bool Breaks, Saves, BulkUpdates;
             /// <summary>It may run an operation of EF's, or code whose body isn't seen (a virtual or interface member, a delegate), which may.</summary>
             public bool Operates;
+            /// <summary>
+            /// The entity types it may hand to a context, or mark there (Add, Attach, Update, an entry): what such an
+            /// operation is given. MarksAny: of a type not known (Remove, whose cascade follows foreign keys; the
+            /// change tracker's own members; code whose body isn't seen).
+            /// </summary>
+            public readonly HashSet<EfModel.Entity> Marks = new HashSet<EfModel.Entity>();
+            public bool MarksAny;
+            /// <summary>Its code is read through (EfEffectsOf); and the callers, still being read then, whose effects it is short of.</summary>
+            public bool Made;
+            public readonly HashSet<IMethodSymbol> Lacks = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+
+            public void Mark(ITypeSymbol given)
+            {
+                if (KernelTypes.Ef.EntityOf(given) is EfModel.Entity e)
+                {
+                    Marks.Add(e);
+                }
+                else
+                {
+                    MarksAny = true;
+                }
+            }
+
+            public void MarkAs(EfEffects inner)
+            {
+                Marks.UnionWith(inner.Marks);
+                MarksAny |= inner.MarksAny;
+            }
+        }
+
+        /// <summary>Is the member's code not the one a call of it runs: abstract, an interface's, or one a class may override?</summary>
+        private static bool Dispatched(IMethodSymbol m) =>
+            m.IsAbstract || m.IsVirtual || m.IsOverride && !m.IsSealed && m.ContainingType?.IsSealed != true || m.ContainingType?.TypeKind == TypeKind.Interface;
+
+        /// <summary>
+        /// What an operation of a context or a set may hand to it or mark: Add, Attach and Update (and their ...Range)
+        /// and Entry, an entity of the type they are given; Remove, and a member not known to only read, of any type.
+        /// </summary>
+        private static void MarksOf(IMethodSymbol called, InvocationExpressionSyntax inv, SemanticModel model, EfEffects e)
+        {
+            if (called.ContainingType?.OriginalDefinition.Name is not ("DbContext" or "DbSet") || !IsEfMethod(called))
+            {
+                return;
+            }
+            var name = Plain(called);
+            switch (name.EndsWith("Range") ? name.Substring(0, name.Length - "Range".Length) : name)
+            {
+                case "Find" or "Set" or "SaveChanges" or "Dispose" or "AsQueryable" or "AsAsyncEnumerable" or "GetAsyncEnumerator" or "FromExpression":
+                    return;
+                case "Add" or "Attach" or "Update" or "Entry":
+                {
+                    // (the set's type, the method's, or what it is given: each entity type among them)
+                    var given = called.ContainingType.TypeArguments.Concat(called.TypeArguments)
+                        .Concat(inv.ArgumentList.Arguments.Select(a => model.GetTypeInfo(a.Expression).Type).Where(t => t != null).SelectMany(t => new[] { t, ElementOf(t) }))
+                        .Where(t => t != null && KernelTypes.Ef.EntityOf(t) != null).ToList();
+                    if (given.Count == 0)
+                    {
+                        e.MarksAny = true;
+                    }
+                    foreach (var t in given)
+                    {
+                        e.Mark(t);
+                    }
+                    return;
+                }
+                default:
+                    e.MarksAny = true;
+                    return;
+            }
+        }
+
+        /// <summary>
+        /// The entity types a graph that starts at an e may hold: what its members lead to (a field or a property of an
+        /// entity's type, or a collection of one; EF's navigations are among them), and so on; with each type, those
+        /// that derive from it.
+        /// </summary>
+        private static List<EfModel.Entity> Reached(IEnumerable<EfModel.Entity> from)
+        {
+            var seen = from.Distinct().ToList();
+            void Add(ITypeSymbol t)
+            {
+                if (KernelTypes.Ef.EntityOf(t) is EfModel.Entity to && !seen.Contains(to))
+                {
+                    seen.Add(to);
+                }
+            }
+            for (int i = 0; i < seen.Count; i++)
+            {
+                foreach (var derived in KernelTypes.Ef.Entities.Where(x => Inherits(x.Type, seen[i].Type)))
+                {
+                    Add(derived.Type);
+                }
+                for (var b = seen[i].Type; b != null; b = b.BaseType)
+                {
+                    foreach (var member in b.GetMembers().Where(x => !x.IsStatic))
+                    {
+                        var type = member switch { IFieldSymbol f => f.Type, IPropertySymbol q => q.Type, _ => null };
+                        Add(type);
+                        Add(type is IArrayTypeSymbol a ? a.ElementType : null);
+                        foreach (var argument in (type as INamedTypeSymbol)?.TypeArguments ?? System.Collections.Immutable.ImmutableArray<ITypeSymbol>.Empty)
+                        {
+                            Add(argument);
+                        }
+                    }
+                }
+            }
+            return seen;
+        }
+
+        /// <summary>
+        /// The entity types whose state an operation on an e's graph may change: what the graph may hold; and, of
+        /// Remove, what its cascade reaches, the dependents by a foreign key, with or without a navigation (null,
+        /// any, where the model isn't EF's own: its foreign keys aren't all known).
+        /// </summary>
+        private static List<EfModel.Entity> Changed(string how, EfModel.Entity e)
+        {
+            if (how is not ("Remove" or "Delete"))
+            {
+                return Reached(new[] { e });
+            }
+            if (!KernelTypes.Ef.FromRuntime)
+            {
+                return null;
+            }
+            var seen = Reached(new[] { e });
+            for (int i = 0; i < seen.Count; i++)
+            {
+                foreach (var next in Reached(seen[i].Dependents).Where(x => !seen.Contains(x)).ToList())
+                {
+                    seen.Add(next);
+                }
+            }
+            return seen;
         }
 
         /// <summary>
@@ -1549,15 +1732,55 @@ namespace CsVerify.Verifier.Boogie
 
         private static readonly Dictionary<IMethodSymbol, EfEffects> _efEffects = new Dictionary<IMethodSymbol, EfEffects>(SymbolEqualityComparer.Default);
 
+        /// <summary>The summaries made short of a method still being summarized (a cycle of calls).</summary>
+        private static readonly List<IMethodSymbol> _efEffectsShort = new List<IMethodSymbol>();
+
+        /// <summary>
+        /// The summary of a method: its own code's effects and its callees'. One is made at a time. In a cycle of
+        /// calls, a callee's is short of the callers' still being made (Lacks); it serves those, and is made again
+        /// once the caller it lacks is.
+        /// </summary>
         private static EfEffects EfEffectsOf(IMethodSymbol m)
         {
             m = m.OriginalDefinition;
-            lock (_efEffects) if (_efEffects.TryGetValue(m, out var known))
+            lock (_efEffects)
             {
-                return known;
+                if (_efEffects.TryGetValue(m, out var known))
+                {
+                    return known;
+                }
+                var e = new EfEffects();
+                _efEffects[m] = e;
+                Summarize(m, e);
+                e.Made = true;
+                e.Lacks.Remove(m);
+                foreach (var callee in _efEffectsShort.Where(x => _efEffects[x].Lacks.Contains(m)).ToList())
+                {
+                    _efEffects.Remove(callee);
+                    _efEffectsShort.Remove(callee);
+                }
+                if (e.Lacks.Count > 0)
+                {
+                    _efEffectsShort.Add(m);
+                }
+                return e;
             }
-            var e = new EfEffects();
-            lock (_efEffects) _efEffects[m] = e; // (a recursive call adds nothing)
+        }
+
+        /// <summary>A callee's summary, for a caller's: what it lacks, the caller's lacks too.</summary>
+        private static EfEffects Called(IMethodSymbol callee, EfEffects by)
+        {
+            var inner = EfEffectsOf(callee);
+            if (!inner.Made)
+            {
+                by.Lacks.Add(callee.OriginalDefinition);
+            }
+            by.Lacks.UnionWith(inner.Lacks);
+            return inner;
+        }
+
+        private static void Summarize(IMethodSymbol m, EfEffects e)
+        {
             foreach (var r in m.DeclaringSyntaxReferences)
             {
                 var node = r.GetSyntax();
@@ -1566,18 +1789,19 @@ namespace CsVerify.Verifier.Boogie
                 // the program's members it reaches other than by a call, a constructor's body or a property's)
                 foreach (var x in node.DescendantNodes().OfType<ExpressionSyntax>())
                 {
-                    if (e.Operates)
-                    {
-                        break;
-                    }
                     if (!(x is SimpleNameSyntax or MemberAccessExpressionSyntax or InvocationExpressionSyntax or BaseObjectCreationExpressionSyntax or ThisExpressionSyntax or ElementAccessExpressionSyntax))
                     {
                         continue;
                     }
-                    if (OfEf(model.GetTypeInfo(x).Type))
+                    var type = model.GetTypeInfo(x).Type;
+                    if (OfEf(type))
                     {
                         e.Operates = true;
-                        break;
+                        // (the change tracker's own: an entry marks its entity; its other objects, any)
+                        if (type.ContainingNamespace?.ToDisplayString() == "Microsoft.EntityFrameworkCore.ChangeTracking")
+                        {
+                            e.Mark(type is INamedTypeSymbol { Name: "EntityEntry", Arity: 1 } entry ? entry.TypeArguments[0] : null);
+                        }
                     }
                     foreach (var reached in model.GetSymbolInfo(x).Symbol switch
                     {
@@ -1588,7 +1812,10 @@ namespace CsVerify.Verifier.Boogie
                     {
                         if (reached != null && reached.DeclaringSyntaxReferences.Length > 0 && !SymbolEqualityComparer.Default.Equals(reached.OriginalDefinition, m))
                         {
-                            e.Operates |= reached.IsAbstract || reached.IsVirtual || reached.IsOverride || EfEffectsOf(reached).Operates;
+                            var member = Called(reached, e);
+                            e.Operates |= reached.IsAbstract || reached.IsVirtual || reached.IsOverride || member.Operates;
+                            e.MarkAs(member);
+                            e.MarksAny |= Dispatched(reached);
                         }
                     }
                 }
@@ -1621,22 +1848,35 @@ namespace CsVerify.Verifier.Boogie
                         {
                             e.BulkUpdates = true;
                         }
+                        MarksOf(called, inv, model, e);
+                        // (a member of the program's own context: what its code does, too)
+                        if (called.DeclaringSyntaxReferences.Length > 0 && !SymbolEqualityComparer.Default.Equals(called.OriginalDefinition, m))
+                        {
+                            var own = Called(called, e);
+                            e.Saves |= own.Saves;
+                            e.BulkUpdates |= own.BulkUpdates;
+                            e.Breaks |= own.Breaks || own.Saves && swallowed;
+                            e.MarkAs(own);
+                            e.MarksAny |= Dispatched(called);
+                        }
                     }
                     else if (called.MethodKind == MethodKind.DelegateInvoke)
                     {
                         e.Operates = true;
+                        e.MarksAny = true;
                     }
                     else if (called.DeclaringSyntaxReferences.Length > 0 && !SymbolEqualityComparer.Default.Equals(called.OriginalDefinition, m))
                     {
-                        var inner = EfEffectsOf(called);
+                        var inner = Called(called, e);
                         e.Operates |= inner.Operates || called.IsAbstract || called.IsVirtual || called.IsOverride || called.ContainingType?.TypeKind == TypeKind.Interface;
                         e.Saves |= inner.Saves;
                         e.BulkUpdates |= inner.BulkUpdates;
                         e.Breaks |= inner.Breaks || inner.Saves && swallowed;
+                        e.MarkAs(inner);
+                        e.MarksAny |= Dispatched(called);
                     }
                 }
             }
-            return e;
         }
 
         /// <summary>

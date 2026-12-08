@@ -94,6 +94,8 @@ namespace CsVerify.Verifier
             /// has it): a row of the entity held is in one such collection at most.
             /// </summary>
             public HashSet<IPropertySymbol> OneToMany = new HashSet<IPropertySymbol>(SymbolEqualityComparer.Default);
+            /// <summary>The entities with a foreign key to this one, as EF's own model has them (with a navigation or without): what a delete of this one cascades to.</summary>
+            public HashSet<Entity> Dependents = new HashSet<Entity>();
             /// <summary>A collection navigation's foreign key, a property of the entity it holds (where the model says which).</summary>
             public Dictionary<IPropertySymbol, IPropertySymbol> CollectionKeys = new Dictionary<IPropertySymbol, IPropertySymbol>(SymbolEqualityComparer.Default);
 

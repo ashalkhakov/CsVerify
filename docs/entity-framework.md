@@ -481,6 +481,16 @@ changed is the caller's, which proves the same of its own where it calls a metho
 call). So each change is answered for by the method that made it, at the first save that could write it. An awaited
 `SaveChangesAsync` is proved where it is called: EF detects the changes there, before any other code runs.
 
+- A change is recorded as of the entity types it could be of, so a save in a method that changed only entities of
+  other types has nothing to prove of an invariant's type:
+  - a column written through an expression of type `T`: the entity `T` is (a derived one is one too); through a base
+    class that is no entity, the entities that inherit the column;
+  - `Add`, `Attach`, `Update` and a state set of a `T`: `T` and the entity types its navigations reach;
+  - `Remove` of a `T`: those, and the dependents its foreign keys reach, which EF may delete or orphan with it (of
+    the model EF builds at run time; any type, where the verifier reads the model from the code alone);
+  - a call: for the entities it made, the types its code and its callees' hand to a context (`Add`, `Attach`,
+    `Update`, `Entry`); any type where it is called through an interface, a virtual method or a delegate, or where
+    it removes. For a column it wrote, the entities that have the column.
 - A call's changes are told by what it wrote: an entity whose columns (those an invariant reads) differ after the
   call, or that the call made. `Spec.Modifies` is what keeps the others out of it: a method without one may have
   written any entity, and then every entity the context writes must be shown valid.
@@ -516,7 +526,9 @@ A context isn't thread safe, and EF throws when two of its operations overlap.
 - **CSV1036:**
   - an asynchronous operation on a context (a query, `SaveChangesAsync`, `BeginTransactionAsync`...) not awaited where
     it starts: `Task.WhenAll` of two queries on one context is reported. One returned by a method that isn't async is
-    not: it is the caller's to await.
+    not: it is the caller's to await. Of a conditional's arms, or a switch expression's, one runs: each is awaited
+    or returned as the whole is (`return id is null ? q.FirstOrDefaultAsync() : q.FirstOrDefaultAsync(x => x.Id == id)`
+    is one operation). What an await of such a choice gives is only its type's.
   - a context from outside used in code that runs alongside (`Task.Run`, `Task.Factory.StartNew`, `Parallel`,
     `ThreadPool`, a `Thread`). Each such task makes its own (`IDbContextFactory`).
 
@@ -539,6 +551,10 @@ call of the program's adds what the callee's code (and its callees') may do to a
 
 So a helper that saves and lets a failure out leaves the context usable, one that swallows the failure doesn't, and
 the caller's own save after a helper's is a second one outside a transaction.
+
+A method that isn't async and returns a query's task (`Task<Order?> ByName(string n) => db.Orders.FirstOrDefaultAsync(...)`)
+reads the database where the query is made, and writes nothing: a caller's entities are as they were after it. What
+the caller's `await` of it gives is only its type's.
 
 ## Limits
 

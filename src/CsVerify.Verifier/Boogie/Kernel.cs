@@ -1069,6 +1069,12 @@ namespace CsVerify.Verifier.Boogie
         public string[] Indices;
         /// <summary>The program's variable it is (a local; a parameter the body assigns or captures); null: one the translation made.</summary>
         public ISymbol Symbol;
+        /// <summary>
+        /// Of a set of objects ([Ref]bool): the predicates one of which holds of each member (functions of a Ref), the
+        /// set's where clause, which a loop's havoc of it keeps; null, or none yet: no clause (a set nothing is put
+        /// in is no loop's to havoc). Read where the program is printed.
+        /// </summary>
+        public List<string> Among;
 
         public static KLocal Of(string name, string raw, ITypeSymbol type = null) => new KLocal
         {

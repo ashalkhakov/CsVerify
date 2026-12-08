@@ -107,6 +107,7 @@ namespace CsVerify.Verifier
                     names != null && names.Count > 0 && names.All(props.ContainsKey) ? names.Select(n => props[n]).ToList() : null;
                 e.Unread = false;
                 e.Key = Mapped(r.Key) ?? new List<IPropertySymbol>();
+                e.Dependents.Clear();
                 e.Unique.Clear();
                 e.Alternate.Clear();
                 e.UniqueWhereFiltered.Clear();
@@ -210,6 +211,7 @@ namespace CsVerify.Verifier
                 {
                     continue;
                 }
+                p.Dependents.Add(d);
                 var toPrincipal = fk.ToPrincipal == null ? null : PropertiesOf(d.Type).FirstOrDefault(x => x.Name == fk.ToPrincipal);
                 var toDependent = fk.ToDependent == null ? null : PropertiesOf(p.Type).FirstOrDefault(x => x.Name == fk.ToDependent);
                 Pair(toPrincipal, toDependent);
