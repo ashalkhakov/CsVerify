@@ -1919,7 +1919,8 @@ their procedures are verified (`/proc:`); with `--cache`, a method proved before
 Boogie ([Faster runs](running.md#faster-runs)). Each is first tried whole in a quarter of
 the time limit (at least 10 s). One that times out is verified once more an assertion at a time
 (`/vcsSplitOnEveryAssert`, for it alone, with the whole limit):
-a long one that is hard as a whole is often easy split (Base64's encoder, decoder and round trip). A
+a long one that is hard as a whole is often easy split (a decoder with a dozen returns, each of which proves the
+whole postcondition: better written as a method for each part, as the samples' Base64 and Utf8 are). A
 method split proves all of is verified. A failure split finds is not yet one: Boogie reports the solver's unknown,
 where it gives up, as a failure, and split, without what it learned from the others, it gives up more (a correct loop
 invariant over `3 * k`, say). So such a method is verified whole once more, with four times the time: a failure that
