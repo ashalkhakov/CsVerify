@@ -33,8 +33,11 @@ namespace Samples.Good
             Spec.Ensures<byte[]>(r => r.Length == ByteCount(cp) && EncodedAt(r, 0, cp));
             if (cp < 0x80) return new byte[] { (byte)cp };
             if (cp < 0x800) return new byte[] { (byte)(0xC0 | (cp >> 6)), (byte)(0x80 | (cp & 0x3F)) };
-            if (cp < 0x10000) return new byte[] { (byte)(0xE0 | (cp >> 12)), (byte)(0x80 | ((cp >> 6) & 0x3F)), (byte)(0x80 | (cp & 0x3F)) };
-            return new byte[] { (byte)(0xF0 | (cp >> 18)), (byte)(0x80 | ((cp >> 12) & 0x3F)), (byte)(0x80 | ((cp >> 6) & 0x3F)), (byte)(0x80 | (cp & 0x3F)) };
+            // (six bits at a time, as the table has them)
+            int mid = cp >> 6;
+            if (cp < 0x10000) return new byte[] { (byte)(0xE0 | (mid >> 6)), (byte)(0x80 | (mid & 0x3F)), (byte)(0x80 | (cp & 0x3F)) };
+            int top = mid >> 6;
+            return new byte[] { (byte)(0xF0 | (top >> 6)), (byte)(0x80 | (top & 0x3F)), (byte)(0x80 | (mid & 0x3F)), (byte)(0x80 | (cp & 0x3F)) };
         }
 
         // the bits of each form, as plain arithmetic: the rest of the proof reasons about these
