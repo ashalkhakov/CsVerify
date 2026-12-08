@@ -1054,6 +1054,15 @@ namespace CsVerify.Verifier.Boogie
             {
                 return trackerValue;
             }
+            // (an EF query operator's ...Async form, not awaited where it's called (a method that returns its task): the
+            // query read here, as the tracker's operations are, and its task; what the task gives is its awaiter's)
+            if (_failed != null && !_awaiting && EfAsyncTwin(call.TargetMethod) is string twin && call.Type is INamedTypeSymbol { Arity: 1 } queryTask &&
+                DatabaseRoot(call, out _) != null)
+            {
+                _tableReads = null;
+                Linq(call, twin, queryTask.TypeArguments[0]);
+                return FreshRef(call.Type);
+            }
             // (a lock wrapper's [Releases]: its gate given back, its invariants proved; [Acquires], not awaited: taken)
             var releasedGate = WrapperGate(call, acquiring: false);
             if (releasedGate != null)

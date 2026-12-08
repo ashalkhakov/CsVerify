@@ -1397,6 +1397,19 @@ public static class C
         public void ReturningTheTask_LeavesItToTheCaller() => Assert.Empty(Errors("M",
             "public static class C { public static Task<int> M(Shop db) { return db.SaveChangesAsync(); } }"));
 
+        /// <summary>
+        /// One of two tasks, by a conditional or a switch expression, is one operation started: returned, or awaited,
+        /// as the whole is (#152). Two started and one awaited is still two.
+        /// </summary>
+        [Fact]
+        public void OneOfTwoTasks_IsOneOperation()
+        {
+            Assert.Empty(Errors("M", "public static class C { public static Task<Order?> M(Shop db, int? id) => id is null ? db.Orders.OrderByDescending(o => o.Id).FirstOrDefaultAsync() : db.Orders.FirstOrDefaultAsync(o => o.Id == id); }"));
+            Assert.Empty(Errors("M", "public static class C { public static Task<int> M(Shop db, int k) => k switch { 0 => db.Orders.CountAsync(), _ => db.Customers.CountAsync() }; }"));
+            Assert.Empty(Errors("M", "public static class C { public static async Task<int> M(Shop db, bool all) { return await (all ? db.Orders.CountAsync() : db.Customers.CountAsync()); } }"));
+            Assert.Equal(new[] { "CSV1036", "CSV1036" }, Errors("M", "public static class C { public static async Task<int> M(Shop db, bool all) { var a = db.Orders.CountAsync(); var b = db.Customers.CountAsync(); return await (all ? a : b); } }"));
+        }
+
         [Fact]
         public void AContextInTaskRun_IsReported() => Assert.Equal(new[] { "CSV1036" }, Errors("M",
             "public static class C { public static async Task M(Shop db) { await Task.Run(() => db.Orders.Count()); } }"));
@@ -1427,7 +1440,8 @@ public sealed class Db(DbContextOptions<Db> options) : DbContext(options)
 public sealed class Store(Db db)
 {
     public async Task<Payee?> FindPayee(long id) => await db.Set<Payee>().AsNoTracking().SingleOrDefaultAsync(p => p.Id == id);
-    public Task<Payee?> ByName(string name) => db.Set<Payee>().AsNoTracking().FirstOrDefaultAsync(p => p.Name == name);
+    public Task<Payee?> ByName(string name) => db.Set<Payee>().AsNoTracking().OrderBy(p => p.Id).FirstOrDefaultAsync(p => p.Name == name);
+    public Task<Payee?> AnyByName(string name) => db.Set<Payee>().AsNoTracking().FirstOrDefaultAsync(p => p.Name == name);
     public async Task Add(string name)
     {
         db.Set<Payee>().Add(new Payee { Name = name });
@@ -1436,8 +1450,10 @@ public sealed class Store(Db db)
 }");
             Assert.True(r.Errors("FindPayee").Length == 0, r.Explain("FindPayee"));
             Assert.True(r.Errors("Add").Length == 0, r.Explain("Add"));
-            // (a query's task returned by a method that isn't async: the caller's to await, as ReturningTheTask_LeavesItToTheCaller)
+            // (a query's task returned by a method that isn't async: the caller's to await, as ReturningTheTask_LeavesItToTheCaller;
+            // the query is read where it is made, and checked as an awaited one is)
             Assert.True(r.Errors("ByName").Length == 0, r.Explain("ByName"));
+            Assert.Equal(new[] { "CSV1031" }, r.Errors("AnyByName"));
         }
 
         [Fact]
