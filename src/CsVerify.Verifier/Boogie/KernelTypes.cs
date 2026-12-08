@@ -1701,9 +1701,43 @@ namespace CsVerify.Verifier.Boogie
         private static bool HasInvariantMethods(INamedTypeSymbol n) =>
             n.GetMembers().OfType<IMethodSymbol>().Any(m => m.GetAttributes().Any(a => a.AttributeClass?.Name == "InvariantAttribute"));
 
-        /// <summary>A class whose fields never change once it is built (each readonly, or an auto-property without a setter).</summary>
-        private static bool Immutable(INamedTypeSymbol n) =>
-            n.GetMembers().OfType<IFieldSymbol>().Where(f => !f.IsStatic && !f.IsConst).All(f => f.IsReadOnly);
+        /// <summary>
+        /// A class whose fields never change once it is built: its own and its bases', each of the program's, and each
+        /// readonly or an auto-property without a setter (an init-only one is set while the object is built: by its
+        /// initializer, or a with's).
+        /// </summary>
+        public static bool Immutable(INamedTypeSymbol n)
+        {
+            for (var s = n.OriginalDefinition; s != null && s.SpecialType != SpecialType.System_Object; s = s.BaseType?.OriginalDefinition)
+            {
+                if (s.TypeKind != TypeKind.Class || s.DeclaringSyntaxReferences.Length == 0 ||
+                    s.GetMembers().OfType<IFieldSymbol>().Any(f => !f.IsStatic && !f.IsConst && !f.IsReadOnly))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// A class whose objects are built by a constructor and an initializer together: it has a required member, which
+        /// each initializer sets (a constructor marked [SetsRequiredMembers] sets them itself).
+        /// </summary>
+        public static bool BuiltByInitializer(IMethodSymbol constructor)
+        {
+            if (constructor.GetAttributes().Any(a => a.AttributeClass?.Name == "SetsRequiredMembersAttribute"))
+            {
+                return false;
+            }
+            for (var s = constructor.ContainingType; s != null && s.SpecialType != SpecialType.System_Object; s = s.BaseType)
+            {
+                if (s.GetMembers().Any(m => m is IPropertySymbol { IsRequired: true } || m is IFieldSymbol { IsRequired: true }))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
 
         /// <summary>
         /// An immutable class with invariants (not [Owned]): proved where each object is built, and assumed of every

@@ -59,7 +59,8 @@ namespace CsVerify.Verifier.Boogie
             {
                 ProveInvariant(m.ContainingType, new MVar("this"), ret.At, $"when '{m.Name}' returns");
             }
-            if (_p.IsCtor && HasObjectInvariant(m.ContainingType))
+            // (a class with a required member is built once its initializer has set it: proved there)
+            if (_p.IsCtor && HasObjectInvariant(m.ContainingType) && !BuiltByInitializer(m))
             {
                 ProveInvariant(m.ContainingType, new MVar("this"), ret.At, $"when the constructor of {m.ContainingType.Name} returns");
             }
@@ -274,6 +275,10 @@ namespace CsVerify.Verifier.Boogie
                     Emit(MMapUpdate.Of("perm", Code(drop.Obj), MLit.False));
                     return;
                 case KConstructed made:
+                    if (made.Prove && HasObjectInvariant(made.Type))
+                    {
+                        ProveInvariant(made.Type, new MVar(made.Var), made.At, $"of the object '{made.At}' builds");
+                    }
                     ObjectInvariant(new MVar(made.Var), made.Type);
                     break;
                 case KNewObj n:
@@ -668,7 +673,7 @@ namespace CsVerify.Verifier.Boogie
                     Assume(new MOp("set.subset", Sel(FieldMap(f), new MVar(n.Var)), new MVar("$Alloc")));
                 }
             }
-            if (n.Given == null)
+            if (n.Given == null && !n.Initialized)
             {
                 ObjectInvariant(new MVar(n.Var), n.Type);
             }

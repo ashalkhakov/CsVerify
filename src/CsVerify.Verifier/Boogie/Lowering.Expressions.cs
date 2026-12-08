@@ -850,9 +850,41 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             {
                 // (this, captured: this, read where it is used (handed over there, in its constructor))
                 case IFlowCaptureReferenceOperation self when CapturedThis(self) is IOperation instance: return Expr(instance);
-                case IFlowCaptureReferenceOperation r: return new KVar(Capture(r.Id, r.Type));
+                case IFlowCaptureReferenceOperation r:
+                    Initialized(r);
+                    return new KVar(Capture(r.Id, r.Type));
                 default: return ExprOther(e);
             }
+        }
+
+        /// <summary>
+        /// The objects an initializer is setting members of (an object's, or a with's), by the capture each is kept in,
+        /// with its class, which has an invariant, and the expression that builds it.
+        /// </summary>
+        private readonly Dictionary<CaptureId, (ITypeSymbol type, SyntaxNode at)> _initializing = new Dictionary<CaptureId, (ITypeSymbol, SyntaxNode)>();
+
+        /// <summary>An object made whose initializer is yet to run: its invariant is proved once it has (Initialized).</summary>
+        private void Initializing(IOperation made, ITypeSymbol type)
+        {
+            if (!(made.Parent is IFlowCaptureOperation capture))
+            {
+                throw new NotTranslated($"'{made.Syntax}', an initializer of {type.Name}, which has an invariant, in this place");
+            }
+            _initializing[capture.Id] = (type, made.Syntax);
+        }
+
+        /// <summary>
+        /// An object read whose initializer was setting its members (it isn't the one a member is being set of): the
+        /// initializer has run, the object is built, and its invariant is proved.
+        /// </summary>
+        private void Initialized(IFlowCaptureReferenceOperation r)
+        {
+            if (!_initializing.TryGetValue(r.Id, out var made) || r.Parent is IMemberReferenceOperation member && member.Parent is IAssignmentOperation set && set.Target == member)
+            {
+                return;
+            }
+            _initializing.Remove(r.Id);
+            Emit(new KConstructed { Var = Capture(r.Id, r.Type), Type = made.type, Prove = true, At = made.at });
         }
 
         /// <summary>
@@ -1572,6 +1604,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             }
             // (a constructor nobody wrote: what it does is done here, as it has no contract to be called by)
             bool inline = isImplicit && ctor.ContainingType.DeclaringSyntaxReferences.Length > 0 && ctor.ContainingType.TypeKind == TypeKind.Class;
+            bool initialized = HasObjectInvariant(oc.Type) && (oc.Syntax is BaseObjectCreationExpressionSyntax { Initializer: not null } || BuiltByInitializer(ctor));
             Emit(new KNewObj
             {
                 Var = t,
@@ -1581,11 +1614,21 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                 ArgsAt = ordered.Select(a => a.Value.Syntax).ToArray(),
                 At = oc.Syntax,
                 Given = inline ? new HashSet<ISymbol>(InstanceFields(oc.Type), SymbolEqualityComparer.Default) : null,
+                Initialized = initialized,
             });
             if (inline)
             {
                 ImplicitConstructor(new KVar(t), ctor.ContainingType, oc.Syntax, made: true);
-                Emit(new KConstructed { Var = t, Type = oc.Type });
+            }
+            // (its invariant: the constructor's to prove, where one is written; here, of one nobody wrote; and where an
+            // initializer sets members after either, once that has run)
+            if (initialized)
+            {
+                Initializing(oc, oc.Type);
+            }
+            else if (inline)
+            {
+                Emit(new KConstructed { Var = t, Type = oc.Type, Prove = true, At = oc.Syntax });
             }
             // (exactly a C)
             if (IsModeledClass(oc.Type))
@@ -1706,7 +1749,15 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                     InstanceAt = copy.Syntax,
                 });
             }
-            Emit(new KConstructed { Var = t, Type = type });
+            // (what the expression sets is stored after: the copy's invariant is proved then)
+            if (HasObjectInvariant(type) && copy.Parent is IFlowCaptureOperation)
+            {
+                Initializing(copy, type);
+            }
+            else
+            {
+                Emit(new KConstructed { Var = t, Type = type });
+            }
             if (IsModeledClass(type))
             {
                 _p.AddClassType(type.OriginalDefinition);

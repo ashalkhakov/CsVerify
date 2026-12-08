@@ -584,13 +584,21 @@ namespace CsVerify.Verifier.Boogie
         public Check Check;
         /// <summary>Of a constructor nobody wrote: the members what follows sets (the rest of those with a value are unknown). Its invariant is assumed there (KConstructed).</summary>
         public HashSet<ISymbol> Given;
+        /// <summary>An initializer follows, which sets members of it: its invariant is proved once that has run (KConstructed), and not assumed here.</summary>
+        public bool Initialized;
     }
 
-    /// <summary>An object a constructor nobody wrote has built: its class's invariant holds from here.</summary>
+    /// <summary>
+    /// An object is built: its class's invariant holds from here. Proved, where what built it proves it nowhere else: a
+    /// constructor nobody wrote, and an initializer (an object's, or a with's), which sets members after the constructor.
+    /// A with's copy that sets none has what its original has.
+    /// </summary>
     internal sealed class KConstructed : KStmt
     {
         public string Var;
         public ITypeSymbol Type;
+        public bool Prove;
+        public SyntaxNode At;
     }
 
     /// <summary>A view's cells come into hand (Grant), or go (they're another's now, or freed).</summary>

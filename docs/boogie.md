@@ -901,8 +901,12 @@ override only of the program's members, an abstract member's contract from its c
 - `Spec.Reads(R)` of a `[Pure]` member is Dafny's frame axiom: two memories that agree on every object in `R` give it
   one value; its body reads only objects in `R` (CSV1017).
 
-An immutable class (each instance field readonly) may have `[Invariant]`s, as a data type does. Each constructor
-proves them at every return (CSV1015, "when the constructor of C returns"). They are assumed of every object of the
+An immutable class (each instance field readonly, its bases' too; a sealed record that is no data type is one) may
+have `[Invariant]`s, as a data type does. They are proved where an object has been built (CSV1015): at each return of
+a constructor ("when the constructor of C returns"); at `new C()` of a constructor nobody wrote, which has no
+procedure; and, where an initializer sets init-only members after the constructor (an object initializer, a `with`),
+once it has run, at the next read of the object (`KConstructed`, "of the object '...' builds"). A class with a
+`required` member is built only by its initializers, so its constructor proves nothing. They are assumed of every object of the
 class that comes in: a parameter, `this` (except in an invariant, or what one calls), a field read, a call's result,
 a new object. `object` is a reference type of the subset.
 

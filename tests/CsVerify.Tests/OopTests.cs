@@ -99,6 +99,94 @@ public static class C {
         public void ImmutableClasses_KeepTheirInvariants() =>
             Assert.Empty(Errors("M", "static void M(Square s) { Spec.Assert(s.Side >= 0); }"));
 
+        /// <summary>
+        /// An immutable object's invariant is proved where the object has been built: by its constructor where one is
+        /// written; at the creation, of a constructor nobody wrote; and once an initializer (an object's, or a with's)
+        /// has set its init-only members, a required one too.
+        /// </summary>
+        [Fact]
+        public void AnImmutableObjectsInvariant_IsProvedWhereTheObjectIsBuilt()
+        {
+            var r = Harness.Verify(@"
+public sealed class Unwritten
+{
+    private readonly int x = -1;
+    [Invariant] [Pure] private bool Positive() => x > 0;
+    public int X => x;
+    public static void Made() { var a = new Unwritten(); Spec.Assert(a.X > 0); }
+}
+public sealed class Dial
+{
+    public Dial() { X = 1; Y = 2; }
+    public int X { get; init; }
+    public int Y { get; init; }
+    [Invariant] [Pure] private bool Ordered() => 0 < X && X < Y;
+    public int Gap() { Spec.Ensures<int>(r => r > 0); return Y - X; }
+    public static int Plain() { var d = new Dial(); return d.Gap(); }
+    public static int Both() { var d = new Dial { X = 5, Y = 9 }; return d.Gap(); }
+    public static int Broken() { var d = new Dial { X = 5 }; return d.Gap(); }
+    public static int Passed() => Of(new Dial { Y = 0 });
+    private static int Of(Dial d) => d.Gap();
+}
+public sealed class Asked
+{
+    public required int X { get; init; }
+    [Invariant] [Pure] private bool Positive() => X > 0;
+    public static void Good() { var b = new Asked { X = 1 }; Spec.Assert(b.X > 0); }
+    public static void Bad() { var b = new Asked { X = -1 }; }
+}
+public sealed class AskedWritten
+{
+    public AskedWritten() { }
+    public required int X { get; init; }
+    [Invariant] [Pure] private bool Positive() => X > 0;
+    public static void Good() { var b = new AskedWritten { X = 1 }; Spec.Assert(b.X > 0); }
+    public static void Bad() { var b = new AskedWritten { X = -1 }; }
+}
+public sealed record Knob
+{
+    public Knob(int x) { Spec.Requires(x > 0); X = x; }
+    public int X { get; init; }
+    [Invariant] [Pure] private bool Positive() => X > 0;
+    public void Use() { Spec.Assert(X > 0); }
+    public static void Copied(Knob k) { var d = k with { }; d.Use(); }
+    public static void Set(Knob k) { var d = k with { X = 3 }; d.Use(); }
+    public static void Unset(Knob k) { var d = k with { X = -1 }; d.Use(); }
+}
+public sealed record Plate
+{
+    private Plate(string value) { Spec.Requires(value.Length == 7); Value = value; }
+    public string Value { get; }
+    [Invariant] [Pure] private bool Seven() => Value.Length == 7;
+    public static Plate Of(string s) { Spec.Requires(s.Length == 7); return new Plate(s); }
+    public void Use() { Spec.Assert(Value.Length == 7); }
+}");
+            // (a record that is no data type, each field of it readonly, is an immutable class: its invariant is used)
+            Assert.DoesNotContain(r.Diagnostics, d => d.Id == "CSV1900" && d.Message.Contains("is not used"));
+            foreach (var good in new[] { "Dial..ctor", "Dial.Gap", "Dial.Plain", "Dial.Both", "Asked.Good", "AskedWritten..ctor", "AskedWritten.Good", "Knob..ctor", "Knob.Use", "Knob.Copied", "Knob.Set",
+                                         "Plate..ctor", "Plate.Of", "Plate.Use" })
+                Assert.True(r[good].Verified, good + ": " + string.Join("; ", r[good].Diagnostics.Select(d => d.Message)));
+            foreach (var bad in new[] { "Unwritten.Made", "Dial.Broken", "Dial.Passed", "Asked.Bad", "AskedWritten.Bad", "Knob.Unset" })
+                Assert.Equal(new[] { "CSV1015" }, r.Errors(bad));
+        }
+
+        /// <summary>An immutable class whose base's fields change is not immutable: its invariant isn't used either.</summary>
+        [Fact]
+        public void AClassOverAMutableBase_IsNotImmutable()
+        {
+            var r = Harness.Verify(@"
+public class Counter { public int N; }
+public sealed class Capped : Counter
+{
+    public readonly int Cap;
+    public Capped(int cap) { Cap = cap; }
+    [Invariant] [Pure] private bool Under() => N <= Cap;
+    public void Use() { Spec.Assert(N <= Cap); }
+}");
+            Assert.Contains(r.Diagnostics, d => d.Id == "CSV1900" && d.Message.Contains("'Under' is not used: Capped is mutable"));
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("Capped.Use"));
+        }
+
         /// <summary>#149: an [Invariant] of a mutable class isn't used (a warning says so); the class is verified without it.</summary>
         [Fact]
         public void AMutableClassWithAnInvariant_IsVerifiedWithoutIt()
