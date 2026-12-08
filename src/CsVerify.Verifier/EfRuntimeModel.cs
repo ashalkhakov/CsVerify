@@ -42,6 +42,8 @@ namespace CsVerify.Verifier
                 /// <summary>An integer, an enum member: Number.</summary>
                 Number,
                 EmptyString,
+                /// <summary>A bool's true (its false is Default).</summary>
+                True,
             }
 
             public Kinds Kind;
@@ -60,6 +62,8 @@ namespace CsVerify.Verifier
             /// stores as v.
             /// </summary>
             public List<(string Property, StoredValue Value)> Excluded = new List<(string, StoredValue)>();
+            /// <summary>Its conjuncts [C] = v, likewise.</summary>
+            public List<(string Property, StoredValue Value)> Held = new List<(string, StoredValue)>();
         }
 
         internal sealed class ForeignKey
@@ -993,7 +997,8 @@ namespace CsVerify.Verifier
                         Properties = Names(Get(ix, "Properties")),
                         Filter = relational == null ? null : Extension(relational, "Microsoft.EntityFrameworkCore.RelationalIndexExtensions", "GetFilter", ix) as string,
                     });
-                    e.UniqueIndexes[^1].Excluded = Excluded(e.UniqueIndexes[^1].Filter, e, mapped);
+                    e.UniqueIndexes[^1].Excluded = Compared(e.UniqueIndexes[^1].Filter, Unequal, e, mapped);
+                    e.UniqueIndexes[^1].Held = Compared(e.UniqueIndexes[^1].Filter, Equal, e, mapped);
                 }
                 foreach (var n in Many(Call(et, "GetNavigations")).Where(n => (bool)Get(n, "IsEagerLoaded")))
                 {
@@ -1026,13 +1031,15 @@ namespace CsVerify.Verifier
 
         /// <summary>An entity type's query filters: EF Core 10's declared ones (named or not), or the one filter before it.</summary>
         internal const string Unequal = @"^[\[""`]?(\w+)[\]""`]?\s*(?:<>|!=)\s*(N?'(?:[^']|'')*'|-?\d+)$";
+        internal const string Equal = @"^[\[""`]?(\w+)[\]""`]?\s*=\s*(N?'(?:[^']|'')*'|-?\d+|TRUE|FALSE)$";
 
         /// <summary>
-        /// A filter's conjuncts [C] &lt;&gt; v, each as C's property and the value of its type that is stored as v: what
-        /// the property's converter reads v as. A converter's two directions are taken to be each other's inverse, as
-        /// EF takes them where it compares a column to a value: no value is stored as a v that it can't read.
+        /// A filter's conjuncts [C] &lt;&gt; v (or [C] = v, by the pattern), each as C's property and the value of its
+        /// type that is stored as v: what the property's converter reads v as. A converter's two directions are taken
+        /// to be each other's inverse, as EF takes them where it compares a column to a value: no value is stored as a
+        /// v that it can't read.
         /// </summary>
-        private static List<(string, StoredValue)> Excluded(string filter, Entity e, Dictionary<string, object> mapped)
+        private static List<(string, StoredValue)> Compared(string filter, string pattern, Entity e, Dictionary<string, object> mapped)
         {
             var found = new List<(string, StoredValue)>();
             if (string.IsNullOrWhiteSpace(filter))
@@ -1041,7 +1048,7 @@ namespace CsVerify.Verifier
             }
             foreach (var conjunct in System.Text.RegularExpressions.Regex.Split(filter, @"\s+AND\s+", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
             {
-                var m = System.Text.RegularExpressions.Regex.Match(conjunct.Trim().Trim('(', ')').Trim(), Unequal);
+                var m = System.Text.RegularExpressions.Regex.Match(conjunct.Trim().Trim('(', ')').Trim(), pattern, System.Text.RegularExpressions.RegexOptions.IgnoreCase);
                 if (!m.Success || e.Properties.FirstOrDefault(p => p.Column == m.Groups[1].Value) is not Property column || !mapped.TryGetValue(column.Name, out var property))
                 {
                     continue;
@@ -1077,7 +1084,8 @@ namespace CsVerify.Verifier
             }
             else
             {
-                long n = long.Parse(literal, System.Globalization.CultureInfo.InvariantCulture);
+                long n = literal.Equals("TRUE", StringComparison.OrdinalIgnoreCase) ? 1 : literal.Equals("FALSE", StringComparison.OrdinalIgnoreCase) ? 0 :
+                    long.Parse(literal, System.Globalization.CultureInfo.InvariantCulture);
                 stored = provider.IsEnum ? Enum.ToObject(provider, n) : provider == typeof(bool) ? n != 0 : provider.IsPrimitive ? Convert.ChangeType(n, provider) : null;
             }
             if (stored == null)
@@ -1102,6 +1110,7 @@ namespace CsVerify.Verifier
                 Enum member => new StoredValue { Kind = StoredValue.Kinds.Number, Number = Convert.ToInt64(member) },
                 _ when value.GetType() != type => null,
                 _ when type.IsValueType && value.Equals(Activator.CreateInstance(type)) => new StoredValue { Kind = StoredValue.Kinds.Default },
+                true => new StoredValue { Kind = StoredValue.Kinds.True },
                 string { Length: 0 } => new StoredValue { Kind = StoredValue.Kinds.EmptyString },
                 sbyte or byte or short or ushort or int or uint or long => new StoredValue { Kind = StoredValue.Kinds.Number, Number = Convert.ToInt64(value) },
                 _ => null,

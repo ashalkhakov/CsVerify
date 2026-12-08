@@ -122,7 +122,7 @@ namespace CsVerify.Verifier
                 e.ShadowNotNull.Clear();
                 e.ReferenceColumns.Clear();
                 e.KeyColumns = new List<(List<string>, bool)>();
-                e.KeysUnless.Clear();
+                e.KeysAmong.Clear();
                 e.Columns.Clear();
                 e.Generated = new HashSet<IPropertySymbol>(SymbolEqualityComparer.Default);
                 if (r.Key is { Count: > 0 })
@@ -132,10 +132,10 @@ namespace CsVerify.Verifier
                 e.KeyColumns.AddRange(r.AlternateKeys.Select(k => (k, false)));
                 foreach (var ix in r.UniqueIndexes)
                 {
-                    var kind = FilterKind(ix, r, out var unless);
-                    if (kind != IndexFilter.Other && unless.Count > 0)
+                    var kind = FilterKind(ix, r, out var among);
+                    if (kind != IndexFilter.Other && among.Count > 0)
                     {
-                        e.KeysUnless.Add((ix.Properties, unless, kind == IndexFilter.QueryFilter));
+                        e.KeysAmong.Add((ix.Properties, among, kind == IndexFilter.QueryFilter));
                     }
                     else if (kind != IndexFilter.Other)
                     {
@@ -154,10 +154,10 @@ namespace CsVerify.Verifier
                 {
                     if (Mapped(ix.Properties) is List<IPropertySymbol> index)
                     {
-                        switch (FilterKind(ix, r, out var unless))
+                        switch (FilterKind(ix, r, out var among))
                         {
-                            case IndexFilter.None when unless.Count == 0: e.AddUnique(index); break;
-                            case IndexFilter.QueryFilter when unless.Count == 0: e.UniqueWhereFiltered.Add(index); break;
+                            case IndexFilter.None when among.Count == 0: e.AddUnique(index); break;
+                            case IndexFilter.QueryFilter when among.Count == 0: e.UniqueWhereFiltered.Add(index); break;
                         }
                     }
                 }
@@ -267,13 +267,13 @@ namespace CsVerify.Verifier
         /// <summary>
         /// What a unique index's filter leaves of its uniqueness. Each conjunct that a column of the index IS NOT NULL
         /// leaves it whole (a row a value not null fixes meets it). Each that a bool column is false, where the entity's
-        /// query filter says so of every row, leaves it among the rows the query filter keeps. Each that a column isn't
-        /// a value the model knows (Index.Excluded) leaves it among the rows that don't hold that value there (unless).
-        /// Any other: nothing.
+        /// query filter says so of every row, leaves it among the rows the query filter keeps. Each that a column is a
+        /// value the model knows, or isn't one (Index.Held, Index.Excluded), leaves it among the rows that hold that
+        /// value there, or don't (among). Any other: nothing.
         /// </summary>
-        private static IndexFilter FilterKind(EfRuntimeModel.Index ix, EfRuntimeModel.Entity e, out List<(string column, EfRuntimeModel.StoredValue value)> unless)
+        private static IndexFilter FilterKind(EfRuntimeModel.Index ix, EfRuntimeModel.Entity e, out List<(string column, EfRuntimeModel.StoredValue value, bool holds)> among)
         {
-            unless = new List<(string, EfRuntimeModel.StoredValue)>();
+            among = new List<(string, EfRuntimeModel.StoredValue, bool)>();
             if (string.IsNullOrWhiteSpace(ix.Filter))
             {
                 return IndexFilter.None;
@@ -294,10 +294,16 @@ namespace CsVerify.Verifier
                     kind = IndexFilter.QueryFilter;
                     continue;
                 }
-                if (Regex.Match(c, EfRuntimeModel.Unequal) is { Success: true } unequal && e.Properties.FirstOrDefault(p => p.Column == unequal.Groups[1].Value) is { } left &&
+                if (Regex.Match(c, EfRuntimeModel.Unequal, RegexOptions.IgnoreCase) is { Success: true } unequal && e.Properties.FirstOrDefault(p => p.Column == unequal.Groups[1].Value) is { } left &&
                     ix.Excluded.FirstOrDefault(x => x.Property == left.Name) is { Value: { } value })
                 {
-                    unless.Add((left.Name, value));
+                    among.Add((left.Name, value, false));
+                    continue;
+                }
+                if (Regex.Match(c, EfRuntimeModel.Equal, RegexOptions.IgnoreCase) is { Success: true } equal && e.Properties.FirstOrDefault(p => p.Column == equal.Groups[1].Value) is { } only &&
+                    ix.Held.FirstOrDefault(x => x.Property == only.Name) is { Value: { } held })
+                {
+                    among.Add((only.Name, held, true));
                     continue;
                 }
                 return IndexFilter.Other;

@@ -51,11 +51,11 @@ namespace CsVerify.Verifier
             public List<(List<string> columns, bool whereFiltered)> KeyColumns;
             /// <summary>
             /// The unique indexes that are keys only among the rows their filters keep: their columns, and what a row
-            /// must not hold in a column to be one of those (a filter's [C] &lt;&gt; v: the column, and the value of its
-            /// type stored as v, as EfRuntimeModel.Index.Excluded has it).
+            /// must hold in a column, or must not, to be one of those (a filter's [C] = v, or [C] &lt;&gt; v: the column,
+            /// the value of its type stored as v, as EfRuntimeModel.Index.Held and Excluded have it, and which).
             /// </summary>
-            public List<(List<string> columns, List<(string column, EfRuntimeModel.StoredValue value)> unless, bool whereFiltered)> KeysUnless =
-                new List<(List<string>, List<(string, EfRuntimeModel.StoredValue)>, bool)>();
+            public List<(List<string> columns, List<(string column, EfRuntimeModel.StoredValue value, bool holds)> among, bool whereFiltered)> KeysAmong =
+                new List<(List<string>, List<(string, EfRuntimeModel.StoredValue, bool)>, bool)>();
             /// <summary>The properties EF's model maps to columns, as read from it: one kept in a field written by hand too.</summary>
             public HashSet<IPropertySymbol> Columns = new HashSet<IPropertySymbol>(SymbolEqualityComparer.Default);
             /// <summary>The shadow columns that are NOT NULL, as EF's model has them.</summary>

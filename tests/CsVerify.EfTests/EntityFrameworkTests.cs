@@ -3103,6 +3103,15 @@ public sealed class Carrier
     public long Id { get; set; }
     public Licence? Licence { get; set; }
 }
+public enum Phase { Drafted, Signed, Ended }
+public sealed class Lease
+{
+    public long Id { get; set; }
+    public long UnitRowId { get; set; }
+    public long TenantRowId { get; set; }
+    public bool IsCurrent { get; set; }
+    public Phase Phase { get; set; }
+}
 public sealed class Driver
 {
     public long Id { get; set; }
@@ -3127,10 +3136,32 @@ public sealed class Db(DbContextOptions<Db> options) : DbContext(options)
         b.Entity<Licence>().HasIndex(x => x.Number).IsUnique().HasFilter(""[LicenceNo] IS NOT NULL AND [IsDeleted] = 0"");
         b.Entity<Carrier>().HasOne(c => c.Licence).WithOne().HasForeignKey<Licence>(""CarrierId"");
         b.Entity<Driver>().HasOne(d => d.Carrier).WithOne().HasForeignKey<Driver>(""CarrierId"");
+        b.Entity<Lease>().Property(x => x.Phase).HasConversion<string>();
+        b.Entity<Lease>().HasIndex(x => x.UnitRowId).IsUnique().HasFilter(""[IsCurrent] = 1"");
+        b.Entity<Lease>().HasIndex(x => x.TenantRowId).IsUnique().HasFilter(""[Phase] = 'Signed'"");
     }
 }
 public sealed class Store(Db db)
 {
+    public async Task<Lease?> Current(long unit, CancellationToken ct) =>
+        await db.Set<Lease>().Where(l => l.UnitRowId == unit && l.IsCurrent).SingleOrDefaultAsync(ct);
+    public async Task<Lease?> CurrentSaid(long unit, CancellationToken ct) =>
+        await db.Set<Lease>().SingleOrDefaultAsync(l => l.UnitRowId == unit && l.IsCurrent == true, ct);
+    public async Task<Lease?> Past(long unit, CancellationToken ct) =>
+        await db.Set<Lease>().Where(l => l.UnitRowId == unit && !l.IsCurrent).SingleOrDefaultAsync(ct);
+    public async Task<Lease?> AnyLease(long unit, CancellationToken ct) =>
+        await db.Set<Lease>().Where(l => l.UnitRowId == unit).SingleOrDefaultAsync(ct);
+    public async Task<Lease?> Signed(long tenant, CancellationToken ct) =>
+        await db.Set<Lease>().Where(l => l.TenantRowId == tenant && l.Phase == Phase.Signed).SingleOrDefaultAsync(ct);
+    public async Task<Lease?> InPhase(long tenant, Phase phase, CancellationToken ct)
+    {
+        Spec.Requires(phase == Phase.Signed);
+        return await db.Set<Lease>().Where(l => l.TenantRowId == tenant && l.Phase == phase).SingleOrDefaultAsync(ct);
+    }
+    public async Task<Lease?> InAnyPhase(long tenant, Phase phase, CancellationToken ct) =>
+        await db.Set<Lease>().Where(l => l.TenantRowId == tenant && l.Phase == phase).SingleOrDefaultAsync(ct);
+    public async Task<Lease?> NotEnded(long tenant, CancellationToken ct) =>
+        await db.Set<Lease>().Where(l => l.TenantRowId == tenant && l.Phase != Phase.Ended).SingleOrDefaultAsync(ct);
     public async Task<Job?> Open(long owner, CancellationToken ct) =>
         await db.Set<Job>().Where(j => j.OwnerRowId == owner && j.State != JobState.Done).SingleOrDefaultAsync(ct);
     public async Task<Job?> Running(long owner, CancellationToken ct) =>
@@ -3176,7 +3207,9 @@ public sealed class Store(Db db)
         await db.Set<Driver>().Where(d => d.Carrier.Licence!.Number == number).SingleOrDefaultAsync(ct);
 }");
             var wrong = new System.Collections.Generic.List<string>();
-            foreach (var ok in new[] { "Open", "Running", "InState", "Labelled", "Coded", "Made", "InLane", "Licensed" })
+            // (#152: a filter [C] = v, a key among the rows that hold v in C: a bool column the query has as a conjunct, or
+            // a column it fixes to v)
+            foreach (var ok in new[] { "Open", "Running", "InState", "Labelled", "Coded", "Made", "InLane", "Licensed", "Current", "CurrentSaid", "Signed", "InPhase" })
             {
                 if (r.Errors("Store." + ok).Length != 0)
                 {
@@ -3185,7 +3218,9 @@ public sealed class Store(Db db)
             }
             // (nothing said of the filter's column; fixed to the value the filter leaves out; to a value that may be it;
             // a value the model can't name: its converter reads '' as one)
-            foreach (var bad in new[] { "AnyOf", "Finished", "InAnyState", "LabelledAny", "MadeAny", "Tagged" })
+            // (of [C] = v: the column fixed to another value, not fixed, fixed to a value that may not be v, or only
+            // said not to be another)
+            foreach (var bad in new[] { "AnyOf", "Finished", "InAnyState", "LabelledAny", "MadeAny", "Tagged", "Past", "AnyLease", "InAnyPhase", "NotEnded" })
             {
                 if (!r.Errors("Store." + bad).SequenceEqual(new[] { "CSV1001" }))
                 {

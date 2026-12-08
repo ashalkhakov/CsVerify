@@ -63,8 +63,11 @@ A filter that a column isn't a value (`[State] <> 'Done'`, `[Code] <> ''`, `[Mad
 leaves the index a key among the rows that don't hold that value there. It counts for a query whose rows are all of
 those: one that says `x.State != JobState.Done`, or that fixes the column to a value that isn't it, which is proved
 where the query is (`x.State == state` under `state != JobState.Done`; `x.Made == made` after `made.Value` was checked
-not empty). The value is read from EF's model as a value of the property's type: what the property's converter reads
-the filter's literal as (an enum's member, a number, the empty string, a value type's default, null), and no value
+not empty). A filter that a column is a value (`[IsCurrent] = 1`, `[Phase] = 'Signed'`) leaves it a key among the
+rows that hold that value there: it counts for a query that fixes the column to it (`x.IsCurrent`, `x.IsCurrent ==
+true`, `x.Phase == Phase.Signed`, `x.Phase == phase` under `phase == Phase.Signed`), not for one that only says what
+the column isn't. The value is read from EF's model as a value of the property's type: what the property's converter reads
+the filter's literal as (an enum's member, a number, a `bool`, the empty string, a value type's default, null), and no value
 where the converter throws on it, as one that validates does on `''`. A converter's two directions are taken to be
 each other's inverse, as EF takes them where it compares a column to a value. A literal the converter reads as some
 other value leaves the index out.
