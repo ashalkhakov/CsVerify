@@ -556,6 +556,28 @@ public static class Codes
         }
 
         [Fact]
+        public void ANullableValueBoxed_IsNullOrItsValuesBox()
+        {
+            // (#152: a nullable enum as an exception's object argument; boxed, it is null where it has no value)
+            var r = Harness.Verify(@"public enum Standing { Open, Closed }
+public static class Boxing
+{
+    public static int Rank(Standing? standing) => standing switch
+    {
+        null => 0,
+        Standing.Open => 1,
+        Standing.Closed => 2,
+        _ => throw new ArgumentOutOfRangeException(nameof(standing), standing, ""Not a standing.""),
+    };
+    public static void OfNone() { int? n = null; object? o = n; Spec.Assert(o == null); }
+    public static void OfSome() { int? n = 7; object? o = n; Spec.Assert(o != null); var same = o is 7; Spec.Assert(same); }
+    public static void Unknown(int? n) { object? o = n; Spec.Assert(o != null); }
+}");
+            Verifies(r, "Rank", "OfNone", "OfSome");
+            Fails(r, "CSV1004", "Unknown");
+        }
+
+        [Fact]
         public void AReadOnlyDictionarysValues_AreASequenceNotKnown()
         {
             // (#143 D2: IReadOnlyDictionary's Keys and Values as a LINQ source)

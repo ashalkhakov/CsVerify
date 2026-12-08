@@ -1278,6 +1278,17 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             Emit(KAssign.Of(value, Expr(bx.Operand)));
             var boxed = Declare("t$" + _temps++, bx.Type);
             Emit(KHavoc.Of(boxed));
+            // (a nullable value's box: null where it has no value, else the box of its value)
+            if (IsNullableValue(bx.Operand.Type))
+            {
+                var some = NotNull(new KVar(value));
+                Emit(KAssume.Of(Eq(NotNull(new KVar(boxed)), some)));
+                if (Unboxed(new KVar(boxed), Underlying(bx.Operand.Type)) is var (isValueBox, valueHeld))
+                {
+                    Emit(KAssume.Of(Implies(some, AndAlso(isValueBox, Eq(valueHeld, NullableValue(new KVar(value), bx.Operand.Type))))));
+                }
+                return new KVar(boxed);
+            }
             Emit(KAssume.Of(NotNull(new KVar(boxed))));
             // (a box of its type, holding the value: what a pattern that unboxes it reads, Unboxed)
             if (Unboxed(new KVar(boxed), bx.Operand.Type) is var (isBox, held))

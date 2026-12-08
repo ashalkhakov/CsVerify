@@ -467,7 +467,8 @@ namespace CsVerify.Verifier.Boogie
                     var v = Operand(nn.Operand, mode);
                     return Ite(IsNull(v), KLit.Null, NullableOf(NullableValue(v, nn.Operand.Type), nn.Type));
                 }
-                case IConversionOperation nu when IsNullableValue(nu.Operand.Type) && !IsNullableValue(nu.Type) && nu.OperatorMethod == null:
+                // (int? to int: its value, which it must have; boxed, as an object, it is Lowering.Expressions' Boxed)
+                case IConversionOperation nu when IsNullableValue(nu.Operand.Type) && !IsNullableValue(nu.Type) && nu.OperatorMethod == null && !nu.Type.IsReferenceType:
                 {
                     if (!SymbolEqualityComparer.Default.Equals(nu.Type, Underlying(nu.Operand.Type)))
                     {
