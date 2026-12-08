@@ -14,14 +14,18 @@ namespace Samples.Good
         [GhostFunction]
         public static int ByteCount(int cp) => cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
 
-        /// <summary>b holds at at the encoding of cp, as the standard's table has it.</summary>
+        /// <summary>
+        /// b holds at at the encoding of cp, as the standard's table has it. The six-bit digits are taken one division
+        /// at a time (cp / 64 / 64 % 64, not cp / 4096 % 64): each quotient is then the next one's dividend, which is
+        /// all the solver needs to put a value back together from its digits.
+        /// </summary>
         [GhostFunction]
         public static bool EncodedAt(byte[] b, int at, int cp) =>
             0 <= at &&
             (cp < 0x80 ? at < b.Length && b[at] == cp
             : cp < 0x800 ? b.Length - at >= 2 && b[at] == 0xC0 + cp / 64 && b[at + 1] == 0x80 + cp % 64
-            : cp < 0x10000 ? b.Length - at >= 3 && b[at] == 0xE0 + cp / 4096 && b[at + 1] == 0x80 + cp / 64 % 64 && b[at + 2] == 0x80 + cp % 64
-            : b.Length - at >= 4 && b[at] == 0xF0 + cp / 262144 && b[at + 1] == 0x80 + cp / 4096 % 64 && b[at + 2] == 0x80 + cp / 64 % 64 && b[at + 3] == 0x80 + cp % 64);
+            : cp < 0x10000 ? b.Length - at >= 3 && b[at] == 0xE0 + cp / 64 / 64 && b[at + 1] == 0x80 + cp / 64 % 64 && b[at + 2] == 0x80 + cp % 64
+            : b.Length - at >= 4 && b[at] == 0xF0 + cp / 64 / 64 / 64 && b[at + 1] == 0x80 + cp / 64 / 64 % 64 && b[at + 2] == 0x80 + cp / 64 % 64 && b[at + 3] == 0x80 + cp % 64);
 
         public static byte[] Encode(int cp)
         {
@@ -56,6 +60,14 @@ namespace Samples.Good
             return ((b0 & 0x07) << 18) | ((b1 & 0x3F) << 12) | ((b2 & 0x3F) << 6) | (b3 & 0x3F);
         }
 
+        /// <summary>A continuation byte: 10xxxxxx.</summary>
+        private static bool Continues(int x)
+        {
+            Spec.Requires(0 <= x && x <= 0xFF);
+            Spec.Ensures<bool>(r => r == (0x80 <= x && x <= 0xBF));
+            return (x & 0xC0) == 0x80;
+        }
+
         /// <summary>An encoding says which bytes it has, so two scalar values can't share one.</summary>
         [Lemma, System.Diagnostics.Conditional(Spec.Symbol)]
         private static void OneEncoding(byte[] b, int at, int x, int y)
@@ -79,37 +91,57 @@ namespace Samples.Good
                 Spec.Assert(EncodedAt(b, at, b0));
                 return b0;
             }
-            if ((b0 & 0xE0) == 0xC0)
-            {
-                if (b.Length - at < 2) return -1;
-                int b1 = b[at + 1];
-                if ((b1 & 0xC0) != 0x80) return -1;
-                int cp = Two(b0, b1);
-                if (cp < 0x80) return -1;
-                Spec.Assert(EncodedAt(b, at, cp));
-                return cp;
-            }
-            if ((b0 & 0xF0) == 0xE0)
-            {
-                if (b.Length - at < 3) return -1;
-                int b1 = b[at + 1], b2 = b[at + 2];
-                if ((b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80) return -1;
-                int cp = Three(b0, b1, b2);
-                if (cp < 0x800 || 0xD800 <= cp && cp <= 0xDFFF) return -1;
-                Spec.Assert(EncodedAt(b, at, cp));
-                return cp;
-            }
-            if ((b0 & 0xF8) == 0xF0)
-            {
-                if (b.Length - at < 4) return -1;
-                int b1 = b[at + 1], b2 = b[at + 2], b3 = b[at + 3];
-                if ((b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80 || (b3 & 0xC0) != 0x80) return -1;
-                int cp = Four(b0, b1, b2, b3);
-                if (cp < 0x10000 || cp > 0x10FFFF) return -1;
-                Spec.Assert(EncodedAt(b, at, cp));
-                return cp;
-            }
+            if ((b0 & 0xE0) == 0xC0) return DecodeTwo(b, at);
+            if ((b0 & 0xF0) == 0xE0) return DecodeThree(b, at);
+            if ((b0 & 0xF8) == 0xF0) return DecodeFour(b, at);
             return -1;
+        }
+
+        // each form on its own, as Dafny's library has them: the lead byte fixes the form, so each is a short proof
+
+        private static int DecodeTwo(byte[] b, int at)
+        {
+            Spec.Requires(0 <= at && at < b.Length && 0xC0 <= b[at] && b[at] <= 0xDF);
+            Spec.Ensures<int>(r => r >= -1);
+            Spec.Ensures<int>(r => r < 0 || IsScalar(r) && EncodedAt(b, at, r));
+            Spec.Ensures<int>(r => Spec.Forall(0, 0x110000, cp => !(IsScalar(cp) && EncodedAt(b, at, cp)) || r == cp));
+            if (b.Length - at < 2) return -1;
+            int b0 = b[at], b1 = b[at + 1];
+            if (!Continues(b1)) return -1;
+            int cp = Two(b0, b1);
+            if (cp < 0x80) return -1;
+            Spec.Assert(EncodedAt(b, at, cp));
+            return cp;
+        }
+
+        private static int DecodeThree(byte[] b, int at)
+        {
+            Spec.Requires(0 <= at && at < b.Length && 0xE0 <= b[at] && b[at] <= 0xEF);
+            Spec.Ensures<int>(r => r >= -1);
+            Spec.Ensures<int>(r => r < 0 || IsScalar(r) && EncodedAt(b, at, r));
+            Spec.Ensures<int>(r => Spec.Forall(0, 0x110000, cp => !(IsScalar(cp) && EncodedAt(b, at, cp)) || r == cp));
+            if (b.Length - at < 3) return -1;
+            int b0 = b[at], b1 = b[at + 1], b2 = b[at + 2];
+            if (!Continues(b1) || !Continues(b2)) return -1;
+            int cp = Three(b0, b1, b2);
+            if (cp < 0x800 || 0xD800 <= cp && cp <= 0xDFFF) return -1;
+            Spec.Assert(EncodedAt(b, at, cp));
+            return cp;
+        }
+
+        private static int DecodeFour(byte[] b, int at)
+        {
+            Spec.Requires(0 <= at && at < b.Length && 0xF0 <= b[at] && b[at] <= 0xF7);
+            Spec.Ensures<int>(r => r >= -1);
+            Spec.Ensures<int>(r => r < 0 || IsScalar(r) && EncodedAt(b, at, r));
+            Spec.Ensures<int>(r => Spec.Forall(0, 0x110000, cp => !(IsScalar(cp) && EncodedAt(b, at, cp)) || r == cp));
+            if (b.Length - at < 4) return -1;
+            int b0 = b[at], b1 = b[at + 1], b2 = b[at + 2], b3 = b[at + 3];
+            if (!Continues(b1) || !Continues(b2) || !Continues(b3)) return -1;
+            int cp = Four(b0, b1, b2, b3);
+            if (cp < 0x10000 || cp > 0x10FFFF) return -1;
+            Spec.Assert(EncodedAt(b, at, cp));
+            return cp;
         }
 
         /// <summary>The round trip: what Encode wrote, Decode reads back.</summary>
