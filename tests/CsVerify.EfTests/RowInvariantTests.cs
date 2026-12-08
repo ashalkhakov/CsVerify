@@ -1,0 +1,217 @@
+using System.Linq;
+using Xunit;
+using static CsVerify.Tests.EfHarness;
+
+namespace CsVerify.Tests
+{
+    /// <summary>
+    /// An entity's [Invariant]: the database is trusted code, so a row a query reads holds it, and every entity a save
+    /// writes is proved to (CSV1015).
+    /// </summary>
+    public class RowInvariantTests
+    {
+        private const string Model = @"using CsVerify.Ef;
+public sealed class Parcel
+{
+    public int Id { get; set; }
+    public string? SentBy { get; private set; }
+    public int SentAt { get; private set; }
+    public int Weight { get; set; }
+
+    [Invariant, Pure] public bool Valid() => (SentBy == null) == (SentAt == 0);
+
+    public void Send(string by, int at) { Spec.Requires(at != 0); Spec.Modifies(ObjSet.Of(this)); Spec.Ensures(Valid()); SentBy = by; SentAt = at; }
+    public void Recall() { Spec.Requires(Valid()); Spec.Modifies(ObjSet.Of(this)); Spec.Ensures(Valid()); SentBy = null; SentAt = 0; }
+    public void Tear() { Spec.Modifies(ObjSet.Of(this)); SentBy = null; SentAt = 5; }
+    public void Unframed() { Spec.Requires(Valid()); Spec.Ensures(Valid()); SentBy = null; SentAt = 0; }
+}
+public sealed class Depot : DbContext
+{
+    public DbSet<Parcel> Parcels => Set<Parcel>();
+}
+";
+
+        private static string[] Errors(string method, string body) => VerifyEf(Model + "public static class C { " + body + " }").Errors(method);
+
+        [Fact]
+        public void ARowAQueryReads_HoldsItsInvariant()
+        {
+            // read without tracking: the database's row
+            Assert.Empty(Errors("M", "public static void M(Depot db, int id) { var p = db.Parcels.AsNoTracking().FirstOrDefault(x => x.Id == id); if (p == null) return; p.Recall(); }"));
+            // tracked by a context that tracked nothing: the same
+            Assert.Empty(Errors("M", "public static void M(int id) { using var db = new Depot(); var p = db.Parcels.FirstOrDefault(x => x.Id == id); if (p == null) return; p.Recall(); }"));
+            Assert.Empty(Errors("M", "public static void M(int id) { using var db = new Depot(); var p = db.Parcels.Find(id); if (p != null) p.Recall(); }"));
+            // tracked by a context that may have tracked it: the instance as the program left it
+            Assert.Equal(new[] { "CSV1001" }, Errors("M", "public static void M(Depot db, int id) { var p = db.Parcels.FirstOrDefault(x => x.Id == id); if (p == null) return; p.Recall(); }"));
+        }
+
+        [Fact]
+        public void WhatAnIncludeLoads_HoldsItsInvariantToo()
+        {
+            const string model = @"
+public sealed class Rack
+{
+    public int Id { get; set; }
+    public List<Jar> Jars { get; set; } = new List<Jar>();
+}
+public sealed class Jar
+{
+    public int Id { get; set; }
+    public int RackId { get; set; }
+    public Rack? Rack { get; set; }
+    public int Full { get; private set; }
+    public int Of { get; private set; }
+    [Invariant, Pure] public bool Valid() => 0 <= Full && Full <= Of;
+    public void Empty() { Spec.Requires(Valid()); Spec.Modifies(ObjSet.Of(this)); Spec.Ensures(Valid()); Full = 0; }
+}
+public sealed class Pantry : DbContext
+{
+    public DbSet<Rack> Racks => Set<Rack>();
+    public DbSet<Jar> Jars => Set<Jar>();
+}
+";
+            string[] Of(string body) => VerifyEf(model + "public static class C { " + body + " }").Errors("M");
+            // a list a query without tracking loads, and one a tracked query of a new context does
+            Assert.Empty(Of("public static void M(Pantry db, int id) { var r = db.Racks.AsNoTracking().Include(x => x.Jars).FirstOrDefault(x => x.Id == id); if (r == null || r.Jars.Count == 0) return; r.Jars[0].Empty(); }"));
+            Assert.Empty(Of("public static void M(int id) { using var db = new Pantry(); var r = db.Racks.Include(x => x.Jars).FirstOrDefault(x => x.Id == id); if (r == null || r.Jars.Count == 0) return; r.Jars[0].Empty(); db.SaveChanges(); }"));
+            // a reference
+            Assert.Empty(Of("public static void M(Pantry db, int id) { var j = db.Jars.AsNoTracking().Include(x => x.Rack).FirstOrDefault(x => x.Id == id); if (j == null) return; j.Empty(); }"));
+        }
+
+        [Fact]
+        public void WhatASaveWrites_IsProvedValid()
+        {
+            Assert.Empty(Errors("M", "public static void M(int id) { using var db = new Depot(); var p = db.Parcels.FirstOrDefault(x => x.Id == id); if (p == null) return; p.Recall(); db.SaveChanges(); }"));
+            Assert.Equal(new[] { "CSV1015" }, Errors("M", "public static void M(int id) { using var db = new Depot(); var p = db.Parcels.FirstOrDefault(x => x.Id == id); if (p == null) return; p.Tear(); db.SaveChanges(); }"));
+            // an added one
+            Assert.Empty(Errors("M", "public static void M() { using var db = new Depot(); var p = new Parcel(); db.Parcels.Add(p); db.SaveChanges(); }"));
+            Assert.Equal(new[] { "CSV1015" }, Errors("M", "public static void M() { using var db = new Depot(); var p = new Parcel(); p.Tear(); db.Parcels.Add(p); db.SaveChanges(); }"));
+            // broken and mended before the save
+            Assert.Empty(Errors("M", "public static void M(int id) { using var db = new Depot(); var p = db.Parcels.FirstOrDefault(x => x.Id == id); if (p == null) return; p.Tear(); p.Send(\"a\", 1); db.SaveChanges(); }"));
+        }
+
+        [Fact]
+        public void AContextPassedIn_AnswersForWhatThisMethodChanged()
+        {
+            // what the caller left in it is the caller's
+            Assert.Empty(Errors("M", "public static void M(Depot db) { db.SaveChanges(); }"));
+            Assert.Empty(Errors("M", "public static void M(Depot db, Parcel p) { Spec.Requires(p.Valid()); p.Recall(); db.SaveChanges(); }"));
+            Assert.Equal(new[] { "CSV1015" }, Errors("M", "public static void M(Depot db, Parcel p) { p.Tear(); db.SaveChanges(); }"));
+            // a callee without a frame may have changed any of them
+            Assert.Equal(new[] { "CSV1015" }, Errors("M", "public static void M(Depot db, Parcel p) { Spec.Requires(p.Valid()); p.Unframed(); db.SaveChanges(); }"));
+        }
+
+        /// <summary>
+        /// A method that writes an entity's column makes it modified in every context that had it unchanged: its frame
+        /// says so of the entities in it, where it used to say that a context outside the frame tracks what it did.
+        /// </summary>
+        [Fact]
+        public void ACallThatWritesAColumn_LeavesTheEntityModified()
+        {
+            const string twice = "using var tx = db.Database.BeginTransaction(); var p = new Parcel(); db.Parcels.Add(p); db.SaveChanges(); ";
+            // with a frame, and without one
+            Assert.Equal(new[] { "CSV1015" }, Errors("M", "public static void M() { using var db = new Depot(); " + twice + "p.Tear(); db.SaveChanges(); tx.Commit(); }"));
+            Assert.Equal(new[] { "CSV1015" }, Errors("M", "public static void M() { using var db = new Depot(); " + twice + "p.Unframed(); p.Tear(); db.SaveChanges(); tx.Commit(); }"));
+            Assert.Empty(Errors("M", "public static void M() { using var db = new Depot(); " + twice + "p.Send(\"a\", 1); db.SaveChanges(); tx.Commit(); }"));
+            // in a loop
+            Assert.Equal(new[] { "CSV1015" }, Errors("M", "public static void M(int n) { using var db = new Depot(); " + twice + "for (int i = 0; i < n; i++) { p.Tear(); } db.SaveChanges(); tx.Commit(); }"));
+            Assert.Equal(new[] { "CSV1004" }, Errors("M", "public static void M() { using var db = new Depot(); " + twice + "p.Recall(); Spec.Assert(db.Entry(p).State == EntityState.Unchanged); db.SaveChanges(); tx.Commit(); }"));
+            // and no other entity's state changes
+            Assert.Empty(Errors("M", "public static void M() { using var db = new Depot(); " + twice + "var q = new Parcel(); q.Tear(); p.Recall(); Spec.Assert(db.Entry(q).State == EntityState.Detached); db.SaveChanges(); tx.Commit(); }"));
+        }
+
+        /// <summary>
+        /// What is said of the tracker is said where a procedure reads it: a proof that reads none of it (a lemma of
+        /// products, which the solver's nonlinear arithmetic decides only undisturbed) has none of it.
+        /// </summary>
+        [Fact]
+        public void ALemmaOfArithmetic_InAProgramWithAContext_IsProvedAsBefore()
+        {
+            var r = VerifyEf(Model + @"public static class C
+{
+    [Lemma, Nonlinear, Conditional(Spec.Symbol)]
+    public static void DivOfMultiple(long q, long b) { Spec.Requires(b != 0); Spec.Ensures((q * b) / b == q && (q * b) % b == 0); }
+    public static void M(int id) { using var db = new Depot(); var p = db.Parcels.FirstOrDefault(x => x.Id == id); if (p == null) return; p.Recall(); db.SaveChanges(); }
+}");
+            Assert.Empty(r.Errors("DivOfMultiple"));
+            Assert.Empty(r.Errors("M"));
+        }
+
+        [Fact]
+        public void Awaited_TheSame()
+        {
+            Assert.Empty(Errors("M", "public static async Task M(int id) { using var db = new Depot(); var p = await db.Parcels.FirstOrDefaultAsync(x => x.Id == id); if (p == null) return; p.Recall(); await db.SaveChangesAsync(); }"));
+            Assert.Equal(new[] { "CSV1015" }, Errors("M", "public static async Task M(int id) { using var db = new Depot(); var p = await db.Parcels.FirstOrDefaultAsync(x => x.Id == id); if (p == null) return; p.Tear(); await db.SaveChangesAsync(); }"));
+            // a context passed in: the row may be an instance it tracked, as the program left it
+            Assert.Equal(new[] { "CSV1001" }, Errors("M", "public static async Task M(Depot db, int id) { var p = await db.Parcels.FirstOrDefaultAsync(x => x.Id == id); if (p == null) return; p.Recall(); await db.SaveChangesAsync(); }"));
+            // unless its caller says it tracks none: then the row is the database's
+            Assert.Empty(Errors("M", "public static async Task M(Depot db, int id) { Spec.Requires(!db.Tracks<Parcel>(x => true)); var p = await db.Parcels.FirstOrDefaultAsync(x => x.Id == id); if (p == null) return; p.Recall(); await db.SaveChangesAsync(); }"));
+            // (that it tracks none that is broken is enough where nothing is awaited: across an await, other code may
+            // have changed an instance it tracked)
+            Assert.Empty(Errors("M", "public static void M(Depot db, int id) { Spec.Requires(!db.Tracks<Parcel>(x => !x.Valid())); var p = db.Parcels.FirstOrDefault(x => x.Id == id); if (p == null) return; p.Recall(); db.SaveChanges(); }"));
+            Assert.Equal(new[] { "CSV1001" }, Errors("M", "public static async Task M(Depot db, int id) { Spec.Requires(!db.Tracks<Parcel>(x => !x.Valid())); var p = await db.Parcels.FirstOrDefaultAsync(x => x.Id == id); if (p == null) return; p.Recall(); await db.SaveChangesAsync(); }"));
+            // a helper that saves, awaited: what this method changed is proved where it is called
+            const string save = "public static async Task Save(Depot db) { await db.SaveChangesAsync(); } ";
+            Assert.Equal(new[] { "CSV1015" }, Errors("M", save + "public static async Task M(Depot db, Parcel p) { p.Tear(); await Save(db); }"));
+            Assert.Empty(Errors("M", save + "public static async Task M(Depot db, Parcel p) { p.Tear(); p.Send(\"a\", 1); await Save(db); }"));
+        }
+
+        [Fact]
+        public void RowsChangedInALoop_AreSavedUnderItsInvariant()
+        {
+            const string load = "public static async Task M(int id) { using var db = new Depot(); var ps = await db.Parcels.Where(x => x.Id > id).ToListAsync(); ";
+            // every row valid, and nothing the context tracks broken: both kept by a call that changes one row
+            Assert.Empty(Errors("M", load + "foreach (var p in ps) { Spec.Invariant(Spec.Forall(0, ps.Count, k => ps[k].Valid())); Spec.Invariant(!db.Tracks<Parcel>(x => !x.Valid())); p.Recall(); } await db.SaveChangesAsync(); }"));
+            // without them, what the loop left isn't known
+            Assert.Equal(new[] { "CSV1001", "CSV1015" }, Errors("M", load + "foreach (var p in ps) { p.Recall(); } await db.SaveChangesAsync(); }"));
+            Assert.Equal(new[] { "CSV1015" }, Errors("M", load + "foreach (var p in ps) { Spec.Invariant(Spec.Forall(0, ps.Count, k => ps[k].Valid())); p.Recall(); } await db.SaveChangesAsync(); }"));
+        }
+
+        [Fact]
+        public void ABulkUpdate_SetsNoColumnAnInvariantReads()
+        {
+            Assert.Equal(new[] { "CSV1015" }, Errors("M", "public static void M(Depot db) { db.Parcels.Where(x => x.Id > 3).ExecuteUpdate(s => s.SetProperty(x => x.SentAt, 0)); }"));
+            Assert.Empty(Errors("M", "public static void M(Depot db) { db.Parcels.Where(x => x.Id > 3).ExecuteUpdate(s => s.SetProperty(x => x.Weight, 0)); }"));
+            Assert.Empty(Errors("M", "public static void M(Depot db) { db.Parcels.Where(x => x.Id > 3).ExecuteDelete(); }"));
+        }
+
+        [Fact]
+        public void AnEntitysInvariant_IsOfItsOwnColumns()
+        {
+            const string model = @"
+public sealed class Crate
+{
+    public int Id { get; set; }
+    public int Weight { get; set; }
+    public int ShelfId { get; set; }
+    public Shelf? Shelf { get; set; }
+    [Invariant, Pure] public bool Light() => Shelf == null || Weight <= Shelf.Limit;
+}
+public sealed class Shelf
+{
+    public int Id { get; set; }
+    public int Limit { get; set; }
+    public List<Crate> Crates { get; set; } = new List<Crate>();
+    [Invariant, Pure] public bool Few() => Crates.Count <= 10;
+}
+public sealed class Store : DbContext
+{
+    public DbSet<Crate> Crates => Set<Crate>();
+    public DbSet<Shelf> Shelves => Set<Shelf>();
+}
+";
+            var r = VerifyEf(model + "public static class C { public static void M() { } }");
+            Assert.Equal(new[] { "CSV1015" }, r.Errors("Light"));
+            Assert.Equal(new[] { "CSV1015" }, r.Errors("Few"));
+        }
+
+        [Fact]
+        public void ACallOfWhatMaySave_IsASave()
+        {
+            const string save = "public static void Save(Depot db) { db.SaveChanges(); } ";
+            Assert.Equal(new[] { "CSV1015" }, Errors("M", save + "public static void M(Depot db, Parcel p) { p.Tear(); Save(db); }"));
+            Assert.Empty(Errors("M", save + "public static void M(Depot db, Parcel p) { p.Tear(); p.Send(\"a\", 1); Save(db); }"));
+            Assert.Empty(Errors("Save", save));
+        }
+    }
+}

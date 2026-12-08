@@ -148,7 +148,8 @@ namespace CsVerify
 
     /// <summary>
     /// Trusted code (ATS <c>$UNSAFE</c>): the verifier assumes the contract without checking the body, and the
-    /// analyzers skip linearity checks inside it.
+    /// analyzers skip linearity checks inside it. It deals in valid objects: a mutable class's [Invariant] is
+    /// assumed of what it returns and proved of what it is called on or given.
     /// </summary>
     [AttributeUsage(AttributeTargets.Method | AttributeTargets.Constructor | AttributeTargets.Class | AttributeTargets.Struct)]
     public sealed class TrustedAttribute : Attribute { }
@@ -186,8 +187,12 @@ namespace CsVerify
     public sealed class PureAttribute : Attribute { }
 
     /// <summary>
-    /// An object invariant: a [Pure] parameterless bool method of an immutable positional record. It is proved at
-    /// every construction (<c>new</c>) and assumed of every object of the type, which can never change afterwards.
+    /// An object invariant: a [Pure] parameterless bool method. Of an immutable class or record it is proved where
+    /// an object is built and assumed of every object of the type, which can never change afterwards; of an
+    /// [Owned] class it travels with the view. Of any other (mutable) class it is the contract of trusted code:
+    /// assumed of what a [Trusted] method returns and of a row an Entity Framework query reads, proved of what a
+    /// [Trusted] method is given and of every entity SaveChanges writes; the program's own code assumes nothing,
+    /// and requires it where it needs it.
     /// </summary>
     [AttributeUsage(AttributeTargets.Method)]
     public sealed class InvariantAttribute : Attribute { }

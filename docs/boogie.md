@@ -738,7 +738,14 @@ kind (Dafny's `$IsAlloc`, of each type constructor), in every state, as Dafny's 
 forgotten: a `where` clause of each map, which Boogie assumes at a procedure's entry, after a call that modifies the
 map and at the head of a loop that does. An allocated object's field (the field's map), an allocated collection's
 elements, members, keys and values, and an allocated array's cells (each model's map): a Guid is one there is, a
-reference null or allocated, a box either. What a context tracks is allocated (the tracker's map). The parts of a
+reference null or allocated, a box either. What a context tracks is allocated (the tracker's map). (All of this as `where` clauses
+is said where the program makes new Guids. In every program, that a reference an allocated collection or array holds
+is allocated is a `free requires` of each procedure that reads the map, and a `free ensures` of one that writes it
+(`$held.K(map, $Alloc)`, as `GoodField` is of a field): a call's frame is of the objects allocated before it, so
+without it a list's other elements are not known to be as they were after a call that changes one. It is said per
+procedure, not as the map's `where` clause, which would put a quantifier into every proof: a lemma of products, which
+the solver's nonlinear arithmetic decides only undisturbed, went from half a second to no answer. An entity a
+context tracks is allocated in every program too, and so is a row a tracked query gives, from the query on.) The parts of a
 struct's, a tuple's or a nullable's value that is allocated, which one a collection holds is: `$there($Alloc)`, said
 where `$Alloc` is declared and after each write of it (`$there(a) && a[t]` gives each part of `t` there in `a`). So a
 new Guid is in no list, set, dictionary or array, bare or in a typed id, at any depth. What a collection interface
@@ -904,6 +911,18 @@ override only of the program's members, an abstract member's contract from its c
   a contract class's member is the member it specifies;
 - `Spec.Reads(R)` of a `[Pure]` member is Dafny's frame axiom: two memories that agree on every object in `R` give it
   one value; its body reads only objects in `R` (CSV1017).
+
+A mutable class's `[Invariant]`s (neither immutable nor `[Owned]`: `KernelTypes.HasTrustedInvariant`) are what
+trusted code is held to. A call of a `[Trusted]` method of the program proves them of its receiver and its arguments
+(`Checks.GivenToTrustedCode`, CSV1015) and assumes them of its result, its `ref` and `out` arguments and the object
+its constructor built (`GivenByTrustedCode`); nothing else assumes or proves them. A `[Trusted]` class is a class of
+the subset like any other: its objects are passed and kept, its methods are called by their contracts. Entity
+Framework is trusted code too: a row read holds them (`RowValid`, and the rows of `ReadTable`), and a save proves
+them of the entities the method changed (`SavedValid`, over `ef$touched`, the method's record: set where it writes a
+column, where it tracks an entity, and after a call, of the objects whose columns differ from a snapshot taken
+before it or that the call allocated). A procedure that runs no operation of EF's (`Lowering.OnlyWritesColumns`,
+from its code and its callees') ensures, of the tracker's states, that each entry is as it was or went from unchanged
+to modified, of an entity in its frame where it has one.
 
 An immutable class (each instance field readonly, its bases' too; a sealed record that is no data type is one) may
 have `[Invariant]`s, as a data type does. They are proved where an object has been built (CSV1015): at each return of

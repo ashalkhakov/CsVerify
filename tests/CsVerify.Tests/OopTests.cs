@@ -170,7 +170,7 @@ public sealed record Plate
                 Assert.Equal(new[] { "CSV1015" }, r.Errors(bad));
         }
 
-        /// <summary>An immutable class whose base's fields change is not immutable: its invariant isn't used either.</summary>
+        /// <summary>An immutable class whose base's fields change is not immutable: its invariant isn't assumed in the program's code.</summary>
         [Fact]
         public void AClassOverAMutableBase_IsNotImmutable()
         {
@@ -183,11 +183,64 @@ public sealed class Capped : Counter
     [Invariant] [Pure] private bool Under() => N <= Cap;
     public void Use() { Spec.Assert(N <= Cap); }
 }");
-            Assert.Contains(r.Diagnostics, d => d.Id == "CSV1900" && d.Message.Contains("'Under' is not used: Capped is mutable"));
+            Assert.DoesNotContain(r.Diagnostics, d => d.Id == "CSV1900" && d.Message.Contains("is not used"));
             Assert.Equal(new[] { "CSV1004" }, r.Errors("Capped.Use"));
         }
 
-        /// <summary>#149: an [Invariant] of a mutable class isn't used (a warning says so); the class is verified without it.</summary>
+        /// <summary>
+        /// A mutable class's invariant is the contract of trusted code about it: assumed of what a [Trusted] method
+        /// gives, proved of what it is given (CSV1015); the program's own code assumes nothing, and says Valid() where
+        /// it needs it.
+        /// </summary>
+        [Fact]
+        public void AMutableClassesInvariant_IsWhatTrustedCodeIsHeldTo()
+        {
+            var r = Harness.Verify(@"
+public sealed class Ticket
+{
+    public string? Holder { get; private set; }
+    public int Seat { get; private set; }
+
+    [Invariant, Pure] public bool Valid() => (Holder == null) == (Seat == 0);
+
+    public void Free() { Spec.Requires(Valid()); Spec.Ensures(Valid()); Holder = null; Seat = 0; }
+    public void Tear() { Seat = 5; Holder = null; }
+    [Trusted] public void Print() { }
+}
+
+[Trusted]
+public sealed class Booth
+{
+    private int _saved;
+    public Booth() { }
+    public Ticket Load(int id) => throw new NotImplementedException();
+    public Ticket? Find(int id) => throw new NotImplementedException();
+    public bool TryLoad(int id, out Ticket t) => throw new NotImplementedException();
+    public void Save(Ticket t) { _saved++; }
+}
+
+public static class Use
+{
+    public static void LoadAndSave(Booth b, int id) { var t = b.Load(id); t.Free(); b.Save(t); }
+    public static void OfANewOne(int id) { var b = new Booth(); var t = b.Load(id); t.Free(); b.Save(t); }
+    public static void Maybe(Booth b, int id) { var t = b.Find(id); if (t != null) { t.Free(); b.Save(t); } }
+    public static void Out(Booth b, int id) { if (b.TryLoad(id, out var t)) t.Free(); }
+    public static void Printed(Booth b, int id) { var t = b.Load(id); t.Print(); }
+
+    public static void Broken(Booth b, int id) { var t = b.Load(id); t.Tear(); b.Save(t); }
+    public static void PrintedTorn(Booth b, int id) { var t = b.Load(id); t.Tear(); t.Print(); }
+    public static void NotAssumed(Ticket t) { t.Free(); }
+    public static void Passed(Booth b, Ticket t) { b.Save(t); }
+}");
+            Assert.DoesNotContain(r.Diagnostics, d => d.Id == "CSV1900" && d.Message.Contains("is not used"));
+            foreach (var good in new[] { "Ticket.Free", "Ticket.Tear", "LoadAndSave", "OfANewOne", "Maybe", "Out", "Printed" })
+                Assert.Empty(r.Errors(good));
+            foreach (var bad in new[] { "Broken", "PrintedTorn", "Passed" })
+                Assert.Equal(new[] { "CSV1015" }, r.Errors(bad));
+            Assert.Equal(new[] { "CSV1001" }, r.Errors("NotAssumed"));
+        }
+
+        /// <summary>#149: an [Invariant] that is no [Pure] method isn't used (a warning says so); the class is verified without it.</summary>
         [Fact]
         public void AMutableClassWithAnInvariant_IsVerifiedWithoutIt()
         {
@@ -229,7 +282,7 @@ public static class Use
         return h.Left();
     }
 }");
-            Assert.Contains(r.Diagnostics, d => d.Id == "CSV1900" && d.Message.Contains("'Ok' is not used: Hall is mutable"));
+            Assert.Contains(r.Diagnostics, d => d.Id == "CSV1900" && d.Message.Contains("'Ok' is not used: an invariant is a [Pure] bool method"));
             Assert.DoesNotContain(r.Diagnostics, d => d.Id == "CSV1902");
             foreach (var m in new[] { "Hall..ctor", "Sell", "Left", "Oversell", "Two" })
             {

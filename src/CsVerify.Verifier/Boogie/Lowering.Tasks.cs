@@ -239,6 +239,7 @@ namespace CsVerify.Verifier.Boogie
                                                     eft.TargetMethod.Name == "DisposeAsync" && eft.Instance != null && IsTransactionType(TrackerReceiverOf(eft.Instance)?.Type) ||
                                                     eft.TargetMethod.Name == "CreateDbContextAsync" && eft.Instance != null && IsEfFactory(Unconverted(eft.Instance).Type)) &&
                                                    (EfAsyncTwin(eft.TargetMethod) == null || eft.TargetMethod.Name.StartsWith("Execute")):
+                    SavedBeforeTheAwait(eft);
                     return new Awaited
                     {
                         ThrowsAlready = true,

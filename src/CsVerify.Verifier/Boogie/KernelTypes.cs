@@ -1673,7 +1673,7 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>One of CsVerify's attributes on the class but [Owned], [RunsConcurrently] and the lock order's.</summary>
         private static bool HasSpecAttributes(INamedTypeSymbol n) =>
-            n.GetAttributes().Any(a => a.AttributeClass?.ContainingNamespace?.ToDisplayString() == SpecSymbols.Namespace && a.AttributeClass.Name is not ("OwnedAttribute" or "RunsConcurrentlyAttribute" or "LockLevelAttribute" or "TakesNoLocksAttribute" or "SensitiveAttribute"));
+            n.GetAttributes().Any(a => a.AttributeClass?.ContainingNamespace?.ToDisplayString() == SpecSymbols.Namespace && a.AttributeClass.Name is not ("OwnedAttribute" or "TrustedAttribute" or "RunsConcurrentlyAttribute" or "LockLevelAttribute" or "TakesNoLocksAttribute" or "SensitiveAttribute"));
 
         /// <summary>
         /// A member a class of the subset may have: no virtual one but overrides a call can see; a field with none of
@@ -1745,6 +1745,18 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         public static bool HasObjectInvariant(ITypeSymbol t) =>
             t is INamedTypeSymbol n && IsClass(n) && !SpecSymbols.IsOwned(n) && HasInvariantMethods(n) && Immutable(n);
+
+        /// <summary>
+        /// A mutable class with invariants (not [Owned]): its invariant is the contract of trusted code about it.
+        /// Assumed of an object trusted code gives (a [Trusted] method's result, a row an EF query reads) and proved of
+        /// one given to it (a [Trusted] method's argument, an entity SaveChanges writes). In verified code nothing is
+        /// assumed of it: a method that needs it requires it, as Dafny's Valid().
+        /// </summary>
+        public static bool HasTrustedInvariant(ITypeSymbol t) =>
+            t is INamedTypeSymbol n && IsClass(n) && !SpecSymbols.IsOwned(n) && !Immutable(n) && DataTypes.Invariants(n).Any();
+
+        /// <summary>A [Trusted] method of the program (or of a [Trusted] class of it): its body isn't verified.</summary>
+        public static bool IsTrustedCode(IMethodSymbol m) => m.OriginalDefinition.DeclaringSyntaxReferences.Length > 0 && SpecSymbols.IsTrusted(m.OriginalDefinition);
 
         /// <summary>
         /// A class of the program that derives from t and whose objects aren't built while t's constructor runs: its own

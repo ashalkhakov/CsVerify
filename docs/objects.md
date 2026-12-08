@@ -173,7 +173,38 @@ Verification is modular, with behavioural subtyping (Liskov), as in Dafny, Spec#
   - is proved where the object has been built (CSV1015), and assumed wherever fields are read. A constructor proves it where it returns. A constructor nobody wrote has no body to prove it, so each `new C()` does. Where an initializer sets `init` members after the constructor (`new C { X = 1 }`, `c with { X = 1 }`), it is proved once the initializer has run, and a class with a `required` member, which only an initializer sets, is proved only there;
   - may not be relied on early: `this` may not escape a constructor before the invariant holds, nor may the constructor write a field after it has (CSV1015).
 
-An `[Invariant]` on a mutable class gets a warning and is not used: it is neither assumed nor proved, and the class is verified without it. Its method is still a predicate that contracts may name (`Spec.Requires(Ok())`, `Spec.Ensures(Ok())`), which is Dafny's `Valid()` style; the immutable and `[Owned]` styles are the ones where it is kept for you.
+An `[Invariant]` on a mutable class is the contract of **trusted code** about that class, the code whose body the verifier doesn't check:
+
+- **out of trusted code** it is assumed: of what a `[Trusted]` method returns (its result, its `ref` and `out` arguments, the object a `[Trusted]` constructor built), and of a row an Entity Framework query reads from the database ([An entity's invariant](entity-framework.md#an-entitys-invariant));
+- **into trusted code** it is proved (CSV1015): of the object a `[Trusted]` method is called on or given, and of every entity a `SaveChanges` writes;
+- **in the program's own code** nothing is assumed of it, and nothing proved. A method that needs it says so, `Spec.Requires(Valid())`, and one that keeps it says `Spec.Ensures(Valid())`: Dafny's `Valid()`.
+
+So a class gets "assumed where it is loaded, proved where it is saved" by marking its loader and its saver `[Trusted]` (the methods, or their class):
+
+```csharp
+public sealed class Ticket
+{
+    public string? Holder { get; private set; }
+    public int Seat { get; private set; }
+
+    [Invariant, Pure] public bool Valid() => (Holder == null) == (Seat == 0);
+
+    public void Free() { Spec.Requires(Valid()); Spec.Ensures(Valid()); Holder = null; Seat = 0; }
+}
+
+[Trusted]
+public sealed class Booth
+{
+    public Ticket Load(int id) => ...;      // what it gives is valid
+    public void Save(Ticket t) => ...;      // what it is given is proved valid
+}
+
+var t = booth.Load(id);
+t.Free();           // its precondition, from the load
+booth.Save(t);      // CSV1015 if t might not be valid here
+```
+
+What a `[Trusted]` method hands back is taken to be valid whatever it is, an object the program gave it earlier too: that is its author's promise, as any contract of a `[Trusted]` method is. A library's collection is not trusted code in this sense (a list gives back the object it was given, as it is now). The invariant is a `[Pure]` `bool` method of the object with no parameters; an `[Invariant]` that isn't one gets a warning and is not used. Across an `await`, what is known of an object other code may reach is forgotten, a valid object's validity with it.
 
 **Dafny-style objects (dynamic frames).** For ordinary mutable classes, Dafny's `Valid()`/`Repr` idiom is available:
 - **The pieces.** An object keeps a ghost set of the objects it is made of, `Ghost<ObjSet> Repr`, which is erased like every ghost. `ObjSet` has `Empty`, `Of`, `Add`, `Union`, `Contains`, `IsSubsetOf` and `IsDisjointFrom`. A ghost `[GhostFunction] bool Valid()` states the object's invariant over `Repr`.

@@ -1085,6 +1085,40 @@ namespace CsVerify.Verifier
         }
 
         /// <summary>
+        /// An entity's invariant is a row's: assumed of a row the database gives and proved of one a save writes, so
+        /// it may read only the entity's own columns. Returns why it reads more, or null.
+        /// </summary>
+        public string RowInvariantDependence(IMethodSymbol invariant, System.Func<ISymbol, bool> column)
+        {
+            foreach (var m in Reachable(invariant))
+            {
+                var c = _engine.ContractOf(m);
+                if (!c.HasSource)
+                {
+                    continue;
+                }
+                foreach (var name in c.Declaration.DescendantNodes().OfType<SimpleNameSyntax>())
+                {
+                    var s = c.Model.GetSymbolInfo(name).Symbol;
+                    if (s == null || !IsHeapField(s))
+                    {
+                        continue;
+                    }
+                    var access = name.Parent is MemberAccessExpressionSyntax ma && ma.Name == name ? ma : null;
+                    if (m.IsStatic || name.Parent is MemberBindingExpressionSyntax || access != null && !(access.Expression is ThisExpressionSyntax))
+                    {
+                        return $"it reads '{access ?? (SyntaxNode)name}' of another object, which is another row's";
+                    }
+                    if (!column(s))
+                    {
+                        return $"it reads '{name}', which is no column of the row (a navigation, or a member EF doesn't map)";
+                    }
+                }
+            }
+            return null;
+        }
+
+        /// <summary>
         /// <c>F</c> or <c>this.F</c> for an [Owns] field F: an object this one owns. Its fields change only through
         /// Own.Take from this object, so this object's invariant may read them (one level down).
         /// </summary>

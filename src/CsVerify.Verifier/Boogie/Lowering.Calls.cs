@@ -1070,7 +1070,10 @@ namespace CsVerify.Verifier.Boogie
                 }
                 return null;
             }
+            BeforeACallThatMaySave(call.TargetMethod, call.Syntax);
+            var entities = EntitiesBeforeACall(call.TargetMethod);
             var value = CallCore(call);
+            EntitiesAfterACall(entities);
             if (!_awaiting && WrapperGate(call, acquiring: true) is IFieldSymbol taken)
             {
                 Take(taken, call.Syntax);

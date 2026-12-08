@@ -311,6 +311,45 @@ public static class T
         }
 
         [Fact]
+        public void WhatACallLeaves_ItLeavesOfAListsOtherElements()
+        {
+            // (a frame is of the objects allocated before the call: what an allocated list holds is allocated, said in
+            // each procedure that reads the list's items, so its other elements are as they were)
+            var r = Harness.Verify(@"
+public sealed class Dial
+{
+    public int At { get; private set; }
+    public int Turns { get; private set; }
+    [Pure] public bool Rested() => (At == 0) == (Turns == 0);
+    public void Reset() { Spec.Requires(Rested()); Spec.Modifies(ObjSet.Of(this)); Spec.Ensures(Rested()); At = 0; Turns = 0; }
+}
+public static class T
+{
+    public static void Each(System.Collections.Generic.List<Dial> ds)
+    {
+        Spec.Requires(Spec.Forall(0, ds.Count, k => ds[k] != null && ds[k].Rested()));
+        foreach (var d in ds)
+        {
+            Spec.Invariant(Spec.Forall(0, ds.Count, k => ds[k] != null && ds[k].Rested()));
+            d.Reset();
+        }
+    }
+
+    public static void ByIndex(Dial[] ds)
+    {
+        Spec.Requires(Spec.Forall(0, ds.Length, k => ds[k] != null && ds[k].Rested()));
+        for (int i = 0; i < ds.Length; i++)
+        {
+            Spec.Invariant(0 <= i && Spec.Forall(0, ds.Length, k => ds[k] != null && ds[k].Rested()));
+            ds[i].Reset();
+        }
+    }
+}");
+            Assert.Empty(r.Errors("T.Each"));
+            Assert.Empty(r.Errors("T.ByIndex"));
+        }
+
+        [Fact]
         public void WhatTheCallerStillHolds_IsAskedWhereItIsRead()
         {
             // (what a call couldn't change of the objects the caller holds: a fact of each map, its read after the call the

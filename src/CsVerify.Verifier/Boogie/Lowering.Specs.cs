@@ -611,7 +611,10 @@ namespace CsVerify.Verifier.Boogie
                     KExpr Tracked(KExpr context) => AndAlso(AndAlso(Ne(State(context, new KVar(q)), I(EfDetached)), Isa(new KVar(q), entity)), Spec(held.ReturnedValue, result));
                     if (!any)
                     {
-                        return KQuant.Exists(q, "Ref", Tracked(Spec(Unconverted(args[0].Value), result)));
+                        // (used of each object the proof reads the tracker's entry of: where it denies there is one, of
+                        // whatever the context is shown to track)
+                        var context = Spec(Unconverted(args[0].Value), result);
+                        return KQuant.Over(false, q, "Ref", null, Tracked(context), new KExpr[] { State(context, new KVar(q)) });
                     }
                     // (none of any context: one quantifier of the context and the entity, used of each entry of the tracker named)
                     var c = "c$" + fn.Symbol.Parameters[0].Name;

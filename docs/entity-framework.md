@@ -442,6 +442,65 @@ project's sources, as [the build passes them](running.md).
     EF would check the row against the new value. Mark it first, then change it.
   - a write of a row version, which the database sets (and does, at each `SaveChanges` that writes the entity).
 
+## An entity's invariant
+
+An entity is a mutable class, so its `[Invariant]` is [the contract of trusted code](objects.md) about it, and the
+database is trusted code: what it gives holds the invariant, and what it is given is proved to.
+
+```csharp
+public sealed class Parcel
+{
+    public int Id { get; set; }
+    public string? SentBy { get; private set; }
+    public int SentAt { get; private set; }
+
+    [Invariant, Pure] public bool Valid() => (SentBy == null) == (SentAt == 0);
+
+    public void Recall() { Spec.Requires(Valid()); Spec.Modifies(ObjSet.Of(this)); Spec.Ensures(Valid()); SentBy = null; SentAt = 0; }
+}
+
+var p = await db.Parcels.FirstOrDefaultAsync(x => x.Id == id);
+if (p == null) return;
+p.Recall();                     // its precondition, from the query
+await db.SaveChangesAsync();    // CSV1015 if p might not be valid here
+```
+
+**A row read holds it.** Each row a query without tracking gives, and each it loads by an `Include`; of a tracked
+query, each row the context didn't track before (one it tracked is the instance the program left, of which the query
+says nothing), and what its `Include`s load where the context tracked none of their types; what `Find` reads where
+the context didn't track it; an entity after `Entry(e).Reload()`. A context made in the method tracks nothing,
+so every row of its queries is the database's. A context passed in may track anything: its caller says what it
+doesn't, `Spec.Requires(!db.Tracks<Parcel>(x => true))`, or, where nothing is awaited before the row is used, that it
+tracks none that is broken, `Spec.Requires(!db.Tracks<Parcel>(x => !x.Valid()))`. (Across an await other code may
+have changed an instance the context tracked.)
+
+**A save proves it** (CSV1015), of every entity the context has added or modified that this method changed: one it
+wrote a column of, added, attached, or set the state of, and one a call it made changed or made. That is the
+method's own record, as its other records of a context are ([Across calls](#across-calls)): an entity its caller
+changed is the caller's, which proves the same of its own where it calls a method that may save (CSV1015 at the
+call). So each change is answered for by the method that made it, at the first save that could write it. An awaited
+`SaveChangesAsync` is proved where it is called: EF detects the changes there, before any other code runs.
+
+- A call's changes are told by what it wrote: an entity whose columns (those an invariant reads) differ after the
+  call, or that the call made. `Spec.Modifies` is what keeps the others out of it: a method without one may have
+  written any entity, and then every entity the context writes must be shown valid.
+- A method that runs no operation of EF's changes what contexts track only by writing columns: an unchanged entity
+  it writes is modified, and nothing else of the tracker changes. (Until this, such a method's frame said that a
+  context outside it tracked what it did before, so an entity changed by a call stayed unchanged in the caller's
+  eyes.)
+- After a loop that changes entities, what it changed is what its invariant says. That nothing the context tracks is
+  broken, `Spec.Invariant(!db.Tracks<Parcel>(x => !x.Valid()))`, is what the save needs; that each row of a list
+  is valid, `Spec.Forall(0, ps.Count, k => ps[k].Valid())`, is what a call in the loop needs.
+
+**It is the row's.** The invariant is assumed of a row and proved of a row, so it may read only the entity's own
+columns (CSV1015 on the invariant otherwise): not another entity's through a navigation, which may not be loaded and
+is saved on its own, nor a member EF doesn't map. And `ExecuteUpdate`, which writes rows no save proves, may set no
+column an invariant reads (CSV1015); `ExecuteDelete` may delete what it likes.
+
+What the proof rests on: every row is written by a save of this program, or by what keeps the invariant too. Rows
+another program writes, raw SQL, and rows that were there before the invariant was, are trusted to hold it, as the
+database's own check constraint would have them.
+
 ## Transactions
 
 - **CSV1035:**
@@ -470,12 +529,13 @@ caller whose argument's relational type says one row at most (`Where(a => a.Exte
 the result. Where the body doesn't keep it (it adds a row twice, returns a list a field holds), the fact isn't
 inferred, and the caller's `SingleOrDefault` is reported.
 
-A failed save, a rollback, entities read and the tokens read, a bulk update's stale rows and saves outside a
-transaction are each method's own record, none at its start: what a caller did to a context passed in isn't seen. A
+A failed save, a rollback, entities read and the tokens read, a bulk update's stale rows, saves outside a
+transaction and the entities changed ([An entity's invariant](#an-entitys-invariant)) are each method's own record, none at its start: what a caller did to a context passed in isn't seen. A
 call of the program's adds what the callee's code (and its callees') may do to a context:
 - break it: it rolls back, or catches a failed save or commit without throwing again;
 - save outside the transaction the caller has open;
-- change rows the caller tracks, with `ExecuteUpdate` or `ExecuteDelete`.
+- change rows the caller tracks, with `ExecuteUpdate` or `ExecuteDelete`;
+- change an entity, or make one: those are the caller's to answer for at its next save.
 
 So a helper that saves and lets a failure out leaves the context usable, one that swallows the failure doesn't, and
 the caller's own save after a helper's is a second one outside a transaction.

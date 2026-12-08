@@ -60,6 +60,12 @@
   orders with what the query and its filter say of each, an order shipped by loading it tracked, a disconnected update
   marked modified before its token changes, two saves in one transaction, one joined if the caller has one open, a bulk
   update reloaded before saving, and two counts at once, each task on a context of its own.
+- `Good/Vouchers.cs`, which verifies: an entity's invariant (a voucher is redeemed by someone at some time, or by no
+  one at none), assumed of the rows the queries read and proved of what each save writes: a new voucher added, a row
+  loaded and changed, a context handed in that tracks no voucher, rows changed in a loop under its invariants, and a
+  bulk update of a column the invariant doesn't read.
+- `Buggy/CouponBugs.cs`, the same invariant broken: half an update saved, a new entity built wrong and added, a row
+  of a context that may hold it as other code left it, and a bulk update of a column the invariant reads.
 - `Buggy/StoreBugs.cs`, one bug in each method: the first row in no order, a lookup by a column that isn't unique, a
   program method and a computed property in a query, `Update` of a loaded graph, one row attached twice, a save after a
   failed one, a stale copy saved over a bulk update, a row version written, two saves without a transaction, a

@@ -49,6 +49,7 @@ namespace CsVerify.Verifier.Boogie
             call.Args = Arguments(call.Callee, c.Args, c.ArgsAt);
             Termination(c, call.Receiver, call.Args, decreases);
             HandOverViews(call);
+            GivenToTrustedCode(call);
             // the permissions its preconditions ask for are given to it; what the caller keeps, the call can't change
             call.Sig = _program.Signature(call.Callee);
             call.Given = Given(call.Callee, call.Receiver, call.Args);
@@ -144,6 +145,60 @@ namespace CsVerify.Verifier.Boogie
                 ProveInvariant(ViewOf(param.Type), x, c.ArgsAt[param.Ordinal], $"when its view is handed to '{callee.Name}'");
                 Assert(Whole(x), At("CSV1016", c.ArgsAt[param.Ordinal], $"'{c.ArgsAt[param.Ordinal]}' might not be whole: join its read shares back (Own.Unshare) and get back any fields given away before handing the view over"));
                 Emit(MMapUpdate.Of("perm", x, MLit.False));
+            }
+        }
+
+        /// <summary>
+        /// Trusted code deals in valid objects: an object of a mutable class with invariants that a [Trusted] method is
+        /// called on, or given, holds them (CSV1015). (A constructor's object is yet to be built.)
+        /// </summary>
+        private void GivenToTrustedCode(CallAt call)
+        {
+            var (c, callee) = (call.C, call.Callee);
+            if (!IsTrustedCode(callee))
+            {
+                return;
+            }
+            if (call.Receiver != null && callee.MethodKind != MethodKind.Constructor && HasTrustedInvariant(callee.ContainingType) &&
+                Invariant(callee.ContainingType, call.Receiver) is MExpr mine)
+            {
+                Assert(mine, At("CSV1015", c.At, $"invariant of {callee.ContainingType.Name} might not hold when '{callee.Name}', which is trusted, is called on it"));
+            }
+            foreach (var param in callee.Parameters.Where(x => x.RefKind != RefKind.Out && HasTrustedInvariant(x.Type)))
+            {
+                if (Invariant(param.Type, call.Args[param.Ordinal]) is MExpr inv)
+                {
+                    Assert(OrElse(IsNull(call.Args[param.Ordinal]), inv),
+                        At("CSV1015", c.ArgsAt[param.Ordinal], $"invariant of {param.Type.Name} might not hold when '{c.ArgsAt[param.Ordinal]}' is given to '{callee.Name}', which is trusted"));
+                }
+            }
+        }
+
+        /// <summary>And what it gives is valid: its result, its ref and out arguments, the object its constructor built.</summary>
+        private void GivenByTrustedCode(KCall c, IMethodSymbol callee, MExpr receiver)
+        {
+            if (!IsTrustedCode(callee))
+            {
+                return;
+            }
+            void Valid(MExpr o, ITypeSymbol type)
+            {
+                if (type != null && HasTrustedInvariant(type) && Invariant(type, o) is MExpr inv)
+                {
+                    Assume(OrElse(IsNull(o), inv));
+                }
+            }
+            if (c.Result != null)
+            {
+                Valid(new MVar(c.Result), Returns(callee));
+            }
+            foreach (var (ordinal, var) in c.RefOuts)
+            {
+                Valid(new MVar(var), callee.Parameters[ordinal].Type);
+            }
+            if (callee.MethodKind == MethodKind.Constructor && receiver != null)
+            {
+                Valid(receiver, callee.ContainingType);
             }
         }
 
@@ -296,6 +351,7 @@ namespace CsVerify.Verifier.Boogie
         private void AfterCall(KCall c, IMethodSymbol callee, MExpr receiver, Dictionary<string, MExpr> given, MCallFrame frame, KProcedure sig, bool pure, bool ownedReceiver)
         {
             GivenBack(c, callee, receiver, ownedReceiver);
+            GivenByTrustedCode(c, callee, receiver);
             if (frame != null)
             {
                 PostconditionsGiveBack(c, callee, given, frame, sig, pure);

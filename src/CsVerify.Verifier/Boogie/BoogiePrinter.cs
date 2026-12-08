@@ -1846,7 +1846,7 @@ namespace CsVerify.Verifier.Boogie
                     where = $" where (forall o: Ref, j: {m.Keys[0]} :: {{ {m.Name}[o][j] }} $Alloc[o] ==> {there})";
                 }
                 // (and what a context tracks is allocated)
-                if (KernelTypes.FreshGuids && m.Name == TrackerState)
+                if (m.Name == TrackerState)
                 {
                     where = $" where {GoodTracker}";
                 }
@@ -1883,6 +1883,8 @@ namespace CsVerify.Verifier.Boogie
         /// and at each loop's head. So what a collection or an array held before a call was allocated then, and the
         /// call's frame says what became of it (a delegate that reads an element's state reads what it read).
         /// </summary>
+        private static string HeldOf(HeapMap m) => $"$held.{m.HeldKey}{(m.Value == "Box" ? ".Box" : "")}";
+
         private string HeldOfMemory
         {
             get
@@ -2366,6 +2368,12 @@ namespace CsVerify.Verifier.Boogie
             {
                 Line($"  free ensures {GoodGuids(f, cx)};");
             }
+            // (and what a collection or an array it wrote holds is allocated: a heap is well formed, as a field's is)
+            foreach (var held in p.Source.DelegateKeys.Count > 0 ? Enumerable.Empty<HeapMap>() : _stateMaps.Where(x => x.HeldKey != null && modifies.Contains(x.Name)))
+            {
+                _applied.Add(HeldOf(held));
+                WhereRead(held.Name, $"  free ensures {HeldOf(held)}({held.Name}, $Alloc);");
+            }
             foreach (var f in RefFieldsOf(p).Where(f => SpecSymbols.IsOwnsField(f) && KernelTypes.Trees && (modifies.Contains(FieldMap(f)) || modifies.Contains("$root"))))
             {
                 Line($"  free ensures {TreeField(f)};");
@@ -2398,12 +2406,47 @@ namespace CsVerify.Verifier.Boogie
             {
                 Line($"  free ensures (forall o: Ref :: {{ $root[o] }} old($Alloc[o]){OutsideViews("o", views, p)} ==> $root[o] == old($root[o]));");
             }
+            // (what contexts track: a method that runs no operation of EF's changes it only by writing entities'
+            // columns, so every entry is as it was, or an unchanged entity's (1) is modified (3) now: an entity of its
+            // frame, where it has one. And a context's changes to save stay to save)
+            bool onlyColumns = modifies.Contains(TrackerState) && !p.Source.Abstract && Lowering.OnlyWritesColumns(m);
+            if (onlyColumns)
+            {
+                if (p.Frame == null)
+                {
+                    Line($"  free ensures (forall c: Ref, o: Ref :: {{ {TrackerState}[c][o] }} {TrackerState}[c][o] == old({TrackerState}[c][o]) || (old({TrackerState}[c][o]) == 1 && {TrackerState}[c][o] == 3));");
+                }
+                if (modifies.Contains(TrackerUnsaved))
+                {
+                    Line($"  free ensures (forall c: Ref :: {{ {TrackerUnsaved}[c] }} old({TrackerUnsaved}[c]) ==> {TrackerUnsaved}[c]);");
+                }
+            }
             // (Spec.Modifies: every field and cell of an object allocated before, and not in the frame then, is as it was)
             if (p.Frame != null)
             {
                 var w = E(Old(p.Frame), cx);
+                if (onlyColumns)
+                {
+                    Framing($"  free ensures (forall c: Ref, o: Ref :: {{ {TrackerState}[c][o] }} {TrackerState}[c][o] == old({TrackerState}[c][o]) || ({w}[o] && old({TrackerState}[c][o]) == 1 && {TrackerState}[c][o] == 3));");
+                }
                 foreach (var map in modifies.Where(x => IsObjectMap(x) && !OwnedMaps.Contains(x)).OrderBy(x => x, System.StringComparer.Ordinal))
                 {
+                    // (what a context tracks is the context's, but for the entities whose columns are written: an entity
+                    // in the frame that a context outside it had unchanged (1) may be modified (3) now, with changes to save)
+                    if (onlyColumns && map is TrackerState or TrackerUnsaved)
+                    {
+                        continue;
+                    }
+                    if (map == TrackerState)
+                    {
+                        Framing($"  free ensures (forall c: Ref, o: Ref :: {{ {map}[c][o] }} old($Alloc[c]) && !{w}[c] ==> {map}[c][o] == old({map}[c][o]) || ({w}[o] && old({map}[c][o]) == 1 && {map}[c][o] == 3));");
+                        continue;
+                    }
+                    if (map == TrackerUnsaved)
+                    {
+                        Framing($"  free ensures (forall o: Ref :: {{ {map}[o] }} old($Alloc[o]) && !{w}[o] ==> {map}[o] || !old({map}[o]));");
+                        continue;
+                    }
                     Framing($"  free ensures (forall o: Ref :: {{ {map}[o] }} old($Alloc[o]) && !{w}[o] ==> {map}[o] == old({map}[o]));");
                 }
                 foreach (var map in modifies.Where(IsElementMap).OrderBy(x => x, System.StringComparer.Ordinal))
@@ -2801,6 +2844,16 @@ namespace CsVerify.Verifier.Boogie
             if (p.Source.DelegateKeys.Count > 0)
             {
                 WhereRead(Stateful, $"  free requires {HeldOfMemory};");
+            }
+            // (and in any procedure, of each such map it reads: a call's frame is of the objects allocated before it, so
+            // what it leaves of a list's other elements is known only of elements known allocated)
+            else
+            {
+                foreach (var held in _stateMaps.Where(x => x.HeldKey != null))
+                {
+                    _applied.Add(HeldOf(held));
+                    WhereRead(held.Name, $"  free requires {HeldOf(held)}({held.Name}, $Alloc);");
+                }
             }
             if (p.Source.HasThis && p.Source.ThisIsView && KernelTypes.Trees)
             {
