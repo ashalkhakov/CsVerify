@@ -1538,7 +1538,14 @@ namespace CsVerify.Verifier.Boogie
         /// A method that runs no operation of EF's, nor anything that might: what contexts track changes in it only by
         /// its writes of entities' columns (an unchanged entity is modified then).
         /// </summary>
-        internal static bool OnlyWritesColumns(IMethodSymbol m) => KernelTypes.Ef != null && !EfEffectsOf(m).Operates;
+        internal static bool OnlyWritesColumns(IMethodSymbol m) =>
+            KernelTypes.Ef != null && !m.IsVirtual && !m.IsAbstract && m.ContainingType?.TypeKind != TypeKind.Interface &&
+            !(m.IsOverride && !m.IsSealed && !m.ContainingType.IsSealed) && !EfEffectsOf(m).Operates;
+
+        /// <summary>A value of EF's: a context, a set, a query, an entry, a transaction, anything of its namespaces.</summary>
+        private static bool OfEf(ITypeSymbol t) =>
+            t != null && (KernelTypes.Ef.IsContextType(t) || t.ContainingNamespace?.ToDisplayString().StartsWith("Microsoft.EntityFrameworkCore") == true ||
+                          t.Name is "IQueryable" or "IOrderedQueryable" || t.AllInterfaces.Any(i => i.Name == "IQueryable"));
 
         private static readonly Dictionary<IMethodSymbol, EfEffects> _efEffects = new Dictionary<IMethodSymbol, EfEffects>(SymbolEqualityComparer.Default);
 
@@ -1555,6 +1562,36 @@ namespace CsVerify.Verifier.Boogie
             {
                 var node = r.GetSyntax();
                 var model = KernelTypes.Compilation.ModelOf(node.SyntaxTree);
+                // (anything of EF's in its hands may be run: a context, a set or a query it enumerates, an entry; and
+                // the program's members it reaches other than by a call, a constructor's body or a property's)
+                foreach (var x in node.DescendantNodes().OfType<ExpressionSyntax>())
+                {
+                    if (e.Operates)
+                    {
+                        break;
+                    }
+                    if (!(x is SimpleNameSyntax or MemberAccessExpressionSyntax or InvocationExpressionSyntax or BaseObjectCreationExpressionSyntax or ThisExpressionSyntax or ElementAccessExpressionSyntax))
+                    {
+                        continue;
+                    }
+                    if (OfEf(model.GetTypeInfo(x).Type))
+                    {
+                        e.Operates = true;
+                        break;
+                    }
+                    foreach (var reached in model.GetSymbolInfo(x).Symbol switch
+                    {
+                        IMethodSymbol { MethodKind: MethodKind.Constructor } made => new[] { made },
+                        IPropertySymbol property => new[] { property.GetMethod, property.SetMethod },
+                        _ => new IMethodSymbol[0],
+                    })
+                    {
+                        if (reached != null && reached.DeclaringSyntaxReferences.Length > 0 && !SymbolEqualityComparer.Default.Equals(reached.OriginalDefinition, m))
+                        {
+                            e.Operates |= reached.IsAbstract || reached.IsVirtual || reached.IsOverride || EfEffectsOf(reached).Operates;
+                        }
+                    }
+                }
                 foreach (var inv in node.DescendantNodes().OfType<InvocationExpressionSyntax>())
                 {
                     if (!(model.GetSymbolInfo(inv).Symbol is IMethodSymbol called))

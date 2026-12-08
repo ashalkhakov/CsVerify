@@ -145,6 +145,9 @@ namespace Stock
             // in a loop
             Assert.Equal(new[] { "CSV1015" }, Errors("M", "public static void M(int n) { using var db = new Depot(); " + twice + "for (int i = 0; i < n; i++) { p.Tear(); } db.SaveChanges(); tx.Commit(); }"));
             Assert.Equal(new[] { "CSV1004" }, Errors("M", "public static void M() { using var db = new Depot(); " + twice + "p.Recall(); Spec.Assert(db.Entry(p).State == EntityState.Unchanged); db.SaveChanges(); tx.Commit(); }"));
+            // (a method with a context or a query in its hands is no such method: it may have tracked what it read)
+            Assert.Contains("CSV1004", Errors("M", "public static int First(Depot db) { var p = db.Parcels.FirstOrDefault(); return p == null ? 0 : p.Id; } " +
+                "public static void M() { using var db = new Depot(); First(db); Spec.Assert(!db.Tracks<Parcel>(x => true)); }"));
             // and no other entity's state changes
             Assert.Empty(Errors("M", "public static void M() { using var db = new Depot(); " + twice + "var q = new Parcel(); q.Tear(); p.Recall(); Spec.Assert(db.Entry(q).State == EntityState.Detached); db.SaveChanges(); tx.Commit(); }"));
         }

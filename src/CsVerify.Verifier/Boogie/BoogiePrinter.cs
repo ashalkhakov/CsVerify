@@ -1846,7 +1846,7 @@ namespace CsVerify.Verifier.Boogie
                     where = $" where (forall o: Ref, j: {m.Keys[0]} :: {{ {m.Name}[o][j] }} $Alloc[o] ==> {there})";
                 }
                 // (and what a context tracks is allocated)
-                if (m.Name == TrackerState)
+                if (KernelTypes.FreshGuids && m.Name == TrackerState)
                 {
                     where = $" where {GoodTracker}";
                 }
@@ -1883,6 +1883,9 @@ namespace CsVerify.Verifier.Boogie
         /// and at each loop's head. So what a collection or an array held before a call was allocated then, and the
         /// call's frame says what became of it (a delegate that reads an element's state reads what it read).
         /// </summary>
+        /// <summary>The program has the tracker's map, and says what it tracks is allocated procedure by procedure (no where clause says it).</summary>
+        private bool TrackedThere => !KernelTypes.FreshGuids && _stateMaps.Any(x => x.Name == TrackerState);
+
         private static string HeldOf(HeapMap m) => $"$held.{m.HeldKey}{(m.Value == "Box" ? ".Box" : "")}";
 
         private string HeldOfMemory
@@ -2367,6 +2370,10 @@ namespace CsVerify.Verifier.Boogie
             foreach (var f in GuidFieldsOf(p).Where(f => modifies.Contains(FieldMap(f))))
             {
                 Line($"  free ensures {GoodGuids(f, cx)};");
+            }
+            if (TrackedThere && modifies.Contains(TrackerState))
+            {
+                WhereRead(TrackerState, $"  free ensures {GoodTracker};");
             }
             // (and what a collection or an array it wrote holds is allocated: a heap is well formed, as a field's is)
             foreach (var held in p.Source.DelegateKeys.Count > 0 ? Enumerable.Empty<HeapMap>() : _stateMaps.Where(x => x.HeldKey != null && modifies.Contains(x.Name)))
@@ -2854,6 +2861,12 @@ namespace CsVerify.Verifier.Boogie
                     _applied.Add(HeldOf(held));
                     WhereRead(held.Name, $"  free requires {HeldOf(held)}({held.Name}, $Alloc);");
                 }
+            }
+            // (and what a context tracks is allocated, in a procedure that reads the tracker: as a where clause of
+            // the map it is in every proof of the program, and a lemma of products is then not decided)
+            if (TrackedThere)
+            {
+                WhereRead(TrackerState, $"  free requires {GoodTracker};");
             }
             if (p.Source.HasThis && p.Source.ThisIsView && KernelTypes.Trees)
             {
@@ -3365,6 +3378,10 @@ namespace CsVerify.Verifier.Boogie
                     return;
                 case HLoopFrame frame:
                     // (an assume at the head: what Boogie keeps across the loop's havoc, as an invariant)
+                    if (TrackedThere)
+                    {
+                        WhereRead(TrackerState, $"    assume {GoodTracker};");
+                    }
                     // (what was allocated when the loop was entered still is)
                     // (said where the loop may make objects: where it makes none, Boogie doesn't forget what is allocated)
                     // (said of the objects the procedure's variables hold, each an instance of it: said of every object,
