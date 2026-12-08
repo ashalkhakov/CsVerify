@@ -311,6 +311,41 @@ public static class T
         }
 
         [Fact]
+        public void WhatTheCallerStillHolds_IsAskedWhereItIsRead()
+        {
+            // (what a call couldn't change of the objects the caller holds: a fact of each map, its read after the call the
+            // trigger. One the solver chooses has the reads of the state before too, and each call's is asked of every
+            // object of every state before it)
+            var text = Boogie(@"
+[Owned]
+public sealed class Purse
+{
+    public int Coins;
+    [Invariant, Pure] public bool Valid() => Coins >= 0;
+    public Purse(int coins) { Spec.Requires(coins >= 0); Spec.Ensures(Coins == coins); Coins = coins; }
+    public void Put(int n) { Spec.Requires(0 <= n && n <= 100 && Coins <= 1000); Spec.Ensures(Coins == Spec.Old(Coins) + n); Coins += n; }
+}
+public static class T
+{
+    public static int Use()
+    {
+        Spec.Ensures((int r) => r == 3);
+        var a = Own.New(new Purse(1), out var v);
+        var b = Own.New(new Purse(5), out var w);
+        a.Put(2);
+        b.Put(1);
+        int r = a.Coins;
+        Own.Drop(v);
+        Own.Drop(w);
+        return r;
+    }
+}");
+            Assert.Contains("assume (forall y: Ref :: { owner[y] } ", text);
+            Assert.Contains("assume (forall y: Ref :: { $F.Purse.Coins[y] } ", text);
+            Assert.DoesNotMatch(@"assume \(forall y: Ref(, k: int)? :: [^{]", text);
+        }
+
+        [Fact]
         public void WhatMakesAQuantifierWellDefined_IsAskedWhereItsBodyReads()
         {
             // (a postcondition is promised well-defined: over its quantifier's range, 0 <= 2 * k + 1 < r.Length. The read

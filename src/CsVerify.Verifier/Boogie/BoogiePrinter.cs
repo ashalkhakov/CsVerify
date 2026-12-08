@@ -3192,7 +3192,8 @@ namespace CsVerify.Verifier.Boogie
                     var sn = "s" + frame.Id;
                     var kept = $"{sn}$Alloc[y] && (({sn}$perm[y]{(frame.Receiver == null ? "" : $" && y != {E(frame.Receiver, cx)}")}) || {sn}$pinst[{sn}$owner[y]] >= 1)";
                     Line("    havoc owner;");
-                    Line($"    assume (forall y: Ref :: {kept} ==> owner[y] == {sn}$owner[y]);");
+                    // (each used where the state after the call is read, as Dafny's frame axiom is: its trigger)
+                    Line($"    assume (forall y: Ref :: {{ owner[y] }} {kept} ==> owner[y] == {sn}$owner[y]);");
                     foreach (var map in frame.Maps)
                     {
                         // (a field: also kept where the caller holds that field alone, or has it folded into an instance it holds)
@@ -3202,7 +3203,7 @@ namespace CsVerify.Verifier.Boogie
                         var tree = KernelTypes.Trees ? $" || ({sn}$perm[{sn}$root[y]] && {sn}$root[y] != y{(frame.Receiver == null ? "" : $" && {sn}$root[y] != {E(frame.Receiver, cx)}")})" : "";
                         var keptHere = $"{sn}$Alloc[y] && (({sn}$perm[y]{(frame.Receiver == null ? "" : $" && y != {E(frame.Receiver, cx)}")}){field}{tree} || {sn}$pinst[{sn}$owner[y]] >= 1)";
                         Names(map);
-                        Line($"    assume (forall y: Ref :: {keptHere} ==> {map}[y] == {sn}{map}[y]);");
+                        Line($"    assume (forall y: Ref :: {{ {map}[y] }} {keptHere} ==> {map}[y] == {sn}{map}[y]);");
                     }
                     // (a query of an [Owned] object reads only its tree: of one the caller keeps, what it was)
                     if (KernelTypes.Trees)
@@ -3228,7 +3229,7 @@ namespace CsVerify.Verifier.Boogie
                     {
                         var keptField = $"{sn}$Alloc[y] && (({sn}$perm[y]{(frame.Receiver == null ? "" : $" && y != {E(frame.Receiver, cx)}")}) || {sn}$fperm[y][k] || {sn}$pinst[{sn}$owner[y]] >= 1 || {sn}$pinst[{sn}$fowner[y][k]] >= 1)";
                         Line("    havoc fowner;");
-                        Line($"    assume (forall y: Ref, k: int :: {keptField} ==> fowner[y][k] == {sn}$fowner[y][k]);");
+                        Line($"    assume (forall y: Ref, k: int :: {{ fowner[y][k] }} {keptField} ==> fowner[y][k] == {sn}$fowner[y][k]);");
                     }
                     if (frame.Cells)
                     {
@@ -3243,6 +3244,8 @@ namespace CsVerify.Verifier.Boogie
                         }).Where(x => x != null).ToList();
                         var changed = parts.Count == 0 ? "false" : $"(({string.Join(" || ", parts)}) && {sn}$cells[x$][i$] <= 0.0)";
                         var unchanged = $"{sn}$Alloc[x$] && !{changed}";
+                        // (the solver's triggers: a cell read before the call is one too, so what is known of an array's
+                        // cells, a literal's, is known of them after it where nothing reads them there)
                         foreach (var map in frame.ElementMaps)
                         {
                             Names(map);

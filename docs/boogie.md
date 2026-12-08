@@ -431,7 +431,11 @@ many of each instance it holds, and `owner: [Ref]Inst`, which instance each fold
   come back (they were owned by it), its facts hold, and the rest of its footprint goes to one of the instances in it.
 - A call can change only what it was given. The caller snapshots, before the call, what it still holds (in hand, or
   folded into an instance it holds) and assumes it unchanged after: the `[Owned]` field maps the callee writes, and
-  `owner`.
+  `owner`. Each of these facts has the map's read after the call as its trigger, as every frame has (Calls and
+  frames): with the solver's choice, the snapshot's reads are triggers too, and after a few calls each fact is
+  instantiated at every object of every state before. (The facts of cells below are left to the solver's choice: a
+  cell read before the call is a trigger too, so what an array literal's cells hold is known after a call that
+  compares another array's with them, `buf[i] == str[i]`, where nothing reads them after it.)
 - A loop that exchanges permissions (folds, unfolds, or calls what gives or takes them) has its invariant's go round
   it: given up on the way in and on each back edge, received at the head with what was held outside it, and at each
   back edge nothing held outside it may have been used up (CSV1016).
