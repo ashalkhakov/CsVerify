@@ -374,6 +374,8 @@ namespace CsVerify.Verifier.Boogie
         public bool String;
         /// <summary>A collection's element in a specification: of this model (Items, Entries), where the index is below Size or in this Domain.</summary>
         public string Model, Domain;
+        /// <summary>Of a model's read: the type of what the collection holds there (its element's, a dictionary's value's).</summary>
+        public ITypeSymbol ItemType;
         public KExpr Array, Index;
         public ITypeSymbol ArrayType;
         public bool InSpec;

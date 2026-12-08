@@ -578,6 +578,36 @@ public static class Boxing
         }
 
         [Fact]
+        public void AListsElement_InAQuantifierCodeEvaluates()
+        {
+            // (#152: a predicate over an object's list, as a ghost function's body: each xs[i] within the list)
+            var r = Harness.Verify(@"using System.Collections.Generic; using System.Linq;
+public sealed class Jar { public bool Sealed { get; set; } }
+public sealed class Shelf
+{
+    public List<int> Weights { get; } = new List<int>();
+    public List<Jar> Jars { get; } = new List<Jar>();
+    [GhostFunction] public bool OneSealed() => Spec.Forall(0, Jars.Count, i => Spec.Forall(0, Jars.Count, j => i == j || !Jars[i].Sealed || !Jars[j].Sealed));
+    public Jar? TheSealed()
+    {
+        Spec.Requires(OneSealed());
+        return Jars.SingleOrDefault(x => x.Sealed);
+    }
+    [GhostFunction] public bool AllLight() => Spec.Forall(0, Weights.Count, i => Weights[i] < 10);
+    [GhostFunction] public bool NoTwoAlike() => Spec.Forall(0, Weights.Count, i => Spec.Forall(0, Weights.Count, j => i == j || Weights[i] != Weights[j]));
+    [GhostFunction] public bool OneTooMany() => Spec.Forall(0, Weights.Count + 1, i => Weights[i] < 10);
+    public int Heaviest()
+    {
+        Spec.Requires(AllLight() && Weights.Count > 0);
+        Spec.Ensures(Spec.Result<int>() < 10);
+        return Weights[0];
+    }
+}");
+            Verifies(r, "AllLight", "NoTwoAlike", "Heaviest", "OneSealed", "TheSealed");
+            Fails(r, "CSV1003", "OneTooMany");
+        }
+
+        [Fact]
         public void AReadOnlyDictionarysValues_AreASequenceNotKnown()
         {
             // (#143 D2: IReadOnlyDictionary's Keys and Values as a LINQ source)

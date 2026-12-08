@@ -1029,6 +1029,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 Model = items.Name,
                 Domain = dict ? bound.Name : null,
+                ItemType = ic.TypeArguments[dict ? 1 : 0],
                 Array = Spec(li.Instance, result),
                 Index = dict ? Key(Spec(li.Arguments[0].Value, result), ic.TypeArguments[0]) : Spec(li.Arguments[0].Value, result),
                 InSpec = true,

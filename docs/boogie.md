@@ -867,7 +867,9 @@ library calls whose results aren't known (not null where declared so); a specifi
 
 **Quantifiers in code.** A `Spec.Forall` or `Spec.Exists` in code (a `[Pure]` or ghost function's body) is
 mathematics, read as the source has it; its body's checks (null, bounds, division, a function's precondition) are
-asserted for every value in its range, under the conditions before them.
+asserted for every value in its range, under the conditions before them. A collection's element there (`xs[i]` in a `[GhostFunction]`'s body, a
+dictionary's `d[k]`) is its model's, checked as its indexer is: the collection not null, the index within it
+(CSV1003) or the key in it (CSV1001).
 
 **Inheritance.** A class of the subset may derive from another, and have virtual, abstract and override methods (an
 override only of the program's members, an abstract member's contract from its contract class), as
