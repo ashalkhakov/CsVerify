@@ -136,7 +136,7 @@ public sealed class Depot : DbContext").Replace("public DbSet<Parcel> Parcels =>
         /// <summary>
         /// A save answers for the entities of a type that has an invariant. The method's record holds each object as
         /// an entity of a type its change could be of, so one of another type is none of them: a column written, a
-        /// graph added or attached, what a loop changed, what a call that reads or adds made (#151).
+        /// graph added or attached, what a loop changed, what a call changed (#151).
         /// </summary>
         [Fact]
         public void ASaveOfAnotherType_HasNothingToProveOfThisOne()
@@ -157,15 +157,15 @@ public sealed class Depot : DbContext").Replace("public DbSet<Parcel> Parcels =>
             Assert.Empty(Of("public static Label? Find(Depot db, int id) => db.Labels.FirstOrDefault(x => x.Id == id); public static void M(Depot db, int id) { var l = Find(db, id); if (l == null) return; l.Updated = 1; db.SaveChanges(); }"));
             Assert.Empty(Of("public static Task<Label?> Find(Depot db, int id) => db.Labels.FirstOrDefaultAsync(x => x.Id == id); public static async Task M(Depot db, int id) { var l = await Find(db, id); if (l == null) return; l.Updated = 1; await db.SaveChangesAsync(); }"));
             Assert.Empty(Of("public static void AddIt(Depot db, Label l) { Spec.Requires(!db.Tracks<Label>(x => true) && !db.Tracks<Crate>(x => true)); db.Labels.Add(l); } public static void M(Label l) { using var db = new Depot(); AddIt(db, l); db.SaveChanges(); }"));
-            // the type with the invariant is answered for as before: written beside another, added, or made by a call
+            // the type with the invariant is answered for as before: written beside another, added, or changed by a call
             Assert.Equal(new[] { "CSV1015" }, Of("public static void M(Depot db, Parcel p, Label l) { l.Updated = 1; p.Tear(); db.SaveChanges(); }"));
             Assert.Equal(new[] { "CSV1015" }, Of("public static void M(Label l) { using var db = new Depot(); var p = new Parcel(); p.Tear(); db.Parcels.Add(p); l.Updated = 1; db.SaveChanges(); }"));
-            Assert.Equal(new[] { "CSV1015" }, Of("public static void AddIt(Depot db) { var p = new Parcel(); p.Tear(); db.Parcels.Add(p); } public static void M() { using var db = new Depot(); AddIt(db); db.SaveChanges(); }"));
+            Assert.Equal(new[] { "CSV1015" }, Of("public static void TearIt(Depot db, Parcel p) { p.Tear(); } public static void M(Depot db, Parcel p) { TearIt(db, p); db.SaveChanges(); }"));
             Assert.Equal(new[] { "CSV1015" }, Of("public static void M(Depot db, List<Parcel> ps) { foreach (var p in ps) { p.Tear(); } db.SaveChanges(); }"));
-            // (two methods that call each other: what one hands over, the other does too, whichever is read first)
-            Assert.Equal(new[] { "CSV1015" }, Of("public static void Odd(Depot db, int n) { if (n > 0) { Even(db, n - 1); } var p = new Parcel(); p.Tear(); db.Parcels.Add(p); } " +
+            // (two methods that call each other: what one may do, a save, the other may too, whichever is read first)
+            Assert.Equal(new[] { "CSV1015" }, Of("public static void Odd(Depot db, int n) { if (n > 0) { Even(db, n - 1); } db.SaveChanges(); } " +
                 "public static void Even(Depot db, int n) { if (n > 0) { Odd(db, n - 1); } } " +
-                "public static void M(int n) { using var db = new Depot(); if (n < 0) { Odd(db, 0); return; } Even(db, n); db.SaveChanges(); }"));
+                "public static void M(Depot db, Parcel p, int n) { p.Tear(); Even(db, n); }"));
         }
 
         /// <summary>
@@ -188,7 +188,7 @@ public static class C
     public static void AddValid(Depot db, Parcel p) { Spec.Requires(p.Valid()); " + none + @"db.Parcels.Add(p); }
     public static void OfAValidOne(Parcel p) { Spec.Requires(p.Valid()); using var db = new Depot(); AddValid(db, p); db.SaveChanges(); }
     public static void OfAnyOne(Parcel p) { using var db = new Depot(); AddValid(db, p); db.SaveChanges(); }
-    public static void OnAShelf(IShelf s, Depot db, Parcel p) { Spec.Requires(p.Valid()); " + none + @"s.Put(db, p); }
+    public static void OnAShelf(IShelf s, Parcel p) { Spec.Requires(p.Valid()); using var db = new Depot(); s.Put(db, p); db.SaveChanges(); }
     public static void OnAShelfOfAny(IShelf s, Depot db, Parcel p) { " + none + @"s.Put(db, p); }
 
     public static void AttachAny(Depot db, Parcel p) { Spec.Requires(p.Id != 0); " + none + @"db.Parcels.Attach(p); }
@@ -234,6 +234,119 @@ public static class C
             {
                 Assert.True(r.Errors(ok).Length == 0, r.Explain(ok));
             }
+        }
+
+        /// <summary>
+        /// An entity a context comes to hold in a method (one it read, made or was handed there, by the method or a
+        /// call of its) that the method changed, and that the context would write, holds its invariant where the
+        /// method returns (CSV1015). Its caller's save answers for none of them, and assumes them valid.
+        /// </summary>
+        [Fact]
+        public void WhatAContextComesToHoldInAMethod_IsValidWhereItReturns()
+        {
+            const string none = "Spec.Requires(!db.Tracks<Parcel>(x => true)); ";
+            const string read = none + "var p = db.Parcels.FirstOrDefault(x => x.Id == id); if (p == null) return; ";
+            var r = VerifyEf(Model + @"public interface IShelf { void Put(Depot db); Parcel? Get(Depot db, int id); }
+public sealed class Shelf : IShelf
+{
+    public void Put(Depot db) { db.Parcels.Add(new Parcel()); }
+    public Parcel? Get(Depot db, int id) { return db.Parcels.FirstOrDefault(x => x.Id == id); }
+}
+public interface IUnit { void Save(Depot db); }
+public interface IQuietUnit { void Save(Depot db); Task SaveAsync(Depot db); }
+[ContractClassFor(typeof(IQuietUnit))]
+internal abstract class QuietUnitContract : IQuietUnit
+{
+    public void Save(Depot db) { Spec.Modifies(ObjSet.Empty); }
+    public Task SaveAsync(Depot db) { Spec.Modifies(ObjSet.Empty); return Task.CompletedTask; }
+}
+public sealed class Unit : IUnit, IQuietUnit
+{
+    public void Save(Depot db) { db.SaveChanges(); }
+    public async Task SaveAsync(Depot db) { await db.SaveChangesAsync(); }
+}
+public static class C
+{
+    public static void Break(Depot db, int id) { " + read + @"p.Tear(); }
+    public static void AfterBreak(int id) { using var db = new Depot(); Break(db, id); db.SaveChanges(); }
+    public static void Mend(Depot db, int id) { " + read + @"p.Recall(); }
+    public static void AfterMend(int id) { using var db = new Depot(); Mend(db, id); db.SaveChanges(); }
+    public static void Weigh(Depot db, int id) { " + read + @"p.Weight = 3; }
+    public static void TearIt(Parcel p) { Spec.Modifies(ObjSet.Of(p)); p.Tear(); }
+    public static void BreakByACall(Depot db, int id) { " + read + @"TearIt(p); }
+    public static void AfterBreakByACall(int id) { using var db = new Depot(); BreakByACall(db, id); db.SaveChanges(); }
+    public static void AddMade(Depot db) { " + none + @"db.Parcels.Add(new Parcel()); }
+    public static void AfterAddMade() { using var db = new Depot(); AddMade(db); db.SaveChanges(); }
+    public static void OnAShelf(IShelf s) { using var db = new Depot(); s.Put(db); db.SaveChanges(); }
+    public static void FromAShelf(IShelf s, int id) { using var db = new Depot(); var p = s.Get(db, id); if (p == null) return; p.Send(""a"", 1); db.SaveChanges(); }
+    public static void TornFromAShelf(IShelf s, int id) { using var db = new Depot(); var p = s.Get(db, id); if (p == null) return; p.Tear(); db.SaveChanges(); }
+
+    public static Parcel? Find(Depot db, int id) => db.Parcels.FirstOrDefault(x => x.Id == id);
+    public static void SendFound(Depot db, int id) { " + none + @"var p = Find(db, id); if (p == null) return; p.Send(""a"", 1); }
+    public static void WeighFound(Depot db, int id) { " + none + @"var p = Find(db, id); if (p == null) return; p.Weight = 3; }
+    public static void TearFound(Depot db, int id) { " + none + @"var p = Find(db, id); if (p == null) return; p.Tear(); }
+    public static void AfterTearFound(int id) { using var db = new Depot(); TearFound(db, id); db.SaveChanges(); }
+
+    public static void Saved(Depot db, int id) { " + read + @"p.Recall(); db.SaveChanges(); }
+    public static void SavedThenTorn(Depot db, int id) { " + read + @"p.Recall(); db.SaveChanges(); p.Tear(); }
+    public static void SaveIt(Depot db) { db.SaveChanges(); }
+    public static void SavedByAHelper(Depot db, int id) { " + read + @"p.Recall(); SaveIt(db); }
+    public static void SavedByAUnit(IUnit u, Depot db, int id) { " + read + @"p.Recall(); u.Save(db); }
+    public static void SavedByAQuietUnit(IQuietUnit u, Depot db, int id) { " + read + @"p.Recall(); u.Save(db); }
+    public static async Task SavedByAnAwaitedQuietUnit(IQuietUnit u, Depot db, int id) { " + read + @"p.Recall(); await u.SaveAsync(db); }
+    public static void TornThenRemoved(Depot db, int id) { " + read + @"p.Tear(); db.Parcels.Remove(p); }
+    public static void TornInAContextOfItsOwn(int id) { using var db = new Depot(); var p = db.Parcels.FirstOrDefault(x => x.Id == id); if (p == null) return; p.Tear(); }
+    public static async Task TornInAContextOfItsOwnAsync(int id) { await using var db = new Depot(); var p = await db.Parcels.FirstOrDefaultAsync(x => x.Id == id); if (p == null) return; p.Tear(); }
+
+    public static void MendAll(Depot db, int id) { " + none + @"var ps = db.Parcels.Where(x => x.Id > id).ToList(); foreach (var p in ps) { Spec.Invariant(Spec.Forall(0, ps.Count, k => ps[k].Valid())); p.Recall(); } }
+    public static void WeighAll(Depot db, int id) { " + none + @"var ps = db.Parcels.Where(x => x.Id > id).ToList(); foreach (var p in ps) { p.Weight = 3; } }
+    public static void WeighAllSaved(Depot db, int id) { " + none + @"var ps = db.Parcels.Where(x => x.Id > id).ToList(); foreach (var p in ps) { p.Weight = 3; } db.SaveChanges(); }
+    public static void WeighGiven(Depot db, List<Parcel> ps) { foreach (var p in ps) { p.Weight = 3; } }
+    public static void TearAll(Depot db, int id) { " + none + @"var ps = db.Parcels.Where(x => x.Id > id).ToList(); foreach (var p in ps) { p.Tear(); } }
+
+    public static async Task MendAsync(Depot db, int id) { " + none + @"var p = await db.Parcels.FirstOrDefaultAsync(x => x.Id == id); if (p == null) return; p.Recall(); }
+    public static async Task AfterMendAsync(int id) { using var db = new Depot(); await MendAsync(db, id); await db.SaveChangesAsync(); }
+    public static async Task ForwardsMend(Depot db, int id) { " + none + @"await MendAsync(db, id); }
+    public static async Task SavedAsync(Depot db, int id) { " + none + @"var p = await db.Parcels.FirstOrDefaultAsync(x => x.Id == id); if (p == null) return; p.Recall(); await db.SaveChangesAsync(); }
+    public static async Task FoundSavedAsync(Depot db, int id) { var p = Find(db, id); if (p == null) return; p.Send(""a"", 1); await db.SaveChangesAsync(); }
+    public static async Task SaveItAsync(Depot db) { await db.SaveChangesAsync(); }
+    public static async Task SavedByAnAwaitedHelper(Depot db, int id) { var p = Find(db, id); if (p == null) return; p.Send(""a"", 1); await SaveItAsync(db); }
+    public static async Task TearItAsync(Parcel p) { p.Tear(); await Task.Yield(); }
+    public static async Task BreakByAnAwaitedCall(Depot db, int id) { " + read + @"await TearItAsync(p); }
+    public static async Task MendThenAwait(Depot db, int id) { " + none + @"var p = await db.Parcels.FirstOrDefaultAsync(x => x.Id == id); if (p == null) return; p.Recall(); await Task.Yield(); }
+}");
+            // the method that leaves it broken answers, whoever read it or wrote it; its caller's save has nothing to prove
+            foreach (var broken in new[] { "Break", "BreakByACall", "BreakByAnAwaitedCall", "TearFound", "TearAll", "SavedThenTorn" })
+            {
+                Assert.Equal(new[] { "CSV1015" }, r.Errors(broken));
+            }
+            foreach (var after in new[] { "AfterBreak", "AfterBreakByACall", "AfterTearFound" })
+            {
+                Assert.True(r.Errors(after).Length == 0, r.Explain(after));
+            }
+            // valid, there is nothing to report, in the method or after it: through an interface and awaited too
+            foreach (var ok in new[] { "Mend", "AfterMend", "Weigh", "AddMade", "AfterAddMade", "Put", "Get", "OnAShelf", "FromAShelf", "SendFound", "MendAll", "WeighAll", "WeighAllSaved", "WeighGiven",
+                         "MendAsync", "AfterMendAsync", "ForwardsMend" })
+            {
+                Assert.True(r.Errors(ok).Length == 0, r.Explain(ok));
+            }
+            Assert.Contains("CSV1015", r.Errors("TornFromAShelf"));
+            // of a row a call read, nothing is known but what the call ensures
+            Assert.Equal(new[] { "CSV1015" }, r.Errors("WeighFound"));
+            // what a save proved is answered for, a helper's too; what the context is to delete, or a context of the
+            // method's own that is disposed, isn't written
+            foreach (var ok in new[] { "Saved", "SavedByAHelper", "SavedAsync", "FoundSavedAsync", "SavedByAnAwaitedHelper", "TornThenRemoved", "TornInAContextOfItsOwn", "TornInAContextOfItsOwnAsync" })
+            {
+                Assert.True(r.Errors(ok).Length == 0, r.Explain(ok));
+            }
+            // code not seen may have changed it after the save, unless its contract says it changes nothing
+            Assert.Equal(new[] { "CSV1015" }, r.Errors("SavedByAUnit"));
+            foreach (var ok in new[] { "SavedByAQuietUnit", "SavedByAnAwaitedQuietUnit", "Save", "SaveAsync" })
+            {
+                Assert.True(r.Errors(ok).Length == 0, r.Explain(ok));
+            }
+            // after an await of its own other code has run, as before a save
+            Assert.Equal(new[] { "CSV1015" }, r.Errors("MendThenAwait"));
         }
 
         [Fact]
@@ -301,7 +414,8 @@ public static class C
             Assert.Equal(new[] { "CSV1001" }, Errors("M", "public static async Task M(Depot db, int id) { Spec.Requires(!db.Tracks<Parcel>(x => !x.Valid())); var p = await db.Parcels.FirstOrDefaultAsync(x => x.Id == id); if (p == null) return; p.Recall(); await db.SaveChangesAsync(); }"));
             // a helper that saves, awaited: what this method changed is proved where it is called
             const string save = "public static async Task Save(Depot db) { await db.SaveChangesAsync(); } ";
-            Assert.Equal(new[] { "CSV1015" }, Errors("M", save + "public static async Task M(Depot db, Parcel p) { p.Tear(); await Save(db); }"));
+            // (and where it returns: the helper may have handed it to a context, and once awaited nothing is known of it)
+            Assert.Equal(new[] { "CSV1015", "CSV1015" }, Errors("M", save + "public static async Task M(Depot db, Parcel p) { p.Tear(); await Save(db); }"));
             Assert.Empty(Errors("M", save + "public static async Task M(Depot db, Parcel p) { p.Tear(); p.Send(\"a\", 1); await Save(db); }"));
         }
 
@@ -361,6 +475,12 @@ public sealed class Store : DbContext
             Assert.Equal(new[] { "CSV1015" }, Errors("M", save + "public static void M(Depot db, Parcel p) { p.Tear(); Save(db); }"));
             Assert.Empty(Errors("M", save + "public static void M(Depot db, Parcel p) { p.Tear(); p.Send(\"a\", 1); Save(db); }"));
             Assert.Empty(Errors("Save", save));
+            // code not seen may save: a call through an interface is one too
+            const string unit = "public interface IUnit { void Save(Depot db); } public sealed class Unit : IUnit { public void Save(Depot db) { db.SaveChanges(); } } ";
+            var r = VerifyEf(Model + unit + "public static class C { public static void M(IUnit u, Depot db, Parcel p) { p.Tear(); u.Save(db); } " +
+                "public static void N(IUnit u, Depot db, Parcel p) { p.Tear(); p.Send(\"a\", 1); u.Save(db); } }");
+            Assert.Equal(new[] { "CSV1015" }, r.Errors("M"));
+            Assert.True(r.Errors("N").Length == 0, r.Explain("N"));
         }
     }
 }

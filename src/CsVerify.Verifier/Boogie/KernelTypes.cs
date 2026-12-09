@@ -985,6 +985,8 @@ namespace CsVerify.Verifier.Boogie
         [System.ThreadStatic] public static System.Func<IMethodSymbol, bool> MayTouchArrays;
         /// <summary>CsVerify's effects analysis of a method: the fields it (or what it calls) writes, and whether it may write any.</summary>
         [System.ThreadStatic] public static System.Func<IMethodSymbol, (IEnumerable<ISymbol> fields, bool all)> FieldEffectsOf;
+        /// <summary>The same, less what the members the kernel has a model of (those the predicate holds of) write.</summary>
+        [System.ThreadStatic] public static System.Func<IMethodSymbol, System.Func<IMethodSymbol, bool>, (IEnumerable<ISymbol> fields, bool all)> FieldEffectsBut;
         /// <summary>May a value of this type's ToString change something of the program's (the Engine's effects analysis)?</summary>
         [System.ThreadStatic] public static System.Func<ITypeSymbol, bool> StringOfWrites, HandsOver;
 

@@ -502,17 +502,20 @@ await db.SaveChangesAsync();    // CSV1015 if p might not be valid here
 query, each row the context didn't track before (one it tracked is the instance the program left, of which the query
 says nothing), and what its `Include`s load where the context tracked none of their types; what `Find` reads where
 the context didn't track it; an entity after `Entry(e).Reload()`. A context made in the method tracks nothing,
-so every row of its queries is the database's. A context passed in may track anything: its caller says what it
+so every row of its queries is the database's; one disposed (`using`, `await using`) tracks nothing from there on,
+and writes nothing. A context passed in may track anything: its caller says what it
 doesn't, `Spec.Requires(!db.Tracks<Parcel>(x => true))`, or, where nothing is awaited before the row is used, that it
 tracks none that is broken, `Spec.Requires(!db.Tracks<Parcel>(x => !x.Valid()))`. (Across an await other code may
 have changed an instance the context tracked.)
 
 **A save proves it** (CSV1015), of every entity the context has added or modified that this method changed: one it
-wrote a column of, added, attached, or set the state of, and one a call it made changed or made. That is the
+wrote a column of, added, attached, or set the state of, and one a call it made changed. That is the
 method's own record, as its other records of a context are ([Across calls](#across-calls)): an entity its caller
 changed is the caller's, which proves the same of its own where it calls a method that may save (CSV1015 at the
-call). So each change is answered for by the method that made it, at the first save that could write it. An awaited
-`SaveChangesAsync` is proved where it is called: EF detects the changes there, before any other code runs.
+call): one whose code saves, or one called through an interface or a virtual method, whose code isn't seen. So each
+change is answered for by the method that made it, at the first save that could write it. An awaited
+`SaveChangesAsync` is proved where it is called: EF detects the changes there, before any other code runs. What a
+save proved is answered for: the record goes on without the entities that held their invariants there.
 
 - A change is recorded as of the entity types it could be of, so a save in a method that changed only entities of
   other types has nothing to prove of an invariant's type:
@@ -521,12 +524,14 @@ call). So each change is answered for by the method that made it, at the first s
   - `Add`, `Attach`, `Update` and a state set of a `T`: `T` and the entity types its navigations reach;
   - `Remove` of a `T`: those, and the dependents its foreign keys reach, which EF may delete or orphan with it (of
     the model EF builds at run time; any type, where the verifier reads the model from the code alone);
-  - a call: for the entities it made, the types its code and its callees' hand to a context (`Add`, `Attach`,
-    `Update`, `Entry`); any type where it is called through an interface, a virtual method or a delegate, or where
-    it removes. For a column it wrote, the entities that have the column.
+  - a call: for a column it wrote, the entities that have the column.
 - A call's changes are told by what it wrote: an entity whose columns (those an invariant reads) differ after the
-  call, or that the call made. `Spec.Modifies` is what keeps the others out of it: a method without one may have
-  written any entity, and then every entity the context writes must be shown valid.
+  call. `Spec.Modifies` is what keeps the others out of it: a method without one may have written any entity, and
+  then every entity the context writes must be shown valid. Where the callee may run an operation of EF's (or its
+  code isn't seen), only an entity a context held before the call is the caller's, at a save of that context: one a
+  context came to hold in the call is the callee's (below). What an operation of EF's writes is what its model
+  says, so a helper that only saves changes no entity; and what other code changed while an `async` callee awaited
+  is not the callee's change, where its own code writes none of the columns.
 - A method that runs no operation of EF's changes what contexts track only by writing columns: an unchanged entity
   it writes is modified, and nothing else of the tracker changes. (Until this, such a method's frame said that a
   context outside it tracked what it did before, so an entity changed by a call stayed unchanged in the caller's
@@ -557,6 +562,33 @@ public void Put(Parcel p)
   and the entity is no longer known to be valid. So `Add`, not `await AddAsync`, in a method that doesn't save.
 - A way out by an exception isn't checked: a caller that catches it and saves answers for nothing the method
   handed over.
+
+**A method answers, where it returns, for what a context came to hold in it** (CSV1015 at the return): an entity
+the context didn't hold when the method began and would write now (one read, made or handed over there, by the
+method or by a call of its) that the method changed. Its caller can't: it never saw the entity. So a method that
+reads a row, leaves it broken and returns without saving is reported, where its caller's save used to be:
+
+```csharp
+public void Hold(int id)
+{
+    var p = _db.Parcels.FirstOrDefault(x => x.Id == id);
+    if (p == null) return;
+    p.Tear();                   // CSV1015 where Hold returns: nobody else will prove the row valid
+}
+```
+
+- Its caller assumes it: after a call, each entity a context didn't hold before it and would write holds its
+  invariant. A save after a call that reads and changes rows, or adds new ones, has nothing to prove of them, a call
+  through an interface included.
+- Nothing is proved of an entity the method didn't change, of one a save of its own proved, of one the context is
+  to delete or no longer tracks, nor of a context made and disposed in the method.
+- Of a row a call read, the method knows what the call ensures, and no more: to change it and return, it
+  establishes the invariant (a method that ensures it), or the callee ensures it of what it returns.
+- As before a save, nothing may be awaited between the change and the return, but a save: the method's own
+  `await db.SaveChangesAsync()`, or an awaited helper whose code saves and writes none of the invariant's columns.
+  After any other `await` other code has run, and the entity is no longer known to be valid.
+- A call through an interface after the change may have changed the entity again, for all that is seen of its code:
+  its contract class says it doesn't (`Spec.Modifies(ObjSet.Empty)`).
 
 **It is the row's.** The invariant is assumed of a row and proved of a row, so it may read only the entity's own
 columns (CSV1015 on the invariant otherwise): not another entity's through a navigation, which may not be loaded and
@@ -603,8 +635,9 @@ call of the program's adds what the callee's code (and its callees') may do to a
 - break it: it rolls back, or catches a failed save or commit without throwing again;
 - save outside the transaction the caller has open;
 - change rows the caller tracks, with `ExecuteUpdate` or `ExecuteDelete`;
-- change an entity, or make one: those are the caller's to answer for at its next save;
-- hand an entity to a context: that one is the callee's own to answer for, where it returns.
+- change an entity a context held before the call: that one is the caller's to answer for at its next save;
+- make a context hold an entity (read it, add it, attach it): that one is the callee's own to answer for, where it
+  returns, and the caller assumes it valid if the context would write it.
 
 So a helper that saves and lets a failure out leaves the context usable, one that swallows the failure doesn't, and
 the caller's own save after a helper's is a second one outside a transaction.

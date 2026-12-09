@@ -1036,6 +1036,11 @@ namespace CsVerify.Verifier
                 var (f, all) = engine.Fields.WritesOf(m);
                 return (f, all);
             };
+            Boogie.KernelTypes.FieldEffectsBut = (m, modelled) =>
+            {
+                var (f, all) = engine.Fields.WritesOf(m, modelled);
+                return (f, all);
+            };
             Boogie.KernelTypes.MayTouchArrays = engine.MayTouchArrays;
             Boogie.KernelTypes.Trees = engine.UserTrees.Any(t => t.GetRoot().DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.FieldDeclarationSyntax>()
                 .Any(f => f.AttributeLists.SelectMany(l => l.Attributes).Any(a => a.Name.ToString() is "Owns" or "OwnsAttribute")));

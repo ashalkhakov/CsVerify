@@ -921,19 +921,30 @@ its constructor built (`GivenByTrustedCode`); nothing else assumes or proves the
 the subset like any other: its objects are passed and kept, its methods are called by their contracts. Entity
 Framework is trusted code too: a row read holds them (`RowValid`, and the rows of `ReadTable`), and a save proves
 them of the entities the method changed (`SavedValid`, over `ef$touched`, the method's record: set where it writes a
-column, where it tracks an entity, and after a call, of the objects whose columns differ from a snapshot taken
-before it or that the call allocated). The record holds an object only as an entity of a type the change could be
+column, where it tracks an entity, and after a call that runs no operation of EF's, of the objects whose columns
+differ from a snapshot taken before it). The record holds an object only as an entity of a type the change could be
 of: each update is `ef$touched[o] := ef$touched[o] || $isa.T(o) || ...`, of the written expression's type, of the
 types an `Add`'s graph reaches (`Lowering.Reached`), of those and a `Remove`'s dependents by foreign key
-(`Lowering.Changed`), of the types a callee's code hands to a context (`EfEffects.Marks`; any, where the call is
-dispatched). Its variable says so in a `where` clause (`KLocal.Among`), which a loop's head and a call keep, so
-`SavedValid` of an entity type the method changed none of is proved from the record alone. A second record,
+(`Lowering.Changed`). Its variable says so in a `where` clause (`KLocal.Among`), which a loop's head and a call keep, so
+`SavedValid` of an entity type the method changed none of is proved from the record alone. After a call that may run
+EF's operations (its code, or code not seen), the objects whose columns differ go to a record of each context,
+`ef$called[c][o]`, for the contexts that held them before the call (a snapshot of `$ef.State`): an entity a context
+came to hold in the call is the callee's. Whether a callee writes those columns is the effects analysis' answer
+less EF's own members (`FieldEffects.WritesOf` with `OfEfAlone`): what they write, the tracker's model says, and an
+`async` callee's frame holds every field only for what ran while it awaited. A call of code not seen is one that
+may save, as one whose code saves is.
+Once a save's checks are made, each record keeps only the entities that don't hold their invariants there
+(`Answered`: a fresh map, said equal to the record less those). A third record,
 `ef$handed`, is of each context: the entities whose state there an operation of the method's own changed (`Add`,
-`Attach`, `Update`, `Remove`, an entry's state set), less what a save of its own wrote since. Each return proves the
-invariants of those the context still tracks, but as deleted (`HandedValid`, CSV1015): after the call nothing tells
-the caller that such an entity's state changed, so its record has none whose columns are as they were. A loop that
-hands entities keeps the same as Houdini's candidate. The record, its entry and its saves' statements are there only
-in a procedure that hands something. A procedure that runs no operation of EF's (`Lowering.OnlyWritesColumns`,
+`Attach`, `Update`, `Remove`, an entry's state set), less what a save of its own wrote since. Each return
+(`ValidAtReturn`, CSV1015) proves the invariants of those the context still tracks, but as deleted; and of the
+entities of the other two records that a context didn't hold at entry (`ef$entered`, `$ef.State` there) and writes
+now, in a procedure that may run EF's operations. The second is each such procedure's postcondition, which
+`EntitiesAfterACall` assumes of every entity a context didn't hold before the call and writes after it: one the
+callee didn't change is as its own callee left it, or as the database gave it. A loop that changes a record keeps
+the same as Houdini's candidate; and each loop of such a procedure, that a context holds nothing it didn't where
+the loop began (`ef$began`), and that what one came to hold since entry is valid. A record, its entry and its saves' statements are there only in a procedure that
+uses it. A procedure that runs no operation of EF's (`Lowering.OnlyWritesColumns`,
 from its code and its callees') ensures, of the tracker's states, that each entry is as it was or went from unchanged
 to modified, of an entity in its frame where it has one.
 

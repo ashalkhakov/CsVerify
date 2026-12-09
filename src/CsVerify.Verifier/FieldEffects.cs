@@ -1002,13 +1002,18 @@ namespace CsVerify.Verifier
         /// <summary>
         /// The heap fields a call may change, other than the fields of the object a constructor call builds:
         /// everything reachable writes (a reachable constructor's own self-writes are to an object built then).
+        /// Without the members the kernel has a model of, where it asks so: what those write, their models say.
         /// </summary>
-        public (HashSet<ISymbol> fields, bool all) WritesOf(IMethodSymbol m)
+        public (HashSet<ISymbol> fields, bool all) WritesOf(IMethodSymbol m, System.Func<IMethodSymbol, bool> modelled = null)
         {
             var fields = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
             bool all = false;
             foreach (var r in Reachable(m))
             {
+                if (modelled != null && modelled(r))
+                {
+                    continue;
+                }
                 var d = DirectOf(r);
                 fields.UnionWith(d.Writes);
                 all |= d.All;
