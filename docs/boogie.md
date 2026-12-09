@@ -927,7 +927,13 @@ of: each update is `ef$touched[o] := ef$touched[o] || $isa.T(o) || ...`, of the 
 types an `Add`'s graph reaches (`Lowering.Reached`), of those and a `Remove`'s dependents by foreign key
 (`Lowering.Changed`), of the types a callee's code hands to a context (`EfEffects.Marks`; any, where the call is
 dispatched). Its variable says so in a `where` clause (`KLocal.Among`), which a loop's head and a call keep, so
-`SavedValid` of an entity type the method changed none of is proved from the record alone. A procedure that runs no operation of EF's (`Lowering.OnlyWritesColumns`,
+`SavedValid` of an entity type the method changed none of is proved from the record alone. A second record,
+`ef$handed`, is of each context: the entities whose state there an operation of the method's own changed (`Add`,
+`Attach`, `Update`, `Remove`, an entry's state set), less what a save of its own wrote since. Each return proves the
+invariants of those the context still tracks, but as deleted (`HandedValid`, CSV1015): after the call nothing tells
+the caller that such an entity's state changed, so its record has none whose columns are as they were. A loop that
+hands entities keeps the same as Houdini's candidate. The record, its entry and its saves' statements are there only
+in a procedure that hands something. A procedure that runs no operation of EF's (`Lowering.OnlyWritesColumns`,
 from its code and its callees') ensures, of the tracker's states, that each entry is as it was or went from unchanged
 to modified, of an entity in its frame where it has one.
 

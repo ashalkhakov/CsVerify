@@ -168,6 +168,74 @@ public sealed class Depot : DbContext").Replace("public DbSet<Parcel> Parcels =>
                 "public static void M(int n) { using var db = new Depot(); if (n < 0) { Odd(db, 0); return; } Even(db, n); db.SaveChanges(); }"));
         }
 
+        /// <summary>
+        /// An entity a method hands to a context (Add, Attach, Update, an entry's state set) that the context still
+        /// tracks holds its invariant where the method returns (CSV1015). Its caller's record has no entity the call
+        /// left as it was, so a save after the call answers for none of them: the method that handed it does.
+        /// </summary>
+        [Fact]
+        public void WhatAMethodHandsToAContext_IsValidWhereItReturns()
+        {
+            const string none = "Spec.Requires(!db.Tracks<Parcel>(x => true)); ";
+            var r = VerifyEf(Model + @"public interface IShelf { void Put(Depot db, Parcel p); }
+[ContractClassFor(typeof(IShelf))]
+internal abstract class ShelfContract : IShelf { public void Put(Depot db, Parcel p) { Spec.Requires(p.Valid() && !db.Tracks<Parcel>(x => true)); } }
+public sealed class Shelf : IShelf { public void Put(Depot db, Parcel p) { db.Parcels.Add(p); } }
+public static class C
+{
+    public static void AddAny(Depot db, Parcel p) { " + none + @"db.Parcels.Add(p); }
+    public static void SavedAfterIt(Parcel p) { using var db = new Depot(); AddAny(db, p); db.SaveChanges(); }
+    public static void AddValid(Depot db, Parcel p) { Spec.Requires(p.Valid()); " + none + @"db.Parcels.Add(p); }
+    public static void OfAValidOne(Parcel p) { Spec.Requires(p.Valid()); using var db = new Depot(); AddValid(db, p); db.SaveChanges(); }
+    public static void OfAnyOne(Parcel p) { using var db = new Depot(); AddValid(db, p); db.SaveChanges(); }
+    public static void OnAShelf(IShelf s, Depot db, Parcel p) { Spec.Requires(p.Valid()); " + none + @"s.Put(db, p); }
+    public static void OnAShelfOfAny(IShelf s, Depot db, Parcel p) { " + none + @"s.Put(db, p); }
+
+    public static void AttachAny(Depot db, Parcel p) { Spec.Requires(p.Id != 0); " + none + @"db.Parcels.Attach(p); }
+    public static void UpdateAny(Depot db, Parcel p) { " + none + @"db.Parcels.Update(p); }
+    public static void MarkAny(Depot db, Parcel p) { " + none + @"db.Entry(p).State = EntityState.Modified; }
+    public static void MarkValid(Depot db, Parcel p) { Spec.Requires(p.Valid()); " + none + @"db.Entry(p).State = EntityState.Modified; }
+    public static void AddTorn(Depot db) { " + none + @"var p = new Parcel(); p.Tear(); db.Parcels.Add(p); }
+    public static void AddMade(Depot db) { " + none + @"db.Parcels.Add(new Parcel()); }
+    public static void AddAll(Depot db, List<Parcel> ps) { Spec.Requires(Spec.Forall(0, ps.Count, i => ps[i] != null && ps[i].Id == 0 && ps[i].Valid())); " + none + @"db.Parcels.AddRange(ps); }
+    public static void AddAllOfAny(Depot db, List<Parcel> ps) { Spec.Requires(Spec.Forall(0, ps.Count, i => ps[i] != null && ps[i].Id == 0)); " + none + @"db.Parcels.AddRange(ps); }
+
+    public static void MendedFirst(Depot db, Parcel p) { " + none + @"db.Parcels.Add(p); p.Send(""a"", 1); }
+    public static void MendedOnOneWay(Depot db, Parcel p, bool b) { " + none + @"db.Parcels.Add(p); if (b) { return; } p.Send(""a"", 1); }
+    public static void Saved(Depot db, Parcel p) { Spec.Requires(p.Valid()); " + none + @"db.Parcels.Add(p); db.SaveChanges(); }
+    public static async Task SavedAsync(Depot db, Parcel p) { Spec.Requires(p.Valid()); " + none + @"db.Parcels.Add(p); await db.SaveChangesAsync(); }
+    public static Task AddedForATask(Depot db, Parcel p) { Spec.Requires(p.Valid()); " + none + @"db.Parcels.Add(p); return Task.CompletedTask; }
+    public static async Task AddedAwaited(Depot db, Parcel p) { Spec.Requires(p.Valid()); " + none + @"await db.Parcels.AddAsync(p); }
+
+    public static void Removed(Depot db, Parcel p) { " + none + @"db.Parcels.Add(p); db.Parcels.Remove(p); }
+    public static void RemovedOnceRead(Depot db, int id) { var p = db.Parcels.FirstOrDefault(x => x.Id == id); if (p == null) return; db.Parcels.Remove(p); }
+    public static void Detached(Depot db, Parcel p) { " + none + @"db.Parcels.Add(p); db.Entry(p).State = EntityState.Detached; }
+    public static void OfEachContext(Depot a, Depot b, Parcel p, Parcel q) { Spec.Requires(q.Valid() && !a.Tracks<Parcel>(x => true) && !b.Tracks<Parcel>(x => true)); a.Parcels.Add(p); a.Parcels.Remove(p); b.Parcels.Add(q); }
+
+    public static void MadeInALoop(Depot db, int n) { " + none + @"for (int i = 0; i < n; i++) { db.Parcels.Add(new Parcel()); } }
+    public static void TornInALoop(Depot db, int n) { " + none + @"for (int i = 0; i < n; i++) { var p = new Parcel(); p.Tear(); db.Parcels.Add(p); } }
+}");
+            // the method that hands it over answers, whatever it is handed as; its caller's save has nothing to prove of it
+            foreach (var handed in new[] { "AddAny", "AttachAny", "UpdateAny", "MarkAny", "AddTorn", "AddAllOfAny", "TornInALoop" })
+            {
+                Assert.Equal(new[] { "CSV1015" }, r.Errors(handed));
+            }
+            Assert.True(r.Errors("SavedAfterIt").Length == 0, r.Explain("SavedAfterIt"));
+            // it requires what it can't establish: its callers prove that, an interface's from its contract
+            Assert.Equal(new[] { "CSV1001" }, r.Errors("OfAnyOne"));
+            Assert.Equal(new[] { "CSV1001" }, r.Errors("OnAShelfOfAny"));
+            // valid on every way out; after an await other code has run, as before a save
+            Assert.Equal(new[] { "CSV1015" }, r.Errors("MendedOnOneWay"));
+            Assert.Equal(new[] { "CSV1015" }, r.Errors("AddedAwaited"));
+            // what a save of its own wrote is answered for there; what the context no longer tracks, or is to
+            // delete, isn't written; a loop keeps what it handed valid
+            foreach (var ok in new[] { "AddValid", "OfAValidOne", "Put", "OnAShelf", "MarkValid", "AddMade", "AddAll", "MendedFirst", "Saved", "SavedAsync", "AddedForATask",
+                         "Removed", "RemovedOnceRead", "Detached", "OfEachContext", "MadeInALoop" })
+            {
+                Assert.True(r.Errors(ok).Length == 0, r.Explain(ok));
+            }
+        }
+
         [Fact]
         public void AContextPassedIn_AnswersForWhatThisMethodChanged()
         {

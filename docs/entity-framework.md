@@ -535,6 +535,29 @@ call). So each change is answered for by the method that made it, at the first s
   broken, `Spec.Invariant(!db.Tracks<Parcel>(x => !x.Valid()))`, is what the save needs; that each row of a list
   is valid, `Spec.Forall(0, ps.Count, k => ps[k].Valid())`, is what a call in the loop needs.
 
+**A method that hands an entity to a context answers for it where it returns** (CSV1015 at the return): one it
+added, attached, updated or set the state of, that the context still tracks then, other than as deleted. The caller
+can't: nothing tells it that the call put the entity there, so its own save proves nothing of an entity whose
+columns the call left alone. A method that can't establish the invariant requires it, and its callers prove that:
+
+```csharp
+public void Put(Parcel p)
+{
+    Spec.Requires(p.Valid());   // without it: CSV1015 where Put returns
+    _db.Parcels.Add(p);
+}
+```
+
+- What a save in the method wrote is answered for there, and what it removed or detached isn't written: neither
+  is proved again at the return.
+- It holds on every way out by a return, and after a loop that hands entities, which keeps it (an inferred
+  invariant).
+- An interface's method requires it in its contract class, as any precondition of one.
+- As before a save, nothing may be awaited between the handing and the return: after an `await` other code has run,
+  and the entity is no longer known to be valid. So `Add`, not `await AddAsync`, in a method that doesn't save.
+- A way out by an exception isn't checked: a caller that catches it and saves answers for nothing the method
+  handed over.
+
 **It is the row's.** The invariant is assumed of a row and proved of a row, so it may read only the entity's own
 columns (CSV1015 on the invariant otherwise): not another entity's through a navigation, which may not be loaded and
 is saved on its own, nor a member EF doesn't map. And `ExecuteUpdate`, which writes rows no save proves, may set no
@@ -580,7 +603,8 @@ call of the program's adds what the callee's code (and its callees') may do to a
 - break it: it rolls back, or catches a failed save or commit without throwing again;
 - save outside the transaction the caller has open;
 - change rows the caller tracks, with `ExecuteUpdate` or `ExecuteDelete`;
-- change an entity, or make one: those are the caller's to answer for at its next save.
+- change an entity, or make one: those are the caller's to answer for at its next save;
+- hand an entity to a context: that one is the callee's own to answer for, where it returns.
 
 So a helper that saves and lets a failure out leaves the context usable, one that swallows the failure doesn't, and
 the caller's own save after a helper's is a second one outside a transaction.

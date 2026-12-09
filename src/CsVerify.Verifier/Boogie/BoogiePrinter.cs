@@ -2628,7 +2628,9 @@ namespace CsVerify.Verifier.Boogie
             foreach (var l in p.Source.Locals)
             {
                 // (a set with members of known kinds: stated where it has any, so that a proof with none has no quantifier of it)
-                Line(l.Raw != null && l.Among is { Count: > 0 } ? $"  var {l.Name}: {l.Raw} where (forall o$w: Ref :: {{ {l.Name}[o$w] }} {l.Name}[o$w] ==> {string.Join(" || ", l.Among.Select(f => Apply(f, "o$w")))});" :
+                // (of each context, where it is a map of such sets)
+                var member = l.Raw == "[Ref][Ref]bool" ? $"{l.Name}[c$w][o$w]" : $"{l.Name}[o$w]";
+                Line(l.Raw != null && l.Among is { Count: > 0 } ? $"  var {l.Name}: {l.Raw} where (forall {(l.Raw == "[Ref][Ref]bool" ? "c$w: Ref, " : "")}o$w: Ref :: {{ {member} }} {member} ==> {string.Join(" || ", l.Among.Select(f => Apply(f, "o$w")))});" :
                      l.Raw != null ? $"  var {l.Name}: {l.Raw};" :
                      l.Type != null && Ranges(new MVar(l.Name), l.Type, cx).Concat(GuidsOf(l, cx)).ToList() is { Count: > 0 } ranges ? $"  var {l.Name}: {TypeOf(l.Type)} where {string.Join(" && ", ranges)};" :
                      l.Symbol is { } and not IParameterSymbol && (IsData(l.Type) || IsGhost(l.Type) && IsData(GhostOf(l.Type))) && _caseTags != null ? $"  var {l.Name}: Ref where {ByTag(MathTypes.OfType(new MVar(l.Name), l.Type), cx)};" :

@@ -38,6 +38,17 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         private string _touched;
 
+        /// <summary>
+        /// Those of them it handed to a context: of each context, the entities whose state there an operation of its
+        /// own changed (Add, Attach, Update, Remove, an entry's state set), but what a save of its own wrote since.
+        /// [Ref][Ref]bool, none at entry. Kept where the method has such an operation (_hands): what is said of it
+        /// elsewhere is left out (HandedValid).
+        /// </summary>
+        private string _handed;
+        private KLocal _handedAs;
+        private bool _hands;
+        private readonly List<KStmt> _ofHanded = new List<KStmt>();
+
         /// <summary>The concurrency tokens a context read, of each entity and token: [Ref][Ref] of the token's value.</summary>
         private readonly Dictionary<(EfModel.Entity, int), string> _tokenRead = new Dictionary<(EfModel.Entity, int), string>();
 
@@ -65,6 +76,9 @@ namespace CsVerify.Verifier.Boogie
                 _touchedAs = KLocal.Of(_touched, "[Ref]bool");
                 _touchedAs.Among = new List<string>();
                 _p.AddLocal(_touchedAs);
+                _handed = "ef$handed";
+                _handedAs = KLocal.Of(_handed, "[Ref][Ref]bool");
+                _handedAs.Among = new List<string>();
             }
         }
 
@@ -86,7 +100,15 @@ namespace CsVerify.Verifier.Boogie
             if (_touched != null)
             {
                 Emit(KAssign.Of(_touched, MapLambda("o$", "Ref", KLit.False)));
+                OfHanded(KAssign.Of(_handed, MapLambda("c$", "Ref", MapLambda("o$", "Ref", KLit.False))));
             }
+        }
+
+        /// <summary>A statement of the handed record that isn't a handing: there only where the method hands anything.</summary>
+        private void OfHanded(KStmt s)
+        {
+            _ofHanded.Add(s);
+            Emit(s);
         }
 
         /// <summary>
@@ -97,38 +119,60 @@ namespace CsVerify.Verifier.Boogie
         private KLocal _touchedAs;
 
         /// <summary>Is the object of one of these types (true for null: any)? Noted for the record's where clause.</summary>
-        private KExpr OfTypes(KExpr o, IEnumerable<EfModel.Entity> of)
+        private static KExpr OfTypes(KLocal record, KExpr o, IEnumerable<EfModel.Entity> of)
         {
             if (of == null)
             {
-                _touchedAs.Among = null;
+                record.Among = null;
                 return KLit.True;
             }
             var types = of.Distinct().ToList();
             foreach (var name in types.Select(t => IsaFunction(t.Type)))
             {
-                if (_touchedAs.Among != null && !_touchedAs.Among.Contains(name))
+                if (record.Among != null && !record.Among.Contains(name))
                 {
-                    _touchedAs.Among.Add(name);
+                    record.Among.Add(name);
                 }
             }
             return OrAny(types.Select(t => Isa(o, t)));
         }
 
-        private void Touched(KExpr o, IEnumerable<EfModel.Entity> of)
+        /// <summary>The method changed o, of one of these types; handedTo: by an operation of this context, which it is handed to.</summary>
+        private void Touched(KExpr o, IEnumerable<EfModel.Entity> of, KExpr handedTo = null)
         {
-            if (_touched != null)
+            if (_touched == null)
             {
-                Emit(KAssign.Of(_touched, Store(_touched, o, OrElse(Sel(_touched, o), OfTypes(o, of)))));
+                return;
+            }
+            Emit(KAssign.Of(_touched, Store(_touched, o, OrElse(Sel(_touched, o), OfTypes(_touchedAs, o, of)))));
+            if (handedTo != null)
+            {
+                Hands();
+                SetLocal(_handed, handedTo, o, OrElse(Sel(_handed, handedTo, o), OfTypes(_handedAs, o, of)));
             }
         }
 
-        private void TouchedWhere(System.Func<KVar, KExpr> changed, IEnumerable<EfModel.Entity> of)
+        private void TouchedWhere(System.Func<KVar, KExpr> changed, IEnumerable<EfModel.Entity> of, KExpr handedTo = null)
         {
-            if (_touched != null)
+            if (_touched == null)
             {
-                var y = new KVar("y$");
-                Emit(KAssign.Of(_touched, MapLambda("y$", "Ref", OrElse(Sel(_touched, y), AndAlso(changed(y), OfTypes(y, of))))));
+                return;
+            }
+            var y = new KVar("y$");
+            Emit(KAssign.Of(_touched, MapLambda("y$", "Ref", OrElse(Sel(_touched, y), AndAlso(changed(y), OfTypes(_touchedAs, y, of))))));
+            if (handedTo != null)
+            {
+                Hands();
+                SetLocal(_handed, handedTo, MapLambda("y$", "Ref", OrElse(Sel(_handed, handedTo, y), AndAlso(changed(y), OfTypes(_handedAs, y, of)))));
+            }
+        }
+
+        private void Hands()
+        {
+            if (!_hands)
+            {
+                _hands = true;
+                _p.AddLocal(_handedAs);
             }
         }
 
@@ -179,10 +223,10 @@ namespace CsVerify.Verifier.Boogie
                 var handed = effects.MarksAny || Dispatched(callee) ? null : Reached(effects.Marks);
                 // (in one map: each one more is an axiom of its own in every proof of the program)
                 var y = new KVar("y$");
-                var parts = columns.Select(c => AndAlso(Ne(Sel(FieldMap(c.column), y), Sel(c.was, y)), OfTypes(y, KernelTypes.Ef.Entities.Where(x => Inherits(x.Type, c.column.ContainingType))))).ToList();
+                var parts = columns.Select(c => AndAlso(Ne(Sel(FieldMap(c.column), y), Sel(c.was, y)), OfTypes(_touchedAs, y, KernelTypes.Ef.Entities.Where(x => Inherits(x.Type, c.column.ContainingType))))).ToList();
                 if (handed == null || handed.Count > 0)
                 {
-                    parts.Insert(0, AndAlso(AndAlso(Sel(AllocMap, y), Not(Sel(allocated, y))), OfTypes(y, handed)));
+                    parts.Insert(0, AndAlso(AndAlso(Sel(AllocMap, y), Not(Sel(allocated, y))), OfTypes(_touchedAs, y, handed)));
                 }
                 if (parts.Count > 0)
                 {
@@ -964,7 +1008,7 @@ namespace CsVerify.Verifier.Boogie
             TracksAllocated(others, at);
             var before = StatesNow(c);
             SetStates(c, Store(Ite(new KVar(empty), States(c), others), o, next));
-            TouchedWhere(y => Ne(State(c, y), Sel(before, y)), Changed(how, e));
+            TouchedWhere(y => Ne(State(c, y), Sel(before, y)), Changed(how, e), handedTo: c);
             SetUnsaved(c, how == "Attach" ? OrElse(OrElse(Unsaved(c), new KVar(unsetNow)), Not(new KVar(empty))) : KLit.True);
             Generate(c, before, Graph(e), at);
         }
@@ -1018,7 +1062,7 @@ namespace CsVerify.Verifier.Boogie
             SetUnsaved(c, OrElse(Unsaved(c), Gt(n, KLit.Zero)));
             var before = StatesNow(c);
             SetStates(c, next);
-            TouchedWhere(y => Ne(State(c, y), Sel(before, y)), Changed("Add", e));
+            TouchedWhere(y => Ne(State(c, y), Sel(before, y)), Changed("Add", e), handedTo: c);
             Generate(c, before, Graph(e), at);
         }
 
@@ -1100,6 +1144,59 @@ namespace CsVerify.Verifier.Boogie
             }
         }
 
+        /// <summary>
+        /// At each return, what the method handed to a context and the context still tracks (not as deleted) holds its
+        /// class's invariants (CSV1015): its caller's record has no entity whose columns the call left as they were,
+        /// so no save after it would answer for one. A loop that changes the record keeps the same, as Houdini's
+        /// candidate. Where the method hands nothing, its record isn't kept at all.
+        /// </summary>
+        private void HandedValid()
+        {
+            if (_handed == null)
+            {
+                return;
+            }
+            if (!_hands)
+            {
+                foreach (var b in _p.Blocks)
+                {
+                    b.Stmts.RemoveAll(_ofHanded.Contains);
+                }
+                return;
+            }
+            KExpr Hold(EfModel.Entity e, SyntaxNode at)
+            {
+                var (c, y) = (new KVar("c$"), new KVar("y$"));
+                return KQuant.ForAll("c$", "Ref", KQuant.ForAll("y$", "Ref", Implies(AndAll(new[] { Ne(y, Null), Isa(y, e), IsLive(y, c), Sel(_handed, c, y) }), TrustedInvariant(e.Type, y, at))));
+            }
+            var entities = EntitiesWithInvariants().ToList();
+            foreach (var (head, last) in _p.LoopBodies.OrderBy(x => x.Key))
+            {
+                if (!_p.Blocks.Any(b => head <= b.Ordinal && b.Ordinal <= last && b.Stmts.Any(x => x is KAssign a && a.Var == _handed)))
+                {
+                    continue;
+                }
+                var at = _p.LoopSyntax.TryGetValue(head, out var loop) ? loop : _decl;
+                if (!_p.Candidates.TryGetValue(head, out var kept))
+                {
+                    _p.Candidates[head] = kept = new List<KSpec>();
+                }
+                kept.AddRange(entities.Select(e => KSpec.Of(Hold(e, at), at)));
+            }
+            foreach (var b in _p.Blocks.Where(x => x.Jump is KReturn).ToList())
+            {
+                var at = ((KReturn)b.Jump).At;
+                foreach (var e in entities)
+                {
+                    b.AddStmt(KCheck.Of(
+                        Hold(e, at),
+                        "CSV1015",
+                        at,
+                        $"invariant of {e.Type.Name} might not hold of an entity this method handed to a context, when it returns: no caller answers for it at a save. Require it of the entity, or establish it before returning"));
+                }
+            }
+        }
+
         /// <summary>A save awaited where it is called, whose entities were proved valid before the await (SavedBeforeTheAwait).</summary>
         private SyntaxNode _savedValid;
 
@@ -1162,6 +1259,11 @@ namespace CsVerify.Verifier.Boogie
                 Emit(KRow.Of(map, null, MapLambda("y$", "Ref", Ite(AndAlso(Eq(State(c, y), I(Added)), NotSet(p, Sel(map, y))), Sel(value, y), Sel(map, y)))));
             }
             SetLocal(_savedAlone, c, OrElse(Sel(_savedAlone, c), Not(InTx(c))));
+            // (what it wrote is answered for, here)
+            if (_handed != null)
+            {
+                OfHanded(KAssign.Of(_handed, Store(_handed, c, MapLambda("y$", "Ref", AndAlso(Sel(_handed, c, y), Not(Written(y, c)))))));
+            }
             SetStates(c, MapLambda("y$", "Ref", Ite(Written(y, c), I(Unchanged), Ite(Eq(State(c, y), I(Deleted)), I(EfDetached), State(c, y)))));
             SetUnsaved(c, KLit.False);
             var n = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Int32));
@@ -1425,7 +1527,7 @@ namespace CsVerify.Verifier.Boogie
             }
             // (a state not known here: anything)
             SetStates(c, Store(States(c), o, value));
-            Touched(o, new[] { e });
+            Touched(o, new[] { e }, handedTo: c);
             var u = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Boolean));
             Emit(KHavoc.Of(u));
             SetUnsaved(c, new KVar(u));
@@ -1445,7 +1547,7 @@ namespace CsVerify.Verifier.Boogie
             }
             var before = StatesNow(c);
             SetStates(c, Store(States(c), o, I(state)));
-            Touched(o, new[] { e });
+            Touched(o, new[] { e }, handedTo: c);
             if (state == Modified)
             {
                 SetUnsaved(c, KLit.True);
