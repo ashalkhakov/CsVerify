@@ -328,12 +328,23 @@ namespace CsVerify.Verifier.Boogie
             var cores = "/vcsCores:" + solvers;
             // (declarations in the program's order: Boogie's own order of them differs from run to run, and with it
             // the solver's input and how long it takes, so the same program verified one time and timed out the next)
-            options.Parse(new[] { "/proverOpt:PROVER_PATH=" + z3Path, "/timeLimit:" + Math.Max(1, timeoutMs / 1000), cores, "/normalizeDeclarationOrder:0" }.Concat(only).Concat(extra).ToArray());
+            // (/prune: a procedure's proof has only the declarations it reaches, as Dafny's has, so it doesn't depend
+            // on what else the program declares)
+            options.Parse(new[] { "/proverOpt:PROVER_PATH=" + z3Path, "/timeLimit:" + Math.Max(1, timeoutMs / 1000), cores, "/normalizeDeclarationOrder:0", "/prune:1" }.Concat(only).Concat(extra).ToArray());
             SolverFactory.Use(options);
             using var engine = new ExecutionEngine(options, new EmptyVerificationResultCache(), scheduler, false);
             if (Parser.Parse(program.Text, "csverify.bpl", out Microsoft.Boogie.Program parsed, false) != 0 || parsed == null)
             {
                 throw new InvalidOperationException("the translated program doesn't parse:\n" + output);
+            }
+            // (Boogie's pruning reaches an axiom from the symbols of its trigger; one with no trigger of its own, from
+            // whatever it mentions)
+            foreach (var axiom in parsed.Axioms)
+            {
+                if (!(axiom.Expr is QuantifierExpr { Triggers: { } }))
+                {
+                    axiom.Attributes = new QKeyValue(Token.NoToken, "include_dep", new List<object>(), axiom.Attributes);
+                }
             }
             if (engine.ResolveAndTypecheck(parsed, "csverify.bpl", out _) != PipelineOutcome.ResolvedAndTypeChecked)
             {
