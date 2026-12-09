@@ -153,7 +153,7 @@ Verification is modular, with behavioural subtyping (Liskov), as in Dafny, Spec#
     - A member of a library's (`IDisposable.Dispose`, an override of `ToString`) has the contract its stub gives it; an implementation of one is framed by its code, as before.
     - `[Pure]` and `[Trusted]` members, and `[Owned]` classes (framed by their views), are as before.
     - What an operation of Entity Framework's writes isn't in this frame: what a context tracks, and the columns the database gives a row it saves (generated keys, row versions). A member behind an interface may save or track, for all its caller knows ([Entity Framework](entity-framework.md)).
-    - What an object's class is tells two references apart only where the classes say so: after `s.Step()` with `Spec.Modifies(ObjSet.Of(this))`, a fact about another object `k` needs `(object)s != k` where the types don't rule it out.
+    - Types tell references apart where C# says they can't be one object: two unrelated classes, and a sealed class and an interface it doesn't implement. After `s.Step()` with `Spec.Modifies(ObjSet.Of(this))`, a `Cell k` of a sealed class that isn't an `IStep` is as it was. An open class (a subclass may implement the interface) or one that implements it needs `(object)s != k`.
 - **Contracts of delegates.** A delegate type of the program gets one the same way, from a contract class whose `Invoke` has the delegate's parameters:
 
   ```csharp
@@ -179,8 +179,8 @@ Verification is modular, with behavioural subtyping (Liskov), as in Dafny, Spec#
   - **In code.** A call of a query through its object has the query's value: after `var v = rule.Allows(x);`, `v == rule.Allows(x)` holds in a specification until something the query reads is written. `base.Area()` runs the base's body, and is known by its contract.
   - **What it reads.** A query an override may answer is a function of the whole state, since an override may read anything, a collection behind an interface included (`InterfaceTests.AVirtualPureMember_IsOneFunctionOfTheState_WhateverItsOverridesRead`).
 - **Dynamic types.**
-  - **What is known.** A value of a static type is an instance of it and its supertypes, and an object made by `new C()` is exactly a `C`. This is stated where it is used: at a test, a cast, and a conversion to a base type (`Rule r = positive;`), so a query read through `r` is the sealed class's.
-  - **Disjointness.** Unrelated classes share no instances (single inheritance), and neither do a sealed class and anything not above it.
+  - **What is known.** A value of a static type is an instance of it and its supertypes, and an object made by `new C()` is exactly a `C`. It is known of `this`, every parameter, local and result, and of a field and an array's element where code reads them (as Dafny knows the type of each), and at a test, a cast, and a conversion to a base type (`Rule r = positive;`), so a query read through `r` is the sealed class's. Not of a string, nor of what a collection holds, nor of a field read only in a specification.
+  - **Disjointness.** Unrelated classes share no instances (single inheritance), and neither do a sealed class and anything not above it: an object of a sealed class is none of an interface the class doesn't implement.
   - **Tests and casts.** `is`, `as`, patterns and casts use this. A downcast is assumed in ordinary code (a failed cast throws) and must be proved in proofs (CSV1011).
   - **Generics.** Generic types are not modelled.
 - **Constructors.** `base(...)` and `this(...)` are checked calls on the object being built: preconditions checked, postconditions assumed. Field initializers run before `base(...)`, and not with `this(...)`.

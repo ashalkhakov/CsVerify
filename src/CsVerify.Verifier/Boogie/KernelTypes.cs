@@ -2060,6 +2060,13 @@ namespace CsVerify.Verifier.Boogie
             t is INamedTypeSymbol n && n.IsReferenceType && n.TypeKind is TypeKind.Class or TypeKind.Interface && !n.IsGenericType && n.ContainingType?.IsGenericType != true &&
             n.SpecialType != SpecialType.System_Object && !IsData(n) && !IsDelegate(n);
 
+        /// <summary>
+        /// A type whose references are known to be instances of it (Dafny's $Is of a class or a trait): a class or an
+        /// interface with dynamic types. Not a string (a value here, as there).
+        /// </summary>
+        public static bool HasInstances(ITypeSymbol t) =>
+            t != null && !IsGhost(t) && IsModeledClass(t) && !IsString(t) && TypeOf(t) == "Ref";
+
         /// <summary>A lambda or a local function: a unit of its own, which nothing calls as a procedure.</summary>
         public static bool IsNested(IMethodSymbol m) => m.MethodKind is MethodKind.AnonymousFunction or MethodKind.LocalFunction;
 

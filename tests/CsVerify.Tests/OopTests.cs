@@ -47,6 +47,63 @@ public sealed class Circle : Shape { public readonly int R; [Pure] public overri
         }
 
         [Fact]
+        public void AReference_IsAnInstanceOfItsStaticType()
+        {
+            // (Dafny's $Is of every variable, field, element and result: its class is known without a test, so an
+            // object of a sealed class is none of an interface it doesn't implement)
+            var r = Harness.Verify(@"
+public sealed class Cell { public int X; }
+public class Open { public int Y; }
+public sealed class Other { public int Z; }
+public interface IStep { void Step(); }
+[ContractClassFor(typeof(IStep))] internal abstract class StepContract : IStep { public void Step() { Spec.Modifies(ObjSet.Of(this)); } }
+public sealed class Counting : IStep { public int N; public void Step() { N = 1; } }
+public sealed class Holder
+{
+    public Cell? C; public IStep? S;
+    public Cell? Get() { return C; }
+}
+public static class P
+{
+    public static void Sealed(IStep s, Cell k) { Spec.Requires(k.X == 5); s.Step(); Spec.Assert(k.X == 5); }
+    public static void NotSealed(IStep s, Open k) { Spec.Requires(k.Y == 5); s.Step(); Spec.Assert(k.Y == 5); }
+    public static void Implements(IStep s, Counting k) { Spec.Requires(k.N == 5); s.Step(); Spec.Assert(k.N == 5); }
+    public static void Fields(Holder h) { Spec.Requires(h.C != null && h.S != null && h.C.X == 5); var c = h.C; h.S.Step(); Spec.Assert(c.X == 5); }
+    public static void Results(Holder h, IStep s) { var c = h.Get(); if (c == null) return; int x = c.X; s.Step(); Spec.Assert(c.X == x); }
+    public static void Elements(IStep[] a, Cell k) { Spec.Requires(a.Length > 0 && a[0] != null && k.X == 5); a[0].Step(); Spec.Assert(k.X == 5); }
+    public static void ElementsOfIt(IStep[] a, Counting k) { Spec.Requires(a.Length > 0 && a[0] != null && k.N == 5); a[0].Step(); Spec.Assert(k.N == 5); }
+    public static void Unrelated(Cell a, Other b) { Spec.Assert((object)a != b); }
+    public static void InALoop(IStep s, Cell k, int n)
+    {
+        Spec.Requires(k.X == 5);
+        for (int i = 0; i < n; i++) { Spec.Invariant(k.X == 5); s.Step(); }
+    }
+    public static void NotVacuous(IStep s, Cell k) { Spec.Assert(false); }
+}");
+            foreach (var good in new[] { "P.Sealed", "P.Fields", "P.Results", "P.Elements", "P.Unrelated", "P.InALoop", "Counting.Step", "Holder.Get" })
+            {
+                Assert.True(r.Errors(good).Length == 0, r.Explain(good));
+            }
+            // (an open class may have a subclass that implements the interface, and one that implements it may be the object)
+            foreach (var bug in new[] { "P.NotSealed", "P.Implements", "P.ElementsOfIt", "P.NotVacuous" })
+            {
+                Assert.Equal(new[] { "CSV1004" }, r.Errors(bug));
+            }
+        }
+
+        [Fact]
+        public void TheTypeTable_GrowsWithDerivations_NotWithPairs()
+        {
+            // (a type that doesn't derive from another says nothing of it: one axiom a type says which named types are below it)
+            var text = Boogie(Animals + @"public static class T
+{
+    public static int Both(IPet p, Stone s, Dog d) { return 0; }
+}");
+            Assert.DoesNotContain("axiom !sub(", text);
+            Assert.Contains("sub(t, T#IPet) && $tnamed(t) ==> t == T#IPet", text);
+        }
+
+        [Fact]
         public void Overrides_HonourTheBaseContract()
         {
             const string bad = @"

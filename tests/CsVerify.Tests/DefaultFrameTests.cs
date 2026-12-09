@@ -44,7 +44,7 @@ public sealed class Counting : IStep { private int _n; public void Step() { _n =
 public sealed class Reaching : IStep { private readonly Cell _c; public Reaching(Cell c) { _c = c; } public void Step() { _c.X = 1; } }
 public static class P
 {
-    public static void Use(IStep s, Cell k) { Spec.Requires(k.X == 5 && (object)s != k); s.Step(); Spec.Assert(k.X == 5); }
+    public static void Use(IStep s, Cell k) { Spec.Requires(k.X == 5); s.Step(); Spec.Assert(k.X == 5); }
 }");
             Assert.True(r.Errors("Counting.Step").Length == 0, r.Explain("Counting.Step"));
             Assert.Equal(new[] { "CSV1017" }, r.Errors("Reaching.Step"));

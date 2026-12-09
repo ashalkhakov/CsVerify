@@ -1650,11 +1650,13 @@ namespace CsVerify.Verifier.Boogie
         /// type's instances are of it exactly.
         /// </summary>
         /// <remarks>
-        /// No axiom here has a trigger that the named types alone match in threes: which of them derive from which is
-        /// said of each pair, and a type below one is below what that one derives from (one axiom for each such pair, not
-        /// transitivity, which every three of them would instantiate). Two unrelated classes have no type below both by
-        /// the class each is under at their nearest common ancestor ($under, Boogie's own way with its partial orders):
-        /// one axiom a class, not one a pair.
+        /// No axiom here has a trigger that the named types alone match in threes, and the table grows with the
+        /// derivations the program has, not with the pairs of its types (every class a value is declared of is named).
+        /// A type that derives from another says so, and a type below it is below that one (one axiom for each such
+        /// pair, not transitivity, which every three of them would instantiate). A named type below a named one is
+        /// one of those that derive from it ($tnamed: one axiom a type, which says of every other pair that it
+        /// doesn't). Two unrelated classes have no type below both by the class each is under at their nearest
+        /// common ancestor ($under, Boogie's own way with its partial orders): one axiom a class, not one a pair.
         /// </remarks>
         public void ExceptionTypes(IEnumerable<ITypeSymbol> types, ITypeSymbol exception, IEnumerable<ITypeSymbol> classes)
         {
@@ -1673,17 +1675,23 @@ namespace CsVerify.Verifier.Boogie
             {
                 Line($"axiom (forall a: Ty :: sub(a, {TypeConst(exception)}));");
             }
+            Line("function $tnamed(t: Ty): bool;");
+            var below = all.ToDictionary(t => t, _ => new List<ITypeSymbol>(), (IEqualityComparer<ITypeSymbol>)SymbolEqualityComparer.Default);
             foreach (var a in all)
             {
-                foreach (var b in all.Where(b => !SymbolEqualityComparer.Default.Equals(a, b)))
+                Line($"axiom $tnamed({TypeConst(a)});");
+                foreach (var b in all.Where(b => !SymbolEqualityComparer.Default.Equals(a, b) && DerivesFromOrImplements(a, b)))
                 {
-                    bool derives = DerivesFromOrImplements(a, b);
-                    Line($"axiom {(derives ? "" : "!")}sub({TypeConst(a)}, {TypeConst(b)});");
-                    if (derives)
-                    {
-                        Line($"axiom (forall t: Ty :: {{ sub(t, {TypeConst(a)}) }} sub(t, {TypeConst(a)}) ==> sub(t, {TypeConst(b)}));");
-                    }
+                    below[b].Add(a);
+                    Line($"axiom sub({TypeConst(a)}, {TypeConst(b)});");
+                    Line($"axiom (forall t: Ty :: {{ sub(t, {TypeConst(a)}) }} sub(t, {TypeConst(a)}) ==> sub(t, {TypeConst(b)}));");
                 }
+            }
+            // (a named type below b is b or one that derives from it: no other named type is)
+            foreach (var b in all)
+            {
+                var named = new[] { b }.Concat(below[b]).Select(a => $"t == {TypeConst(a)}");
+                Line($"axiom (forall t: Ty :: {{ sub(t, {TypeConst(b)}) }} sub(t, {TypeConst(b)}) && $tnamed(t) ==> {string.Join(" || ", named)});");
             }
             if (classList.Count == 0)
             {
@@ -1991,7 +1999,7 @@ namespace CsVerify.Verifier.Boogie
                 var t = FieldType(f);
                 // (a field holds a value of its type: within its range, and each of its parts within its; a data value
                 // one of its type's cases, by its tag, or null)
-                var of = IsGhost(t) ? new List<string>() : Ranges(Sel(map, new MVar("o")), t, InProcedure).ToList();
+                var of = IsGhost(t) ? new List<string>() : Ranges(Sel(map, new MVar("o")), t, InProcedure, instance: false).ToList();
                 if (IsData(t) && !t.IsValueType && !KernelTypes.Data.IsOpen(DataTypes.Def(t)))
                 {
                     _tags = KernelTypes.Data.Cases(DataTypes.Def(t)).ToDictionary(c => CaseTest(c), c => KernelTypes.Data.TagOf(c));
@@ -2543,6 +2551,10 @@ namespace CsVerify.Verifier.Boogie
             {
                 Line($"  free ensures {E(within, cx)};");
             }
+            if (Returns(m) != null && !p.Source.Ghost && StaticType(new MVar("result"), Returns(m)) is MExpr instance)
+            {
+                Line($"  free ensures {E(instance, cx)};");
+            }
             // (a struct's or a tuple's parts: each of its type, within its range, a data value one of its cases)
             if (Returns(m) is ITypeSymbol rt && (IsStruct(rt) || IsTuple(rt) || IsNullableStruct(rt)) && !p.Source.Ghost)
             {
@@ -2962,7 +2974,12 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>What an object of this type is, where a collection interface reads it: an array, a modeled collection (null: neither known).</summary>
         private static string Kind(ITypeSymbol t) => IsArray(t) ? "$arr" : IsCollection(t) ? "$coll" : null;
 
-        private IEnumerable<string> Ranges(MExpr v, ITypeSymbol type, Context cx)
+        /// <remarks>
+        /// instance: and it is an instance of its static type. Not said of a field's map: a fact of every object's
+        /// field is asked of every field term the solver has, at each entry, call and loop head (two and a half times
+        /// the time of a program of a thousand methods); a field's is said where code reads it (Lowering.FieldRead).
+        /// </remarks>
+        private IEnumerable<string> Ranges(MExpr v, ITypeSymbol type, Context cx, bool instance = true)
         {
             if (MathTypes.Within(v, type) is MExpr within)
             {
@@ -2981,6 +2998,24 @@ namespace CsVerify.Verifier.Boogie
             {
                 yield return E(argument, cx);
             }
+            // (and an instance of its static type, or null)
+            if (instance && StaticType(v, type) is MExpr typed)
+            {
+                yield return E(typed, cx);
+            }
+        }
+
+        /// <summary>The classes and interfaces a value was said to be an instance of (MathTypes.OfClass): named in the type table.</summary>
+        public readonly HashSet<ITypeSymbol> StaticTypes = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
+
+        private MExpr StaticType(MExpr v, ITypeSymbol type)
+        {
+            var instance = MathTypes.OfClass(v, type);
+            if (instance != null)
+            {
+                StaticTypes.Add(type.WithNullableAnnotation(NullableAnnotation.None).OriginalDefinition);
+            }
+            return instance;
         }
 
         /// <summary>What a value from elsewhere is, of its type: a parameter's, a variable a lambda captures.</summary>

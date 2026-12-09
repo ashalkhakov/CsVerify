@@ -1115,10 +1115,6 @@ namespace CsVerify.Verifier.Boogie
                     classes.Add(p.Source.Method.ContainingType.OriginalDefinition);
                 }
             }
-            if (_compilationException != null && (exceptions.Count > 0 || throws) || classes.Count > 0)
-            {
-                _printer.ExceptionTypes(exceptions, _compilationException != null && (exceptions.Count > 0 || throws) ? _compilationException : null, classes);
-            }
             foreach (var p in _pending)
             {
                 // (the function's value is its body's: not where an override may answer the call)
@@ -1177,6 +1173,12 @@ namespace CsVerify.Verifier.Boogie
             _printer.ClearStarted();
             _printer.Tuples();
             _printer.StaticReadonlyFacts();
+            // (the type table last: with the classes the declarations above said values are instances of)
+            classes.UnionWith(_printer.StaticTypes);
+            if (_compilationException != null && (exceptions.Count > 0 || throws) || classes.Count > 0)
+            {
+                _printer.ExceptionTypes(exceptions, _compilationException != null && (exceptions.Count > 0 || throws) ? _compilationException : null, classes);
+            }
             foreach (var p in _pending.Where(p => p.Source.Result != null && p.Source.Warnings.Count > 0))
             {
                 (_warnings.TryGetValue(p.Source.Result, out var w) ? w : _warnings[p.Source.Result] = new List<VerificationDiagnostic>()).AddRange(p.Source.Warnings);

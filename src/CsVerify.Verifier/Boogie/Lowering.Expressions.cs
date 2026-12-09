@@ -618,14 +618,30 @@ namespace CsVerify.Verifier.Boogie
 AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new KVar(t))))));
                 return new KVar(t);
             }
-            return Unbox(new KField
+            return Read(Unbox(new KField
             {
                 Field = field,
                 Instance = instance,
                 OnThis = onThis,
                 At = e.Syntax,
                 InstanceAt = instanceAt,
-            }, FieldType(field), e.Type);
+            }, FieldType(field), e.Type), e.Type);
+        }
+
+        /// <summary>
+        /// What code reads from a field or an array's element of a class's type is an instance of it, or null (Dafny's
+        /// $Is of a field and of an element): said of the value read, where it is read.
+        /// </summary>
+        private KExpr Read(KExpr value, ITypeSymbol type)
+        {
+            if (!HasInstances(type) || _cfgBlock == null || _inSpecTest)
+            {
+                return value;
+            }
+            var t = Declare("t$" + _temps++, type);
+            Emit(KAssign.Of(t, value));
+            StaticType(new KVar(t), type.WithNullableAnnotation(NullableAnnotation.None), inSpec: false);
+            return new KVar(t);
         }
 
         /// <summary>Expr of a default value: its forms, in order; any other as ExprOther.</summary>
@@ -1496,7 +1512,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
         {
             var v = Operands(el.ArrayReference, el.Indices[0]);
             HeldCell(v[0], el.Syntax, write: false);
-            return new KElem
+            return Read(new KElem
             {
                 Array = v[0],
                 Index = v[1],
@@ -1504,7 +1520,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                 At = el.Syntax,
                 ArrayAt = el.ArrayReference.Syntax,
                 Alongside = InSpec(el.Syntax) ? null : Concurrent ? KLit.True : Running(),
-            };
+            }, el.Type);
         }
 
         private KExpr AsCollectionInterface(IConversionOperation ci)

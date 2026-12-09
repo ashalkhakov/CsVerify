@@ -999,15 +999,28 @@ A `[Pure]` member whose every override is `[Pure]` writes nothing when called, w
 
 **Dynamic types.** Objects of the program's classes and interfaces (not generic, not `object`, a record, an exception
 or a delegate) have the exceptions' `dtype` and `sub`: `o is C` is `o != null &&
-sub(dtype(o), T#C)`; `new C(...)` is exactly a C (`dtype(o) == T#C`); in code, a value of a static type is an instance
-of it where it's tested, and where it is converted to a base type (`Rule r = e;`: Dafny's `$Is` of the value, given
-where its static type is given up, so a member an override may answer, read of `r`, is the sealed class's) (a fact
-assumed there; in a specification none is needed). `sub` is C#'s derivation, base
+sub(dtype(o), T#C)`; `new C(...)` is exactly a C (`dtype(o) == T#C`). A reference is null or an instance of its static type, Dafny's
+`$Is` of every variable, field and result: `this`, a parameter (`free requires`), a `ref` or `out` one and a result
+(`free ensures`) and a local (`where`, so wherever it is forgotten: a loop's head) each
+have `v == null || sub(dtype(v), T#C)` (`MathTypes.OfClass`, with the type's other facts in the printer's `Ranges`).
+A field's value and an array's element have it where code reads them (`Lowering.Read`: the value in a temporary, the
+fact assumed of it). Not on the field's map: a `where` of every object's field is asked of every field term the
+solver has, at each entry, call and loop head, and a program of a thousand methods took two and a half times as long
+with it. So a field read only in a specification has no type. Not a string (a value here, as in Dafny), nor what a
+collection holds. In code, a value is an instance of
+its static type also where it's tested, and where it is converted to a base type (`Rule r = e;`). `sub` is C#'s
+derivation, base
 types and interfaces; unrelated classes have no instance in common, nor have a sealed type and one not above it, and a
-sealed type's instances are of it exactly. Which named types derive from which is said of each pair
-(`sub(T#D, T#B)`, `!sub(T#B, T#D)`), and a type below one is below what that one derives from, one axiom for each
-such pair (`sub(t, T#D) ==> sub(t, T#B)`, asked at `sub(t, T#D)`). There is no transitivity axiom: with every pair
-stated, the solver would instantiate it for every three types named, in every procedure of the program. Unrelated
+sealed type's instances are of it exactly: an object of a sealed class is none of an interface the class doesn't
+implement, so a call through the interface that changes its own object leaves it as it was. A named type that
+derives from another says so (`sub(T#D, T#B)`), and a type below one is below what that one derives from, one axiom
+for each such pair (`sub(t, T#D) ==> sub(t, T#B)`, asked at `sub(t, T#D)`). That no other named type is below one is
+one axiom a type: `sub(t, T#B) && $tnamed(t) ==> t == T#B || t == T#D || ..`, with `$tnamed` of each constant. So the
+table grows with the derivations the program has, not with the pairs of its types (every class a value is declared
+of is named: a fact for each pair was a third of a million lines for six hundred classes). Dafny has `implements$J`
+of the classes that extend a trait and nothing of those that don't; a C# class's interfaces are its declaration's,
+so here it is said. There is no transitivity axiom: the solver would instantiate it for every three types named, in
+every procedure of the program. Unrelated
 classes are apart by the class a type is under at their nearest common ancestor, Boogie's own encoding of its partial
 orders: `sub(t, T#C) ==> $under(T#B, t) == T#C` for each class `C`, with `B` the nearest class named above it (or
 `T$top`); one axiom a class, where one for each pair would again be instantiated for every third. Type tests (`is C`, `is C x`, `is not C`, `switch` on them), `as` (`o`
@@ -1988,6 +2001,13 @@ only where Boogie said its procedure was correct.
 The solver is given the same input each time the same program is verified: Boogie emits the declarations in the
 program's order (`/normalizeDeclarationOrder:0`; its own order of them differs from one process to the next, and the
 solver's time with it, tenfold for a query it has to search). So a method that verifies, or fails, does so again.
+
+A procedure's proof has only the declarations it reaches (Boogie's `/prune`, as Dafny runs it): the functions and
+constants its body and contracts name, the axioms whose trigger's symbols are among them, and what those name in
+turn. An axiom with no trigger of its own (a constant's value, `sub(T#D, T#B)`) is reached from anything it mentions:
+the runner marks each `{:include_dep}` in the parsed program, so the text `--boogie-out` writes has no such
+attribute, and Boogie run on it with `/prune` would drop them. So a proof doesn't depend on what else the program
+declares: a lemma of arithmetic has no type table and no collection's axioms, in whatever program it is.
 
 At most two runs go at a time, sharing the cores, each on a thread pool of its own. A run that does nothing for five
 time limits (five minutes at least) has lost a solver's answer and is ended; a run that a solver ended (Boogie's fatal
