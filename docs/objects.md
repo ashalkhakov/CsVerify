@@ -22,7 +22,7 @@ An **object invariant** is a `[Pure]` parameterless `bool` method marked `[Invar
 
 **Heap fields.** An instance field or auto-property of a class in the sources is a map from object to value, and so is a mutable static field (a field of one statics object, which no reference aliases):
 - **Reads, writes and aliasing.** `o.F` reads the map and `o.F = v` updates it, so two references to the same object see each other's writes, and different objects don't.
-- **Calls.** A call forgets only the fields its callee, or anything it reaches, may write: an inferred frame condition per field. A virtual or interface call forgets only what its declared member's `Spec.Modifies` allows, which every override is checked against. Without one, any field may have changed, as after a library call that can run user code (see [Calls are modular](how-it-works.md#layer-2-the-verifier-z3-separate-process)). Building a data value writes nothing.
+- **Calls.** A call forgets only the fields its callee, or anything it reaches, may write: an inferred frame condition per field. A virtual or interface call forgets only what its declared member's `Spec.Modifies` allows, which every override is checked against. Without one it changes nothing, as Dafny's method with no `modifies` clause (see Frames, under [Object-oriented code](#object-oriented-code)). Building a data value writes nothing.
 - **Loops** forget only the fields they write.
 - **`[Pure]` functions** take the field maps they read as arguments, so their value is never stale after a write. The same goes for arrays: a function that reads array elements only through its own array parameters depends on those arrays' contents, so writing another array leaves it as it was. A function that reaches arrays any other way (through a field, say) depends on the whole array heap.
 - **Constructors.**
@@ -136,6 +136,24 @@ Verification is modular, with behavioural subtyping (Liskov), as in Dafny, Spec#
   - **Preconditions:** it may require less, not more (CSV1018). If it weakens the precondition, the inherited postconditions are promised only where the base's precondition held.
   - **Postconditions:** it may promise more.
   - **Frames:** its `Spec.Modifies` must lie within the base's (CSV1018).
+  - **No `Spec.Modifies` is "changes nothing"**, for a member of the program's whose body a call doesn't choose: an interface's, an abstract one, a virtual one or an override that may be overridden again. This is Dafny's default. A call of it keeps everything the caller knew of its objects, and each body that may answer the call inherits the empty frame and is held to it (CSV1017 where it writes a field of an object it didn't make, or calls what may). A member that changes its object says so, in the contract class for an interface's or an abstract one:
+
+    ```csharp
+    public interface ICounter { void Bump(); }
+
+    [ContractClassFor(typeof(ICounter))]
+    internal abstract class CounterContract : ICounter
+    {
+        public void Bump() { Spec.Modifies(ObjSet.Of(this)); }
+    }
+    ```
+
+    - A setter (and an event's `add` and `remove`) stands for a field's write: without `Spec.Modifies` its frame is its own object, so an auto-property implements an interface's `{ get; set; }` as it is.
+    - A method that isn't virtual and implements no member of the program's keeps the frame its code is found to have.
+    - A member of a library's (`IDisposable.Dispose`, an override of `ToString`) has the contract its stub gives it; an implementation of one is framed by its code, as before.
+    - `[Pure]` and `[Trusted]` members, and `[Owned]` classes (framed by their views), are as before.
+    - What an operation of Entity Framework's writes isn't in this frame: what a context tracks, and the columns the database gives a row it saves (generated keys, row versions). A member behind an interface may save or track, for all its caller knows ([Entity Framework](entity-framework.md)).
+    - What an object's class is tells two references apart only where the classes say so: after `s.Step()` with `Spec.Modifies(ObjSet.Of(this))`, a fact about another object `k` needs `(object)s != k` where the types don't rule it out.
 - **Contracts of delegates.** A delegate type of the program gets one the same way, from a contract class whose `Invoke` has the delegate's parameters:
 
   ```csharp

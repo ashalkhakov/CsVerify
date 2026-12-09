@@ -232,6 +232,11 @@ namespace CsVerify.Verifier.Boogie
                 _p.Frame = Spec(_contract.Modifies, null);
                 LentRoots(_contract.Modifies);
             }
+            else
+            {
+                _p.Frame = FrameOf(_contract.Default, _m);
+                _p.FrameIsDefault = _p.Frame != null;
+            }
             ContractOf(this, _contract);
             LibraryCalls();
             if (KernelTypes.Trees && !_m.IsStatic && SpecSymbols.IsOwned(_m.ContainingType) && _contract.Reads == null && (_contract.IsPure || _isFunction(_m)))

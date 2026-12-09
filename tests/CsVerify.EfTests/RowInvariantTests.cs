@@ -252,18 +252,23 @@ public sealed class Shelf : IShelf
     public void Put(Depot db) { db.Parcels.Add(new Parcel()); }
     public Parcel? Get(Depot db, int id) { return db.Parcels.FirstOrDefault(x => x.Id == id); }
 }
-public interface IUnit { void Save(Depot db); }
-public interface IQuietUnit { void Save(Depot db); Task SaveAsync(Depot db); }
-[ContractClassFor(typeof(IQuietUnit))]
-internal abstract class QuietUnitContract : IQuietUnit
-{
-    public void Save(Depot db) { Spec.Modifies(ObjSet.Empty); }
-    public Task SaveAsync(Depot db) { Spec.Modifies(ObjSet.Empty); return Task.CompletedTask; }
-}
-public sealed class Unit : IUnit, IQuietUnit
+public interface IUnit { void Save(Depot db); Task SaveAsync(Depot db); }
+public sealed class Unit : IUnit
 {
     public void Save(Depot db) { db.SaveChanges(); }
     public async Task SaveAsync(Depot db) { await db.SaveChangesAsync(); }
+}
+public interface IStamp { void Stamp(Parcel p); void Mark(Parcel p); }
+[ContractClassFor(typeof(IStamp))]
+internal abstract class StampContract : IStamp
+{
+    public void Stamp(Parcel p) { Spec.Modifies(ObjSet.Of(p)); }
+    public void Mark(Parcel p) { }
+}
+public sealed class Tearing : IStamp
+{
+    public void Stamp(Parcel p) { p.Tear(); }
+    public void Mark(Parcel p) { p.Tear(); }
 }
 public static class C
 {
@@ -292,8 +297,11 @@ public static class C
     public static void SaveIt(Depot db) { db.SaveChanges(); }
     public static void SavedByAHelper(Depot db, int id) { " + read + @"p.Recall(); SaveIt(db); }
     public static void SavedByAUnit(IUnit u, Depot db, int id) { " + read + @"p.Recall(); u.Save(db); }
-    public static void SavedByAQuietUnit(IQuietUnit u, Depot db, int id) { " + read + @"p.Recall(); u.Save(db); }
-    public static async Task SavedByAnAwaitedQuietUnit(IQuietUnit u, Depot db, int id) { " + read + @"p.Recall(); await u.SaveAsync(db); }
+    public static async Task SavedByAnAwaitedUnit(IUnit u, Depot db, int id) { " + read + @"p.Recall(); await u.SaveAsync(db); }
+    public static void StateKnown(Depot db, int id) { " + read + @"p.Recall(); Spec.Assert(db.Entry(p).State != EntityState.Detached); }
+    public static void StateAfterAUnit(IUnit u, Depot db, int id) { " + read + @"p.Recall(); u.Save(db); Spec.Assert(db.Entry(p).State != EntityState.Detached); }
+    public static void Stamped(IStamp s, Depot db, int id) { " + read + @"s.Stamp(p); }
+    public static void Marked(IStamp s, Depot db, int id) { " + read + @"s.Mark(p); }
     public static void TornThenRemoved(Depot db, int id) { " + read + @"p.Tear(); db.Parcels.Remove(p); }
     public static void TornInAContextOfItsOwn(int id) { using var db = new Depot(); var p = db.Parcels.FirstOrDefault(x => x.Id == id); if (p == null) return; p.Tear(); }
     public static async Task TornInAContextOfItsOwnAsync(int id) { await using var db = new Depot(); var p = await db.Parcels.FirstOrDefaultAsync(x => x.Id == id); if (p == null) return; p.Tear(); }
@@ -339,12 +347,16 @@ public static class C
             {
                 Assert.True(r.Errors(ok).Length == 0, r.Explain(ok));
             }
-            // code not seen may have changed it after the save, unless its contract says it changes nothing
-            Assert.Equal(new[] { "CSV1015" }, r.Errors("SavedByAUnit"));
-            foreach (var ok in new[] { "SavedByAQuietUnit", "SavedByAnAwaitedQuietUnit", "Save", "SaveAsync" })
+            // an interface's member that says no Spec.Modifies changes no entity, as its implementations are held to
+            // (CSV1017), so a save through one settles what was proved before it; what it does to the context isn't known
+            foreach (var ok in new[] { "SavedByAUnit", "SavedByAnAwaitedUnit", "Save", "SaveAsync", "Marked", "Tearing.Stamp", "StateKnown" })
             {
                 Assert.True(r.Errors(ok).Length == 0, r.Explain(ok));
             }
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("StateAfterAUnit"));
+            Assert.Equal(new[] { "CSV1017" }, r.Errors("Tearing.Mark"));
+            // one whose contract says it may change the entity leaves it the caller's to answer for
+            Assert.Equal(new[] { "CSV1015" }, r.Errors("Stamped"));
             // after an await of its own other code has run, as before a save
             Assert.Equal(new[] { "CSV1015" }, r.Errors("MendThenAwait"));
         }

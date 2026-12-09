@@ -501,6 +501,14 @@ namespace CsVerify.Verifier.Boogie
             return seen;
         }
 
+        /// <summary>
+        /// A map an operation of EF's writes, of objects the program had, as its model says and no frame is asked
+        /// of: what contexts track, and the columns the database gives a row saved (generated keys, row versions).
+        /// </summary>
+        public static bool WrittenByEf(string map) =>
+            KernelTypes.MapOf(map) is { Kind: MapKind.Tracker } ||
+            KernelTypes.Ef != null && KernelTypes.Ef.Entities.SelectMany(e => GeneratedProperties(e).Concat(e.RowVersions.Where(IsField))).Any(p => FieldMap(p.OriginalDefinition) == map);
+
         /// <summary>The properties of an entity's keys that EF generates, each once (as the entity has them: of its type, where its class is generic).</summary>
         private static IEnumerable<IPropertySymbol> GeneratedProperties(EfModel.Entity e) =>
             e.Keys.SelectMany(k => k).Where(p => Generated(e, p) && IsField(p)).GroupBy(p => p.OriginalDefinition, SymbolEqualityComparer.Default).Select(g => g.First());

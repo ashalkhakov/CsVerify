@@ -781,8 +781,18 @@ namespace CsVerify.Verifier
                 bases = bases.Append(ContractOf(made));
             }
             c.Inherit(spec != null ? Contract.Read(spec, _compilation) : null, bases.ToList());
+            // (Dafny's default: a member of the program's whose body a call doesn't choose, with no Spec.Modifies,
+            // changes nothing; each body that may answer the call inherits that, and is held to it)
+            if (c.Modifies == null && c.Default == FrameDefault.Inferred && key.DeclaringSyntaxReferences.Length > 0 && IsOverridable(key) &&
+                !c.IsPure && !c.IsTrusted && !c.IsStub && !SpecSymbols.IsOwned(key.ContainingType) && c.Bases.All(SeenWhole))
+            {
+                c.Default = key.MethodKind is MethodKind.PropertySet or MethodKind.EventAdd or MethodKind.EventRemove ? FrameDefault.Self : FrameDefault.Nothing;
+            }
             return c;
         }
+
+        /// <summary>Is the member, and each it overrides, the program's own? A library's member has the contract its stub gives it.</summary>
+        private static bool SeenWhole(Contract c) => c.Method.DeclaringSyntaxReferences.Length > 0 && c.Bases.All(SeenWhole);
 
         /// <summary>The Invoke of a delegate type's [ContractClassFor] class.</summary>
         private IMethodSymbol DelegateContractMethod(IMethodSymbol invoke) =>

@@ -2295,6 +2295,11 @@ namespace CsVerify.Verifier.Boogie
             {
                 return (true, null, p.Source.IsCtor);
             }
+            // (a default frame says nothing of what an operation of EF's writes)
+            if (p.Source.FrameIsDefault && Lowering.WrittenByEf(map))
+            {
+                return (false, null, false);
+            }
             return p.Frame != null && IsObjectState(map) ? (true, p.Frame, false) : (false, null, false);
         }
 
@@ -2441,6 +2446,11 @@ namespace CsVerify.Verifier.Boogie
                     // (what a context tracks is the context's, but for the entities whose columns are written: an entity
                     // in the frame that a context outside it had unchanged (1) may be modified (3) now, with changes to save)
                     if (onlyColumns && map is TrackerState or TrackerUnsaved)
+                    {
+                        continue;
+                    }
+                    // (a default frame says nothing of what an operation of EF's writes: a body that may answer the call may run any)
+                    if (p.Source.FrameIsDefault && Lowering.WrittenByEf(map))
                     {
                         continue;
                     }

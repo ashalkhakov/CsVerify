@@ -77,6 +77,11 @@ namespace CsVerify.Verifier.Boogie
                 l._p.Frame = l.Spec(contract.Modifies, null);
                 l.LentRoots(contract.Modifies);
             }
+            else
+            {
+                l._p.Frame = FrameOf(contract.Default, m);
+                l._p.FrameIsDefault = l._p.Frame != null;
+            }
             if ((SpecSymbols.IsPredicate(m) || isFunction(m) && !Engine.IsOverridable(m)) && contract.PureBody != null)
             {
                 // (a function whose expression is no specification's is of its contract alone, as its callers see it: its
@@ -311,7 +316,23 @@ namespace CsVerify.Verifier.Boogie
             {
                 l._p.AddBaseFrame((b.Method, l.Spec(frame, null)));
             }
+            foreach (var (b, frame) in contract.BaseDefaults.Where(x => contract.Modifies != null || x.Frame != contract.Default))
+            {
+                l._p.AddBaseFrame((b.Method, FrameOf(frame, l._m)));
+            }
         }
+
+        /// <summary>
+        /// The frame of a member that gives no Spec.Modifies, where it isn't the one its code is found to have: no
+        /// object, or its own. (An [Owned] class's objects are framed by their views.)
+        /// </summary>
+        private static KExpr FrameOf(FrameDefault frame, IMethodSymbol m) =>
+            m.ContainingType != null && SpecSymbols.IsOwned(m.ContainingType) ? null : frame switch
+            {
+                FrameDefault.Nothing => KLit.NoObjects,
+                FrameDefault.Self => new KOp("set.of", new KVar("this")),
+                _ => null,
+            };
 
         /// <summary>
         /// A virtual member called on this: where this class (or a base of it) overrides it and nothing below may again

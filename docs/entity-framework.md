@@ -587,8 +587,10 @@ public void Hold(int id)
 - As before a save, nothing may be awaited between the change and the return, but a save: the method's own
   `await db.SaveChangesAsync()`, or an awaited helper whose code saves and writes none of the invariant's columns.
   After any other `await` other code has run, and the entity is no longer known to be valid.
-- A call through an interface after the change may have changed the entity again, for all that is seen of its code:
-  its contract class says it doesn't (`Spec.Modifies(ObjSet.Empty)`).
+- A call through an interface changes an entity only where its contract says it may (`Spec.Modifies`): with none
+  it changes no object ([Object-oriented code](objects.md#object-oriented-code)), so saving through a unit of work
+  behind an interface leaves what was proved before the call as it was. What it does to the context isn't known:
+  it may save, and it may track.
 
 **It is the row's.** The invariant is assumed of a row and proved of a row, so it may read only the entity's own
 columns (CSV1015 on the invariant otherwise): not another entity's through a navigation, which may not be loaded and

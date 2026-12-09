@@ -1659,12 +1659,12 @@ namespace CsVerify.Verifier.Boogie
                         sets[p.Source.Method].UnionWith(_allMaps);
                     }
                 }
-                // (a call that may run an override changes what the member's Spec.Modifies
-                // allows, and without one, anything)
+                // (a call that may run an override not seen changes any map: of its objects' state, what the
+                // member's frame allows, written or default)
                 // (a library member's stub: what it says, unless it may run the program's code)
                 // (a [Pure] stub says it changes nothing, whichever of the library's runs: trusted, like all it says)
                 bool library = p.Source.Method.DeclaringSyntaxReferences.Length == 0 && ContractOf(p.Source.Method) is Contract pc && pc.IsStub;
-                if (Engine.IsOverridable(p.Source.Method) && p.Frame == null &&
+                if (Engine.IsOverridable(p.Source.Method) &&
                     !(library && (ContractOf(p.Source.Method).IsPure || KernelTypes.RunsUserCode != null && !KernelTypes.RunsUserCode(p.Source.Method))))
                 {
                     sets[p.Source.Method].UnionWith(_allMaps);

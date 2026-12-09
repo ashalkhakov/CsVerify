@@ -881,8 +881,17 @@ override only of the program's members, an abstract member's contract from its c
   none; a base's contract names its parameters, which are the override's by position;
 - in its `$wf` procedure, where its own precondition isn't assumed, an override's precondition follows from each
   base's, and its `Spec.Modifies` lies within theirs (CSV1018);
-- a virtual member's procedure modifies what any of its overrides writes, and everything
-  where it has no `Spec.Modifies` (an override not seen may write anything);
+- a member of the program's that may be overridden (an interface's, abstract, virtual) and gives no `Spec.Modifies`
+  has Dafny's default frame, no object (`Contract.Default`, set in `Engine.ContractOf`; `FrameDefault.Self`, its own
+  object, for a setter and an event's accessors); a body that overrides or implements it inherits that frame
+  (`Contract.Inherit`, `Lowering.FrameOf`) and is held to it as to a written one (CSV1017), and one that says more
+  is CSV1018 (`Contract.BaseDefaults`). A member a call may dispatch modifies every map, its frame written or
+  default (a body not seen may write any field of the frame's objects), and its frame conditions keep the objects'
+  state outside the frame; under a default frame, but for the maps EF's own operations write
+  (`KProcedure.FrameIsDefault`, `Lowering.WrittenByEf`: the tracker's, generated keys, row versions), which no
+  frame is asked of. Not a member that overrides or implements a library's, nor a `[Pure]`, a
+  `[Trusted]` or an `[Owned]` class's: those are as their stubs, definitions and views say, and without a frame a
+  virtual member's procedure modifies everything (an override not seen may write anything);
 - `base(...)` in a constructor calls the base class's constructor on `this`; a new object's fields, inherited ones
   too, are their defaults; a constructor ensures the non-nullable fields it sets aren't null.
 

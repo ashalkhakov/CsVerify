@@ -262,11 +262,31 @@ public static class C
             Assert.Contains("CSV1004", r.Errors("Stored"));
         }
 
+        /// <summary>A call through an interface writes what the member's Spec.Modifies allows: with none, nothing (DefaultFrameTests).</summary>
         [Fact]
-        public void VirtualCalls_MayWriteAnything() =>
-            Assert.Equal(new[] { "CSV1004" }, Harness.Verify(Classes + @"
+        public void VirtualCalls_WriteWhatTheirContractAllows()
+        {
+            Assert.Empty(Harness.Verify(Classes + @"
 public interface IAction { void Run(); }
 public static class C { static void M(Counter a, IAction act) { int old = a.Count; act.Run(); Spec.Assert(a.Count == old); } }").Errors("M"));
+            Assert.Equal(new[] { "CSV1004" }, Harness.Verify(Classes + @"
+public interface IAction { void Run(Counter c); }
+[ContractClassFor(typeof(IAction))] internal abstract class ActionContract : IAction { public void Run(Counter c) { Spec.Modifies(ObjSet.Of(c)); } }
+public static class C { static void M(Counter a, IAction act) { int old = a.Count; act.Run(a); Spec.Assert(a.Count == old); } }").Errors("M"));
+            // (whether or not a body that writes is in the program, and nothing outside the frame)
+            var seen = Harness.Verify(Classes + @"
+public interface IAction { void Run(Counter c); }
+[ContractClassFor(typeof(IAction))] internal abstract class ActionContract : IAction { public void Run(Counter c) { Spec.Modifies(ObjSet.Of(c)); } }
+public sealed class Ticking : IAction { public void Run(Counter c) { c.Count = 0; } }
+public static class C
+{
+    static void M(Counter a, IAction act) { int old = a.Count; act.Run(a); Spec.Assert(a.Count == old); }
+    static void Other(Counter a, Counter b, IAction act) { Spec.Requires(a != b); int old = b.Count; act.Run(a); Spec.Assert(b.Count == old); }
+}");
+            Assert.Equal(new[] { "CSV1004" }, seen.Errors("M"));
+            Assert.Empty(seen.Errors("Other"));
+            Assert.Empty(seen.Errors("Run"));
+        }
         /// <summary>The Boogie program of sources that all verify.</summary>
         private static string Boogie(string source)
         {

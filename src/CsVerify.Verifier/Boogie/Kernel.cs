@@ -1213,6 +1213,13 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>An override that states its own precondition: it, and each base's, which must imply it (CSV1018).</summary>
         public List<KExpr> OwnRequires = new List<KExpr>();
         public List<(IMethodSymbol method, List<KExpr> requires)> BaseRequires = new List<(IMethodSymbol, List<KExpr>)>();
+        /// <summary>
+        /// Its frame is the default of a member that gives no Spec.Modifies (Contract.Default), its own or an inherited
+        /// one: of its objects' fields, cells and models. What an operation of EF's writes isn't in it
+        /// (Lowering.WrittenByEf): none is held to a frame, so a member that may run one (any body not seen) may have
+        /// changed any context's.
+        /// </summary>
+        public bool FrameIsDefault;
         /// <summary>A base's Spec.Modifies, which its own must lie within (CSV1018).</summary>
         public List<(IMethodSymbol method, KExpr frame)> BaseFrames = new List<(IMethodSymbol, KExpr)>();
         /// <summary>The roots of the trees it borrows through Spec.Modifies(Own.Tree(x)), over its parameters as on entry.</summary>
