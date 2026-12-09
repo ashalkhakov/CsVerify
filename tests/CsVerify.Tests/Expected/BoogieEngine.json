@@ -943,12 +943,8 @@
       "CSV1013@51"
     ],
     "Holder.Safe@Test.cs:52": [],
-    "If.Keep@Test.cs:21": [
-      "CSV1004@25"
-    ],
-    "If.Mine@Test.cs:28": [
-      "CSV1004@33"
-    ],
+    "If.Keep@Test.cs:21": [],
+    "If.Mine@Test.cs:28": [],
     "If.Twice@Test.cs:14": [
       "CSV1004@18"
     ],
