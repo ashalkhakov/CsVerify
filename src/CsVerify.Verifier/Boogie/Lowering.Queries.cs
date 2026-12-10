@@ -1292,7 +1292,8 @@ namespace CsVerify.Verifier.Boogie
         private KExpr MadeOfEach(IObjectCreationOperation made, List<(ISymbol member, IOperation value)> members, IInvocationOperation through)
         {
             var at = made.Syntax;
-            KExpr Value(IOperation v) => InItsFile(v, () => through != null ? WithInlined(through, null, _ => Spec(v, null)) : Spec(v, null));
+            KExpr Value(IOperation v) => InItsFile(v, () => _inDatabase == 0 && MakesOnly(v) ? MadeIn(v, through)
+                : through != null ? WithInlined(through, null, _ => Spec(v, null)) : Spec(v, null));
             if (_checking > 0 || _side > 0)
             {
                 var some = Declare("t$" + _temps++, made.Type);
@@ -1300,21 +1301,7 @@ namespace CsVerify.Verifier.Boogie
                 Emit(KAssume.Of(NotNull(new KVar(some))));
                 return new KVar(some);
             }
-            if (_lift.Count == 0)
-            {
-                throw new NotTranslated("LINQ: an object made by a lambda that is applied to no element of a comprehension");
-            }
-            var lift = _lift.ToList();
-            var one = LinqMapTerm("Ref");
-            // (the index of each: an object is of one)
-            var index = lift.Select(_ => (KExpr)new KVar(LinqMap("[Ref]int", lifted: true))).ToList();
-            KExpr before = _madeAllocated ?? new KVar("$Alloc");
-            KExpr fresh = AndAlso(NotNull(one), Not(Sel(before, one)));
-            for (int k = 0; k < lift.Count; k++)
-            {
-                fresh = AndAlso(fresh, Eq(Sel(index[k], one), lift[k].atom));
-            }
-            ShapeFact(fresh, at);
+            var one = NewOfEach(at);
             if (KernelTypes.Ef?.EntityOf(made.Type) is EfModel.Entity entity)
             {
                 ShapeFact(Isa(one, entity), at);
@@ -1333,6 +1320,31 @@ namespace CsVerify.Verifier.Boogie
                     ShapeFact(Eq(new KField { Field = f, Instance = one, OnThis = false, At = _decl, InstanceAt = _decl }, Default(FieldType(f))), at);
                 }
             }
+            return one;
+        }
+
+        /// <summary>
+        /// A new object of each index a lambda is applied under: a map of them, different at different indices, none
+        /// null, none allocated before (nor made before it in this comprehension). What is allocated after is what
+        /// was and these, each the object of its indices (MadeAreAllocated writes it).
+        /// </summary>
+        private KExpr NewOfEach(SyntaxNode at)
+        {
+            if (_lift.Count == 0)
+            {
+                throw new NotTranslated("LINQ: an object made by a lambda that is applied to no element of a comprehension");
+            }
+            var lift = _lift.ToList();
+            var one = LinqMapTerm("Ref");
+            // (the index of each: an object is of one)
+            var index = lift.Select(_ => (KExpr)new KVar(LinqMap("[Ref]int", lifted: true))).ToList();
+            KExpr before = _madeAllocated ?? new KVar("$Alloc");
+            KExpr fresh = AndAlso(NotNull(one), Not(Sel(before, one)));
+            for (int k = 0; k < lift.Count; k++)
+            {
+                fresh = AndAlso(fresh, Eq(Sel(index[k], one), lift[k].atom));
+            }
+            ShapeFact(fresh, at);
             // (allocated after: what was, and these, each the object of its index)
             var r = new KVar("r$");
             var of = lift.Select((b, k) => (index: b.atom, value: (KExpr)Sel(index[k], r))).ToList();
@@ -1353,6 +1365,45 @@ namespace CsVerify.Verifier.Boogie
                 _lift = lift;
             }
             _madeAllocated = after;
+            return one;
+        }
+
+        /// <summary>
+        /// The object a member's value makes (MakesOnly), of each object a lambda makes: a class of the program's, made
+        /// as the lambda's own is; a library's collection, a new one of which its constructor's contract holds.
+        /// </summary>
+        private KExpr MadeIn(IOperation value, IInvocationOperation through)
+        {
+            if (CollectionMade(value) is not var (constructor, arguments))
+            {
+                var inner = (IObjectCreationOperation)Unconverted(value);
+                return MadeOfEach(inner, MembersMade(inner, out _), through);
+            }
+            var at = value.Syntax;
+            var type = (INamedTypeSymbol)constructor.ContainingType;
+            foreach (var m in ModelsOf(type))
+            {
+                _p.Models[m.Name] = m;
+            }
+            // (the contract as the constructor's own procedure has it, of this collection's type arguments: Signature)
+            var signature = Signature(constructor, _contractOf(constructor.OriginalDefinition), _isFunction, _literal, _contractOf);
+            var given = new Dictionary<string, KExpr>();
+            for (int k = 0; k < arguments.Count && k < constructor.Parameters.Length; k++)
+            {
+                given[Local(constructor.Parameters[k])] = Spec(arguments[k], null);
+            }
+            var one = NewOfEach(at);
+            given["result"] = one;
+            ShapeFact(AndAlso(new KOp("$coll", one), Not(new KOp("$arr", one))), at);
+            KExpr Here(KExpr clause) => clause.Rewrite(x => x is KVar v && given.TryGetValue(v.Name, out var held) ? held : null);
+            foreach (var requires in signature.Requires)
+            {
+                CheckPrecondition(Here(requires.Expr), requires.At.ToString(), at, type.Name);
+            }
+            foreach (var ensures in signature.Ensures)
+            {
+                ShapeFact(Here(ensures.Expr), at);
+            }
             return one;
         }
 

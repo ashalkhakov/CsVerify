@@ -885,7 +885,44 @@ namespace CsVerify.Verifier.Boogie
                 locals = ls;
                 body = value;
             }
-            if (Unconverted(body) is not IObjectCreationOperation { Constructor: { } ctor } oc || !IsClass(oc.Type) || IsCollection(oc.Type))
+            if (Unconverted(body) is not IObjectCreationOperation oc || MembersMade(oc, out var unkept) is not { } members)
+            {
+                return null;
+            }
+            // (a value that makes an object in turn, MakesOnly: where the reader makes the objects, MadeOfEach)
+            bool nested = _inDatabase == 0;
+            if (!unkept.All(v => InItsFile(v, () => Pure(v, null, 0)) || nested && MakesOnly(v)))
+            {
+                return null;
+            }
+            // (each value pure, as a lambda's body is: the call's arguments and its locals' values too; LINQ to Objects'
+            // may call a library's method of scalars, QuietLibraryCall)
+            _quietCalls += _inDatabase == 0 ? 1 : 0;
+            try
+            {
+                var read = locals.Select(x => x.value).Concat(through?.Arguments.Select(a => a.Value) ?? Enumerable.Empty<IOperation>());
+                if (!read.All(v => Pure(v, null, 0)) || !members.All(m => InItsFile(m.value, () => Pure(m.value, null, 0)) || nested && MakesOnly(m.value)))
+                {
+                    return null;
+                }
+            }
+            finally
+            {
+                _quietCalls -= _inDatabase == 0 ? 1 : 0;
+            }
+            return (oc, members, through);
+        }
+
+        /// <summary>
+        /// What an object creation gives the new object's members, where it runs nothing else: a positional record's
+        /// constructor, each property its argument; or a constructor that runs only its class's initializers
+        /// (InitializersRun) with an initializer of auto-properties, each what that sets it to, else what its own
+        /// initializer does. unkept: the initializers' values of members the kernel doesn't keep. Null for any other.
+        /// </summary>
+        private List<(ISymbol member, IOperation value)> MembersMade(IObjectCreationOperation oc, out List<IOperation> unkept)
+        {
+            unkept = new List<IOperation>();
+            if (oc.Constructor is not { } ctor || !IsClass(oc.Type) || IsCollection(oc.Type))
             {
                 return null;
             }
@@ -913,16 +950,16 @@ namespace CsVerify.Verifier.Boogie
                     members.Add((ip, v));
                 }
                 // (a member's own initializer runs first: its value, where the object's initializer sets nothing else;
-                // of a member the kernel doesn't keep, only that it is a function)
+                // of a member the kernel doesn't keep, or one set again, only that it runs nothing more)
                 foreach (var (member, own) in run)
                 {
                     if (IsField(member) && !members.Any(m => SymbolEqualityComparer.Default.Equals(m.member.OriginalDefinition, member.OriginalDefinition)))
                     {
                         members.Add((member, own));
                     }
-                    else if (!InItsFile(own, () => Pure(own, null, 0)))
+                    else
                     {
-                        return null;
+                        unkept.Add(own);
                     }
                 }
             }
@@ -930,22 +967,56 @@ namespace CsVerify.Verifier.Boogie
             {
                 return null;
             }
-            // (each value pure, as a lambda's body is: the call's arguments and its locals' values too; LINQ to Objects'
-            // may call a library's method of scalars, QuietLibraryCall)
-            _quietCalls += _inDatabase == 0 ? 1 : 0;
+            return members;
+        }
+
+        /// <summary>
+        /// Does a value make an object and nothing else? A class of the program's by a creation that runs nothing else
+        /// (MembersMade), each member's value a function or such a value in turn; or a library's collection by a
+        /// constructor that has a contract, of arguments that are functions (CollectionMade).
+        /// </summary>
+        private bool MakesOnly(IOperation value, int depth = 0)
+        {
+            // (a class whose initializer makes one of its own never finishes)
+            if (depth > 4)
+            {
+                return false;
+            }
+            // (nothing here may throw unseen: a library's call of scalars is a function only where a selector's value is read)
+            int quiet = _quietCalls;
+            _quietCalls = 0;
             try
             {
-                var read = members.Select(m => m.value).Concat(locals.Select(x => x.value)).Concat(through?.Arguments.Select(a => a.Value) ?? Enumerable.Empty<IOperation>());
-                if (!read.All(v => InItsFile(v, () => Pure(v, null, 0))))
+                bool Function(IOperation v) => InItsFile(v, () => Pure(v, null, 0));
+                if (CollectionMade(value) is var (_, arguments))
                 {
-                    return null;
+                    return arguments.All(Function);
                 }
+                return Unconverted(value) is IObjectCreationOperation oc && MembersMade(oc, out var unkept) is { } members &&
+                       members.Select(m => m.value).Concat(unkept).All(v => Function(v) || MakesOnly(v, depth + 1));
             }
             finally
             {
-                _quietCalls -= _inDatabase == 0 ? 1 : 0;
+                _quietCalls = quiet;
             }
-            return (oc, members, through);
+        }
+
+        /// <summary>
+        /// A library's collection made by a constructor that has a contract, new List&lt;T&gt;(), or by [] where C# makes
+        /// it with one: the constructor and its arguments. Null for any other value.
+        /// </summary>
+        private (IMethodSymbol constructor, List<IOperation> arguments)? CollectionMade(IOperation value)
+        {
+            bool ByContract(IMethodSymbol c) => _contractOf?.Invoke(c.OriginalDefinition) is Contract { IsStub: true };
+            switch (Unconverted(value))
+            {
+                case IObjectCreationOperation { Initializer: null, Constructor: { } c } oc when IsCollection(oc.Type) && ByContract(c) && oc.Arguments.All(a => a.Parameter.RefKind == RefKind.None):
+                    return (c, oc.Arguments.OrderBy(a => a.Parameter.Ordinal).Select(a => a.Value).ToList());
+                case ICollectionExpressionOperation { Elements.Length: 0, ConstructMethod: { MethodKind: MethodKind.Constructor, Parameters.Length: 0 } c } ce when IsCollection(ce.Type) && ByContract(c):
+                    return (c, new List<IOperation>());
+                default:
+                    return null;
+            }
         }
 
         /// <summary>

@@ -634,10 +634,15 @@ applications are checked, at an arbitrary element on a path of its own, the lamb
 object, so what its body must show is shown of the element it was given. A constructor that runs only initializers
 (`InitializersRun`) is one nobody wrote, or an empty one, of the class and of each base the program declares, as
 `ImplicitConstructor` reads it where the object is made by a statement: a member the object's initializer doesn't
-set is its own initializer's value where it has one, and its type's default where it has none. Each such value is
-a function (`Pure`), so a class with an initializer that makes an object (`= new List<T>()`, `= []`), or with a
-constructor that has a body, isn't read so: its lambda is a delegate the library calls, which may change anything
-and gives elements nothing is known of. The hand-written case for `Select` is a
+set is its own initializer's value where it has one, and its type's default where it has none. A value is a
+function (`Pure`), or it makes an object and nothing else (`MakesOnly`), written in the lambda or in the class: a
+class of the program's by such a creation in turn, which is made as the lambda's own object is (`MadeIn`, a second
+map of objects, each outside what was allocated and what the comprehension made before it); or a library's
+collection by a constructor that has a contract (`new List<T>()`, and `[]` where C# makes it with one), a new
+object of which the contract's postconditions hold and its preconditions are checked. A class with a constructor
+that has a body, or an initializer that calls what writes, makes an array or copies a collection, isn't read so:
+its lambda is a delegate the library calls, which may change anything and gives elements nothing is known of. In
+a database query's `Select` (`MadeSequence`) a value that makes an object isn't read either. The hand-written case for `Select` is a
 database query's only.
 
 **Groups and sequences as values.** A group (`IGrouping`, Boogie's `int`) is a value with a key, a length and

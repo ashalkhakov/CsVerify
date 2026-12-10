@@ -323,7 +323,8 @@ of auto-properties) makes a new object
 of each element it is applied to, in any member read so: `Select`, a `Zip`'s or a `Join`'s result selector, a
 `Select` inside a `SelectMany`'s lambda. The objects are different, none is one there was before, and each has the
 values the lambda gave it; a member it doesn't set has its own initializer's value (`public int Kind { get; set; } = 3;`),
-or its default. With another lambda, or another source, the call is a library call as before.
+or its default. A value that makes an object makes a new one of each: `public List<int> Items { get; } = new();` is
+an empty list of each object's own, by `List<T>`'s constructor's contract. With another lambda, or another source, the call is a library call as before.
 
 A lambda may ask a collection (`x => known.Contains(x)`, `x => names.ContainsKey(x)`: a function of the collection
 and the value) and may state a precondition (`x => { Spec.Requires(x > 0); return 10 / x; }`), which is checked

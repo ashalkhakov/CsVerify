@@ -407,13 +407,26 @@ public static class M
         public void AnObjectALambdaMakes_HasWhatItsClassesInitializersGiveIt()
         {
             // (a constructor nobody wrote runs its class's initializers, and its base's: a member the object's
-            // initializer doesn't set is its own initializer's value, where that is a function, else its default. A
-            // class whose initializer makes an object, or whose base's constructor has a body, isn't read so: the
-            // lambda is some code, and nothing is known of what it gives or leaves)
+            // initializer doesn't set is its own initializer's value, where that is a function, else its default. An
+            // initializer that makes an object makes one of each: a class of the program's as the lambda's own is
+            // made, a library's collection by its constructor's contract. A class whose base's constructor has a
+            // body, or whose initializer calls what writes, isn't read so: the lambda is some code, and nothing is
+            // known of what it gives or leaves)
             var r = Harness.Verify(@"using System.Collections.Generic; using System.Linq;
 public class Tagged { public int Kind { get; set; } = 3; public string Name { get; set; } = """"; }
 public sealed class Item : Tagged { public int V { get; set; } public int Weight { get; set; } = 2 * 5; public int W { get; set; } private readonly object gate = new object(); }
 public sealed class Bag { public int V { get; set; } public List<int> Items { get; } = new List<int>(); }
+public sealed class Part { public int N { get; set; } public int Kind { get; set; } = 7; }
+public sealed class Crate
+{
+    public int V { get; set; }
+    public Part Part { get; set; } = new Part();
+    public HashSet<int> Seen { get; } = new HashSet<int>();
+    public List<int> More { get; set; } = [];
+    public List<int> Sized { get; set; } = new List<int>(4);
+}
+public static class Clock { public static int Ticks; public static int Next() { Spec.Modifies(ObjSet.Empty); Ticks = 1; return 1; } }
+public sealed class Stamped { public int V { get; set; } public int At { get; } = Clock.Next(); }
 public class Counted { public static int Made; public Counted() { Made = 1; } }
 public sealed class Tally : Counted { public int V { get; set; } }
 public static class I
@@ -437,11 +450,39 @@ public static class I
         Spec.Assert(items[0].Kind == 0);
     }
     public static int First(List<int> xs) { Spec.Requires(xs.Count > 0); Spec.Ensures<int>(v => v == 3); return xs.Select(x => new Item { V = x }).First().Kind; }
-    public static void MakesMore(List<int> xs)
+    public static void MakesMore(List<int> xs, List<int> old)
     {
-        Spec.Requires(xs.Count == 1 && xs[0] == 4);
+        Spec.Requires(xs.Count == 2 && xs[0] == 4);
         var bags = xs.Select(x => new Bag { V = x }).ToList();
-        Spec.Assert(bags.Count != 1 || bags[0] == null || bags[0].V == 4);
+        Spec.Assert(bags[0].V == 4 && bags[0].Items != null && bags[0].Items.Count == 0);
+        Spec.Assert(bags[0].Items != bags[1].Items && bags[0].Items != old);
+    }
+    public static void OneList(List<int> xs)
+    {
+        Spec.Requires(xs.Count == 2);
+        var bags = xs.Select(x => new Bag { V = x }).ToList();
+        Spec.Assert(bags[0].Items == bags[1].Items);
+    }
+    public static void Inside(List<int> xs)
+    {
+        Spec.Requires(xs.Count == 2 && xs[1] == 6);
+        var crates = xs.Select(x => new Crate { V = x }).ToList();
+        var c = crates[1];
+        Spec.Assert(c.V == 6 && c.Part != null && c.Part.Kind == 7 && c.Part.N == 0 && c.Part != crates[0].Part);
+        Spec.Assert(c.Seen != null && !c.Seen.Contains(3) && c.More != null && c.More.Count == 0 && c.Sized.Count == 0);
+    }
+    public static void Written(List<int> xs)
+    {
+        Spec.Requires(xs.Count == 1 && xs[0] == 2);
+        var crates = xs.Select(x => new Crate { V = x, Part = new Part { N = x + 1 } }).ToList();
+        Spec.Assert(crates[0].Part.N == 3 && crates[0].Part.Kind == 7);
+    }
+    public static void CallsWhatWrites(List<int> xs)
+    {
+        Spec.Requires(xs.Count == 1);
+        int ticks = Clock.Ticks;
+        var ss = xs.Select(x => new Stamped { V = x }).ToList();
+        Spec.Assert(Clock.Ticks == ticks);
     }
     public static void RunsABody(List<int> xs)
     {
@@ -451,10 +492,11 @@ public static class I
         Spec.Assert(Counted.Made == made);
     }
 }");
-            Verifies(r, "I.Values", "I.Set", "I.First");
+            Verifies(r, "I.Values", "I.Set", "I.First", "I.MakesMore", "I.Inside", "I.Written");
             Assert.Equal(new[] { "CSV1004" }, r.Errors("I.NotItsDefault"));
-            Assert.Equal(new[] { "CSV1004" }, r.Errors("I.MakesMore"));
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("I.OneList"));
             Assert.Equal(new[] { "CSV1004" }, r.Errors("I.RunsABody"));
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("I.CallsWhatWrites"));
         }
 
         [Fact]

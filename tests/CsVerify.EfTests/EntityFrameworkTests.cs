@@ -3065,6 +3065,7 @@ public sealed class Seeder
             // made of the sequence where it is given is read as one held by a local is
             const string seeder = @"using Microsoft.EntityFrameworkCore.Metadata.Builders;
 public class Voucher { public long Id { get; set; } public Guid Reference { get; set; } public string Text { get; set; } = """"; }
+public class Batch { public long Id { get; set; } public string Name { get; set; } = """"; public List<Voucher> Vouchers { get; set; } = new(); }
 public sealed class VoucherConfiguration : IEntityTypeConfiguration<Voucher>
 {
     public void Configure(EntityTypeBuilder<Voucher> builder)
@@ -3077,6 +3078,7 @@ public sealed class VoucherConfiguration : IEntityTypeConfiguration<Voucher>
 public sealed class Store : DbContext
 {
     public DbSet<Voucher> Vouchers { get; set; } = null!;
+    public DbSet<Batch> Batches { get; set; } = null!;
     protected override void OnModelCreating(ModelBuilder b) => b.ApplyConfiguration(new VoucherConfiguration());
 }
 public sealed class Seeder
@@ -3093,15 +3095,17 @@ public sealed class Seeder
     public void OfAList(List<string> texts) => store.Vouchers.AddRange(texts.Select(t => new Voucher { Text = t }).ToList());
     public void One(string text) => store.Vouchers.Add(new Voucher { Text = text });
     public void Referenced(List<Guid> references) => store.Vouchers.AddRange(references.Select(r => new Voucher { Reference = r }));
+    public void Batches(List<string> names) => store.Batches.AddRange(names.Select(n => new Batch { Name = n }));
 }";
             var r = VerifyEf(seeder);
-            foreach (var ok in new[] { "Later", "Now", "OfInts", "OfAList", "One" })
+            // (a collection navigation's initializer makes a new list of each entity, empty: nothing comes along)
+            foreach (var ok in new[] { "Later", "Now", "OfInts", "OfAList", "One", "Batches" })
             {
                 Assert.True(r.Errors(ok).Length == 0, r.Explain(ok));
             }
             Assert.Equal(new[] { "CSV1033" }, r.Errors("Referenced"));
             // (each is read, not left out: no "is not verified")
-            foreach (var read in new[] { "Later", "Now", "OfInts", "OfAList", "Referenced" })
+            foreach (var read in new[] { "Later", "Now", "OfInts", "OfAList", "Referenced", "Batches" })
             {
                 Assert.DoesNotContain(r.Methods.Single(m => m.Name.EndsWith("." + read)).Diagnostics, d => d.Id == "CSV1902");
             }

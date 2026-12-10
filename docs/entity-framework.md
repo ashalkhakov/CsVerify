@@ -358,8 +358,9 @@ where they are called, before other code runs, so what the caller says of an ent
 element: every one added, none null, and none of a key or alternate key value the context tracks or another element
 has (CSV1033), which keys still to be generated never are (`Spec.Forall(0, xs.Count, i => xs[i] != null && xs[i].Id == 0)`; elements a
 `Select` makes there, `xs.Select(x => new T { ... })`, are new, and what the initializer doesn't set is what the class's
-own initializer gives it, `public string Text { get; set; } = "";`, or its default; a list made of them where it is
-given, `AddRange(xs.Select(...).ToList())`, is read as one a local holds).
+own initializer gives it, `public string Text { get; set; } = "";`, or its default: a collection navigation's
+`= new List<T>()` is a new empty list of each, so nothing comes along; a list made of them where it is given,
+`AddRange(xs.Select(...).ToList())`, is read as one a local holds).
 
 **Generated keys.** Which properties EF generates is its model's to say: a property of the key or of an alternate key
 with `ValueGenerated.OnAdd` that is no foreign key's (an integer or `Guid` key by convention, one with
