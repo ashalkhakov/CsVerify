@@ -101,16 +101,13 @@ namespace CsVerify.Verifier.Boogie
         private void Statement(KStmt s, List<MExpr> decreases)
         {
             // (in its constructor, an object nobody was handed is nobody else's: no code called changes any of it. One
-            // that is given this, a receiver or an argument, was handed it just before, Built)
+            // that is given this, a receiver or an argument, was handed it just before, Built. Its fields are after
+            // the statement what they were in the heap before it: one frame of that heap, whatever their number)
             if (!_keepingOwn && s is KCall or KInvoke or KHavocAll or KNewObj { Ctor: not null } && OwnFields() is { Count: > 0 } mine)
             {
-                var kept = mine.Select(f =>
-                {
-                    var was = "own$" + _own++;
-                    _p.AddLocal(KLocal.Of(was, TypeOf(FieldType(f))));
-                    Emit(MAssign.Of(was, Sel(FieldMap(f), new MVar("this"))));
-                    return (map: FieldMap(f), was);
-                }).ToList();
+                var was = "own$" + _own++;
+                _p.AddLocal(KLocal.Of(was, HeapType));
+                Emit(MAssign.Of(was, new MVar(HeapVar)));
                 _keepingOwn = true;
                 try
                 {
@@ -120,11 +117,9 @@ namespace CsVerify.Verifier.Boogie
                 {
                     _keepingOwn = false;
                 }
-                foreach (var (map, was) in kept)
-                {
-                    var same = Eq(Sel(map, new MVar("this")), new MVar(was));
-                    Emit(MAssume.Of(_p.ThisEscapes ? Implies(Not(new MVar(BuiltFlag)), same) : same));
-                }
+                var same = new MOp(ObjectKept, new MExpr[] { new MVar(was), new MVar("this") }
+                    .Concat(mine.Select(FieldMap).OrderBy(x => x, System.StringComparer.Ordinal).Select(x => (MExpr)new MLit(x))).ToArray());
+                Emit(MAssume.Of(_p.ThisEscapes ? Implies(Not(new MVar(BuiltFlag)), same) : same));
                 return;
             }
             switch (s)

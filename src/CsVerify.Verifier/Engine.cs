@@ -1585,7 +1585,7 @@ namespace CsVerify.Verifier
                 // (a method whose translation Boogie doesn't type check: left out, as one that doesn't translate is, and
                 // the rest translated again, its callers left out too. An error outside every method's: all fail, below)
                 var typing = System.Diagnostics.Stopwatch.StartNew();
-                var errors = Boogie.BoogieRunner.TypeErrors(translator.Text)
+                var errors = Boogie.BoogieRunner.TypeErrors(translator.Text).Concat(translator.HeapErrors)
                     .Select(e => (e.message, result: translator.Spans.FirstOrDefault(s => s.from <= e.line && e.line <= s.to).result)).ToList();
                 typeCheck += typing.ElapsedMilliseconds;
                 // (CSVERIFY_TRACE_BPL: the program as it was where it didn't type check, to debug a translation)

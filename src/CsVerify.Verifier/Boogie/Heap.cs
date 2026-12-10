@@ -534,17 +534,22 @@ namespace CsVerify.Verifier.Boogie
                     {
                         steps.Head = head;
                         p.Source.AddLocal(KLocal.Of($"as{head}$Alloc", "[Ref]bool"));
-                        foreach (var (map, type) in atomic)
+                        foreach (var (map, _) in atomic)
                         {
                             steps.AddMap(map);
-                            p.Source.AddLocal(KLocal.Of($"as{head}{map}", "[Ref]" + type));
+                        }
+                        // (the fields' values then: the heap's, kept)
+                        var kept = Variables(atomic.Select(a => a.map)).Select(of => (of, copy: Kept($"as{head}", of))).ToList();
+                        foreach (var (_, copy) in kept)
+                        {
+                            p.Source.AddLocal(KLocal.Of(copy.name, copy.type));
                         }
                         foreach (var b in into)
                         {
                             b.AddStmt(MAssign.Of($"as{head}$Alloc", new MVar("$Alloc")));
-                            foreach (var (map, _) in atomic)
+                            foreach (var (of, copy) in kept)
                             {
-                                b.AddStmt(MAssign.Of($"as{head}{map}", new MVar(map)));
+                                b.AddStmt(MAssign.Of(copy.name, new MVar(of)));
                             }
                         }
                     }
@@ -565,7 +570,10 @@ namespace CsVerify.Verifier.Boogie
                             continue;
                         }
                         fixedFrame.Maps.Add(map);
-                        p.Source.AddLocal(KLocal.Of($"fx{head}{map}", "[Ref]" + TypeOf(FieldType(f))));
+                    }
+                    foreach (var (name, type) in fixedFrame.Maps.Select(map => Kept($"fx{head}", map)).Distinct().ToList())
+                    {
+                        p.Source.AddLocal(KLocal.Of(name, type));
                     }
                     if (fixedFrame.Maps.Count > 0 && hInto.Count > 0)
                     {

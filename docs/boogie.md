@@ -77,8 +77,8 @@ CSV1006) and the measure's value; on each edge back to a head, the measure gone 
 result not null and each postcondition well-defined and holding (CSV1002). A callee's requires and measure are its
 contract lowered over its parameters, given the arguments.
 
-**Heap** gives memory Dafny's encoding: an array write is an update of its element type's map, a field write one of
-the field's map (`KMapUpdate`); an array allocation is a reference not allocated before, of the length, then
+**Heap** gives memory Dafny's encoding: an array write is an update of its element type's map, a field write an
+update of the heap at the object and the field (`KMapUpdate`); an array allocation is a reference not allocated before, of the length, then
 allocated, with its elements the default or the initializer's; `new C(...)` allocates an object the same way, sets its
 fields to their defaults and calls the constructor on it. What a procedure writes is what it modifies; a field it
 writes only at the object its constructor builds, or at objects it allocates, keeps its value at every other object.
@@ -86,8 +86,14 @@ It also gives each loop its frame: what none of its statements may write is as i
 (below, "A loop keeps what it doesn't write").
 
 **What the heap holds is allocated.** A reference held in a field, an array's cell or a collection's model, of an
-allocated object, is null or allocated, in every state: a field's by `GoodField` (a `free requires` at entry, a
-`free ensures` of whatever modifies its map); a cell's and a model's row by `$held.K(map, $Alloc)`, a predicate an
+allocated object, is null or allocated, in every state. A field's by the heap's own predicate, `$there.heap(h, a)`
+of a heap and what is allocated with it (Dafny's good heap, whose `alloc` is a field of it; here `$Alloc` is a map
+beside it still): it is in `$Heap`'s `where` clause, so known at entry, after each call that writes the heap and
+at each loop head, and one axiom for each reference field unfolds it where the field is read
+(`$there.heap(h, a) && a[o] && f(h, o) != null ==> a[f(h, o)]`, triggered by the predicate and the read). A
+procedure's text has no line for it. What an `[Owns]` field holds is in its container's tree the same way
+(`$trees.heap(h, a, root)`, one line at entry and one of what writes such a field or the roots). A cell's and a
+model's row by `$held.K(map, $Alloc)`, a predicate an
 axiom unfolds (`$held.int(m, a) && a[o] ==> m[o][j] == null || a[m[o][j]]`). The second is said where a delegate's
 frame may ask it: in a procedure that speaks of a delegate in a state (`$preS`, `$postS`, `$readsS`, `$frame`,
 itself or in the contract of what it calls), at entry, after each call and at each loop head. So what a list held
@@ -310,15 +316,57 @@ checks its sizes aren't negative (CSV1003) and fills its initializer's cells.
 `object`, with no virtual members or interfaces but `IEquatable<C>` of itself or a base and a library's outside
 `System` (a referenced project's: its members are the class's own methods, checked against the interface's contract,
 which for a library's is none), and none of CsVerify's attributes: not `[Owned]`, no `[Invariant]`,
-no locks or atomics) is a `Ref`, as an array is. Each of its fields and auto-properties is a map `$F.C.f: [Ref]T`
-(Dafny's heap encoding); a static field is the map's value at `null`, the one object no reference aliases. The map
-of a field whose type has a range (an integer; a decimal; a `DateTime`'s or a `TimeSpan`'s ticks), or is a struct
-with such a part (a nullable struct's value's too), has a `where` clause keeping every value in it; one of a data
-type's says each value is null or one of the type's cases, by its tag.
-Each map of the heap has a declaration in the engine (`HeapMap`: what it is of, a field, arrays' cells, a collection's
-model, EF's tracker; the types of its indices after the object; its values' type), made where the map is named. A pass
-that asks whether a name is a field's map or the cells', or what a model's row is, asks the declaration.
-- `o.f` reads `$F.C.f[o]`, and `o.f = v` writes it, each asserting `o != null` first (CSV1013; `this` needs none).
+no locks or atomics) is a `Ref`, as an array is. Its fields and auto-properties are in the heap, which is Dafny's:
+one variable, `$Heap`, each object's fields to their values, boxed (Dafny's `[ref][Field]Box`). A field is a constant,
+`const unique $F.C.f: Field`; its value at an object is `$Unbox(read($Heap, o, $F.C.f)): T`, and a write is
+`$Heap := update($Heap, o, $F.C.f, $Box(v))`, after which the heap is a good one (`assume $IsGoodHeap($Heap)`). A
+static field is the field's value at `null`, the one object no reference aliases. A field whose type has a range (an
+integer; a decimal; a `DateTime`'s or a `TimeSpan`'s ticks), or is a struct with such a part (a nullable struct's
+value's too), has Dafny's type axiom, which keeps its value in the range in every good heap; one of a data type's
+says each value is null or one of the type's cases, by its tag:
+
+```boogie
+const unique $F.Account.Balance: Field;
+axiom (forall $h: Heap, o: Ref :: { read($h, o, $F.Account.Balance) }
+  $IsGoodHeap($h) ==> -2147483648 <= ($Unbox(read($h, o, $F.Account.Balance)): int) && ... <= 2147483647);
+```
+
+To the solver a heap is a value of its own, and its cells are one array. Dafny has Boogie write its maps as
+functions with the two axioms of select and store (`/typeEncoding:a`, no theory of arrays), so its heap is no array
+of the solver's: nothing decides which of two heaps are equal. That is kept: `Heap` is a type of its own. But the two
+axioms are matched to a depth, and read through a chain of sixty stores a field's value is lost (a method that sets
+sixty fields can't prove the first one's value; Dafny raises the solver's threshold, `smt.qi.eager_threshold`, and has
+the limit further out), where a constructor of a class of many fields writes more. So a heap's cells are an array of
+the theory, which decides select and store at any depth:
+
+```boogie
+type Heap;
+function $cells(h: Heap): [Ref, Field]Box;
+function {:inline} read(H: Heap, r: Ref, f: Field): Box { $cells(H)[r, f] }
+function update(H: Heap, r: Ref, f: Field, v: Box): Heap;
+axiom (forall h: Heap, r: Ref, f: Field, v: Box :: { update(h, r, f, v) } $cells(update(h, r, f, v)) == $cells(h)[r, f := v]);
+```
+
+An array of cells is an argument of no function and a value in no other array, so the theory makes no question of
+which two are equal. (With `Heap` itself an array, `[Ref][Field]Box`, it did: a heap is an argument of predicates and
+functions, `$IsGoodHeap`, `$HeapSucc`, every function that reads a field; for each two heaps of a body that differ the
+theory made an object they differ at, whose fields were then read in every heap, and a proof that fails ran until
+its time was up. Turning the theory's extensionality off stops that, and with it the proofs that two multisets or
+two sequences are equal because they hold the same.) An object's fields together are `$fields(h, o)`, equal in two
+heaps where the object is as it was; `$cells(h)[o, f] == $at($fields(h, o), f)`, said where either is a term.
+
+`$HeapSucc` is transitive through an anchor (`{ $IsHeapAnchor(a), $HeapSucc(a, b), $HeapSucc(b, c) }`): Dafny's
+frame axiom of a function asks it of an anchor and a later heap only, and of every three of a hundred heaps written
+one after another the axiom was a million instances.
+
+So a program's declarations grow with its fields, and a procedure's text doesn't: it modifies `$Heap`, however many
+fields it or what it calls may write. (With a map for each field, each procedure named every map it might write and
+framed each: a program of 1,500 fields and 2,000 procedures was 450 MB of text.) The arrays' cells, the collections'
+models and EF's tracker are maps of their own still, a fixed few.
+Each field and each of those maps has a declaration in the engine (`HeapMap`: what it is of, a field, arrays' cells, a
+collection's model, EF's tracker; the types of its indices after the object; its values' type), made where it is
+named. A pass that asks whether a name is a field's or the cells', or what a model's row is, asks the declaration.
+- `o.f` reads the heap at `o` and `$F.C.f`, and `o.f = v` updates it, each asserting `o != null` first (CSV1013; `this` needs none).
 - A field of non-nullable type is never null once its object is built: each write asserts it (CSV1014), each read
   assumes it (but `this`'s, in its constructor; and but an EF entity's reference navigation, which EF sets, to the
   row it loads or to nothing: [Entity Framework](entity-framework.md)), and a constructor asserts at each return that it set it (CSV1014),
@@ -367,7 +415,7 @@ keeps a local `perm: [Ref]bool`, the objects whose views it holds:
 
 A call changes an `[Owned]` object's fields only where it holds the view: `this`, the views it gets, and objects it
 makes. So a procedure that writes such a field ensures it unchanged at every other object allocated before:
-`free ensures (forall o: Ref :: old($Alloc[o]) && o != this && o != p$v ==> $F.C.f[o] == old($F.C.f[o]))`. Its
+`free ensures (forall o: Ref, f: Field :: { read($Heap, o, f) } f == $F.C.f && old($Alloc[o]) && o != this && o != p$v ==> read($Heap, o, f) == read(old($Heap), o, f))`. Its
 preconditions are checked well-defined with the views' invariants assumed, as at entry. `v.Obj.Value` in a
 specification is the view's object. `Own.ToAcc` and `Own.FromAcc` change nothing here: a view and `Spec.Acc` are one
 permission.
@@ -508,7 +556,9 @@ contract alone. An ordinary function may call one over a predicate.
 `{:builtin "fp.add RNE"}`), `==` is IEEE's (`fp.eq`: NaN isn't itself, -0.0 is 0.0), `<` and the rest are false at
 NaN, a literal is its bits (`$fp.bits32(1065353216bv32)`). An integer converts through the reals (`(_ to_fp 8 24) RNE`
 of `real(i)`), a float to the other float type rounds; a float cast to an integer type truncates and must fit, not
-NaN, infinite or out of range (CSV1010), its value then `int(fp.to_real(trunc(x)))`. `float.IsNaN` and the other tests
+NaN, infinite or out of range (CSV1010), its value then the number of SMT-LIB's conversion to a bit-vector of the
+type's width (`fp.to_sbv`, `fp.to_ubv`, toward zero), not `int(fp.to_real(trunc(x)))`: of a float's real value the
+solver reasons through rationals, and the same proof took it 6 seconds or more than 5 minutes by its random seed. `float.IsNaN` and the other tests
 are Z3's, `Math.Abs`, `Sqrt`, `Floor`, `Ceiling`, `Truncate`, `Round` (to even), `FusedMultiplyAdd` exact, `Min` and
 `Max` .NET's (NaN if either is; -0.0 below 0.0); `Sin`, `Exp` and the like are values not known. `%` is C's `fmod`: IEEE's
 remainder (`fp.rem`) moved by `|y|` to `x`'s sign where it differs, which is exact. Fields, records and arrays of floats hold them as they are (`$E.Single`,
@@ -752,10 +802,12 @@ elements, members, keys and values, and an allocated array's cells (each model's
 reference null or allocated, a box either. What a context tracks is allocated (the tracker's map). (All of this as `where` clauses
 is said where the program makes new Guids. In every program, that a reference an allocated collection or array holds
 is allocated is a `free requires` of each procedure that reads the map, and a `free ensures` of one that writes it
-(`$held.K(map, $Alloc)`, as `GoodField` is of a field): a call's frame is of the objects allocated before it, so
+(`$held.K(map, $Alloc)`, as `$there.heap` is of the fields): a call's frame is of the objects allocated before it, so
 without it a list's other elements are not known to be as they were after a call that changes one. It is said per
 procedure, not as the map's `where` clause, which would put a quantifier into every proof: a lemma of products, which
-the solver's nonlinear arithmetic decides only undisturbed, went from half a second to no answer. An entity a
+the solver's nonlinear arithmetic decides only undisturbed, went from half a second to no answer. (So is a
+method's own record of the tracker, `ef$failed`, `ef$read` and the others: the statements that begin it at entry
+are left out of a method none of whose other statements reads it.) An entity a
 context tracks is allocated in every program too, and so is a row a tracked query gives, from the query on.) The parts of a
 struct's, a tuple's or a nullable's value that is allocated, which one a collection holds is: `$there($Alloc)`, said
 where `$Alloc` is declared and after each write of it (`$there(a) && a[t]` gives each part of `t` there in `a`). So a
@@ -1081,10 +1133,69 @@ writes (an element map, a field map, or `$Alloc` when it allocates), and those o
 what the callee modifies is unknown. Allocation
 only grows: `free ensures (forall r: Ref :: old($Alloc[r]) ==> $Alloc[r])`. A field written only at objects allocated
 since the call began (a constructor's own object, or a new one's defaults) is unchanged at every other:
-`free ensures (forall o: Ref :: { $F.C.f[o] } old($Alloc[o]) ==> $F.C.f[o] == old($F.C.f[o]))`: a constructor's writes to its own
+`free ensures (forall o: Ref, f: Field :: { read($Heap, o, f) } $fs.3(f) && old($Alloc[o]) ==> read($Heap, o, f) == read(old($Heap), o, f))`: a constructor's writes to its own
 object aren't the caller's. Every such fact (this one, an `[Owned]` field's, `Spec.Modifies`'s, an atomic field's
-steps) has the map's read after the call as its trigger, as Dafny's frame axiom has `read($Heap, o, f)`: it is asked
-where the caller reads the field. Left to the solver, `$Alloc[o]` is a trigger too, and then every object known
+steps) is Dafny's frame condition, with the heap's read after the call as its trigger: it is asked where the caller
+reads a field.
+
+**A procedure's frame of the heap.** A procedure that may write a field modifies `$Heap`, and says what stays:
+- the heap follows the one it was called in, `free ensures $HeapSucc(old($Heap), $Heap)`;
+- of the fields it may write, each rule above (written only at new objects; an `[Owned]` field outside the views;
+  outside `Spec.Modifies`'s objects) is one line over the fields the rule is of, with the rule's guard on `o`:
+  `free ensures (forall o: Ref, f: Field :: { read($Heap, o, f) } $fs.3(f) && old($Alloc[o]) && !w[o] ==> read($Heap, o, f) == read(old($Heap), o, f))`;
+- every other field is as it was at every object, Dafny's frame condition (a location is unchanged unless it is one
+  the procedure may write): `!($fs.2(f) || $fs.3(f) || $fs.7(f)) ==> read($Heap, o, f) == read(old($Heap), o, f)`,
+  said with the rules' own sets and the set of the written fields no rule is of. A `Field` is not known to be one
+  of the program's constants, so "the fields it doesn't write" can't be a list of them: a function of the whole heap
+  (one an override may answer) is unchanged where every field is, and whether an arbitrary field is under a rule or
+  under this line is decided by the same predicates;
+- where a rule is of every field it writes, Dafny's object granularity too: `$Heap[o] == old($Heap)[o]` of each
+  such object, its fields all together, which is what two states that agree on an object are compared by.
+
+A set of fields is written out where it has a few (`f == $F.C.a || f == $F.C.b`), and named where it has many:
+`function $fs.7(f: Field): bool`, defined once by one axiom (`$fs.7(f) <==> f == ... || ...`), however many
+procedures write that set. So a frame's text is a few lines whatever the program's size.
+
+**A field at every object is no value**: there is no map of one field to copy, compare or assign. A statement that
+gives a field a value at every object (a context that saves its rows' keys) is Dafny's forall statement: the heap is
+kept (`$hv := $Heap`), havocked, assumed to follow the kept one with every other field as it was, and to have the field
+at each object as the statement says, read in the kept heap. Fields to be the same after a statement as before it (an
+entity's columns across an `await`, the columns an invariant reads across a call) are compared with a kept heap too:
+one local of type `Heap`, and one frame of it for the fields kept at every object, one for those kept at a set of
+objects, whatever the number of columns. So is what a constructor keeps across a call it makes before its object is
+handed to anyone (the object's fields are as in the heap before the call: `forall f :: S(f) ==> read($Heap, this, f) ==
+read(own$0, this, f)`): a local for each field, read before each call, was a read through the whole chain of writes
+at every call of a constructor of a hundred fields.
+
+```boogie
+ef$kept0 := $Heap;
+call $await$0(...);
+assume (forall o$k: Ref, f$k: Field :: { read($Heap, o$k, f$k) } $fs.3(f$k) ==> read($Heap, o$k, f$k) == read(ef$kept0, o$k, f$k));
+assume (forall o$k: Ref, f$k: Field :: { read($Heap, o$k, f$k) } $fs.4(f$k) && ef$unshared[o$k] ==> read($Heap, o$k, f$k) == read(ef$kept0, o$k, f$k));
+```
+
+**A function that reads fields takes the heap** (`h$Heap: Heap`, once, whatever fields it reads), and has Dafny's
+frame axiom, of the fields it reads (those of its body and contract, and of the functions it applies): in a heap that
+follows another and has those fields as they were, at every object, its value is what it was.
+
+```boogie
+axiom (forall ly: LayerType, h$Heap: Heap, this: Ref, g$Heap: Heap ::
+  { $IsHeapAnchor(h$Heap), $HeapSucc(h$Heap, g$Heap), f$C.Total(ly, g$Heap, this) }
+  $IsGoodHeap(h$Heap) && $IsGoodHeap(g$Heap) && $IsHeapAnchor(h$Heap) && $HeapSucc(h$Heap, g$Heap) ==>
+  (forall o: Ref, f: Field :: (f == $F.C.a || f == $F.C.b) ==> read(h$Heap, o, f) == read(g$Heap, o, f)) ==>
+  f$C.Total(ly, h$Heap, this) == f$C.Total(ly, g$Heap, this));
+```
+
+So a write of another field, or a call that writes none of them, leaves it as it was: what a function of the two
+fields' maps alone had by being applied to the same maps. One with `Spec.Reads` has the axiom of the objects too
+(two heaps that agree on those fields at the objects it reads).
+
+**What Boogie checked of a map for each field, the translation checks of the heap.** Boogie checks that a body
+assigns only the variables its header modifies, and that a function's axioms name only its parameters. The heap is
+one variable and one parameter, so of fields these are checked where the program is printed (`HeapErrors`): each
+write of a field in a body, and each call's callee's fields, are among those the procedure's header frames; each
+field a function's axioms read is one its frame axiom is of. One that fails is a translation error at its line, as a
+type error is: its method is not verified. Left to the solver, `$Alloc[o]` is a trigger too, and then every object known
 allocated has every field read, each read gives an object known allocated (the good heap below), and so on. A method without `Spec.Modifies` that writes only arrays it
 makes (`MayWriteHeap` infers it) leaves every array allocated before as it was (a free
 postcondition), and so may be called under a caller's `Spec.Modifies`. The same holds of any collection a method
@@ -1092,7 +1203,7 @@ makes (`Heap.MadeHere`): a local that is only ever assigned an allocation (a new
 collection's constructor) or another such local holds an object no caller had, so a store through it, and a
 collection's member called only on such locals (`l.Add(x)` of `var l = new List<int>()`), is none of the
 procedure's writes at objects allocated before the call: the map is as it was at every one of those. Dafny's good heap: a reference in a field of an
-allocated object is to an allocated object (`free requires`, and `free ensures` of the fields a procedure modifies), so
+allocated object is to an allocated object (`$there.heap($Heap, $Alloc)`, the heap's `where` clause), so
 a new object is none of them.
 
 **Methods whose bodies don't translate.** A method whose contract translates but whose body doesn't is a procedure of
@@ -1130,9 +1241,9 @@ its own: a store writes the object it stores to (a field's, an array's cell); a 
 says it may (the objects of its `Spec.Modifies`, as a set over the arguments; nothing allocated before, where the
 callee writes a map only at the objects it makes); a delegate's call writes what its `$frame` holds, for any
 arguments, which is nothing where `Spec.ChangesNothing` is known of it. So the translation snapshots, on the way in,
-each map the loop writes (`s$`*h*`$F.C.f`, `s$`*h*`$E.T`, a collection's models) and what is allocated
-(`s$`*h*`$Alloc`), and assumes at the head, for each such map, that every object allocated then and outside those
-frames is as it was:
+the heap (`s$`*h*`$Heap`), each map the loop writes (`s$`*h*`$E.T`, a collection's models) and what is allocated
+(`s$`*h*`$Alloc`), and assumes at the head, for each such map and each field in the heap it writes, that every object
+allocated then and outside those frames is as it was:
 
 ```boogie
 assume (forall r: Ref :: { $F.$M.Size[r] } s$3$Alloc[r] && !(lambda r$: Ref :: r$ == l$ys)[r] &&
@@ -1141,8 +1252,19 @@ assume (forall r: Ref :: { $F.$M.Size[r] } s$3$Alloc[r] && !(lambda r$: Ref :: r
 
 Where the loop writes a map only by stores at objects it doesn't reassign (no call or delegate may write it, and no
 object made in the loop has it written), the same is said without a quantifier: the map is the entry's but for those
-rows, `assume $F.C.f == s$3$F.C.f[l$x := $F.C.f[l$x]];`. The solver then has nothing to satisfy when it refutes an
-inferred loop fact that doesn't hold.
+rows, `assume $F.$M.Size == s$3$F.$M.Size[l$x := $F.$M.Size[l$x]];`. The solver then has nothing to satisfy when it
+refutes an inferred loop fact that doesn't hold. Of a field in the heap it is the field at every object but those,
+`(forall r: Ref :: { read($Heap, r, $F.C.f) } r != l$x ==> read($Heap, r, $F.C.f) == read(s$3$Heap, r, $F.C.f))`.
+
+The heap is one variable, so Boogie forgets all of it at the head of a loop that writes any field. Dafny's loop
+frame gives the rest back: the fields the loop's body doesn't write, by its own statements or through what it calls
+(each callee writes what its header says), are what they were in the heap kept on entry, and the heap follows that
+one:
+
+```boogie
+assume (forall o: Ref, f: Field :: { read($Heap, o, f) } !(f == $F.C.n) ==> read($Heap, o, f) == read(s$3$Heap, o, f))
+    && $HeapSucc(s$3$Heap, $Heap);
+```
 
 A frame counts only where it is the same at every iteration: said of variables the loop doesn't assign, and reading
 no state. A store through a variable the loop assigns counts where the variable holds, whatever the path from the

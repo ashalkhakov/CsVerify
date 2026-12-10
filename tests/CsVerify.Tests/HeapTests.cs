@@ -325,7 +325,7 @@ public static class T
         Spec.Assert(b.V == was && n.V == 1 && a.V == 2);
     }
 }");
-            Assert.Contains("free ensures (forall o: Ref :: { $F.Node.V[o] } ", text);
+            Assert.Contains("free ensures (forall o: Ref, f: Field :: { read($Heap, o, f) } ", text);
             // (no quantifier of a frame's without a trigger: its variables, then what it says, with no { .. } between)
             Assert.DoesNotMatch(@"free ensures \(forall \w+: Ref(, \w+: int)? :: [^{][^\n]*old\(\$Alloc\[\w+\]\)[^\n]*==> [^\n]*== old\(", text);
         }
@@ -400,8 +400,98 @@ public static class T
     }
 }");
             Assert.Contains("assume (forall y: Ref :: { owner[y] } ", text);
-            Assert.Contains("assume (forall y: Ref :: { $F.Purse.Coins[y] } ", text);
+            Assert.Contains("assume (forall y: Ref :: { read($Heap, y, $F.Purse.Coins) } ", text);
             Assert.DoesNotMatch(@"assume \(forall y: Ref(, k: int)? :: [^{]", text);
+        }
+
+        // ---- the heap: one variable, Dafny's ----
+
+        /// <summary>A class of n fields that one method writes all of, and two callers of it.</summary>
+        private static string ManyFields(int n) => @"
+public sealed class Wide
+{
+" + string.Concat(Enumerable.Range(0, n).Select(i => $"    public int F{i};\n")) + @"
+    public void Reset() { " + string.Concat(Enumerable.Range(0, n).Select(i => $"F{i} = 0; ")) + @"}
+}
+public static class T
+{
+    public static void Use(Wide w) { w.Reset(); }
+    public static void Twice(Wide w, Wide other) { Spec.Requires(w != other); Use(w); Use(other); }
+}";
+
+        [Fact]
+        public void AProceduresText_DoesNotGrowWithTheFieldsItMayWrite()
+        {
+            // (a map for each field: a procedure names each it may write in its modifies clause and frames each, as
+            // do its callers, and theirs: a program of 1,500 fields and 2,000 procedures was 450 MB. Dafny's heap is
+            // one variable: a field is a constant, and a frame is said of a set of them, declared once)
+            string Headers(string text) => string.Join("\n", text.Split('\n').Where(l => l.StartsWith("  modifies ") || l.StartsWith("  free ") || l.StartsWith("  requires ") || l.StartsWith("  ensures ")));
+            var (few, many) = (Boogie(ManyFields(5)), Boogie(ManyFields(40)));
+            Assert.Contains("var $Heap: Heap where $IsGoodHeap($Heap) && $IsHeapAnchor($Heap)", many);
+            Assert.Contains("const unique $F.Wide.F39: Field;", many);
+            Assert.DoesNotMatch(@"modifies [^\n]*\$F\.Wide\.", many);
+            Assert.Contains("  free ensures (forall o: Ref, f: Field :: { read($Heap, o, f) } !($fs.0(f)) ==> read($Heap, o, f) == read(old($Heap), o, f));", many);
+            Assert.Equal(Headers(few), Headers(many));
+        }
+
+        [Fact]
+        public void AFieldWrittenLongBefore_IsStillRead()
+        {
+            // (a heap is a value of its own, as Dafny's is to the solver, and its cells are one array of the solver's,
+            // which decides select and store however long the chain of stores. Given by the two axioms of select and
+            // store, as Boogie gives Dafny's, they are matched to a depth, and what was written sixty writes before is
+            // lost: a constructor of a class of many fields)
+            var text = Boogie(@"
+public sealed class Wide
+{
+" + string.Concat(Enumerable.Range(0, 120).Select(i => $"    public int F{i};\n")) + @"
+    public void Set() { Spec.Ensures(F0 == 7); F0 = 7; " + string.Concat(Enumerable.Range(1, 119).Select(i => $"F{i} = {i}; ")) + @"}
+}");
+            Assert.Contains("type Heap;", text);
+            Assert.Contains("function $cells(h: Heap): [Ref, Field]Box;", text);
+            Assert.Contains("function {:inline} read(H: Heap, r: Ref, f: Field): Box { $cells(H)[r, f] }", text);
+            Assert.Contains("axiom (forall h: Heap, r: Ref, f: Field, v: Box :: { update(h, r, f, v) } $cells(update(h, r, f, v)) == $cells(h)[r, f := v]);", text);
+            // (every three of the heaps written one after another are no instance of transitivity: through an anchor only)
+            Assert.Contains("{ $IsHeapAnchor(a), $HeapSucc(a, b), $HeapSucc(b, c) }", text);
+            Assert.Contains("$Heap := update($Heap, this, $F.Wide.F0, $Box(7));", text);
+        }
+
+        [Fact]
+        public void AModifiesClause_IsAFrameOfEveryFieldOfTheObjectsItLeavesOut()
+        {
+            // (Dafny's frame condition: a location is as it was unless its object is one the procedure may write. Of
+            // every field, the program's or not: a Field is not known to be one of the program's constants, and a
+            // function that reads an object is the same only where every field of the object is)
+            var text = Boogie(@"
+public abstract class Account
+{
+    [Pure] public abstract int Balance { get; }
+    public abstract void Deposit(int amount);
+}
+[ContractClassFor(typeof(Account))]
+internal abstract class AccountContract : Account
+{
+    public override int Balance { get { Spec.Reads(ObjSet.Of(this)); return 0; } }
+    public override void Deposit(int amount) { Spec.Requires(amount >= 0); Spec.Modifies(ObjSet.Of(this)); Spec.Ensures(Balance == Spec.Old(Balance) + amount); }
+}
+public sealed class Checking : Account
+{
+    private int _funds;
+    public Checking? Next;
+    [Pure] public override int Balance => _funds;
+    public override void Deposit(int amount) { Spec.Modifies(ObjSet.Of(this)); _funds = checked(_funds + amount); }
+}
+public static class T
+{
+    public static void Use(Account a, Account b)
+    {
+        Spec.Requires(a != b);
+        Spec.Modifies(ObjSet.Of(a));
+        Spec.Ensures(b.Balance == Spec.Old(b.Balance));
+        a.Deposit(1);
+    }
+}");
+            Assert.Contains("free ensures (forall o: Ref, f: Field :: { read($Heap, o, f) } old($Alloc[o]) && !old((lambda r$: Ref :: r$ == p$a))[o] ==> read($Heap, o, f) == read(old($Heap), o, f));", text);
         }
 
         [Fact]

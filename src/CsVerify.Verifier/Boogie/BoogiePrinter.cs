@@ -159,6 +159,13 @@ namespace CsVerify.Verifier.Boogie
                         lines[d - 1] = "    assert true;";
                     }
                 }
+                // (each loop's frame of the heap, known once every procedure it calls has its header)
+                foreach (var (line, loop, before) in _loopFrames)
+                {
+                    lines[line - 1] = LoopFrame(loop, before);
+                }
+                // (the sets of fields the frames name: declared after the program, no line moved)
+                lines = lines.Concat(_fieldSetLines).ToArray();
                 // (the kinds of generic classes' type arguments the program speaks of: declared after it, no line moved)
                 lines = lines.Concat(_typeArguments.OrderBy(x => x, StringComparer.Ordinal).Select(a => $"function {a}(r: Ref): int;")).ToArray();
                 return Ascii(string.Join("\n", lines));
@@ -352,7 +359,7 @@ namespace CsVerify.Verifier.Boogie
             }
             if (_uses != null && (_namedState || _named.Count > 0))
             {
-                (_inBody ? _uses.Body : _uses.Contract).Add((_line, _namedState ? _named.Concat(_stateMaps.Select(m => m.Name)).ToArray() : _named.ToArray()));
+                (_inBody ? _uses.Body : _uses.Contract).Add((_line, _namedState ? _named.Concat(_stateMaps.Select(m => m.Name)).Concat(_heapFields).ToArray() : _named.ToArray()));
             }
             _named.Clear();
             _namedState = false;
@@ -401,6 +408,10 @@ namespace CsVerify.Verifier.Boogie
             if (IsObjectState(map))
             {
                 _named.Add(map);
+                if (InHeap(map))
+                {
+                    _named.Add(HeapVar);
+                }
             }
         }
 
@@ -408,6 +419,8 @@ namespace CsVerify.Verifier.Boogie
         private void Starts(string name, bool inlined = false)
         {
             _usesOf[name] = _uses = new Uses { Inlined = inlined };
+            _procedure = name;
+            _rules.Clear();
             _inBody = false;
             NotRead();
         }
@@ -421,6 +434,7 @@ namespace CsVerify.Verifier.Boogie
         private void Ends()
         {
             _uses = null;
+            _procedure = null;
             _inBody = false;
         }
 
@@ -614,6 +628,46 @@ namespace CsVerify.Verifier.Boogie
                 Line($"function {PartsThere}(a: [Ref]bool): bool;");
             }
             Line($"var $Alloc: [Ref]bool{(KernelTypes.FreshGuids ? $" where {PartsThere}($Alloc)" : "")};");
+            Line("// the heap, Dafny's: each object's fields to their values, boxed; read and update; a heap that follows another");
+            Line("function $Box<T>(T): Box;");
+            Line("function $Unbox<T>(Box): T;");
+            Line("axiom (forall<T> x: T :: { $Box(x) } $Unbox($Box(x)) == x);");
+            Line("type Field;");
+            // (Dafny's heap, [ref][Field]Box, as its solver has it: Dafny gives Boogie's maps to the solver as
+            // functions with the two axioms of select and store, not as the theory's arrays. A heap is an argument of
+            // predicates and functions, and of arrays that are, the theory decides which are equal: for each two
+            // heaps an object they differ at, each with its fields to read in every heap)
+            // (a heap is a value of its own, as Dafny's is to the solver: no array, so none of the theory's
+            // extensionality between the heaps a predicate or a function takes. Its cells are one array of the
+            // solver's, which decides select and store however long the chain of stores: by axioms, matched to a
+            // depth, what was written sixty writes before is lost. An update is the heap whose cells are the store)
+            Line("type Heap;");
+            Line($"type {HeapRow};");
+            Line("function $cells(h: Heap): [Ref, Field]Box;");
+            Line("function {:inline} read(H: Heap, r: Ref, f: Field): Box { $cells(H)[r, f] }");
+            Line("function update(H: Heap, r: Ref, f: Field, v: Box): Heap;");
+            Line("axiom (forall h: Heap, r: Ref, f: Field, v: Box :: { update(h, r, f, v) } $cells(update(h, r, f, v)) == $cells(h)[r, f := v]);");
+            // (an object's fields, all of them: equal in two heaps where each field is)
+            Line($"function $fields(h: Heap, o: Ref): {HeapRow};");
+            Line($"function $at(r: {HeapRow}, f: Field): Box;");
+            Line("axiom (forall h: Heap, o: Ref, f: Field :: { $cells(h)[o, f] } { $at($fields(h, o), f) } $cells(h)[o, f] == $at($fields(h, o), f));");
+            Line("function $IsGoodHeap(Heap): bool;");
+            Line("function $IsHeapAnchor(Heap): bool;");
+            Line("function $HeapSucc(Heap, Heap): bool;");
+            Line("axiom (forall h: Heap, r: Ref, f: Field, x: Box :: { update(h, r, f, x) } $IsGoodHeap(update(h, r, f, x)) ==> $HeapSucc(h, update(h, r, f, x)));");
+            // (through an anchor: Dafny's frame axiom of a function asks $HeapSucc of an anchor and a later heap only,
+            // and of every three of a hundred heaps written one after another the axiom is a million instances)
+            Line("axiom (forall a: Heap, b: Heap, c: Heap :: { $IsHeapAnchor(a), $HeapSucc(a, b), $HeapSucc(b, c) } a != c ==> $HeapSucc(a, b) && $HeapSucc(b, c) ==> $HeapSucc(a, c));");
+            // (what an allocated object's fields hold is there, a reference allocated and a Guid one there is: of a
+            // heap and what is allocated with it, Dafny's good heap of its own alloc field. Each field's axiom says
+            // what it holds; a heap forgotten, at a call or a loop's head, is such a heap again)
+            Line($"function {HeapThere}(h: Heap, a: [Ref]bool): bool;");
+            Line($"var $Heap: Heap where $IsGoodHeap($Heap) && $IsHeapAnchor($Heap) && {HeapThere}($Heap, $Alloc);");
+            // (and what an [Owns] field holds is in its container's tree: of a heap, what is allocated and the roots)
+            if (KernelTypes.Trees)
+            {
+                Line($"function {HeapTrees}(h: Heap, a: [Ref]bool, r: [Ref]Ref): bool;");
+            }
             Line("function len(a: Ref): int;");
             Optional(new[] { "$entry", "$ectx", "$eobj", "$pentry", "$pof" }, "// EF's entries: an entity's entry of a context, and a property entry of one and a column");
             Optional(new[] { "$entry", "$ectx", "$eobj", "$pentry", "$pof" }, "function $entry(c: Ref, o: Ref): Ref;");
@@ -700,8 +754,22 @@ namespace CsVerify.Verifier.Boogie
                 Float("fmod" + n, $"function {{:inline}} $fp.fmod{n}({xy}): {t} {{ if !$fp.isZero{n}($fp.rem{n}(x, y)) && $fp.isNeg{n}($fp.rem{n}(x, y)) != $fp.isNeg{n}(x) " +
                                  $"then (if $fp.isNeg{n}(x) then $fp.sub{n}($fp.rem{n}(x, y), $fp.abs{n}(y)) else $fp.add{n}($fp.rem{n}(x, y), $fp.abs{n}(y))) else $fp.rem{n}(x, y) }}");
                 Float("real" + n, FloatBuiltin("real", "fp.to_real", x, "real", n));
+                // (a float as an integer of w bits, truncated: SMT-LIB's conversion to a bit-vector, and its number.
+                // Of the float's real value the solver works through rationals, in a time its seed decides)
+                foreach (var (w, modulus) in new[] { (8, "256"), (16, "65536"), (32, "4294967296"), (64, "18446744073709551616") })
+                {
+                    Float($"sbv{w}of{n}", FloatBuiltin($"sbv{w}of", $"(_ fp.to_sbv {w}) RTZ", x, $"bv{w}", n));
+                    Float($"ubv{w}of{n}", FloatBuiltin($"ubv{w}of", $"(_ fp.to_ubv {w}) RTZ", x, $"bv{w}", n));
+                    Float($"s{w}of{n}", $"function {{:inline}} $fp.s{w}of{n}({x}): int {{ if $fp.bvslt{w}($fp.sbv{w}of{n}(x), 0bv{w}) then $fp.bvnat{w}($fp.sbv{w}of{n}(x)) - {modulus} else $fp.bvnat{w}($fp.sbv{w}of{n}(x)) }}");
+                    Float($"u{w}of{n}", $"function {{:inline}} $fp.u{w}of{n}({x}): int {{ $fp.bvnat{w}($fp.ubv{w}of{n}(x)) }}");
+                }
                 Float("ofReal" + n, FloatBuiltin("ofReal", $"(_ to_fp {size}) RNE", "r: real", t, n));
                 Float("bits" + n, FloatBuiltin("bits", $"(_ to_fp {size})", $"b: {bv}", t, n));
+            }
+            foreach (var w in new[] { 8, 16, 32, 64 })
+            {
+                Float("bvnat" + w, $"function {{:bvbuiltin \"bv2int\"}} $fp.bvnat{w}(x: bv{w}): int;");
+                Float("bvslt" + w, $"function {{:bvbuiltin \"bvslt\"}} $fp.bvslt{w}(x: bv{w}, y: bv{w}): bool;");
             }
             Optional("$toreal", "function $toreal(i: int): real { real(i) }");
             Optional("$toint", "function $toint(r: real): int { int(r) }");
@@ -797,6 +865,18 @@ namespace CsVerify.Verifier.Boogie
             public string Result = "result";
             /// <summary>A map read in another state (a snapshot's: $st.m($sst(s))), in place of the memory's.</summary>
             public Func<string, string> MapAt;
+            /// <summary>What is allocated, in a heap's axioms: their variable, in place of the program's.</summary>
+            public string AllocAt;
+            /// <summary>The heap a term is read in, where that is not the program's now: the one kept before a statement that forgets it.</summary>
+            public string HeapIs;
+
+            /// <summary>This context, of another heap.</summary>
+            public Context In(string heap)
+            {
+                var there = (Context)MemberwiseClone();
+                there.HeapIs = heap;
+                return there;
+            }
 
             /// <summary>This context inside old(): the ref parameters as they were on entry.</summary>
             public Context AsAtEntry() => new Context
@@ -813,14 +893,143 @@ namespace CsVerify.Verifier.Boogie
 
         private static readonly Context InProcedure = new Context();
 
+        /// <summary>The fields a term took as a map of every object (to find what still does).</summary>
+        public readonly HashSet<string> WholeFields = new HashSet<string>(StringComparer.Ordinal);
+
         /// <summary>Boogie's operators written between their two operands.</summary>
         private static readonly HashSet<string> Infix = new HashSet<string> { "==", "!=", "<", "<=", ">", ">=", "+", "-", "*", "&&", "||", "==>", "<==>", "|", "&" };
 
         /// <summary>The names of the quantifiers' variables around what is being printed, the innermost last.</summary>
         private readonly List<string> _binders = new List<string>();
 
+        // ------------------------------------------------------------------ the heap
+
+        /// <summary>The fields in the heap, by their constants' names (Fields declares them).</summary>
+        private readonly List<string> _heapFields = new List<string>();
+
+        public IReadOnlyList<string> HeapFields => _heapFields;
+
+        /// <summary>The heap where a term reads it: the program's, a function's parameter, another state's.</summary>
+        private string HeapAt(Context cx) => Map(HeapVar, cx);
+
+        /// <summary>An object's row of a state map, the map given as it is written (the map itself, a copy, another state's): of the heap, its fields.</summary>
+        private static string RowOf(HeapMap m, string map, string o) => m.Kind == MapKind.Heap ? $"$fields({map}, {o})" : $"{map}[{o}]";
+
+        /// <summary>A field's value at an object in a heap, as Dafny writes it: read, a box.</summary>
+        private static string Boxed(string heap, string o, string field) => $"read({heap}, {o}, {field})";
+
+        /// <summary>That value unboxed: of the field's type.</summary>
+        private static string Unboxed(string heap, string o, string field) => $"($Unbox(read({heap}, {o}, {field})): {MapOf(field).Row})";
+
+        /// <summary>A map's row at an object: a field's read from the heap, any other's from its map; of the copy kept under a prefix, where one is given.</summary>
+        private static string RowAt(string map, string o, string prefix = "") => InHeap(map) ? Unboxed(prefix + HeapVar, o, map) : $"{prefix}{map}[{o}]";
+
+        /// <summary>That row as a trigger's term: a field's, the heap's read of it.</summary>
+        private static string RowTerm(string map, string o, string prefix = "") => InHeap(map) ? Boxed(prefix + HeapVar, o, map) : $"{prefix}{map}[{o}]";
+
+        /// <summary>A name that reads a field: the field's own (no prefix), or its kept copy's; null of any other name.</summary>
+        private static (string prefix, string field)? FieldRead(string name) =>
+            InHeap(name) ? ("", name) : CopyOf(name) is { } copy && InHeap(copy.map) ? copy : ((string, string)?)null;
+
+        /// <summary>The sets of fields the frames name, each declared once (after the program: FieldSets).</summary>
+        private readonly Dictionary<(int count, long sum), List<(HashSet<string> fields, string name)>> _fieldSets = new Dictionary<(int, long), List<(HashSet<string>, string)>>();
+        private readonly List<string> _fieldSetLines = new List<string>();
+        private readonly HashSet<string> _inHeap = new HashSet<string>(StringComparer.Ordinal);
+        /// <summary>Each field's number, the order it is declared in: a set's key is made of its fields' numbers.</summary>
+        private readonly Dictionary<string, int> _fieldNumbers = new Dictionary<string, int>(StringComparer.Ordinal);
+
+        /// <summary>
+        /// f is one of these fields: written out for a few; a named set's membership for many, the set defined once;
+        /// true of all the heap's fields. A procedure's frame says which fields it may write by one, so its text
+        /// doesn't grow with the program's fields.
+        /// </summary>
+        private string Among(IEnumerable<string> fields, string f = "f", bool exact = false)
+        {
+            var all = new HashSet<string>(fields.Where(_inHeap.Contains), StringComparer.Ordinal);
+            if (fields.Contains(HeapVar))
+            {
+                return "true";
+            }
+            if (all.Count == 0)
+            {
+                return "false";
+            }
+            // (every field the program has: every field, where no more is said than of those. Exactly those, where
+            // what is said is of the others: a Field is not known to be one of the program's)
+            if (all.Count == _heapFields.Count && !exact)
+            {
+                return "true";
+            }
+            if (all.Count <= 4)
+            {
+                return "(" + string.Join(" || ", all.OrderBy(x => x, StringComparer.Ordinal).Select(x => $"{f} == {x}")) + ")";
+            }
+            // (the same set again: found by its size and its fields' numbers' sum, then compared)
+            var key = (all.Count, all.Sum(x => (long)_fieldNumbers[x] * (_fieldNumbers[x] + 7919)));
+            if (!_fieldSets.TryGetValue(key, out var same))
+            {
+                _fieldSets[key] = same = new List<(HashSet<string>, string)>();
+            }
+            var name = same.FirstOrDefault(x => x.fields.SetEquals(all)).name;
+            if (name == null)
+            {
+                name = "$fs." + _fieldSets.Values.Sum(x => x.Count);
+                same.Add((all, name));
+                _fieldSetLines.Add($"function {name}(f: Field): bool;");
+                _fieldSetLines.Add($"axiom (forall f: Field :: {{ {name}(f) }} {name}(f) <==> {string.Join(" || ", all.OrderBy(x => x, StringComparer.Ordinal).Select(x => $"f == {x}"))});");
+            }
+            return $"{name}({f})";
+        }
+
+        /// <summary>
+        /// Dafny's frame condition, of the fields among these: each is, at every object that meets the guard (of o),
+        /// what it was in the heap before. Null where none of them is in the heap.
+        /// </summary>
+        private string FieldsKept(IEnumerable<string> fields, string guard, string before, bool complement = false)
+        {
+            var among = Among(fields, exact: complement);
+            if (complement ? among == "true" : among == "false")
+            {
+                return null;
+            }
+            if (!complement)
+            {
+                _rules.Add((new HashSet<string>(fields.Where(_inHeap.Contains), StringComparer.Ordinal), among));
+            }
+            var conds = new[] { complement ? (among == "false" ? null : "!" + among) : (among == "true" ? null : among), guard }.Where(x => !string.IsNullOrEmpty(x)).ToList();
+            return $"(forall o: Ref, f: Field :: {{ read($Heap, o, f) }} {(conds.Count == 0 ? "" : string.Join(" && ", conds) + " ==> ")}read($Heap, o, f) == read({before}, o, f))";
+        }
+
+        /// <summary>The frame rules of the header being printed: each one's fields, and how its line says a field is among them.</summary>
+        private readonly List<(HashSet<string> fields, string among)> _rules = new List<(HashSet<string>, string)>();
+
+        /// <summary>
+        /// Dafny's frame condition, the part every header has: a field is as it was, at every object, unless it is one
+        /// the procedure may write. Said with the rules' own sets (a field among none of them, nor among the written
+        /// fields no rule is of), so that whether a field is under a rule or under this is decided by the same
+        /// predicates: a Field is not known to be one of the program's constants.
+        /// </summary>
+        private string ElseKept(IEnumerable<string> written, string before = "old($Heap)")
+        {
+            if (_rules.Any(r => r.among == "true"))
+            {
+                return null;
+            }
+            var rest = written.Where(_inHeap.Contains).Where(x => !_rules.Any(r => r.fields.Contains(x))).ToList();
+            var among = _rules.Select(r => r.among).Distinct().Concat(rest.Count == 0 ? new string[0] : new[] { Among(rest, exact: true) }).ToList();
+            return $"(forall o: Ref, f: Field :: {{ read($Heap, o, f) }} {(among.Count == 0 ? "" : $"!({string.Join(" || ", among)}) ==> ")}read($Heap, o, f) == read({before}, o, f))";
+        }
+
         private string Map(string name, Context cx)
         {
+            if (name == HeapVar && cx.HeapIs != null)
+            {
+                return cx.HeapIs;
+            }
+            if (name == AllocMap && cx.AllocAt != null)
+            {
+                return cx.AllocAt;
+            }
             if (IsObjectState(name) && (cx.MapAt != null || cx.InFunction))
             {
                 return cx.MapAt != null ? cx.MapAt(name) : cx.Prefix + name;
@@ -950,6 +1159,58 @@ namespace CsVerify.Verifier.Boogie
                 // (a number the program writes: a literal, as Dafny's LitInt, but in a trigger, which is to match the
                 // number however it came about)
                 case MLit l: return l.Written && _inTrigger == 0 && _unmarked == 0 ? Literal(l.Text) : l.Text;
+                // (a field's value at an object: Dafny's read of the heap, unboxed; a kept copy's, of the heap kept then)
+                case MOp { Op: "sel" } read when read.Args[0] is MVar column && FieldRead(column.Name) is { } field:
+                {
+                    var at = read.Args.Skip(1).Select(x => E(x, cx)).ToArray();
+                    if (field.prefix.Length == 0)
+                    {
+                        Names(field.field);
+                        if (cx.InFunction)
+                        {
+                            ReadsInFunction(new[] { field.field });
+                        }
+                    }
+                    var heap = field.prefix.Length == 0 ? HeapAt(cx) : field.prefix + HeapVar;
+                    return Unboxed(heap, at[0], field.field) + string.Concat(at.Skip(1).Select(x => $"[{x}]"));
+                }
+                // (and its value in a heap the term names: a snapshot's state's)
+                case MOp { Op: HeapKept } kept:
+                {
+                    var fields = kept.Args.Skip(2).Select(a => ((MLit)a).Text).ToList();
+                    var among = Among(fields, "f$k");
+                    var at = kept.Args[1] is MLit { Text: "true" } ? null : $"{E(kept.Args[1], cx)}[o$k]";
+                    var where = new[] { among == "true" ? null : among, at }.Where(x => x != null).ToList();
+                    return $"(forall o$k: Ref, f$k: Field :: {{ read({HeapAt(cx)}, o$k, f$k) }} {(where.Count == 0 ? "" : string.Join(" && ", where) + " ==> ")}read({HeapAt(cx)}, o$k, f$k) == read({E(kept.Args[0], cx)}, o$k, f$k))";
+                }
+                case MOp { Op: ObjectKept } kept:
+                {
+                    var among = Among(kept.Args.Skip(2).Select(a => ((MLit)a).Text), "f$k");
+                    var (now, o) = (HeapAt(cx), E(kept.Args[1], cx));
+                    return $"(forall f$k: Field :: {{ read({now}, {o}, f$k) }} {(among == "true" ? "" : among + " ==> ")}read({now}, {o}, f$k) == read({E(kept.Args[0], cx)}, {o}, f$k))";
+                }
+                case MOp { Op: "sel" } read when read.Args[0] is MOp { Op: FieldIn, Args: [var heap, MLit named] }:
+                {
+                    var at = read.Args.Skip(1).Select(x => E(x, cx)).ToArray();
+                    return Unboxed(E(heap, cx), at[0], named.Text) + string.Concat(at.Skip(1).Select(x => $"[{x}]"));
+                }
+                case MOp { Op: FieldIn, Args: [var heap, MLit named] }:
+                    WholeFields.Add(named.Text);
+                    return $"(lambda o$h: Ref :: {Unboxed(E(heap, cx), "o$h", named.Text)})";
+                // (a field at every object, as a map: the heap has none, so where a term takes one it is this)
+                case MVar column when FieldRead(column.Name) is { } field:
+                {
+                    if (field.prefix.Length == 0)
+                    {
+                        Names(field.field);
+                        if (cx.InFunction)
+                        {
+                            ReadsInFunction(new[] { field.field });
+                        }
+                    }
+                    WholeFields.Add(field.field);
+                    return $"(lambda o$h: Ref :: {Unboxed(field.prefix.Length == 0 ? HeapAt(cx) : field.prefix + HeapVar, "o$h", field.field)})";
+                }
                 case MVar v when _unmarked == 0 && _inTrigger == 0 && IsLiteral(v): return Apply("$lit", Map(v.Name, cx));
                 case MVar v when cx.AtEntry && cx.Ins.Contains(v.Name): return v.Name + "$in";
                 case MVar v: return v.Name == "result" ? cx.Result : Map(v.Name, cx);
@@ -988,7 +1249,11 @@ namespace CsVerify.Verifier.Boogie
                         parts.AddRange(own.Select(o => f.MapsAt != null ? $"{MapAt(o.map, f, cx)}[{E(f.Args[o.arg], cx)}]" : Elements(o.map, f.Args[o.arg], cx)));
                     }
                     // (one that reads the boxes' map only at its own arrays takes their rows, above, not the map)
-                    parts.AddRange(FieldsOf(f).Where(map => map != BoxItems || own == null).Select(map => MapAt(map, f, cx)));
+                    parts.AddRange(Variables(FieldsOf(f)).Where(map => map != BoxItems || own == null).Select(map => MapAt(map, f, cx)));
+                    if (cx.InFunction && f.MapsAt == null)
+                    {
+                        ReadsInFunction(FieldsOf(f));
+                    }
                     parts.AddRange(f.Args.Select(a => E(a, cx)));
                     var applied = $"{f.Function}({string.Join(", ", parts)})";
                     // (Dafny's: a function's application to literals alone is a literal, so one applied to it unfolds too)
@@ -1415,7 +1680,9 @@ namespace CsVerify.Verifier.Boogie
                     }
                 }
             }
-            var modifies = Heap.Globals.Where(maps.Contains).Concat(maps.Where(IsObjectMap).OrderBy(x => x, System.StringComparer.Ordinal)).ToList();
+            // (the variables it may write: the heap for the fields; and the fields)
+            var written = maps.Where(IsObjectMap).OrderBy(x => x, System.StringComparer.Ordinal).ToList();
+            var modifies = Heap.Globals.Where(maps.Contains).Concat(Variables(written)).ToList();
             foreach (var key in all)
             {
                 var res = SignatureOf(key).Result;
@@ -1454,16 +1721,25 @@ namespace CsVerify.Verifier.Boogie
                 {
                     Line($"  modifies {string.Join(", ", modifies)};");
                 }
-                StepsKept(modifies, true);
+                HeapWrites("$call." + key, written);
+                if (modifies.Contains(HeapVar))
+                {
+                    Line("  free ensures $HeapSucc(old($Heap), $Heap);");
+                }
+                StepsKept(written, true);
                 if (modifies.Contains("$Alloc"))
                 {
                     Line("  free ensures (forall r: Ref :: old($Alloc[r]) ==> $Alloc[r]);");
                 }
                 Line($"  free ensures {InRangeOfMemory};");
                 // (a delegate's code makes no object that exists: a field only its object's construction writes is as it was)
-                foreach (var map in modifies.Where(_fixedMaps.Contains))
+                if (FieldsKept(written.Where(_fixedMaps.Contains), "old($Alloc[o])", "old($Heap)") is string fixedKept)
                 {
-                    Line($"  free ensures (forall o: Ref :: {{ {map}[o] }} old($Alloc[o]) ==> {map}[o] == old({map}[o]));");
+                    Line($"  free ensures {fixedKept};");
+                }
+                if (modifies.Contains(HeapVar) && ElseKept(written) is string unwritten)
+                {
+                    Line($"  free ensures {unwritten};");
                 }
                 _namedState = true;
                 _named.Add(Stateful);
@@ -1472,7 +1748,7 @@ namespace CsVerify.Verifier.Boogie
                 // of it after the call, not of every object known to be allocated, of every map)
                 foreach (var m in _stateMaps.Where(m => modifies.Contains(m.Name)))
                 {
-                    Line($"  free ensures (forall o: Ref :: {{ {m.Name}[o] }} old($Alloc[o]) && !$frame.{key}(d{use})[o] ==> {m.Name}[o] == old({m.Name}[o]));");
+                    Line($"  free ensures (forall o: Ref :: {{ {RowOf(m, m.Name, "o")} }} old($Alloc[o]) && !$frame.{key}(d{use})[o] ==> {RowOf(m, m.Name, "o")} == old({RowOf(m, m.Name, "o")}));");
                 }
                 if (res != null && KindNamed(res).Integer is SpecialType integer)
                 {
@@ -1526,8 +1802,9 @@ namespace CsVerify.Verifier.Boogie
             return view != key && v.Params.Length == k.Params.Length && v.Params.Zip(k.Params, Seen).All(x => x) && Seen(v.Result, k.Result);
         }
 
+        // (of the heap, field by field, as Dafny's frame axiom compares two heaps: a row's equality is no consequence of its fields')
         private string StatesAgreeOn(string r) => _stateMaps.Count == 0 ? "true" :
-            $"(forall o: Ref :: {r}[o] ==> {string.Join(" && ", _stateMaps.Select(m => $"$st.{m.Name}(s1)[o] == $st.{m.Name}(s2)[o]"))})";
+            $"(forall o: Ref :: {r}[o] ==> {string.Join(" && ", _stateMaps.Select(m => m.Kind == MapKind.Heap ? $"(forall f: Field :: read($st.{m.Name}(s1), o, f) == read($st.{m.Name}(s2), o, f))" : $"$st.{m.Name}(s1)[o] == $st.{m.Name}(s2)[o]"))})";
 
         /// <summary>An object is in a delegate's frame ($frame) for no arguments: no call of the delegate changes it.</summary>
         private string OutsideFrame(string called, string key, string o)
@@ -1541,7 +1818,8 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>A call of code whose contract isn't known: anything may change (but what's allocated stays so).</summary>
         public void Havoc(ISet<string> maps)
         {
-            var modifies = Heap.Globals.Where(maps.Contains).Concat(maps.Where(IsObjectMap).OrderBy(x => x, System.StringComparer.Ordinal)).ToList();
+            var written = maps.Where(IsObjectMap).OrderBy(x => x, System.StringComparer.Ordinal).ToList();
+            var modifies = Heap.Globals.Where(maps.Contains).Concat(Variables(written)).ToList();
             foreach (var (name, these) in new[] { ("$havoc", modifies), ("$havocProgram", modifies.Where(x => !IsModelMap(x)).ToList()), ("$havocCallers", modifies) })
             {
                 Starts(name);
@@ -1550,12 +1828,21 @@ namespace CsVerify.Verifier.Boogie
                 {
                     Line($"  modifies {string.Join(", ", these)};");
                 }
-                // (code called from here makes no object that exists: a field only its object's construction writes is as it was)
-                foreach (var map in these.Where(x => name != "$havocCallers" && _fixedMaps.Contains(x)))
+                HeapWrites(name, written);
+                if (these.Contains(HeapVar))
                 {
-                    Line($"  free ensures (forall o: Ref :: {{ {map}[o] }} old($Alloc[o]) ==> {map}[o] == old({map}[o]));");
+                    Line("  free ensures $HeapSucc(old($Heap), $Heap);");
                 }
-                StepsKept(these, true);
+                // (code called from here makes no object that exists: a field only its object's construction writes is as it was)
+                if (name != "$havocCallers" && FieldsKept(written.Where(_fixedMaps.Contains), "old($Alloc[o])", "old($Heap)") is string fixedKept)
+                {
+                    Line($"  free ensures {fixedKept};");
+                }
+                if (these.Contains(HeapVar) && ElseKept(written) is string unwritten)
+                {
+                    Line($"  free ensures {unwritten};");
+                }
+                StepsKept(written, true);
                 if (these.Contains("$Alloc"))
                 {
                     Line("  free ensures (forall r: Ref :: old($Alloc[r]) ==> $Alloc[r]);");
@@ -1573,9 +1860,9 @@ namespace CsVerify.Verifier.Boogie
             {
                 Line($"  free ensures (forall a: Ref, i: int :: {{ {t}[a][i] }} c[a][i] > 0.0 ==> {t}[a][i] == old({t}[a][i]));");
             }
-            foreach (var m in modifies.Where(OwnedMaps.Contains).OrderBy(x => x, System.StringComparer.Ordinal))
+            if (FieldsKept(modifies.Where(OwnedMaps.Contains), "p[o]", "old($Heap)") is string kept)
             {
-                Line($"  free ensures (forall o: Ref :: {{ {m}[o] }} p[o] ==> {m}[o] == old({m}[o]));");
+                Line($"  free ensures {kept};");
             }
         }
 
@@ -1585,7 +1872,8 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         public void Await(ISet<string> maps, string suffix = "")
         {
-            var modifies = Heap.Globals.Where(maps.Contains).Concat(maps.Where(IsObjectMap).OrderBy(x => x, System.StringComparer.Ordinal)).ToList();
+            var written = maps.Where(IsObjectMap).OrderBy(x => x, System.StringComparer.Ordinal).ToList();
+            var modifies = Heap.Globals.Where(maps.Contains).Concat(Variables(written)).ToList();
             // (each: always, or where a task the method started may be running alongside, changing nothing if none is;
             // and, for a method of permissions, keeping what they cover)
             foreach (var (name, when, held) in new[] { ("$await", false, false), ("$awaitIf", true, false), ("$awaitHeld", false, true), ("$awaitIfHeld", true, true) })
@@ -1596,7 +1884,12 @@ namespace CsVerify.Verifier.Boogie
                 {
                     Line($"  modifies {string.Join(", ", modifies)};");
                 }
-                StepsKept(modifies, true);
+                HeapWrites(name + suffix, written);
+                if (modifies.Contains(HeapVar))
+                {
+                    Line("  free ensures $HeapSucc(old($Heap), $Heap);");
+                }
+                StepsKept(written, true);
                 if (modifies.Contains("$Alloc"))
                 {
                     Line("  free ensures (forall r: Ref :: old($Alloc[r]) ==> $Alloc[r]);");
@@ -1604,7 +1897,7 @@ namespace CsVerify.Verifier.Boogie
                 Line($"  free ensures {InRangeOfMemory};");
                 foreach (var m in _stateMaps.Where(m => modifies.Contains(m.Name)))
                 {
-                    Line($"  free ensures (forall o: Ref :: {{ {m.Name}[o] }} k[o] ==> {m.Name}[o] == old({m.Name}[o]));");
+                    Line($"  free ensures (forall o: Ref :: {{ {RowOf(m, m.Name, "o")} }} k[o] ==> {RowOf(m, m.Name, "o")} == old({RowOf(m, m.Name, "o")}));");
                 }
                 if (when)
                 {
@@ -1615,7 +1908,11 @@ namespace CsVerify.Verifier.Boogie
                 }
                 if (held)
                 {
-                    HeldKept(modifies);
+                    HeldKept(written.Concat(modifies).ToList());
+                }
+                if (modifies.Contains(HeapVar) && ElseKept(written) is string unwritten)
+                {
+                    Line($"  free ensures {unwritten};");
                 }
                 Ends();
             }
@@ -1746,7 +2043,16 @@ namespace CsVerify.Verifier.Boogie
             Line($"procedure {callee.Name}$throws({ps}) returns (ex: Ref);");
             if (modifies.Count > 0)
             {
-                Line($"  modifies {string.Join(", ", Heap.Globals.Where(modifies.Contains).Concat(modifies.Where(IsObjectMap).OrderBy(x => x, System.StringComparer.Ordinal)))};");
+                Line($"  modifies {string.Join(", ", Heap.Globals.Where(modifies.Contains).Concat(Variables(modifies.Where(IsObjectMap).OrderBy(x => x, System.StringComparer.Ordinal))))};");
+            }
+            HeapWrites(callee.Name + "$throws", modifies);
+            if (modifies.Any(InHeap))
+            {
+                Line("  free ensures $HeapSucc(old($Heap), $Heap);");
+                if (ElseKept(modifies) is string unwritten)
+                {
+                    Line($"  free ensures {unwritten};");
+                }
             }
             Line("  free ensures ex != null;");
             foreach (var (type, cond) in clauses)
@@ -1961,7 +2267,7 @@ namespace CsVerify.Verifier.Boogie
             foreach (var map in maps.Where(AtomicSteps.ContainsKey).OrderBy(x => x, System.StringComparer.Ordinal))
             {
                 // (in a contract: a frame, what a call leaves of the map)
-                var everywhere = $"{says} (forall o: Ref :: {{ {map}[o] }} old($Alloc[o]) ==> {StepsKeptAt("o", map)});";
+                var everywhere = $"{says} (forall o: Ref :: {{ {RowTerm(map, "o")} }} old($Alloc[o]) ==> {StepsKeptAt("o", map)});";
                 if (free)
                 {
                     Framing(everywhere);
@@ -1976,7 +2282,7 @@ namespace CsVerify.Verifier.Boogie
             }
         }
 
-        private string StepsKeptAt(string o, string map) => E(AtomicSteps[map].Substitute("x$old", new MLit($"old({map}[{o}])")).Substitute("x$now", new MLit($"{map}[{o}]")), InProcedure);
+        private string StepsKeptAt(string o, string map) => E(AtomicSteps[map].Substitute("x$old", new MLit($"old({RowAt(map, o)})")).Substitute("x$now", new MLit(RowAt(map, o))), InProcedure);
 
         /// <summary>The maps of the fields only their object's construction writes.</summary>
         private HashSet<string> _fixedMaps = new HashSet<string>();
@@ -1992,41 +2298,69 @@ namespace CsVerify.Verifier.Boogie
             {
                 _stateMaps.Add(MapOf(ElementMap(t)));
             }
-            foreach (var f in fields.OrderBy(FieldMap, System.StringComparer.Ordinal))
+            // (the fields: constants, Dafny's, each one's values in the heap; the state's maps have the heap for them all)
+            _heapFields.Clear();
+            _inHeap.Clear();
+            _fieldNumbers.Clear();
+            _stateMaps.Add(MapOf(HeapVar));
+            var inHeap = new Context
             {
-                _stateMaps.Add(MapOf(FieldMap(f)));
-            }
+                MapAt = name => name == HeapVar ? "$h" : name,
+                AllocAt = "a$",
+            };
             foreach (var f in fields.OrderBy(FieldMap, System.StringComparer.Ordinal))
             {
                 var map = FieldMap(f);
                 var t = FieldType(f);
+                _heapFields.Add(map);
+                _inHeap.Add(map);
+                _fieldNumbers[map] = _heapFields.Count;
+                Line($"const unique {map}: Field;");
+                var value = Unboxed("$h", "o", map);
                 // (a field holds a value of its type: within its range, and each of its parts within its; a data value
-                // one of its type's cases, by its tag, or null)
-                var of = IsGhost(t) ? new List<string>() : Ranges(Sel(map, new MVar("o")), t, InProcedure, instance: false).ToList();
+                // one of its type's cases, by its tag, or null. Dafny's type axiom of the field: of every good heap)
+                var of = IsGhost(t) ? new List<string>() : Ranges(Sel(map, new MVar("o")), t, inHeap, instance: false).ToList();
                 if (IsData(t) && !t.IsValueType && !KernelTypes.Data.IsOpen(DataTypes.Def(t)))
                 {
                     _tags = KernelTypes.Data.Cases(DataTypes.Def(t)).ToDictionary(c => CaseTest(c), c => KernelTypes.Data.TagOf(c));
-                    of.Add($"({map}[o] == null || {E(MathTypes.IsCase(Sel(map, new MVar("o")), t), InProcedure)})");
+                    of.Add($"({value} == null || {E(MathTypes.IsCase(Sel(map, new MVar("o")), t), inHeap)})");
                     _tags = null;
                 }
                 if (Kind(t) is string kind)
                 {
-                    of.Add($"({map}[o] == null || {Apply(kind, $"{map}[o]")})");
+                    of.Add($"({value} == null || {Apply(kind, value)})");
                 }
                 // (a collection of the class's own type parameter: of the kind the object's type argument is)
                 if (MathTypes.OfOwnersKind(Sel(map, new MVar("o")), new MVar("o"), f) is MExpr owners)
                 {
-                    of.Add(E(owners, InProcedure));
+                    of.Add(E(owners, inHeap));
+                }
+                if (of.Count > 0)
+                {
+                    Line($"axiom (forall $h: Heap, o: Ref :: {{ {Boxed("$h", "o", map)} }} $IsGoodHeap($h) ==> {string.Join(" && ", of)});");
+                }
+                // (a reference in a field of an allocated object is to an allocated object, a static field's too:
+                // Dafny's good heap)
+                if (IsField(f) && IsRef(t) && !IsTypeParameter(t))
+                {
+                    Line(f.IsStatic
+                        ? $"axiom (forall $h: Heap, a$: [Ref]bool :: {{ {HeapThere}($h, a$), {Boxed("$h", "null", map)} }} {HeapThere}($h, a$) ==> {Unboxed("$h", "null", map)} == null || a$[{Unboxed("$h", "null", map)}]);"
+                        : $"axiom (forall $h: Heap, a$: [Ref]bool, o: Ref :: {{ {HeapThere}($h, a$), {Boxed("$h", "o", map)} }} {HeapThere}($h, a$) && a$[o] && {value} != null ==> a$[{value}]);");
+                    // (and what an [Owns] field holds is in its container's tree, and isn't its root: Own.Give and Own.Take keep it so)
+                    if (KernelTypes.Trees && SpecSymbols.IsOwnsField(f) && !f.IsStatic)
+                    {
+                        Line($"axiom (forall $h: Heap, a$: [Ref]bool, r$: [Ref]Ref, o: Ref :: {{ {HeapTrees}($h, a$, r$), {Boxed("$h", "o", map)} }} {HeapTrees}($h, a$, r$) && a$[o] && {value} != null ==> r$[{value}] == r$[o] && r$[{value}] != {value});");
+                    }
                 }
                 // (and the Guids an allocated object's field holds are Guids there are, where the program makes new
-                // ones: what the heap holds is there in every state, so wherever the map is forgotten, a loop's head too)
-                if (KernelTypes.FreshGuids && IsField(f) && !f.IsStatic && !IsTypeParameter(t) && GuidsThere(KOp.Sel(map, new KVar("o")), t).ToList() is { Count: > 0 } there)
+                // ones: what the heap holds is there in every state, so wherever the heap is forgotten, a loop's head too)
+                if (KernelTypes.FreshGuids && IsField(f) && !IsTypeParameter(t) && GuidsThere(KOp.Sel(map, f.IsStatic ? KLit.Null : new KVar("o")), t).ToList() is { Count: > 0 } there)
                 {
                     _applied.Add(GuidObject);
-                    of.Add($"($Alloc[o] ==> {E(MathTerms.Math(KOp.AndAll(there)), InProcedure)})");
+                    Line(f.IsStatic
+                        ? $"axiom (forall $h: Heap, a$: [Ref]bool :: {{ {HeapThere}($h, a$), {Boxed("$h", "null", map)} }} {HeapThere}($h, a$) ==> {E(MathTerms.Math(KOp.AndAll(there)), inHeap)});"
+                        : $"axiom (forall $h: Heap, a$: [Ref]bool, o: Ref :: {{ {HeapThere}($h, a$), {Boxed("$h", "o", map)} }} {HeapThere}($h, a$) && a$[o] ==> {E(MathTerms.Math(KOp.AndAll(there)), inHeap)});");
                 }
-                var where = of.Count > 0 ? $" where (forall o: Ref :: {{ {map}[o] }} {string.Join(" && ", of)})" : "";
-                Line($"var {map}: [Ref]{TypeOf(t)}{where};");
             }
             // (each object's ownership tree's root)
             if (KernelTypes.Trees)
@@ -2036,11 +2370,11 @@ namespace CsVerify.Verifier.Boogie
         }
 
         private string FieldParams(IEnumerable<string> fields, IEnumerable<ISymbol> symbols) =>
-            string.Join("", fields.Select(x => $", h{x}: {MapType(x, symbols)}"));
+            string.Join("", Variables(fields).Select(x => $", h{x}: {MapType(x, symbols)}"));
 
         /// <summary>A field's map's type, or a collection model's.</summary>
         private string MapType(string map, IEnumerable<ISymbol> symbols) =>
-            _modelTypes.TryGetValue(map, out var model) ? model : "[Ref]" + TypeOf(FieldType(symbols.First(s => FieldMap(s) == map)));
+            map == HeapVar ? HeapType : _modelTypes.TryGetValue(map, out var model) ? model : "[Ref]" + TypeOf(FieldType(symbols.First(s => FieldMap(s) == map)));
 
         private readonly Dictionary<string, string> _modelTypes = new Dictionary<string, string>();
 
@@ -2106,7 +2440,7 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>An expression of these variables and the memory's maps alone (no snapshot, no local, no old).</summary>
         private bool Closed(MExpr e, HashSet<string> vars) => e switch
         {
-            MVar v => vars.Contains(v.Name) || _stateMaps.Any(m => m.Name == v.Name),
+            MVar v => vars.Contains(v.Name) || InHeap(v.Name) || _stateMaps.Any(m => m.Name == v.Name),
             MLit or MBound => true,
             MOp { Op: "old" } => false,
             MOp op => op.Args.All(a => Closed(a, vars)),
@@ -2140,13 +2474,26 @@ namespace CsVerify.Verifier.Boogie
             Line($"axiom (forall ly: LayerType{Sep(MapParams)}{ps} :: {{ {DispatchApp(b, bFields, o)} }} dtype(this) == {TypeConst(o.ContainingType)} ==> {DispatchApp(b, bFields, o)} == {DispatchApp(o, oFields, o)});");
         }
 
-        private string DispatchApp(IMethodSymbol m, List<string> fs, IMethodSymbol o) => $"{FunctionName(m)}(ly{Sep(MemoryArgs(m))}{string.Join("", fs.Select(x => ", h" + x))}, this{string.Join("", o.Parameters.Select(x => ", " + Local(x)))})";
+        private string DispatchApp(IMethodSymbol m, List<string> fs, IMethodSymbol o) => $"{FunctionName(m)}(ly{Sep(MemoryArgs(m))}{string.Join("", Variables(fs).Select(x => ", h" + x))}, this{string.Join("", o.Parameters.Select(x => ", " + Local(x)))})";
 
         private string MemoryArgs(IMethodSymbol m) => OwnArrays(m) == null ? string.Join(", ", ElementTypes.Select(t => "h" + ElementMap(t))) : "";
 
         private string Sep(string x) => x.Length == 0 ? "" : ", " + x;
 
         public void Function(HProcedure p, List<string> fields, IEnumerable<ISymbol> symbols, bool overInstances = false)
+        {
+            _functionOf = fields.Contains(HeapVar) ? null : new HashSet<string>(fields.Where(InHeap), StringComparer.Ordinal);
+            try
+            {
+                FunctionLines(p, fields, symbols, overInstances);
+            }
+            finally
+            {
+                _functionOf = null;
+            }
+        }
+
+        private void FunctionLines(HProcedure p, List<string> fields, IEnumerable<ISymbol> symbols, bool overInstances)
         {
             var m = p.Source.Method;
             if (KernelTypes.Trees && !m.IsStatic && SpecSymbols.IsOwned(m.ContainingType) && m.Parameters.Length == 0 && p.FunctionBody != null)
@@ -2156,7 +2503,7 @@ namespace CsVerify.Verifier.Boogie
             var name = FunctionName(m);
             var self = m.IsStatic ? "" : ", this: Ref";
             var ps = FieldParams(fields, symbols) + self + string.Join("", m.Parameters.Select(x => $", {Local(x)}: {TypeOf(x.Type)}"));
-            var args = string.Join("", fields.Select(x => ", h" + x)) + (m.IsStatic ? "" : ", this") + string.Join("", m.Parameters.Select(x => ", " + Local(x)));
+            var args = string.Join("", Variables(fields).Select(x => ", h" + x)) + (m.IsStatic ? "" : ", this") + string.Join("", m.Parameters.Select(x => ", " + Local(x)));
             var own = OwnArrays(m);
             var memory = own == null ? MapParams : string.Join(", ", own.Select(o => $"e{o.param}: [int]{ElementValue(o.map)}"));
             var memoryArgs = own == null ? string.Join(", ", ElementTypes.Select(t => "h" + ElementMap(t))) : string.Join(", ", own.Select(o => "e" + o.param));
@@ -2192,8 +2539,19 @@ namespace CsVerify.Verifier.Boogie
                     Group = cx.Group,
                 });
                 var agree = ElementTypes.Select(t => $"(forall o: Ref, i: int :: {r}[o] ==> a{ElementMap(t)}[o][i] == b{ElementMap(t)}[o][i])")
-                    .Concat(fields.Select(x => $"(forall o: Ref :: {r}[o] ==> a{x}[o] == b{x}[o])"));
+                    .Concat(fields.Where(x => !InHeap(x) && x != HeapVar).Select(x => $"(forall o: Ref :: {r}[o] ==> a{x}[o] == b{x}[o])"))
+                    .Concat(fields.Any(x => InHeap(x) || x == HeapVar) ? new[] { $"(forall o: Ref, f: Field :: {r}[o] && {Among(fields)} ==> read(a$Heap, o, f) == read(b$Heap, o, f))" } : new string[0]);
                 Line($"axiom (forall ly: LayerType, {MemoryParams("a", fields, symbols)}, {MemoryParams("b", fields, symbols)}{self}{string.Join("", m.Parameters.Select(x => $", {Local(x)}: {TypeOf(x.Type)}"))} :: {{ {FunctionApp("a", name, fields, m)}, {FunctionApp("b", name, fields, m)} }} {string.Join(" && ", agree)} ==> {FunctionApp("a", name, fields, m)} == {FunctionApp("b", name, fields, m)});");
+            }
+            // (Dafny's frame axiom, of the fields it reads: in a heap that follows another and has those fields as they
+            // were, at every object, it is what it was. The heap it is given is all of them; it reads these)
+            if (fields.Any(x => InHeap(x) || x == HeapVar))
+            {
+                var later = string.Join("", Variables(fields).Select(x => ", " + (x == HeapVar ? "g" : "h") + x)) + (m.IsStatic ? "" : ", this") + string.Join("", m.Parameters.Select(x => ", " + Local(x)));
+                var (was, now) = (FunctionAt("ly", name, memoryArgs, args), FunctionAt("ly", name, memoryArgs, later));
+                Line($"axiom (forall {bound}, g$Heap: Heap :: {{ $IsHeapAnchor(h$Heap), $HeapSucc(h$Heap, g$Heap), {now} }} " +
+                     "$IsGoodHeap(h$Heap) && $IsGoodHeap(g$Heap) && $IsHeapAnchor(h$Heap) && $HeapSucc(h$Heap, g$Heap) ==> " +
+                     $"(forall o: Ref, f: Field :: {Among(fields)} ==> read(h$Heap, o, f) == read(g$Heap, o, f)) ==> {was} == {now});");
             }
             // (its definition, where it has one: an abstract or virtual one is of its contract alone)
             if (p.FunctionBody != null)
@@ -2222,7 +2580,7 @@ namespace CsVerify.Verifier.Boogie
                 }
                 foreach (var literals in both)
                 {
-                    var marked = string.Join("", fields.Select(x => ", h" + x)) + string.Join("", m.Parameters.Select(x => ", " + (literals.Contains(Local(x)) ? Apply("$lit", Local(x)) : Local(x))));
+                    var marked = string.Join("", Variables(fields).Select(x => ", h" + x)) + string.Join("", m.Parameters.Select(x => ", " + (literals.Contains(Local(x)) ? Apply("$lit", Local(x)) : Local(x))));
                     _literalFormals = new HashSet<string>(literals, StringComparer.Ordinal);
                     try
                     {
@@ -2269,10 +2627,10 @@ namespace CsVerify.Verifier.Boogie
             }
         }
 
-        private string FunctionApp(string pre, string name, List<string> fields, IMethodSymbol m) => $"{name}(ly, {string.Join(", ", ElementTypes.Select(t => pre + ElementMap(t)))}{string.Join("", fields.Select(x => ", " + pre + x))}{(m.IsStatic ? "" : ", this")}{string.Join("", m.Parameters.Select(x => ", " + Local(x)))})";
+        private string FunctionApp(string pre, string name, List<string> fields, IMethodSymbol m) => $"{name}(ly, {string.Join(", ", ElementTypes.Select(t => pre + ElementMap(t)))}{string.Join("", Variables(fields).Select(x => ", " + pre + x))}{(m.IsStatic ? "" : ", this")}{string.Join("", m.Parameters.Select(x => ", " + Local(x)))})";
 
         private string MemoryParams(string pre, List<string> fields, IEnumerable<ISymbol> symbols) => string.Join(", ", ElementTypes.Select(t => $"{pre}{ElementMap(t)}: [Ref][int]{ElementValue(t)}"))
-                                + string.Join("", fields.Select(x => $", {pre}{x}: {MapType(x, symbols)}"));
+                                + string.Join("", Variables(fields).Select(x => $", {pre}{x}: {MapType(x, symbols)}"));
 
         private string FunctionAt(string layer, string name, string memoryArgs, string args) => $"{name}({layer}{Sep(memoryArgs)}{args})";
 
@@ -2317,6 +2675,127 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>The procedure being printed speaks of delegates (HeldOfMemory is said in it).</summary>
         private bool _ofDelegates;
 
+        /// <summary>
+        /// What a loop's body writes of the heap: the fields its statements write, and the procedures it calls, each of
+        /// which writes what its header says (the heap's fields among what it modifies; all, of one not known). Boogie
+        /// forgets a variable a loop assigns at the loop's head, and the heap is one variable: Dafny's loop frame says
+        /// there that the fields the body doesn't write are as they were when the loop was entered.
+        /// </summary>
+        private sealed class LoopWrites
+        {
+            public int Head, Last;
+            public readonly HashSet<string> Fields = new HashSet<string>(StringComparer.Ordinal);
+            public readonly HashSet<string> Calls = new HashSet<string>(StringComparer.Ordinal);
+            public bool Any;
+        }
+
+        private List<LoopWrites> _loops = new List<LoopWrites>(), _openLoops = new List<LoopWrites>();
+        /// <summary>The loop frames' lines, written once every procedure's header is (Text).</summary>
+        private readonly List<(int line, LoopWrites loop, string before)> _loopFrames = new List<(int, LoopWrites, string)>();
+        /// <summary>The heap's fields each procedure may write, by its name (one not here: any).</summary>
+        private readonly Dictionary<string, HashSet<string>> _heapWritesOf = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+
+        private void HeapWrites(string procedure, IEnumerable<string> modifies) =>
+            _heapWritesOf[procedure] = new HashSet<string>(modifies.Where(InHeap), StringComparer.Ordinal);
+
+        /// <summary>The procedure being printed, and each write of the heap in a body: the field written, or the procedure called.</summary>
+        private string _procedure;
+        private readonly List<(int line, string procedure, string field, string callee)> _bodyWrites = new List<(int, string, string, string)>();
+        /// <summary>The fields in the heap the function being printed is of (null: no function, or one of the whole heap), and what it read of others.</summary>
+        private HashSet<string> _functionOf;
+        private readonly List<(int line, string message)> _functionReads = new List<(int, string)>();
+
+        /// <summary>
+        /// What Boogie checked of a map for each field, and can't of the heap, one variable: that a body writes only
+        /// the fields its header says it may (itself, and by what it calls), which the header's frame is said of;
+        /// and that a function reads only the fields it is of, which its frame axiom is said of. Each at its line, as
+        /// a type error is: the method is left out, not verified.
+        /// </summary>
+        public List<(int line, string message)> HeapErrors
+        {
+            get
+            {
+                var errors = new List<(int, string)>(_functionReads);
+                // (a callee's fields against a caller's: once for the two, however many calls)
+                var within = new Dictionary<(string, string), bool>();
+                foreach (var (line, procedure, written, callee) in _bodyWrites)
+                {
+                    if (!_heapWritesOf.TryGetValue(procedure, out var own))
+                    {
+                        continue;
+                    }
+                    if (written != null && !own.Contains(written))
+                    {
+                        errors.Add((line, $"{procedure} writes {written}, which its header doesn't say it modifies"));
+                    }
+                    if (callee == null)
+                    {
+                        continue;
+                    }
+                    if (!within.TryGetValue((procedure, callee), out var allowed))
+                    {
+                        within[(procedure, callee)] = allowed = _heapWritesOf.TryGetValue(callee, out var theirs) ? theirs.IsSubsetOf(own) : own.Count == _heapFields.Count;
+                    }
+                    if (!allowed)
+                    {
+                        errors.Add((line, $"{procedure} calls {callee}, which may write fields its header doesn't say it modifies"));
+                    }
+                }
+                return errors;
+            }
+        }
+
+        /// <summary>The line being written calls this procedure.</summary>
+        private void Calls(string callee)
+        {
+            _uses?.Calls.Add(callee);
+            _openLoops.ForEach(l => l.Calls.Add(callee));
+            if (_procedure != null)
+            {
+                _bodyWrites.Add((_line, _procedure, null, callee));
+            }
+        }
+
+        /// <summary>The line being written, a function's axiom, reads this field of the heap it is given.</summary>
+        private void ReadsInFunction(IEnumerable<string> fields)
+        {
+            if (_functionOf != null && fields.FirstOrDefault(f => f == HeapVar || InHeap(f) && !_functionOf.Contains(f)) is string other)
+            {
+                _functionReads.Add((_line, $"a function reads {other}, a field it isn't of"));
+            }
+        }
+
+        /// <summary>The line being written writes this field in the heap (null: the heap, whole).</summary>
+        private void Writes(string field)
+        {
+            if (_procedure != null && field != null)
+            {
+                _bodyWrites.Add((_line, _procedure, field, null));
+            }
+            foreach (var l in _openLoops)
+            {
+                if (field == null)
+                {
+                    l.Any = true;
+                } else
+                {
+                    l.Fields.Add(field);
+                }
+            }
+        }
+
+        /// <summary>The fields in the heap that a loop's body doesn't write are, at its head, what they were in the heap kept on its entry; and the heap follows that one.</summary>
+        private string LoopFrame(LoopWrites loop, string before)
+        {
+            var succ = $"    assume $HeapSucc({before}, $Heap);";
+            if (loop.Any || loop.Calls.Any(c => !_heapWritesOf.ContainsKey(c)))
+            {
+                return succ;
+            }
+            var written = loop.Fields.Concat(loop.Calls.SelectMany(c => _heapWritesOf[c]));
+            return FieldsKept(written, null, before, complement: true) is string kept ? $"    assume {kept} && $HeapSucc({before}, $Heap);" : succ;
+        }
+
         /// <summary>The variables of the procedure being printed that hold objects: this, its parameters, its locals.</summary>
         private List<string> _references = new List<string>();
 
@@ -2333,6 +2812,8 @@ namespace CsVerify.Verifier.Boogie
             {
                 _literals = null;
                 _calls = null;
+                _loops = new List<LoopWrites>();
+                _openLoops = new List<LoopWrites>();
                 Ends();
             }
         }
@@ -2373,19 +2854,56 @@ namespace CsVerify.Verifier.Boogie
             Line($"procedure {inlined}{p.Source.Name}({ps}){ret}{(p.Source.Abstract ? ";" : "")}", Undecided(p));
             if (modifies.Count > 0)
             {
-                Line($"  modifies {string.Join(", ", Heap.Globals.Where(modifies.Contains).Concat(modifies.Where(IsObjectMap).OrderBy(x => x, System.StringComparer.Ordinal)))};");
+                Line($"  modifies {string.Join(", ", Heap.Globals.Where(modifies.Contains).Concat(Variables(modifies.Where(IsObjectMap).OrderBy(x => x, System.StringComparer.Ordinal))))};");
+            }
+            HeapWrites(p.Source.Name, modifies);
+            // (what stays of a map, at the objects that meet a guard: a field's in the heap, of all such fields at once)
+            void Kept(IEnumerable<string> maps, string guard, bool framing = false)
+            {
+                var all = maps.OrderBy(x => x, System.StringComparer.Ordinal).ToList();
+                foreach (var map in all.Where(x => !InHeap(x)))
+                {
+                    var line = $"  free ensures (forall o: Ref :: {{ {map}[o] }} {guard} ==> {map}[o] == old({map}[o]));";
+                    if (framing)
+                    {
+                        Framing(line);
+                    } else
+                    {
+                        Line(line);
+                    }
+                }
+                if (FieldsKept(all, guard, "old($Heap)") is string kept)
+                {
+                    if (framing)
+                    {
+                        Framing($"  free ensures {kept};");
+                    } else
+                    {
+                        Line($"  free ensures {kept};");
+                    }
+                }
+                // (Dafny's object granularity: where that is every field it writes, such an object's fields are all as they were)
+                var these = new HashSet<string>(all, System.StringComparer.Ordinal);
+                if (modifies.Where(InHeap).All(these.Contains) && modifies.Any(InHeap))
+                {
+                    var whole = $"  free ensures (forall o: Ref :: {{ $fields($Heap, o) }} {guard} ==> $fields($Heap, o) == $fields(old($Heap), o));";
+                    if (framing)
+                    {
+                        Framing(whole);
+                    } else
+                    {
+                        Line(whole);
+                    }
+                }
+            }
+            // (Dafny's: the heap follows the one it was called in; and the fields it writes nowhere are as they were)
+            if (modifies.Any(InHeap))
+            {
+                Framing("  free ensures $HeapSucc(old($Heap), $Heap);");
             }
             if (modifies.Contains("$Alloc"))
             {
                 Line("  free ensures (forall r: Ref :: old($Alloc[r]) ==> $Alloc[r]);");
-            }
-            foreach (var f in RefFieldsOf(p).Where(f => modifies.Contains(FieldMap(f))))
-            {
-                Line($"  free ensures {GoodField(f)};");
-            }
-            foreach (var f in GuidFieldsOf(p).Where(f => modifies.Contains(FieldMap(f))))
-            {
-                Line($"  free ensures {GoodGuids(f, cx)};");
             }
             if (TrackedThere && modifies.Contains(TrackerState))
             {
@@ -2397,9 +2915,9 @@ namespace CsVerify.Verifier.Boogie
                 _applied.Add(HeldOf(held));
                 WhereRead(held.Name, $"  free ensures {HeldOf(held)}({held.Name}, $Alloc);");
             }
-            foreach (var f in RefFieldsOf(p).Where(f => SpecSymbols.IsOwnsField(f) && KernelTypes.Trees && (modifies.Contains(FieldMap(f)) || modifies.Contains("$root"))))
+            if (KernelTypes.Trees && RefFieldsOf(p).Any(f => SpecSymbols.IsOwnsField(f) && (modifies.Contains(FieldMap(f)) || modifies.Contains("$root"))))
             {
-                Line($"  free ensures {TreeField(f)};");
+                Line($"  free ensures {HeapTrees}($Heap, $Alloc, $root);");
             }
             // (a method that writes only arrays it makes (the Engine's MayWriteHeap): every other array as it was)
             if ((!p.Source.Abstract || p.Source.Opaque) && p.Frame == null && KernelTypes.MayWriteHeap != null && !KernelTypes.MayWriteHeap(p.Source.Method))
@@ -2410,10 +2928,7 @@ namespace CsVerify.Verifier.Boogie
                 }
             }
             // (a field written only at this object, in its constructor, or at objects allocated since: the same at every other)
-            foreach (var map in modifies.Where(x => IsObjectMap(x) && !anyWrites.Contains(x) && !OwnedMaps.Contains(x)).OrderBy(x => x, System.StringComparer.Ordinal))
-            {
-                Line($"  free ensures (forall o: Ref :: {{ {map}[o] }} {(p.Source.IsCtor ? "o != this && " : "")}old($Alloc[o]) ==> {map}[o] == old({map}[o]));");
-            }
+            Kept(modifies.Where(x => IsObjectMap(x) && !anyWrites.Contains(x) && !OwnedMaps.Contains(x)), $"{(p.Source.IsCtor ? "o != this && " : "")}old($Alloc[o])");
             // (an [Owned] object's field: written only where its view is, which the procedure holds only for this, the
             // views it gets, and the objects it makes)
             var views = (p.Source.ThisIsView ? new[] { "this" } : new string[0])
@@ -2421,10 +2936,7 @@ namespace CsVerify.Verifier.Boogie
                 // (and the views in the packages it gets)
                 .Concat(m.Parameters.Where(x => IsPackage(x.Type) && x.RefKind is RefKind.None or RefKind.Ref)
                     .SelectMany(x => PackageViews(x.Type).Select(f => $"{FieldFunction(f)}({Local(x)}{(x.RefKind == RefKind.Ref ? "$in" : "")})"))).ToList();
-            foreach (var map in modifies.Where(OwnedMaps.Contains).OrderBy(x => x, System.StringComparer.Ordinal))
-            {
-                Line($"  free ensures (forall o: Ref :: {{ {map}[o] }} old($Alloc[o]){OutsideViews("o", views, p)} ==> {map}[o] == old({map}[o]));");
-            }
+            Kept(modifies.Where(OwnedMaps.Contains), $"old($Alloc[o]){OutsideViews("o", views, p)}");
             if (KernelTypes.Trees && modifies.Contains("$root"))
             {
                 Line($"  free ensures (forall o: Ref :: {{ $root[o] }} old($Alloc[o]){OutsideViews("o", views, p)} ==> $root[o] == old($root[o]));");
@@ -2452,6 +2964,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     Framing($"  free ensures (forall c: Ref, o: Ref :: {{ {TrackerState}[c][o] }} {TrackerState}[c][o] == old({TrackerState}[c][o]) || ({w}[o] && old({TrackerState}[c][o]) == 1 && {TrackerState}[c][o] == 3));");
                 }
+                var framed = new List<string>();
                 foreach (var map in modifies.Where(x => IsObjectMap(x) && !OwnedMaps.Contains(x)).OrderBy(x => x, System.StringComparer.Ordinal))
                 {
                     // (what a context tracks is the context's, but for the entities whose columns are written: an entity
@@ -2475,14 +2988,20 @@ namespace CsVerify.Verifier.Boogie
                         Framing($"  free ensures (forall o: Ref :: {{ {map}[o] }} old($Alloc[o]) && !{w}[o] ==> {map}[o] || !old({map}[o]));");
                         continue;
                     }
-                    Framing($"  free ensures (forall o: Ref :: {{ {map}[o] }} old($Alloc[o]) && !{w}[o] ==> {map}[o] == old({map}[o]));");
+                    framed.Add(map);
                 }
+                Kept(framed, $"old($Alloc[o]) && !{w}[o]", framing: true);
                 foreach (var map in modifies.Where(IsElementMap).OrderBy(x => x, System.StringComparer.Ordinal))
                 {
                     Framing($"  free ensures (forall a: Ref, i: int :: {{ {map}[a][i] }} old($Alloc[a]) && !{w}[a] ==> {map}[a][i] == old({map}[a][i]));");
                 }
                 // (the frame is written in those lines only)
                 NotRead();
+            }
+            // (and the fields it writes nowhere, or by no rule above, are as they were)
+            if (modifies.Any(InHeap) && ElseKept(modifies) is string unwritten)
+            {
+                Framing($"  free ensures {unwritten};");
             }
             Line($"  free ensures {InRangeOfMemory};");
             StepsKept(modifies, true);
@@ -2616,7 +3135,7 @@ namespace CsVerify.Verifier.Boogie
                                                                          (!Checks.IsRequired(f) || m.GetAttributes().Any(a => a.AttributeClass?.Name == "SetsRequiredMembersAttribute"))))
                 {
                     Names(FieldMap(f));
-                    Line($"  free ensures {FieldMap(f)}[this] != null;");
+                    Line($"  free ensures {RowAt(FieldMap(f), "this")} != null;");
                 }
             }
             if (p.Source.Abstract)
@@ -2625,6 +3144,9 @@ namespace CsVerify.Verifier.Boogie
             }
             Body();
             _literals = _literalsOf[p.Source.Name].body;
+            // (the heap as it was before a statement that writes a field of every object)
+            Line("  var $hv: Heap;");
+            _loops = p.Source.LoopBodies.Select(l => new LoopWrites { Head = l.Key, Last = l.Value }).ToList();
             if (p.Source.UsesPerm)
             {
                 Line("  var perm: [Ref]bool;");
@@ -2681,6 +3203,7 @@ namespace CsVerify.Verifier.Boogie
             }
             foreach (var b in p.Blocks)
             {
+                _openLoops = _loops.Where(l => l.Head <= b.Ordinal && b.Ordinal <= l.Last).ToList();
                 Line($"  {b.Label}:");
                 // (a block's leading assertions and assumptions are a loop's invariants where it is a head: kept whole there)
                 // (elsewhere a check not assumed after is on a side branch: inline, a failing one would make what follows vacuous)
@@ -2713,6 +3236,7 @@ namespace CsVerify.Verifier.Boogie
                 _literals = new HashSet<string>(StringComparer.Ordinal);
                 _literalsOf[p.Source.Name + "$wf"] = (_literals, _literals, _calls = new HashSet<string>(StringComparer.Ordinal));
                 Starts(p.Source.Name + "$wf");
+                HeapWrites(p.Source.Name + "$wf", new string[0]);
                 Line($"procedure {p.Source.Name}$wf({ps})", Undecided(p));
                 Given(p, atEntry);
                 Body();
@@ -2778,18 +3302,6 @@ namespace CsVerify.Verifier.Boogie
         private static IEnumerable<ISymbol> RefFieldsOf(HProcedure p) =>
             p.Source.Fields.Where(f => IsField(f) && IsRef(FieldType(f)) && !IsTypeParameter(FieldType(f))).OrderBy(FieldMap, System.StringComparer.Ordinal);
 
-        /// <summary>What an [Owns] field holds is in its container's tree, and isn't its root (Own.Give and Own.Take keep it so).</summary>
-        private static string TreeField(ISymbol f) =>
-            $"(forall o: Ref :: {{ {FieldMap(f)}[o] }} $Alloc[o] && {FieldMap(f)}[o] != null ==> $root[{FieldMap(f)}[o]] == $root[o] && $root[{FieldMap(f)}[o]] != {FieldMap(f)}[o])";
-
-        /// <summary>The static fields a procedure reads or writes whose values hold Guids, in order: where the program makes new Guids.</summary>
-        private static IEnumerable<ISymbol> GuidFieldsOf(HProcedure p) => !KernelTypes.FreshGuids ? Enumerable.Empty<ISymbol>() :
-            p.Source.Fields.Where(f => IsField(f) && f.IsStatic && !IsTypeParameter(FieldType(f)) && GuidsThere(KLit.Null, FieldType(f)).Any()).OrderBy(FieldMap, System.StringComparer.Ordinal);
-
-        /// <summary>A Guid in a static field is a Guid there is.</summary>
-        private string GoodGuids(ISymbol f, Context cx) =>
-            E(MathTerms.Math(KOp.AndAll(GuidsThere(KOp.Sel(FieldMap(f), KLit.Null), FieldType(f)))), cx);
-
         /// <summary>
         /// The Guids a variable holds are Guids there are, wherever it is given a value nothing else is known of (as a
         /// reference is allocated, Dafny's $IsAlloc in a variable's where clause): stated where the program makes new Guids.
@@ -2838,6 +3350,8 @@ namespace CsVerify.Verifier.Boogie
         /// every map, is the solver's to consider only where such a read is.
         /// </summary>
         public const string StateThere = "$there.state";
+        private const string HeapThere = "$there.heap";
+        private const string HeapTrees = "$trees.heap";
         private const string HeldItems = "$oitems";
 
         /// <summary>The kinds of what a collection behind its interface holds ($oitem.K).</summary>
@@ -2871,10 +3385,6 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>What a context tracks is allocated, in every state.</summary>
         private const string GoodTracker = "(forall c: Ref, o: Ref :: { " + TrackerState + "[c][o] } " + TrackerState + "[c][o] != 0 ==> $Alloc[o])";
-
-        private static string GoodField(ISymbol f) => f.IsStatic
-            ? $"({FieldMap(f)}[null] == null || $Alloc[{FieldMap(f)}[null]])"
-            : $"(forall o: Ref :: {{ {FieldMap(f)}[o] }} $Alloc[o] && {FieldMap(f)}[o] != null ==> $Alloc[{FieldMap(f)}[o]])";
 
         private void Given(HProcedure p, Context cx)
         {
@@ -2915,25 +3425,14 @@ namespace CsVerify.Verifier.Boogie
                     Line($"  free requires {fact};");
                 }
             }
-            // (a reference in a field of an allocated object is to an allocated object: Dafny's good heap)
-            foreach (var f in RefFieldsOf(p))
-            {
-                Line($"  free requires {GoodField(f)};");
-            }
-            // (and a Guid in a static one is a Guid there is, where the program makes new ones; an object's field's
-            // is its map's where clause)
-            foreach (var f in GuidFieldsOf(p))
-            {
-                Line($"  free requires {GoodGuids(f, cx)};");
-            }
             // (a static readonly field's too: a constant of the run's)
             foreach (var there in StaticReadonlyGuids(cx))
             {
                 Line($"  free requires {there};");
             }
-            foreach (var f in RefFieldsOf(p).Where(f => SpecSymbols.IsOwnsField(f) && KernelTypes.Trees))
+            if (KernelTypes.Trees && RefFieldsOf(p).Any(SpecSymbols.IsOwnsField))
             {
-                Line($"  free requires {TreeField(f)};");
+                Line($"  free requires {HeapTrees}($Heap, $Alloc, $root);");
             }
             // (a new object's fields are their defaults: its caller made them so)
             if (p.Source.IsCtor)
@@ -2941,7 +3440,7 @@ namespace CsVerify.Verifier.Boogie
                 foreach (var f in InstanceFields(m.ContainingType).Where(f => !IsTypeParameter(FieldType(f))).OrderBy(FieldMap, System.StringComparer.Ordinal))
                 {
                     Names(FieldMap(f));
-                    Line($"  free requires {FieldMap(f)}[this] == {E(MathTypes.Default(FieldType(f)), cx)};");
+                    Line($"  free requires {RowAt(FieldMap(f), "this")} == {E(MathTypes.Default(FieldType(f)), cx)};");
                 }
             }
             foreach (var x in m.Parameters.Where(x => x.RefKind != RefKind.Out))
@@ -3087,6 +3586,37 @@ namespace CsVerify.Verifier.Boogie
         {
             switch (s)
             {
+                // (a field assigned at every object: the heap with that field of each object replaced)
+                case MAssign a when InHeap(a.Var):
+                    Names(a.Var);
+                    Writes(a.Var);
+                    // (a field given a value at every object: Dafny's forall statement. A heap that follows this one
+                    // and differs in that field alone, where it is the value, read in the heap before)
+                    Line("    $hv := $Heap;");
+                    Line("    havoc $Heap;");
+                    Line($"    assume $HeapSucc($hv, $Heap) && {FieldsKept(new[] { a.Var }, null, "$hv", complement: true)};");
+                    Line($"    assume (forall o$w: Ref :: {{ {Boxed("$Heap", "o$w", a.Var)} }} {Unboxed("$Heap", "o$w", a.Var)} == {E(a.Value, cx.In("$hv"))}[o$w]);");
+                    return;
+                // (a field written at an object: Dafny's update of the heap, which is a good heap after it)
+                case MMapUpdate u when InHeap(u.Map):
+                {
+                    Names(u.Map);
+                    Writes(u.Map);
+                    var (at, value) = (E(u.Ref, cx), E(u.Value, cx));
+                    var row = u.Index == null ? value : $"{Unboxed("$Heap", at, u.Map)}[{E(u.Index, cx)} := {value}]";
+                    Line($"    $Heap := update($Heap, {at}, {u.Map}, $Box({row}));");
+                    Line("    assume $IsGoodHeap($Heap);");
+                    return;
+                }
+                // (a field forgotten at every object: any heap that differs in that field alone)
+                case MHavoc h when InHeap(h.Var):
+                    Names(h.Var);
+                    Writes(h.Var);
+                    Line("    $hv := $Heap;");
+                    Line("    havoc $Heap;");
+                    Line($"    assume (forall o$w: Ref, f$w: Field :: {{ read($Heap, o$w, f$w) }} f$w != {h.Var} ==> read($Heap, o$w, f$w) == read($hv, o$w, f$w));");
+                    Line("    assume $HeapSucc($hv, $Heap);");
+                    return;
                 case MAssign a:
                     Names(a.Var);
                     if (a.Var == AllocMap)
@@ -3148,7 +3678,7 @@ namespace CsVerify.Verifier.Boogie
                     var x = E(roots.Child, cx);
                     Line("    havoc split$;");
                     roots.Siblings.ForEach(Names);
-                    Line($"    $root := (lambda y: Ref :: (if y == {x} then {x} else (if $root[y] == $root[{c}] && y != {c}{string.Concat(roots.Siblings.Select(g => $" && y != {g}[{c}]"))} && split$[y] then {x} else $root[y])));");
+                    Line($"    $root := (lambda y: Ref :: (if y == {x} then {x} else (if $root[y] == $root[{c}] && y != {c}{string.Concat(roots.Siblings.Select(g => $" && y != {RowAt(g, c)}"))} && split$[y] then {x} else $root[y])));");
                     return;
                 }
                 case MAtomicSteps st when st.Head >= 0:
@@ -3156,7 +3686,7 @@ namespace CsVerify.Verifier.Boogie
                     foreach (var map in st.Maps.Where(AtomicSteps.ContainsKey).OrderBy(x => x, System.StringComparer.Ordinal))
                     {
                         Names(map);
-                        Line($"    assume (forall o: Ref :: {{ {map}[o] }} as{st.Head}$Alloc[o] ==> {StatementAt("o", map, st)});");
+                        Line($"    assume (forall o: Ref :: {{ {RowTerm(map, "o")} }} as{st.Head}$Alloc[o] ==> {StatementAt("o", map, st)});");
                         Names(map);
                         Line($"    assume {StatementAt("null", map, st)};");
                     }
@@ -3166,7 +3696,7 @@ namespace CsVerify.Verifier.Boogie
                     return;
                 case MHavocAll ha:
                     var havoc = ha.Callers ? "$havocCallers" : ha.ProgramState ? "$havocProgram" : "$havoc";
-                    _uses?.Calls.Add(havoc);
+                    Calls(havoc);
                     Line(ha.Unless == null ? $"    call {havoc}();" : $"    if (!({E(ha.Unless, cx)})) {{ call {havoc}(); }}");
                     return;
                 case MKeep keep when !keep.After:
@@ -3180,7 +3710,7 @@ namespace CsVerify.Verifier.Boogie
                     foreach (var m in _stateMaps)
                     {
                         Names(m.Name);
-                        Line($"    assume (forall o: Ref :: ({string.Join(" || ", keep.Keep.Select(x => $"o == {E(new MVar(x), cx)}"))}) ==> {m.Name}[o] == k${keep.Id}{m.Name}[o]);");
+                        Line($"    assume (forall o: Ref :: ({string.Join(" || ", keep.Keep.Select(x => $"o == {E(new MVar(x), cx)}"))}) ==> {RowOf(m, m.Name, "o")} == {RowOf(m, $"k${keep.Id}{m.Name}", "o")});");
                     }
                     return;
                 // (a path of its own, which ends where it ends)
@@ -3203,12 +3733,12 @@ namespace CsVerify.Verifier.Boogie
                     // (what its permissions cover, kept too: cells it holds, objects whose views it holds)
                     var held = aw.Cells || aw.Perm ? $", {(aw.Cells ? "cells" : "(lambda a: Ref :: (lambda i: int :: 0.0))")}, {(aw.Perm ? "perm" : "(lambda o: Ref :: false)")}" : "";
                     var suffix = held.Length > 0 ? "Held" : "";
-                    _uses?.Calls.Add((aw.When == null ? "$await" : "$awaitIf") + suffix + _awaitSuffix);
+                    Calls((aw.When == null ? "$await" : "$awaitIf") + suffix + _awaitSuffix);
                     Line(aw.When == null ? $"    call $await{suffix}{_awaitSuffix}({k}{held});" : $"    call $awaitIf{suffix}{_awaitSuffix}({E(aw.When, cx)}, {k}{held});");
                     return;
                 }
                 case MInvoke iv:
-                    _uses?.Calls.Add("$call." + iv.Key);
+                    Calls("$call." + iv.Key);
                     StateThereNow();
                     Line($"    call {(iv.Result == null ? "" : iv.Result + " := ")}$call.{iv.Key}({string.Join(", ", new[] { iv.Delegate }.Concat(iv.Args).Select(x => E(x, cx)))});");
                     WhereRead(Stateful, $"    assume {HeldOfMemory};");
@@ -3284,7 +3814,7 @@ namespace CsVerify.Verifier.Boogie
                     {
                         var given = fork.Call.Args.Where((a, k) => k >= fork.Call.Callee.Parameters.Length || fork.Call.Callee.Parameters[k].RefKind != RefKind.Out);
                         _calls?.Add(Name(fork.Call.Callee));
-                        _uses?.Calls.Add(Name(fork.Call.Callee) + "$throws");
+                        Calls(Name(fork.Call.Callee) + "$throws");
                         StateThereNow(fork.Call.Callee);
                         Line($"    call ex$ := {Name(fork.Call.Callee)}$throws({string.Join(", ", (fork.Call.Receiver == null ? given : new[] { fork.Call.Receiver }.Concat(given)).Select(a => E(a, cx)))});");
                         Throwing.Add(fork.Call.Callee);
@@ -3301,7 +3831,7 @@ namespace CsVerify.Verifier.Boogie
                 }
                 case MCallFrame { After: false } frame:
                     foreach (var x in new[] { "perm", "pinst", "owner", "psnap", "$Alloc" }.Concat(KernelTypes.Trees ? new[] { "$root" } : new string[0]).Concat(frame.Maps).Concat(frame.Fields ? new[] { "fperm", "fowner" } : new string[0])
-                                 .Concat(frame.Cells ? new[] { "cells", "cowner" }.Concat(frame.ElementMaps) : new string[0]).Concat(frame.OldGlobals).Distinct())
+                                 .Concat(frame.Cells ? new[] { "cells", "cowner" }.Concat(frame.ElementMaps) : new string[0]).Concat(frame.OldGlobals).Select(x => InHeap(x) ? HeapVar : x).Distinct())
                     {
                         Names(x);
                         Line($"    s{frame.Id}{(IsHeapMap(x) ? "" : "$")}{x} := {x};");
@@ -3324,7 +3854,7 @@ namespace CsVerify.Verifier.Boogie
                         var tree = KernelTypes.Trees ? $" || ({sn}$perm[{sn}$root[y]] && {sn}$root[y] != y{(frame.Receiver == null ? "" : $" && {sn}$root[y] != {E(frame.Receiver, cx)}")})" : "";
                         var keptHere = $"{sn}$Alloc[y] && (({sn}$perm[y]{(frame.Receiver == null ? "" : $" && y != {E(frame.Receiver, cx)}")}){field}{tree} || {sn}$pinst[{sn}$owner[y]] >= 1)";
                         Names(map);
-                        Line($"    assume (forall y: Ref :: {{ {map}[y] }} {keptHere} ==> {map}[y] == {sn}{map}[y]);");
+                        Line($"    assume (forall y: Ref :: {{ {RowTerm(map, "y")} }} {keptHere} ==> {RowAt(map, "y")} == {RowAt(map, "y", sn)});");
                     }
                     // (a query of an [Owned] object reads only its tree: of one the caller keeps, what it was)
                     if (KernelTypes.Trees)
@@ -3341,7 +3871,7 @@ namespace CsVerify.Verifier.Boogie
                                 Args = new MExpr[] { x },
                             }, cx);
                             var maps = OwnArrays(qm) == null ? Maps(cx) : "";
-                            var then = $"{FunctionName(qm)}({FuelOf(qm)}{(maps.Length == 0 ? "" : ", " + maps)}{string.Join("", qfields.Select(f => ", " + (frame.Maps.Contains(f) ? sn + f : Map(f, cx))))}, x$q)";
+                            var then = $"{FunctionName(qm)}({FuelOf(qm)}{(maps.Length == 0 ? "" : ", " + maps)}{string.Join("", Variables(qfields).Select(f => ", " + (f == HeapVar ? sn + HeapVar : frame.Maps.Contains(f) ? sn + f : Map(f, cx))))}, x$q)";
                             var recv = frame.Receiver == null ? "" : $" && x$q != {E(frame.Receiver, cx)} && {sn}$root[x$q] != {E(frame.Receiver, cx)}";
                             Line($"    assume (forall x$q: Ref :: {{ {now} }} {sn}$Alloc[x$q] && ({sn}$perm[x$q] || {sn}$perm[{sn}$root[x$q]]){recv} ==> {now} == {then});");
                         }
@@ -3379,7 +3909,8 @@ namespace CsVerify.Verifier.Boogie
                 }
                 case HSnapshot snap:
                     Line($"    s${snap.Frame.Head}$Alloc := $Alloc;");
-                    foreach (var map in snap.Frame.Keeps.Select(k => k.Map))
+                    Line($"    s${snap.Frame.Head}$Heap := $Heap;");
+                    foreach (var map in snap.Frame.Keeps.Select(k => k.Map).Where(map => !InHeap(map)))
                     {
                         WhereRead(map, $"    s${snap.Frame.Head}{map} := {map};");
                     }
@@ -3388,18 +3919,18 @@ namespace CsVerify.Verifier.Boogie
                     foreach (var map in os.Frame.Maps)
                     {
                         Names(map);
-                        Line($"    ow{os.Frame.Head}{map} := {map}[this];");
+                        Line($"    ow{os.Frame.Head}{map} := {RowAt(map, "this")};");
                     }
                     return;
                 case HOwnFrame of:
                     foreach (var map in of.Maps)
                     {
                         Names(map);
-                        Line($"    assume {(of.Escapes ? $"!{Checks.BuiltFlag} ==> " : "")}{map}[this] == ow{of.Head}{map};");
+                        Line($"    assume {(of.Escapes ? $"!{Checks.BuiltFlag} ==> " : "")}{RowAt(map, "this")} == ow{of.Head}{map};");
                     }
                     return;
                 case HFixedSnapshot fs:
-                    foreach (var map in new[] { "$Alloc" }.Concat(fs.Frame.Maps))
+                    foreach (var map in new[] { "$Alloc" }.Concat(Variables(fs.Frame.Maps)))
                     {
                         Names(map);
                         Line($"    fx{fs.Frame.Head}{map} := {map};");
@@ -3411,7 +3942,7 @@ namespace CsVerify.Verifier.Boogie
                     foreach (var map in ff.Maps)
                     {
                         Names(map);
-                        Line($"    assume (forall o: Ref :: {{ {map}[o] }} fx{ff.Head}$Alloc[o] ==> {map}[o] == fx{ff.Head}{map}[o]);");
+                        Line($"    assume (forall o: Ref :: {{ {RowTerm(map, "o")} }} fx{ff.Head}$Alloc[o] ==> {RowAt(map, "o")} == {RowAt(map, "o", $"fx{ff.Head}")});");
                     }
                     return;
                 case HConfinedSnapshot cs:
@@ -3424,15 +3955,26 @@ namespace CsVerify.Verifier.Boogie
                 case HConfinedFrame cf:
                     foreach (var (local, written) in cf.Locals.OrderBy(x => x.Key, System.StringComparer.Ordinal))
                     {
-                        foreach (var name in _stateMaps.Where(m => !written.Contains(m.Name) && !(written.Contains(AnyModel) && m.Kind == MapKind.Model)).Select(m => m.Name))
+                        foreach (var name in _stateMaps.Where(m => m.Kind != MapKind.Heap && !written.Contains(m.Name) && !(written.Contains(AnyModel) && m.Kind == MapKind.Model)).Select(m => m.Name))
                         {
                             Names(name);
                             Line($"    assume {local} != null ==> {name}[{local}] == c${cf.Head}{name}[{local}];");
                         }
+                        // (and its fields in the heap, but those written through it)
+                        var fields = Among(written);
+                        Names(HeapVar);
+                        Line(fields == "false" ? $"    assume {local} != null ==> $fields($Heap, {local}) == $fields(c${cf.Head}$Heap, {local});"
+                            : $"    assume {local} != null ==> (forall f: Field :: {{ read($Heap, {local}, f) }} !{fields} ==> read($Heap, {local}, f) == read(c${cf.Head}$Heap, {local}, f));");
                     }
                     return;
                 case HLoopFrame frame:
                     // (an assume at the head: what Boogie keeps across the loop's havoc, as an invariant)
+                    // (of the heap, which is one variable: the fields the body doesn't write, known once the program is printed)
+                    if (_loops.FirstOrDefault(l => l.Head == frame.Head) is LoopWrites writes)
+                    {
+                        _loopFrames.Add((_line, writes, $"s${frame.Head}$Heap"));
+                        Framing("");
+                    }
                     if (TrackedThere)
                     {
                         WhereRead(TrackerState, $"    assume {GoodTracker};");
@@ -3466,6 +4008,13 @@ namespace CsVerify.Verifier.Boogie
                                      string.Concat(k.Delegates.Select(d => " && " + OutsideFrame(E(d.called, cx), d.key, "r")));
                         // (written only by stores at these objects: the map is the entry's but for their rows. No
                         // quantifier, which the solver would have to satisfy to refute an inferred fact that doesn't hold)
+                        // (a field in the heap: at every object but those, what it was in the heap kept on entry)
+                        if (InHeap(k.Map))
+                        {
+                            var but = k.Exact ? string.Join(" && ", k.Objects.Where(o => !(o is MLit)).Select(o => $"r != {E(o, cx)}").Distinct()) : $"s${frame.Head}$Alloc[r]{others}";
+                            WhereRead(k.Map, $"    assume (forall r: Ref :: {{ read($Heap, r, {k.Map}) }} {(but.Length == 0 ? "" : but + " ==> ")}read($Heap, r, {k.Map}) == read(s${frame.Head}$Heap, r, {k.Map}));");
+                            continue;
+                        }
                         if (k.Exact)
                         {
                             var updated = $"s${frame.Head}{k.Map}";
@@ -3476,7 +4025,7 @@ namespace CsVerify.Verifier.Boogie
                             WhereRead(k.Map, $"    assume {k.Map} == {updated};");
                             continue;
                         }
-                        WhereRead(k.Map, $"    assume (forall r: Ref :: {{ {k.Map}[r] }} s${frame.Head}$Alloc[r]{others} ==> {k.Map}[r] == s${frame.Head}{k.Map}[r]);");
+                        WhereRead(k.Map, $"    assume (forall r: Ref :: {{ {RowOf(MapOf(k.Map), k.Map, "r")} }} s${frame.Head}$Alloc[r]{others} ==> {RowOf(MapOf(k.Map), k.Map, "r")} == {RowOf(MapOf(k.Map), $"s${frame.Head}{k.Map}", "r")});");
                     }
                     return;
                 case MCall c:
@@ -3489,7 +4038,7 @@ namespace CsVerify.Verifier.Boogie
                         Started.Add(c.Callee);
                     }
                     _calls?.Add(Name(c.Callee));
-                    _uses?.Calls.Add(Name(c.Callee) + (c.Phase == 2 ? "$started" : ""));
+                    Calls(Name(c.Callee) + (c.Phase == 2 ? "$started" : ""));
                     StateThereNow(c.Callee);
                     Line($"    call {(targets.Count == 0 ? "" : string.Join(", ", targets) + " := ")}{Name(c.Callee)}{(c.Phase == 2 ? "$started" : "")}({string.Join(", ", (c.Receiver == null ? given : new[] { c.Receiver }.Concat(given)).Select(a => E(a, cx)))});", c.Check);
                     if (_ofDelegates)
@@ -3522,6 +4071,6 @@ namespace CsVerify.Verifier.Boogie
 
         private string Binders(IEnumerable<string> more, MLambda lam) => string.Join(", ", lam.Params.Select(x => $"{x.name}: {x.type}").Concat(more));
 
-        private string StatementAt(string o, string map, MAtomicSteps st) => E(AtomicSteps[map].Substitute("x$old", new MLit($"as{st.Head}{map}[{o}]")).Substitute("x$now", new MLit($"{map}[{o}]")), InProcedure);
+        private string StatementAt(string o, string map, MAtomicSteps st) => E(AtomicSteps[map].Substitute("x$old", new MLit(RowAt(map, o, $"as{st.Head}"))).Substitute("x$now", new MLit(RowAt(map, o))), InProcedure);
     }
 }

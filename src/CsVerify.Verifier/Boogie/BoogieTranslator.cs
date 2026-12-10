@@ -86,6 +86,9 @@ namespace CsVerify.Verifier.Boogie
 
         public string Text => _printer.Text;
 
+        /// <summary>What the heap, one variable, leaves unchecked by Boogie: a write a header doesn't name, a read a function isn't of.</summary>
+        public List<(int line, string message)> HeapErrors => _printer.HeapErrors;
+
         // ------------------------------------------------------------------ the subset
 
         /// <summary>Could this method be a procedure (before its body is looked at)?</summary>
@@ -997,9 +1000,9 @@ namespace CsVerify.Verifier.Boogie
                     {
                         p.Source.AddLocal(KLocal.Of($"s{frame.Id}$root", "[Ref]Ref"));
                     }
-                    foreach (var map in frame.Maps)
+                    if (frame.Maps.Count > 0)
                     {
-                        p.Source.AddLocal(KLocal.Of($"s{frame.Id}{map}", $"[Ref]{TypeOf(FieldType(fields.First(f => FieldMap(f) == map)))}"));
+                        frame.AddOldGlobal(HeapVar);
                     }
                     foreach (var map in frame.Maps)
                     {
@@ -1028,15 +1031,13 @@ namespace CsVerify.Verifier.Boogie
                             frame.AddOldGlobal(map);
                         }
                     }
-                    foreach (var g in frame.OldGlobals.Where(g => !p.Source.Locals.Any(l => l.Name == $"s{frame.Id}{g}")).ToList())
+                    // (an element map, the boxes' where arrays are kept so, a model's; of the fields, the heap)
+                    foreach (var (name, raw) in frame.OldGlobals.Where(g => IsElementMap(g) || g == BoxItems || g == HeapVar || InHeap(g) || models.Any(x => x.Name == g))
+                                 .Select(g => Kept($"s{frame.Id}", g)).Distinct().ToList())
                     {
-                        // (an element map, the boxes' where arrays are kept so, a field's, a model's)
-                        var raw = IsElementMap(g) || g == BoxItems ? MapOf(g).Type
-                                : fields.FirstOrDefault(f => FieldMap(f) == g) is ISymbol fs ? $"[Ref]{TypeOf(FieldType(fs))}"
-                                : models.FirstOrDefault(x => x.Name == g)?.Type;
-                        if (raw != null)
+                        if (!p.Source.Locals.Any(l => l.Name == name))
                         {
-                            p.Source.AddLocal(KLocal.Of($"s{frame.Id}{g}", raw));
+                            p.Source.AddLocal(KLocal.Of(name, raw));
                         }
                     }
                 }
@@ -1092,7 +1093,7 @@ namespace CsVerify.Verifier.Boogie
                 foreach (var frame in p.Blocks.SelectMany(b => b.Stmts).OfType<HLoopFrame>())
                 {
                     frame.Allocates |= frame.Calls.Any(c => !(writes.TryGetValue(c.callee, out var cw) || writes.TryGetValue(c.callee.OriginalDefinition, out cw)) || cw.Contains("$Alloc"));
-                    foreach (var (map, type) in _printer.StateMaps.Select(m => (m.Name, m.Type)))
+                    foreach (var (map, type) in _printer.StateMaps.Where(m => m.Kind != MapKind.Heap).Select(m => (m.Name, m.Type)))
                     {
                         if (LoopKeeps(frame, map, procedures, writes, any) is HLoopFrame.Kept kept)
                         {
@@ -1100,6 +1101,28 @@ namespace CsVerify.Verifier.Boogie
                             p.Source.AddLocal(KLocal.Of($"s${frame.Head}{map}", type));
                         }
                     }
+                    // (and of each field in the heap, read in the heap kept on the loop's entry; and of the heap, an
+                    // object's fields all together, Dafny's object granularity: every object but those that some
+                    // field's frame leaves out, where each field the loop writes has a frame)
+                    var whole = new HLoopFrame.Kept { Map = HeapVar, Exact = false };
+                    foreach (var field in _printer.HeapFields)
+                    {
+                        if (LoopKeeps(frame, field, procedures, writes, any) is HLoopFrame.Kept kept)
+                        {
+                            frame.Keeps.Add(kept);
+                            whole?.Objects.AddRange(kept.Objects);
+                            whole?.Sets.AddRange(kept.Sets);
+                            whole?.Delegates.AddRange(kept.Delegates.Where(d => !whole.Delegates.Any(w => w.key == d.key && ((MVar)w.called).Name == ((MVar)d.called).Name)));
+                        } else if (LoopWrites(frame, field, writes))
+                        {
+                            whole = null;
+                        }
+                    }
+                    if (whole != null)
+                    {
+                        frame.Keeps.Add(whole);
+                    }
+                    p.Source.AddLocal(KLocal.Of($"s${frame.Head}$Heap", HeapType));
                     p.Source.AddLocal(KLocal.Of($"s${frame.Head}$Alloc", "[Ref]bool"));
                 }
             }
@@ -1531,6 +1554,11 @@ namespace CsVerify.Verifier.Boogie
         /// frame, said of what the loop doesn't change (so the same at every iteration). Null: the map isn't written
         /// in the loop, or a statement's frame isn't known, or isn't the same at every iteration.
         /// </summary>
+        /// <summary>May a loop's statements write this map: a store to it, a call of what writes it or isn't known, a delegate's call.</summary>
+        private static bool LoopWrites(HLoopFrame frame, string map, Dictionary<IMethodSymbol, HashSet<string>> writes) =>
+            frame.Stores.Any(s => s.map == map) || frame.Invokes.Count > 0 ||
+            frame.Calls.Any(c => !(writes.TryGetValue(c.callee, out var w) || writes.TryGetValue(c.callee.OriginalDefinition, out w)) || w.Contains(map));
+
         private HLoopFrame.Kept LoopKeeps(HLoopFrame frame, string map, Dictionary<IMethodSymbol, HProcedure> procedures,
             Dictionary<IMethodSymbol, HashSet<string>> writes, Dictionary<IMethodSymbol, HashSet<string>> any)
         {

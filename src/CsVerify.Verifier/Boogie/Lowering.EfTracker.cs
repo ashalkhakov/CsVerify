@@ -116,22 +116,56 @@ namespace CsVerify.Verifier.Boogie
             {
                 return;
             }
+            void AtEntry(KStmt s)
+            {
+                _atEntry.Add(s);
+                Emit(s);
+            }
             foreach (var x in new[] { _failed, _savedAlone })
             {
-                Emit(KAssign.Of(x, MapLambda("c$", "Ref", KLit.False)));
+                AtEntry(KAssign.Of(x, MapLambda("c$", "Ref", KLit.False)));
             }
             foreach (var x in new[] { _stale, _read })
             {
-                Emit(KAssign.Of(x, MapLambda("c$", "Ref", MapLambda("o$", "Ref", KLit.False))));
+                AtEntry(KAssign.Of(x, MapLambda("c$", "Ref", MapLambda("o$", "Ref", KLit.False))));
             }
             if (_touched != null)
             {
-                Emit(KAssign.Of(_touched, MapLambda("o$", "Ref", KLit.False)));
+                AtEntry(KAssign.Of(_touched, MapLambda("o$", "Ref", KLit.False)));
                 OfHanded(KAssign.Of(_handed, MapLambda("c$", "Ref", MapLambda("o$", "Ref", KLit.False))));
                 Emit(_enteredAt = KAssign.Of(_entered, new KVar(StateMap)));
                 var none = KAssign.Of(_called, MapLambda("c$", "Ref", MapLambda("o$", "Ref", KLit.False)));
                 _ofCalled.Add(none);
                 Emit(none);
+            }
+        }
+
+        private readonly List<KStmt> _atEntry = new List<KStmt>();
+
+        /// <summary>
+        /// A method that reads nothing of its record of the tracker has none: the statements that begin the record
+        /// are left out (a lemma of arithmetic in a program with a context is proved as in one without).
+        /// </summary>
+        private void NoRecordUnread()
+        {
+            if (_failed == null)
+            {
+                return;
+            }
+            var record = new[] { _failed, _savedAlone, _stale, _read, _touched, _handed, _entered, _called }.Where(x => x != null).ToHashSet();
+            bool Reads(KStmt s) => s is KAssign a && record.Contains(a.Var) || Parts(s.GetType()).Any(f => f.GetValue(s) switch
+            {
+                KExpr k => VarsIn(k).Any(record.Contains),
+                IEnumerable<KExpr> ks => ks.Any(k => VarsIn(k).Any(record.Contains)),
+                _ => false,
+            });
+            if (_p.Blocks.SelectMany(b => b.Stmts).Any(s => !_atEntry.Contains(s) && s != _enteredAt && !_ofHanded.Contains(s) && !_ofCalled.Contains(s) && Reads(s)))
+            {
+                return;
+            }
+            foreach (var b in _p.Blocks)
+            {
+                b.Stmts.RemoveAll(s => _atEntry.Contains(s) || s == _enteredAt || _ofHanded.Contains(s) || _ofCalled.Contains(s));
             }
         }
 
@@ -238,12 +272,17 @@ namespace CsVerify.Verifier.Boogie
                 return null;
             }
             var kept = new List<(IPropertySymbol, string)>();
+            // (the heap before the call: each column is read in it after)
+            string heap = null;
             foreach (var column in writes ? columns : new List<IPropertySymbol>())
             {
                 _p.AddField(column);
-                var was = ValueMap(column.Type);
-                Emit(KAssign.Of(was, new KVar(FieldMap(column))));
-                kept.Add((column, was));
+                if (heap == null)
+                {
+                    heap = LinqMap(HeapType);
+                    Emit(KAssign.Of(heap, new KVar(HeapVar)));
+                }
+                kept.Add((column, heap));
             }
             string states = null;
             if (operates)
@@ -267,7 +306,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 // (in one map: each one more is an axiom of its own in every proof of the program)
                 var (c, y) = (new KVar("c$"), new KVar("y$"));
-                var parts = columns.Select(x => AndAlso(Ne(Sel(FieldMap(x.column), y), Sel(x.was, y)), OfTypes(states == null ? _touchedAs : _calledAs, y, KernelTypes.Ef.Entities.Where(e => Inherits(e.Type, x.column.ContainingType))))).ToList();
+                var parts = columns.Select(x => AndAlso(Ne(Sel(FieldMap(x.column), y), Sel(new KOp(FieldIn, new KVar(x.was), new KLit(FieldMap(x.column))), y)), OfTypes(states == null ? _touchedAs : _calledAs, y, KernelTypes.Ef.Entities.Where(e => Inherits(e.Type, x.column.ContainingType))))).ToList();
                 if (parts.Count > 0 && states == null)
                 {
                     _touches = true;

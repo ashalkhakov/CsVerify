@@ -1368,7 +1368,7 @@ namespace CsVerify.Verifier.Boogie
         public static string BoogieOf(string kind) => KindNamed(kind).Type;
 
         /// <summary>What a map of the heap is of: what is allocated, a tree's roots, arrays' cells, a field, a collection's model, EF's tracker.</summary>
-        public enum MapKind { Allocated, Root, Elements, Field, Model, Tracker }
+        public enum MapKind { Allocated, Root, Elements, Field, Model, Tracker, Heap }
 
         /// <summary>
         /// A map of the heap, a global of the program: what it is of, the types of its indices after the object, its
@@ -1393,15 +1393,58 @@ namespace CsVerify.Verifier.Boogie
             }
 
             /// <summary>An object's row: its indices to its values.</summary>
-            public string Row => string.Concat(Keys.Select(k => $"[{k}]")) + Value;
+            public string Row => Kind == MapKind.Heap ? HeapRow : string.Concat(Keys.Select(k => $"[{k}]")) + Value;
 
-            public string Type => "[Ref]" + Row;
+            public string Type => Kind == MapKind.Heap ? HeapType : "[Ref]" + Row;
 
             /// <summary>The index of its rows where they hold references or boxes, one index each (null of any other map).</summary>
             public string HeldKey => Keys.Length == 1 && Value is "Ref" or "Box" && Keys[0] is "int" or "Ref" or "bool" or "Box" ? Keys[0] : null;
         }
 
         public const string AllocMap = "$Alloc", RootMap = "$root";
+
+        /// <summary>
+        /// The heap, Dafny's: one variable, [Ref][Field]Box, an object's fields to their values, boxed. A field is a
+        /// constant of type Field; its value at an object is read($Heap, o, f), unboxed, and written by update. A
+        /// procedure that writes any field modifies $Heap, and its frame says which fields of which objects.
+        /// </summary>
+        public const string HeapVar = "$Heap", HeapType = "Heap", HeapRow = "$Row";
+
+        /// <summary>A field's values in a heap that a term names (another state's), as a map: of the heap and the field's name.</summary>
+        public const string FieldIn = "$fieldIn";
+        /// <summary>
+        /// Fields are in the heap what they were in an earlier one (a heap kept in a local), at the objects of a set
+        /// (true: at every object): the earlier heap, the set, then the fields. Dafny's frame condition, as a term.
+        /// </summary>
+        public const string HeapKept = "$heapKept";
+        /// <summary>Fields of one object are in the heap what they were in an earlier one: the earlier heap, the object, then the fields.</summary>
+        public const string ObjectKept = "$objectKept";
+
+        /// <summary>A map whose values are in the heap: a field's.</summary>
+        public static bool InHeap(string name) => MapOf(name) is { Kind: MapKind.Field };
+
+        /// <summary>These maps as the program's variables: the heap once for the fields in it, the others themselves.</summary>
+        public static IEnumerable<string> Variables(IEnumerable<string> maps)
+        {
+            var all = maps.ToList();
+            return (all.Any(m => InHeap(m) || m == HeapVar) ? new[] { HeapVar } : new string[0]).Concat(all.Where(m => !InHeap(m) && m != HeapVar));
+        }
+
+        /// <summary>A copy of a map kept under a prefix (a call's, a loop's): the variable it is in, and its type. A field's is the heap's copy.</summary>
+        public static (string name, string type) Kept(string prefix, string map) =>
+            InHeap(map) || map == HeapVar ? (prefix + HeapVar, HeapType) : (prefix + map, MapOf(map).Type);
+
+        [System.ThreadStatic] private static Dictionary<string, (string prefix, string map)> _copies;
+
+        /// <summary>The name a term reads a map's kept copy by: a variable's, as the map's is.</summary>
+        public static string Copy(string prefix, string map)
+        {
+            (_copies ??= new Dictionary<string, (string, string)>(System.StringComparer.Ordinal))[prefix + map] = (prefix, map);
+            return prefix + map;
+        }
+
+        /// <summary>The map a name is a kept copy of, and the copy's prefix; null of any other name.</summary>
+        public static (string prefix, string map)? CopyOf(string name) => _copies != null && _copies.TryGetValue(name, out var c) ? c : ((string, string)?)null;
         public const string SizeMap = "$F.$M.Size", VersionMap = "$F.$M.Version", LengthMap = "$F.$M.Length";
         public const string TrackerState = "$F.$ef.State", TrackerUnsaved = "$F.$ef.Unsaved", TrackerInTx = "$F.$ef.InTx";
 
@@ -1426,6 +1469,7 @@ namespace CsVerify.Verifier.Boogie
         {
             new HeapMap { Name = AllocMap, Kind = MapKind.Allocated, Value = "bool" },
             new HeapMap { Name = RootMap, Kind = MapKind.Root, Value = "Ref" },
+            new HeapMap { Name = HeapVar, Kind = MapKind.Heap, Keys = new[] { "Field" }, Value = "Box" },
             new HeapMap { Name = SizeMap, Kind = MapKind.Model, Value = "int" },
             new HeapMap { Name = LengthMap, Kind = MapKind.Model, Value = "int" },
             new HeapMap { Name = VersionMap, Kind = MapKind.Model, Value = "int" },
@@ -1440,6 +1484,7 @@ namespace CsVerify.Verifier.Boogie
         public static void ForgetHeapMaps()
         {
             _heapMaps = NoMapsYet();
+            _copies = null;
             _typeFunctions = null;
             _delegateSignatures = null;
         }
@@ -1462,7 +1507,7 @@ namespace CsVerify.Verifier.Boogie
         public static bool IsHeapMap(string name) => MapOf(name) != null;
 
         /// <summary>A map from an object to its value or its row: a field's, a model's, the tracker's.</summary>
-        public static bool IsObjectMap(string name) => MapOf(name) is { Kind: MapKind.Field or MapKind.Model or MapKind.Tracker };
+        public static bool IsObjectMap(string name) => MapOf(name) is { Kind: MapKind.Field or MapKind.Model or MapKind.Tracker or MapKind.Heap };
 
         /// <summary>A map of arrays' cells.</summary>
         public static bool IsElementMap(string name) => MapOf(name) is { Kind: MapKind.Elements };

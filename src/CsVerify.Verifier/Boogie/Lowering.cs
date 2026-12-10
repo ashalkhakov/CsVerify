@@ -604,6 +604,7 @@ namespace CsVerify.Verifier.Boogie
             }
             FinallyEnds();
             ValidAtReturn();
+            NoRecordUnread();
             LoopCauses();
             // (a function is of the memory it takes: where it reads a collection through an interface or a state
             // function, whose value is of whatever is behind it, that must be the whole state)

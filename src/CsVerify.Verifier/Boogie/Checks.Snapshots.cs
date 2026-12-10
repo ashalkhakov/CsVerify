@@ -58,7 +58,9 @@ namespace CsVerify.Verifier.Boogie
         private bool IsPlain(MExpr e) => e.Subterms().All(x => x is not (MFnApp { Plain: false } or MOp { Op: "old" } or MVar { Name: "psnap" }));
 
         // (every map read, a library function's arguments' too: those Plain lets through are of its arguments alone)
-        private MExpr InSnapshot(MExpr e, MOp snap) => e.Rewrite(x => x is MVar v && IsObjectState(v.Name) ? new MOp("$st." + v.Name, snap) : null);
+        private MExpr InSnapshot(MExpr e, MOp snap) => e.Rewrite(x =>
+            x is MVar field && InHeap(field.Name) ? new MOp(FieldIn, new MOp("$st." + HeapVar, snap), new MLit(field.Name))
+            : x is MVar v && IsObjectState(v.Name) ? new MOp("$st." + v.Name, snap) : null);
 
         /// <summary>
         /// The functions over a predicate, of an instance whose footprint is in hand as it was folded (folding it,

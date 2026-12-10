@@ -963,6 +963,10 @@ namespace CsVerify.Verifier.Boogie
                 return null;
             }
             var kept = new List<(string, string, bool)>();
+            // (the heap as it is now: the columns are kept as fields of it, all those of one kind in one frame)
+            var heap = "ef$kept" + _temps++;
+            _p.AddLocal(KLocal.Of(heap, HeapType));
+            Emit(KAssign.Of(heap, new KVar(HeapVar)));
             // (the tracker's state, whole: a context is this code's alone while it runs, CSV1036)
             if (_failed != null)
             {
@@ -981,7 +985,7 @@ namespace CsVerify.Verifier.Boogie
             foreach (var p in made)
             {
                 _p.AddField(p);
-                KeepMap(FieldMap(p), "[Ref]" + TypeOf(FieldType(p)), true, kept);
+                kept.Add((FieldMap(p), heap, true));
             }
             if (_unshared == null)
             {
@@ -1007,7 +1011,13 @@ namespace CsVerify.Verifier.Boogie
             }
             foreach (var (map, type) in maps.Distinct().Where(m => !kept.Any(k => k.Item1 == m.Item1)))
             {
-                KeepMap(map, type, false, kept);
+                if (InHeap(map))
+                {
+                    kept.Add((map, heap, false));
+                } else
+                {
+                    KeepMap(map, type, false, kept);
+                }
             }
             return kept;
         }
@@ -1164,7 +1174,14 @@ namespace CsVerify.Verifier.Boogie
             {
                 return;
             }
-            foreach (var (map, snap, whole) in kept)
+            // (the fields in the heap: those kept at every object, and those kept at the objects no other code reaches,
+            // each kind one frame of the heap kept before, Dafny's)
+            foreach (var of in kept.Where(k => InHeap(k.map)).GroupBy(k => (k.snapshot, k.whole)))
+            {
+                Emit(KAssume.Of(new KOp(HeapKept, new KExpr[] { new KVar(of.Key.snapshot), of.Key.whole ? KLit.True : new KVar(_unshared) }
+                    .Concat(of.Select(k => (KExpr)new KLit(k.map)).OrderBy(k => ((KLit)k).Text, System.StringComparer.Ordinal)).ToArray())));
+            }
+            foreach (var (map, snap, whole) in kept.Where(k => !InHeap(k.map)))
             {
                 if (whole)
                 {
