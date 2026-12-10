@@ -60,6 +60,12 @@
   orders with what the query and its filter say of each, an order shipped by loading it tracked, a disconnected update
   marked modified before its token changes, two saves in one transaction, one joined if the caller has one open, a bulk
   update reloaded before saving, and two counts at once, each task on a context of its own.
+- `Good/Vouchers.cs`, which verifies: an entity's invariant (a voucher is redeemed by someone at some time, or by no
+  one at none), assumed of the rows the queries read and proved of what each save writes: a new voucher added, a row
+  loaded and changed, a context handed in that tracks no voucher, rows changed in a loop under its invariants, and a
+  bulk update of a column the invariant doesn't read.
+- `Buggy/CouponBugs.cs`, the same invariant broken: half an update saved, a new entity built wrong and added, a row
+  of a context that may hold it as other code left it, and a bulk update of a column the invariant reads.
 - `Buggy/StoreBugs.cs`, one bug in each method: the first row in no order, a lookup by a column that isn't unique, a
   program method and a computed property in a query, `Update` of a loaded graph, one row attached twice, a save after a
   failed one, a stale copy saved over a bulk update, a row version written, two saves without a transaction, a
@@ -84,8 +90,8 @@ Rewritten in C#, not copied. Each program names its source in its doc comment.
   - `StringConversions.cs` (after Dafny's standard library): numbers to strings and back in any base up to 16.
   - `StringEscaping.cs` (the escaping after the same library): unescaping undoes escaping, and a comparison proved to be lexicographic order.
   - `Kmp.cs`: Knuth-Morris-Pratt. ATS's `kmp.dats` proves memory safety and termination; this proves that the table holds the longest borders and that the search returns the first occurrence.
-  - `Utf8.cs` (after Dafny's standard library): a scalar value to bytes and back, written with shifts and masks and specified by arithmetic. `Decode` accepts exactly the encodings: no overlong form, surrogate or value past U+10FFFF.
-  - `Base64.cs` (after the same library): a byte array to text and back, padded. `Decode` refuses exactly what isn't canonical. The value of a character, `V`, is `[Opaque]`: the proofs are of sums of values and use its range, its contract; the two methods that compute it, and a lemma for the padding character, reveal it. The tests also run it against `Convert.ToBase64String`, and `Utf8.cs` against `Encoding.UTF8`.
+  - `Utf8.cs` (after Dafny's standard library): a scalar value to bytes and back, written with shifts and masks and specified by arithmetic. `Decode` accepts exactly the encodings: no overlong form, surrogate or value past U+10FFFF. Each form is decoded by a method of its own, as in Dafny's library, and the table takes a value's six-bit digits one division at a time (`cp / 64 / 64 % 64`), which the solver puts back together directly; `Encode` shifts six bits at a time for the same reason (`cp >> 6`, then that `>> 6`: against `cp >> 12` the solver has to find that `cp / 4096` is `cp / 64 / 64`, some twenty seconds of search). Every proof takes about a second or less, `Encode`'s one to three.
+  - `Base64.cs` (after the same library): a byte array to text and back, padded. `Decode` refuses exactly what isn't canonical. The value of a character, `V`, is `[Opaque]`: the proofs are of sums of values and use its range, its contract; the two methods that compute it, and a lemma for the padding character, reveal it. Each block and each padded end is written, and read, by a method of its own that says what it wrote and that the rest of the array is as it was, so `Encode` and `Decode` are proofs about blocks and the bit arithmetic is proved once, apart (shifting six bits, or a byte, at a time, as in `Utf8.cs`): every proof takes about a second or less. As one method each, they were decided whole on some solver seeds in 2 s and on others not in 30. The tests also run it against `Convert.ToBase64String`, and `Utf8.cs` against `Encoding.UTF8`.
 - Concurrency:
   - `Locks.cs`: a counter, an account, a stack, a lazily built table and statistics, shared between threads under locks with invariants. The tests also run them on real threads.
   - `AsyncService.cs`: a cache with a semaphore held across its load, a rate limiter, a worker on a channel with cancellation, fetching several at once, and retries, written for this repository rather than taken from a real program. It has one contract, a loop invariant: no null dereferences, overflows or unguarded uses. A first version had two bugs the verifier found.

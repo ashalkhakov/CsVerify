@@ -34,6 +34,7 @@ namespace CsVerify.Tests
             public int Id { get; set; }
             public int CustomerId { get; set; }
             public string Text { get; set; } = "";
+            public bool Pinned { get; set; }
         }
 
         public sealed class Address
@@ -110,6 +111,7 @@ namespace CsVerify.Tests
                 b.Entity<Customer>().HasIndex(c => c.Email).IsUnique();
                 b.Entity<Customer>().OwnsOne(c => c.Address);
                 b.Entity<Order>().HasQueryFilter(o => !o.IsDeleted);
+                b.Entity<Note>().HasIndex(n => n.CustomerId).IsUnique().HasFilter("[Pinned] = 1");
                 b.Entity<Line>().HasKey(l => new { l.OrderId, l.No });
                 b.Entity<Dog>();
                 b.Entity<Cat>();
@@ -149,7 +151,7 @@ namespace CsVerify.Tests
                                new Order { Customer = bob, Total = 70 }, new Order { Customer = bob, Total = 90, IsDeleted = true });
             db.SaveChanges();
             db.Lines.AddRange(new Line { OrderId = 1, No = 2, Qty = 5 }, new Line { OrderId = 2, No = 1, Qty = 7 });
-            db.Notes.AddRange(new Note { CustomerId = 1, Text = "a" }, new Note { CustomerId = 1, Text = "b" }, new Note { CustomerId = 2, Text = "c" });
+            db.Notes.AddRange(new Note { CustomerId = 1, Text = "a", Pinned = true }, new Note { CustomerId = 1, Text = "b" }, new Note { CustomerId = 2, Text = "c" });
             db.Animals.AddRange(new Dog { Name = "Rex", Barks = 3 }, new Cat { Name = "Tom", Lives = 9 }, new Dog { Name = "Old", Gone = true });
             db.SaveChanges();
         }
@@ -297,6 +299,26 @@ namespace CsVerify.Tests
             Assert.All(cs, c => Assert.All(c.Notes, n => Assert.Equal(c.Id, n.CustomerId)));
             Assert.Contains(cs, c => c.Notes.Count == 2);
             Assert.All(db.Customers.AsNoTracking().ToList(), c => Assert.Empty(c.Notes));
+        }
+
+        [Fact]
+        public void Include_ACollection_HoldsNoTwoRowsAlikeByAKey_NorByAFilteredUniqueIndex()
+        {
+            // (the index, a key among the rows its filter keeps: a second pinned note of a customer is refused, another
+            // that isn't pinned is not)
+            using (var first = New())
+            {
+                first.Notes.Add(new Note { CustomerId = 1, Text = "d", Pinned = true });
+                Assert.Throws<DbUpdateException>(() => first.SaveChanges());
+            }
+            using var db = New();
+            db.Notes.Add(new Note { CustomerId = 1, Text = "e" });
+            db.SaveChanges();
+            var cs = db.Customers.AsNoTracking().Include(c => c.Notes).ToList();
+            Assert.Contains(cs, c => c.Notes.Count == 3);
+            Assert.All(cs, c => Assert.True(c.Notes.Count(n => n.Pinned) <= 1 && c.Notes.Select(n => n.Id).Distinct().Count() == c.Notes.Count));
+            var split = db.Customers.AsNoTracking().Include(c => c.Notes).AsSplitQuery().ToList();
+            Assert.All(split, c => Assert.True(c.Notes.Count(n => n.Pinned) <= 1 && c.Notes.Select(n => n.Id).Distinct().Count() == c.Notes.Count));
         }
 
         [Fact]

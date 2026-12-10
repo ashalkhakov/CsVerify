@@ -374,6 +374,8 @@ namespace CsVerify.Verifier.Boogie
         public bool String;
         /// <summary>A collection's element in a specification: of this model (Items, Entries), where the index is below Size or in this Domain.</summary>
         public string Model, Domain;
+        /// <summary>Of a model's read: the type of what the collection holds there (its element's, a dictionary's value's).</summary>
+        public ITypeSymbol ItemType;
         public KExpr Array, Index;
         public ITypeSymbol ArrayType;
         public bool InSpec;
@@ -584,13 +586,21 @@ namespace CsVerify.Verifier.Boogie
         public Check Check;
         /// <summary>Of a constructor nobody wrote: the members what follows sets (the rest of those with a value are unknown). Its invariant is assumed there (KConstructed).</summary>
         public HashSet<ISymbol> Given;
+        /// <summary>An initializer follows, which sets members of it: its invariant is proved once that has run (KConstructed), and not assumed here.</summary>
+        public bool Initialized;
     }
 
-    /// <summary>An object a constructor nobody wrote has built: its class's invariant holds from here.</summary>
+    /// <summary>
+    /// An object is built: its class's invariant holds from here. Proved, where what built it proves it nowhere else: a
+    /// constructor nobody wrote, and an initializer (an object's, or a with's), which sets members after the constructor.
+    /// A with's copy that sets none has what its original has.
+    /// </summary>
     internal sealed class KConstructed : KStmt
     {
         public string Var;
         public ITypeSymbol Type;
+        public bool Prove;
+        public SyntaxNode At;
     }
 
     /// <summary>A view's cells come into hand (Grant), or go (they're another's now, or freed).</summary>
@@ -1061,6 +1071,12 @@ namespace CsVerify.Verifier.Boogie
         public string[] Indices;
         /// <summary>The program's variable it is (a local; a parameter the body assigns or captures); null: one the translation made.</summary>
         public ISymbol Symbol;
+        /// <summary>
+        /// Of a set of objects ([Ref]bool; or one of each context, [Ref][Ref]bool): the predicates one of which holds
+        /// of each member (functions of a Ref), the set's where clause, which a loop's havoc of it keeps; null, or
+        /// none yet: no clause (a set nothing is put in is no loop's to havoc). Read where the program is printed.
+        /// </summary>
+        public List<string> Among;
 
         public static KLocal Of(string name, string raw, ITypeSymbol type = null) => new KLocal
         {
@@ -1197,6 +1213,13 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>An override that states its own precondition: it, and each base's, which must imply it (CSV1018).</summary>
         public List<KExpr> OwnRequires = new List<KExpr>();
         public List<(IMethodSymbol method, List<KExpr> requires)> BaseRequires = new List<(IMethodSymbol, List<KExpr>)>();
+        /// <summary>
+        /// Its frame is the default of a member that gives no Spec.Modifies (Contract.Default), its own or an inherited
+        /// one: of its objects' fields, cells and models. What an operation of EF's writes isn't in it
+        /// (Lowering.WrittenByEf): none is held to a frame, so a member that may run one (any body not seen) may have
+        /// changed any context's.
+        /// </summary>
+        public bool FrameIsDefault;
         /// <summary>A base's Spec.Modifies, which its own must lie within (CSV1018).</summary>
         public List<(IMethodSymbol method, KExpr frame)> BaseFrames = new List<(IMethodSymbol, KExpr)>();
         /// <summary>The roots of the trees it borrows through Spec.Modifies(Own.Tree(x)), over its parameters as on entry.</summary>

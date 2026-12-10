@@ -32,6 +32,46 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>The method's own record (locals, set at entry), where the program references EF Core.</summary>
         private string _failed, _savedAlone, _stale, _read;
 
+        /// <summary>
+        /// The entities this method has changed, where an entity's class has invariants: those it wrote a column of,
+        /// added, attached or set the state of, and those a call that runs no operation of EF's changed. [Ref]bool,
+        /// none at entry.
+        /// </summary>
+        private string _touched;
+
+        /// <summary>
+        /// Those a call that may run EF's operations changed, of each context that held them before it (one a
+        /// context came to hold in the call is the callee's, ValidAtReturn). [Ref][Ref]bool, none at entry. Kept
+        /// where the method has such a call (_inherits): a save's check reads it there (_saved, made again once
+        /// the method's code is all lowered).
+        /// </summary>
+        private string _called;
+        private KLocal _calledAs;
+        private bool _inherits;
+        private readonly List<KStmt> _ofCalled = new List<KStmt>();
+        private readonly List<(KCheck check, System.Func<KExpr> again)> _saved = new List<(KCheck, System.Func<KExpr>)>();
+
+        /// <summary>
+        /// What each context tracked at entry ([Ref][Ref]int): an entity one didn't hold then and writes at the
+        /// return is the method's to answer for, not its caller's (ValidAtReturn). Kept where the method changes
+        /// an entity (_touches) and may run an operation of EF's.
+        /// </summary>
+        private string _entered;
+        private KStmt _enteredAt;
+        private bool _touches;
+        private readonly List<KStmt> _ofTouched = new List<KStmt>();
+
+        /// <summary>
+        /// Those of them it handed to a context: of each context, the entities whose state there an operation of its
+        /// own changed (Add, Attach, Update, Remove, an entry's state set), but what a save of its own wrote since.
+        /// [Ref][Ref]bool, none at entry. Kept where the method has such an operation (_hands): what is said of it
+        /// elsewhere is left out (ValidAtReturn).
+        /// </summary>
+        private string _handed;
+        private KLocal _handedAs;
+        private bool _hands;
+        private readonly List<KStmt> _ofHanded = new List<KStmt>();
+
         /// <summary>The concurrency tokens a context read, of each entity and token: [Ref][Ref] of the token's value.</summary>
         private readonly Dictionary<(EfModel.Entity, int), string> _tokenRead = new Dictionary<(EfModel.Entity, int), string>();
 
@@ -53,6 +93,20 @@ namespace CsVerify.Verifier.Boogie
             _p.AddLocal(KLocal.Of(_savedAlone, "[Ref]bool"));
             _p.AddLocal(KLocal.Of(_stale, "[Ref][Ref]bool"));
             _p.AddLocal(KLocal.Of(_read, "[Ref][Ref]bool"));
+            if (EntitiesWithInvariants().Any())
+            {
+                _touched = "ef$touched";
+                _touchedAs = KLocal.Of(_touched, "[Ref]bool");
+                _touchedAs.Among = new List<string>();
+                _p.AddLocal(_touchedAs);
+                _handed = "ef$handed";
+                _handedAs = KLocal.Of(_handed, "[Ref][Ref]bool");
+                _handedAs.Among = new List<string>();
+                _entered = "ef$entered";
+                _called = "ef$called";
+                _calledAs = KLocal.Of(_called, "[Ref][Ref]bool");
+                _calledAs.Among = new List<string>();
+            }
         }
 
         /// <summary>At entry: nothing of the method's own record (each, for every context, false).</summary>
@@ -62,13 +116,221 @@ namespace CsVerify.Verifier.Boogie
             {
                 return;
             }
+            void AtEntry(KStmt s)
+            {
+                _atEntry.Add(s);
+                Emit(s);
+            }
             foreach (var x in new[] { _failed, _savedAlone })
             {
-                Emit(KAssign.Of(x, MapLambda("c$", "Ref", KLit.False)));
+                AtEntry(KAssign.Of(x, MapLambda("c$", "Ref", KLit.False)));
             }
             foreach (var x in new[] { _stale, _read })
             {
-                Emit(KAssign.Of(x, MapLambda("c$", "Ref", MapLambda("o$", "Ref", KLit.False))));
+                AtEntry(KAssign.Of(x, MapLambda("c$", "Ref", MapLambda("o$", "Ref", KLit.False))));
+            }
+            if (_touched != null)
+            {
+                AtEntry(KAssign.Of(_touched, MapLambda("o$", "Ref", KLit.False)));
+                OfHanded(KAssign.Of(_handed, MapLambda("c$", "Ref", MapLambda("o$", "Ref", KLit.False))));
+                Emit(_enteredAt = KAssign.Of(_entered, new KVar(StateMap)));
+                var none = KAssign.Of(_called, MapLambda("c$", "Ref", MapLambda("o$", "Ref", KLit.False)));
+                _ofCalled.Add(none);
+                Emit(none);
+            }
+        }
+
+        private readonly List<KStmt> _atEntry = new List<KStmt>();
+
+        /// <summary>
+        /// A method that reads nothing of its record of the tracker has none: the statements that begin the record
+        /// are left out (a lemma of arithmetic in a program with a context is proved as in one without).
+        /// </summary>
+        private void NoRecordUnread()
+        {
+            if (_failed == null)
+            {
+                return;
+            }
+            var record = new[] { _failed, _savedAlone, _stale, _read, _touched, _handed, _entered, _called }.Where(x => x != null).ToHashSet();
+            bool Reads(KStmt s) => s is KAssign a && record.Contains(a.Var) || Parts(s.GetType()).Any(f => f.GetValue(s) switch
+            {
+                KExpr k => VarsIn(k).Any(record.Contains),
+                IEnumerable<KExpr> ks => ks.Any(k => VarsIn(k).Any(record.Contains)),
+                _ => false,
+            });
+            if (_p.Blocks.SelectMany(b => b.Stmts).Any(s => !_atEntry.Contains(s) && s != _enteredAt && !_ofHanded.Contains(s) && !_ofCalled.Contains(s) && Reads(s)))
+            {
+                return;
+            }
+            foreach (var b in _p.Blocks)
+            {
+                b.Stmts.RemoveAll(s => _atEntry.Contains(s) || s == _enteredAt || _ofHanded.Contains(s) || _ofCalled.Contains(s));
+            }
+        }
+
+        /// <summary>Is y this method's to answer for at a save of c: one it changed, or one c held that a call of its changed?</summary>
+        private KExpr Owed(KExpr y, KExpr c) => _inherits ? OrElse(Sel(_touched, y), Sel(_called, c, y)) : Sel(_touched, y);
+
+        /// <summary>A statement of the handed record that isn't a handing: there only where the method hands anything.</summary>
+        private void OfHanded(KStmt s)
+        {
+            _ofHanded.Add(s);
+            Emit(s);
+        }
+
+        /// <summary>
+        /// The record's declaration. It holds an object as an entity of a type the change could be of (the written
+        /// expression's, the operation's, a callee's), so each member is of one of the types the method's changes
+        /// name: its where clause, which holds after a loop too. None once a change is of any type.
+        /// </summary>
+        private KLocal _touchedAs;
+
+        /// <summary>Is the object of one of these types (true for null: any)? Noted for the record's where clause.</summary>
+        private static KExpr OfTypes(KLocal record, KExpr o, IEnumerable<EfModel.Entity> of)
+        {
+            if (of == null)
+            {
+                record.Among = null;
+                return KLit.True;
+            }
+            var types = of.Distinct().ToList();
+            foreach (var name in types.Select(t => IsaFunction(t.Type)))
+            {
+                if (record.Among != null && !record.Among.Contains(name))
+                {
+                    record.Among.Add(name);
+                }
+            }
+            return OrAny(types.Select(t => Isa(o, t)));
+        }
+
+        /// <summary>The method changed o, of one of these types; handedTo: by an operation of this context, which it is handed to.</summary>
+        private void Touched(KExpr o, IEnumerable<EfModel.Entity> of, KExpr handedTo = null)
+        {
+            if (_touched == null)
+            {
+                return;
+            }
+            _touches = true;
+            Emit(KAssign.Of(_touched, Store(_touched, o, OrElse(Sel(_touched, o), OfTypes(_touchedAs, o, of)))));
+            if (handedTo != null)
+            {
+                Hands();
+                SetLocal(_handed, handedTo, o, OrElse(Sel(_handed, handedTo, o), OfTypes(_handedAs, o, of)));
+            }
+        }
+
+        private void TouchedWhere(System.Func<KVar, KExpr> changed, IEnumerable<EfModel.Entity> of, KExpr handedTo = null)
+        {
+            if (_touched == null)
+            {
+                return;
+            }
+            var y = new KVar("y$");
+            _touches = true;
+            Emit(KAssign.Of(_touched, MapLambda("y$", "Ref", OrElse(Sel(_touched, y), AndAlso(changed(y), OfTypes(_touchedAs, y, of))))));
+            if (handedTo != null)
+            {
+                Hands();
+                SetLocal(_handed, handedTo, MapLambda("y$", "Ref", OrElse(Sel(_handed, handedTo, y), AndAlso(changed(y), OfTypes(_handedAs, y, of)))));
+            }
+        }
+
+        private void Hands()
+        {
+            if (!_hands)
+            {
+                _hands = true;
+                _p.AddLocal(_handedAs);
+            }
+        }
+
+        /// <summary>The columns the invariants of entities read: what a row's validity is of.</summary>
+        private List<IPropertySymbol> InvariantColumns() =>
+            EntitiesWithInvariants().SelectMany(e => DataTypes.Invariants(e.Type)).SelectMany(i => KernelTypes.FieldReads?.Invoke(i.OriginalDefinition) ?? Enumerable.Empty<ISymbol>())
+                .OfType<IPropertySymbol>().Where(IsField).Select(x => (IPropertySymbol)x.OriginalDefinition).Distinct<IPropertySymbol>(SymbolEqualityComparer.Default).ToList();
+
+        /// <summary>
+        /// Before a call of the program's that may write a column an invariant reads, or run EF's operations: the
+        /// columns and what the contexts track as they are, to tell after it which entities it changed, and which
+        /// a context came to hold in it.
+        /// </summary>
+        private (List<(IPropertySymbol column, string was)> columns, string states)? EntitiesBeforeACall(IMethodSymbol callee)
+        {
+            if (_touched == null || callee == null || callee.DeclaringSyntaxReferences.Length == 0)
+            {
+                return null;
+            }
+            var columns = InvariantColumns();
+            // (what an operation of EF's writes of an entity, its model says; an override of the program's it may run is read as code is)
+            var (written, all) = KernelTypes.FieldEffectsBut?.Invoke(callee.OriginalDefinition, OfEfAlone) ?? (null, true);
+            bool writes = all || Dispatched(callee) || (written ?? Enumerable.Empty<ISymbol>()).Any(w => columns.Any(c => SymbolEqualityComparer.Default.Equals(c, w.OriginalDefinition)));
+            bool operates = Dispatched(callee) || EfEffectsOf(callee).Operates;
+            if (!writes && !operates)
+            {
+                return null;
+            }
+            var kept = new List<(IPropertySymbol, string)>();
+            // (the heap before the call: each column is read in it after)
+            string heap = null;
+            foreach (var column in writes ? columns : new List<IPropertySymbol>())
+            {
+                _p.AddField(column);
+                if (heap == null)
+                {
+                    heap = LinqMap(HeapType);
+                    Emit(KAssign.Of(heap, new KVar(HeapVar)));
+                }
+                kept.Add((column, heap));
+            }
+            string states = null;
+            if (operates)
+            {
+                states = LinqMap("[Ref][Ref]int");
+                Emit(KAssign.Of(states, new KVar(StateMap)));
+            }
+            return (kept, states);
+        }
+
+        /// <summary>
+        /// After the call. An entity with a column (one an invariant reads) that differs is this method's to answer
+        /// for: at a save of any context, where the callee runs no operation of EF's; of a context that held it
+        /// before the call, where it may. One a context didn't hold before the call and writes after it is the
+        /// callee's, which proved its invariants where it returned (ValidAtReturn), as each method that may run
+        /// EF's operations does: its postcondition, assumed here.
+        /// </summary>
+        private void EntitiesAfterACall((List<(IPropertySymbol column, string was)> columns, string states)? before, SyntaxNode at)
+        {
+            if (before is var (columns, states))
+            {
+                // (in one map: each one more is an axiom of its own in every proof of the program)
+                var (c, y) = (new KVar("c$"), new KVar("y$"));
+                var parts = columns.Select(x => AndAlso(Ne(Sel(FieldMap(x.column), y), Sel(new KOp(FieldIn, new KVar(x.was), new KLit(FieldMap(x.column))), y)), OfTypes(states == null ? _touchedAs : _calledAs, y, KernelTypes.Ef.Entities.Where(e => Inherits(e.Type, x.column.ContainingType))))).ToList();
+                if (parts.Count > 0 && states == null)
+                {
+                    _touches = true;
+                    // (of an object: where none is yet, a field's value says nothing)
+                    Emit(KAssign.Of(_touched, MapLambda("y$", "Ref", OrElse(Sel(_touched, y), AndAlso(Sel("$Alloc", y), OrAny(parts))))));
+                }
+                else if (parts.Count > 0)
+                {
+                    if (!_inherits)
+                    {
+                        _inherits = true;
+                        _p.AddLocal(_calledAs);
+                    }
+                    Emit(KAssign.Of(_called, MapLambda("c$", "Ref", MapLambda("y$", "Ref", OrElse(Sel(_called, c, y), AndAlso(LiveAs(Sel(states, c, y)), OrAny(parts)))))));
+                }
+                foreach (var e in states == null ? Enumerable.Empty<EfModel.Entity>() : EntitiesWithInvariants())
+                {
+                    Emit(KSpecStmt.AssumedFree(
+                        KQuant.ForAll("c$", "Ref", KQuant.ForAll("y$", "Ref", Implies(
+                            AndAll(new[] { Ne(y, Null), Isa(y, e), Not(LiveAs(Sel(states, c, y))), Written(y, c) }),
+                            TrustedInvariant(e.Type, y, at)))),
+                        at,
+                        argumentAt: at));
+                }
             }
         }
 
@@ -277,6 +539,19 @@ namespace CsVerify.Verifier.Boogie
             }
             return seen;
         }
+
+        /// <summary>
+        /// A map an operation of EF's writes, of objects the program had, as its model says and no frame is asked
+        /// of: what contexts track, and the columns the database gives a row saved (generated keys, row versions).
+        /// </summary>
+        public static bool WrittenByEf(string map) =>
+            KernelTypes.MapOf(map) is { Kind: MapKind.Tracker } ||
+            KernelTypes.Ef != null && GivenByTheDatabase.GetValue(KernelTypes.Ef, model => new HashSet<string>(
+                model.Entities.SelectMany(e => GeneratedProperties(e).Concat(e.RowVersions.Where(IsField))).Select(p => FieldMap(p.OriginalDefinition)), System.StringComparer.Ordinal)).Contains(map);
+
+        /// <summary>The maps of the columns the database gives a row saved, of a model: read from it once (it is asked of every map of every procedure printed).</summary>
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<EfModel, HashSet<string>> GivenByTheDatabase =
+            new System.Runtime.CompilerServices.ConditionalWeakTable<EfModel, HashSet<string>>();
 
         /// <summary>The properties of an entity's keys that EF generates, each once (as the entity has them: of its type, where its class is generic).</summary>
         private static IEnumerable<IPropertySymbol> GeneratedProperties(EfModel.Entity e) =>
@@ -517,10 +792,10 @@ namespace CsVerify.Verifier.Boogie
                 return (true, BulkUpdate(inv, args));
             }
             var receiver = TrackerReceiverOf(inv.Instance);
-            // (a context disposed, by using or await using: nothing the kernel keeps of it changes)
+            // (a context disposed, by using or await using: it tracks nothing from here on, and writes nothing)
             if (name == "Dispose" && args.Count == 0 && receiver != null && KernelTypes.Ef.IsContextType(receiver.Type))
             {
-                Expr(receiver);
+                SetStates(Once(receiver), MapLambda("o$", "Ref", I(EfDetached)));
                 return (true, null);
             }
             // (an entry: Entry(o).Reload())
@@ -548,6 +823,7 @@ namespace CsVerify.Verifier.Boogie
                         InstanceAt = at,
                     });
                 }
+                RowValid(eo, ee, KLit.True, at);
                 SetLocal(_stale, ec, eo, KLit.False);
                 SetStates(ec, Store(States(ec), eo, I(Unchanged)));
                 MayThrow();
@@ -844,6 +1120,7 @@ namespace CsVerify.Verifier.Boogie
             TracksAllocated(others, at);
             var before = StatesNow(c);
             SetStates(c, Store(Ite(new KVar(empty), States(c), others), o, next));
+            TouchedWhere(y => Ne(State(c, y), Sel(before, y)), Changed(how, e), handedTo: c);
             SetUnsaved(c, how == "Attach" ? OrElse(OrElse(Unsaved(c), new KVar(unsetNow)), Not(new KVar(empty))) : KLit.True);
             Generate(c, before, Graph(e), at);
         }
@@ -897,6 +1174,7 @@ namespace CsVerify.Verifier.Boogie
             SetUnsaved(c, OrElse(Unsaved(c), Gt(n, KLit.Zero)));
             var before = StatesNow(c);
             SetStates(c, next);
+            TouchedWhere(y => Ne(State(c, y), Sel(before, y)), Changed("Add", e), handedTo: c);
             Generate(c, before, Graph(e), at);
         }
 
@@ -922,9 +1200,210 @@ namespace CsVerify.Verifier.Boogie
             }
         }
 
+        /// <summary>The invariants of a mutable class, of o (HasTrustedInvariant): what trusted code is held to.</summary>
+        private KExpr TrustedInvariant(ITypeSymbol type, KExpr o, SyntaxNode at)
+        {
+            KExpr all = KLit.True;
+            foreach (var inv in DataTypes.Invariants(type))
+            {
+                if (!_isFunction(inv.OriginalDefinition))
+                {
+                    throw new NotTranslated("an invariant that isn't a function: " + inv.Name);
+                }
+                all = AndAlso(all, new KFnCall
+                {
+                    Callee = inv.OriginalDefinition,
+                    Receiver = o,
+                    Args = new KExpr[0],
+                    At = at,
+                });
+            }
+            return all;
+        }
+
+        /// <summary>The entities whose class has invariants a row is held to.</summary>
+        private static IEnumerable<EfModel.Entity> EntitiesWithInvariants() =>
+            KernelTypes.Ef == null ? Enumerable.Empty<EfModel.Entity>() : KernelTypes.Ef.Entities.Where(e => HasTrustedInvariant(e.Type));
+
+        /// <summary>A row the database gave (o, or null) holds its class's invariants: the database is trusted code.</summary>
+        private void RowValid(KExpr o, EfModel.Entity e, KExpr fromTheDatabase, SyntaxNode at)
+        {
+            if (HasTrustedInvariant(e.Type))
+            {
+                Emit(KSpecStmt.AssumedFree(Implies(AndAlso(Ne(o, Null), fromTheDatabase), TrustedInvariant(e.Type, o, at)), at, argumentAt: at));
+            }
+        }
+
+        /// <summary>
+        /// What a save writes holds its class's invariants (CSV1015): every entity the context has added or modified
+        /// that this method changed (its records, Owed). One it didn't is its caller's, which proves the same of
+        /// its own where it calls what may save. c: the context saved, or null for any (a call of what may save).
+        /// </summary>
+        private void SavedValid(KExpr c, SyntaxNode at, string when)
+        {
+            foreach (var e in _touched == null ? Enumerable.Empty<EfModel.Entity>() : EntitiesWithInvariants())
+            {
+                KExpr All()
+                {
+                    var y = new KVar("y$");
+                    var ctx = c ?? new KVar("c$");
+                    KExpr all = KQuant.ForAll("y$", "Ref", Implies(AndAll(new[] { Ne(y, Null), Isa(y, e), Written(y, ctx), Owed(y, ctx) }), TrustedInvariant(e.Type, y, at)));
+                    return c == null ? KQuant.ForAll("c$", "Ref", all) : all;
+                }
+                var check = KCheck.Of(All(), "CSV1015", at,
+                    $"invariant of {e.Type.Name} might not hold of an entity {when}: one this method added or changed, or one a call it made did");
+                _saved.Add((check, All));
+                Emit(check);
+            }
+            if (_touched != null)
+            {
+                Answered(at);
+            }
+        }
+
+        /// <summary>
+        /// After a save's proof: an entity the method changed that holds its invariants here is answered for,
+        /// whichever context holds it. The records go on with the others, and with what changes from here on.
+        /// </summary>
+        private void Answered(SyntaxNode at)
+        {
+            var (c, y) = (new KVar("c$"), new KVar("y$"));
+            KExpr Broken() => Not(AndAll(EntitiesWithInvariants().Select(e => (KExpr)Implies(Isa(y, e), TrustedInvariant(e.Type, y, at)))));
+            var rest = LinqMap("[Ref]bool");
+            var restOf = LinqMap("[Ref][Ref]bool");
+            var touched = new KStmt[]
+            {
+                KSpecStmt.AssumedFree(KQuant.ForAll("y$", "Ref", Eq(Sel(rest, y), AndAlso(Sel(_touched, y), Broken()))), at, argumentAt: at),
+                KAssign.Of(_touched, new KVar(rest)),
+            };
+            var called = new KStmt[]
+            {
+                KSpecStmt.AssumedFree(KQuant.ForAll("c$", "Ref", KQuant.ForAll("y$", "Ref", Eq(Sel(restOf, c, y), AndAlso(Sel(_called, c, y), Broken())))), at, argumentAt: at),
+                KAssign.Of(_called, new KVar(restOf)),
+            };
+            _ofTouched.AddRange(touched);
+            _ofCalled.AddRange(called);
+            foreach (var x in touched.Concat(called))
+            {
+                Emit(x);
+            }
+        }
+
+        /// <summary>
+        /// At each return, two sets of entities hold their class's invariants (CSV1015), which no caller answers for
+        /// at a save: its record has only entities a context held before the call, with a column the call changed.
+        /// - What the method handed to a context, that the context still tracks (not as deleted).
+        /// - What a context didn't hold at entry and writes now (one read, made or handed over in the method or a
+        ///   call of its), that the method changed. Callers assume this of every such entity (EntitiesAfterACall):
+        ///   one the method didn't change is as a callee left it, or as the database gave it. A method that runs
+        ///   no operation of EF's, nor anything that might, makes no context hold an entity: nothing to prove.
+        /// A loop that changes a record keeps the same, as Houdini's candidate. A record the method doesn't use
+        /// isn't kept at all.
+        /// </summary>
+        private void ValidAtReturn()
+        {
+            if (_touched == null)
+            {
+                return;
+            }
+            bool answers = (_touches || _inherits) && (_m == null || EfEffectsOf(_m).Operates);
+            foreach (var b in _p.Blocks)
+            {
+                b.Stmts.RemoveAll(x => !_hands && _ofHanded.Contains(x) || !_inherits && _ofCalled.Contains(x) || !_touches && _ofTouched.Contains(x) || !answers && x == _enteredAt);
+            }
+            foreach (var (check, again) in _saved.Where(x => _inherits))
+            {
+                check.Cond = again();
+            }
+            if (answers)
+            {
+                _p.AddLocal(KLocal.Of(_entered, "[Ref][Ref]int"));
+            }
+            var (c, y) = (new KVar("c$"), new KVar("y$"));
+            KExpr Hold(EfModel.Entity e, SyntaxNode at, params KExpr[] of) =>
+                KQuant.ForAll("c$", "Ref", KQuant.ForAll("y$", "Ref", Implies(AndAll(new[] { Ne(y, Null), Isa(y, e) }.Concat(of)), TrustedInvariant(e.Type, y, at))));
+            // (record: the handed one; null, those of what the method changed)
+            var kinds = new List<(string record, System.Func<EfModel.Entity, SyntaxNode, KExpr> hold, string of)>();
+            if (_hands)
+            {
+                kinds.Add((_handed, (e, at) => Hold(e, at, IsLive(y, c), Sel(_handed, c, y)),
+                    "an entity this method handed to a context, when it returns: no caller answers for it at a save. Require it of the entity, or establish it before returning"));
+            }
+            if (answers)
+            {
+                // (what it handed is said above)
+                kinds.Add((null, (e, at) => Hold(e, at, Not(LiveAs(Sel(_entered, c, y))), Written(y, c), Owed(y, c), _hands ? Not(Sel(_handed, c, y)) : KLit.True),
+                    "an entity this method changed, which a context came to hold in it, when it returns: no caller answers for it at a save. Establish it before returning"));
+            }
+            var entities = EntitiesWithInvariants().ToList();
+            // (what a loop may keep of the contexts, to prove the second after it: that they hold nothing they
+            // didn't where it began; or that what they came to hold in the method is valid, as the rows a query read are)
+            foreach (var (head, last) in answers ? _p.LoopBodies.OrderBy(x => x.Key) : Enumerable.Empty<KeyValuePair<int, int>>())
+            {
+                var at = _p.LoopSyntax.TryGetValue(head, out var loop) ? loop : _decl;
+                if (!_p.Candidates.TryGetValue(head, out var kept))
+                {
+                    _p.Candidates[head] = kept = new List<KSpec>();
+                }
+                var began = "ef$began" + _temps++;
+                _p.AddLocal(KLocal.Of(began, "[Ref][Ref]int"));
+                AtLoopEntry(head, began, new KVar(StateMap));
+                kept.Add(KSpec.Of(KQuant.ForAll("c$", "Ref", KQuant.ForAll("y$", "Ref", Implies(IsLive(y, c), LiveAs(Sel(began, c, y))))), at));
+                kept.AddRange(entities.Select(e => KSpec.Of(Hold(e, at, Not(LiveAs(Sel(_entered, c, y))), IsLive(y, c)), at)));
+            }
+            foreach (var (record, hold, of) in kinds)
+            {
+                foreach (var (head, last) in _p.LoopBodies.OrderBy(x => x.Key))
+                {
+                    if (!_p.Blocks.Any(b => head <= b.Ordinal && b.Ordinal <= last && b.Stmts.Any(x => x is KAssign a && (record != null ? a.Var == record : a.Var == _touched && !_ofTouched.Contains(a) || a.Var == _called && !_ofCalled.Contains(a)))))
+                    {
+                        continue;
+                    }
+                    var at = _p.LoopSyntax.TryGetValue(head, out var loop) ? loop : _decl;
+                    if (!_p.Candidates.TryGetValue(head, out var kept))
+                    {
+                        _p.Candidates[head] = kept = new List<KSpec>();
+                    }
+                    kept.AddRange(entities.Select(e => KSpec.Of(hold(e, at), at)));
+                }
+                foreach (var b in _p.Blocks.Where(x => x.Jump is KReturn).ToList())
+                {
+                    var at = ((KReturn)b.Jump).At;
+                    foreach (var e in entities)
+                    {
+                        b.AddStmt(KCheck.Of(hold(e, at), "CSV1015", at, $"invariant of {e.Type.Name} might not hold of {of}"));
+                    }
+                }
+            }
+        }
+
+        /// <summary>A save awaited where it is called, whose entities were proved valid before the await (SavedBeforeTheAwait).</summary>
+        private SyntaxNode _savedValid;
+
+        /// <summary>
+        /// await db.SaveChangesAsync(): what it writes is what the context holds when it is called, where EF detects the
+        /// changes, so its entities hold their invariants there, before any other code runs.
+        /// </summary>
+        private void SavedBeforeTheAwait(IInvocationOperation save)
+        {
+            if (Plain(save.TargetMethod) != "SaveChanges" || _touched == null || TrackerReceiverOf(save.Instance) is not IOperation receiver ||
+                !KernelTypes.Ef.IsContextType(receiver.Type))
+            {
+                return;
+            }
+            var c = Once(receiver);
+            NotNullHere(c, receiver, save.Syntax);
+            SavedValid(c, save.Syntax, $"'{save.Syntax}' writes");
+            _savedValid = save.Syntax;
+        }
+
         private KExpr SaveChanges(KExpr c, SyntaxNode at)
         {
             UsableContext(c, at);
+            if (_savedValid != at)
+            {
+                SavedValid(c, at, $"'{at}' writes");
+            }
             var y = new KVar("y$");
             // nothing ExecuteUpdate changed behind the tracker is written back
             TrackerCheck(KQuant.ForAll(
@@ -960,6 +1439,11 @@ namespace CsVerify.Verifier.Boogie
                 Emit(KRow.Of(map, null, MapLambda("y$", "Ref", Ite(AndAlso(Eq(State(c, y), I(Added)), NotSet(p, Sel(map, y))), Sel(value, y), Sel(map, y)))));
             }
             SetLocal(_savedAlone, c, OrElse(Sel(_savedAlone, c), Not(InTx(c))));
+            // (what it wrote is answered for, here)
+            if (_handed != null)
+            {
+                OfHanded(KAssign.Of(_handed, Store(_handed, c, MapLambda("y$", "Ref", AndAlso(Sel(_handed, c, y), Not(Written(y, c)))))));
+            }
             SetStates(c, MapLambda("y$", "Ref", Ite(Written(y, c), I(Unchanged), Ite(Eq(State(c, y), I(Deleted)), I(EfDetached), State(c, y)))));
             SetUnsaved(c, KLit.False);
             var n = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Int32));
@@ -1008,6 +1492,8 @@ namespace CsVerify.Verifier.Boogie
             var match = AndAll(e.Key.Select((p, j) => IsString(p.Type) ? new KOp("streq", Sel(FieldMap(p.OriginalDefinition), rv), ks[j]) : (KExpr)Eq(Sel(FieldMap(p.OriginalDefinition), rv), ks[j])));
             Emit(KAssume.Of(OrElse(Eq(rv, Null), AndAlso(Isa(rv, e), match))));
             EntityThere(rv, e);
+            // (the tracked one as the program left it, or the row the database gave)
+            RowValid(rv, e, Eq(State(c, rv), I(EfDetached)), inv.Syntax);
             SetStates(c, Store(States(c), rv, Ite(AndAlso(Ne(rv, Null), Eq(State(c, rv), I(EfDetached))), I(Unchanged), State(c, rv))));
             MayThrow();
             return rv;
@@ -1025,6 +1511,7 @@ namespace CsVerify.Verifier.Boogie
             var c = Once(root.Value.context);
             NotNullHere(c, root.Value.context, inv.Syntax);
             UsableContext(c, inv.Syntax);
+            BulkKeepsInvariants(inv, root.Value.entity);
             var y = new KVar("o$");
             Emit(KAssign.Of(
                 _stale,
@@ -1035,6 +1522,38 @@ namespace CsVerify.Verifier.Boogie
             Emit(KHavoc.Of(n));
             Emit(KAssume.Of(Le(KLit.Zero, new KVar(n))));
             return new KVar(n);
+        }
+
+        /// <summary>
+        /// ExecuteUpdate writes rows no save proves: it may set no column the entity's invariants read (CSV1015), or
+        /// a row the next query gives might not hold them.
+        /// </summary>
+        private void BulkKeepsInvariants(IInvocationOperation inv, EfModel.Entity e)
+        {
+            if (Plain(inv.TargetMethod) != "ExecuteUpdate" || !HasTrustedInvariant(e.Type))
+            {
+                return;
+            }
+            var read = new HashSet<ISymbol>(DataTypes.Invariants(e.Type).SelectMany(i => KernelTypes.FieldReads?.Invoke(i.OriginalDefinition) ?? new List<ISymbol>())
+                .Select(s => s.OriginalDefinition), SymbolEqualityComparer.Default);
+            foreach (var set in inv.Syntax.DescendantNodes().OfType<InvocationExpressionSyntax>())
+            {
+                if (!(set.Expression is MemberAccessExpressionSyntax { Name.Identifier.Text: "SetProperty" }) || set.ArgumentList.Arguments.Count == 0)
+                {
+                    continue;
+                }
+                var column = set.ArgumentList.Arguments[0].Expression is LambdaExpressionSyntax { Body: ExpressionSyntax body }
+                    ? _model.Compilation.ModelOf(body.SyntaxTree).GetSymbolInfo(body).Symbol : null;
+                if (column == null || read.Contains(column.OriginalDefinition))
+                {
+                    Emit(KCheck.Of(
+                        KLit.False,
+                        "CSV1015",
+                        set,
+                        notAssumedAfter: true,
+                        message: $"'{set}' sets {(column == null ? "a column" : column.Name)}, which an invariant of {e.Type.Name} reads, in rows no save proves it of: load the rows and change them, or set no column the invariant reads"));
+                }
+            }
         }
 
         /// <summary>The table a query reads, through its first sources: its context's operand and its entity.</summary>
@@ -1115,7 +1634,9 @@ namespace CsVerify.Verifier.Boogie
 
         private KExpr EachTracked(KExpr i, KVar idx, KVar el, EfModel.Entity e, KExpr c) => AndAll(new[] { Eq(Sel(idx, Sel(el, i)), i), Ne(Sel(el, i), Null), Isa(Sel(el, i), e), IsLive(Sel(el, i), c) });
 
-        private KExpr IsLive(KExpr y, KExpr c) => AndAlso(Ne(State(c, y), I(EfDetached)), Ne(State(c, y), I(Deleted)));
+        private KExpr IsLive(KExpr y, KExpr c) => LiveAs(State(c, y));
+
+        private static KExpr LiveAs(KExpr state) => AndAlso(Ne(state, I(EfDetached)), Ne(state, I(Deleted)));
 
         private static bool IsLocalView(IOperation op) =>
             Unconverted(op) is IPropertyReferenceOperation { Property.Name: "Local", Instance: { } i } && DbSetEntity(Unconverted(i).Type) != null;
@@ -1188,6 +1709,7 @@ namespace CsVerify.Verifier.Boogie
             }
             // (a state not known here: anything)
             SetStates(c, Store(States(c), o, value));
+            Touched(o, new[] { e }, handedTo: c);
             var u = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Boolean));
             Emit(KHavoc.Of(u));
             SetUnsaved(c, new KVar(u));
@@ -1207,6 +1729,7 @@ namespace CsVerify.Verifier.Boogie
             }
             var before = StatesNow(c);
             SetStates(c, Store(States(c), o, I(state)));
+            Touched(o, new[] { e }, handedTo: c);
             if (state == Modified)
             {
                 SetUnsaved(c, KLit.True);
@@ -1218,7 +1741,7 @@ namespace CsVerify.Verifier.Boogie
         /// A write of an entity's column: for every context tracking the entity unchanged, it is now modified, with changes
         /// to save. (A row version's write is checked in Lowering.Ef, CSV1034.)
         /// </summary>
-        private void TrackerFieldWrite(ISymbol field, KExpr o, SyntaxNode at, bool building = false)
+        private void TrackerFieldWrite(ISymbol field, KExpr o, ITypeSymbol of, SyntaxNode at, bool building = false)
         {
             if (_failed == null || o == null || !(field is IPropertySymbol p))
             {
@@ -1262,6 +1785,14 @@ namespace CsVerify.Verifier.Boogie
             {
                 return;
             }
+            // (the object written is of its expression's type: an entity of that type, or of the nearest entity above
+            // it; of a class that is none, one of the entities that have the column)
+            EfModel.Entity typed = null;
+            for (var b = of; b != null && typed == null; b = b.BaseType)
+            {
+                typed = KernelTypes.Ef.EntityOf(b);
+            }
+            Touched(o, typed != null ? new[] { typed } : entities);
             var c = new KVar("c$");
             Emit(KRow.Of(UnsavedMap, null, MapLambda("c$", "Ref", OrElse(Ne(Sel(StateMap, c, o), I(EfDetached)), Unsaved(c)))));
             Emit(KRow.Of(
@@ -1330,23 +1861,184 @@ namespace CsVerify.Verifier.Boogie
         }
 
         /// <summary>What a method of the program may do to a context that outlasts it, read from its code (and its callees').</summary>
-        private sealed class EfEffects { public bool Breaks, Saves, BulkUpdates; }
+        private sealed class EfEffects
+        {
+            public bool Breaks, Saves, BulkUpdates;
+            /// <summary>It may run an operation of EF's, or code whose body isn't seen (a virtual or interface member, a delegate), which may.</summary>
+            public bool Operates;
+            /// <summary>Its code is read through (EfEffectsOf); and the callers, still being read then, whose effects it is short of.</summary>
+            public bool Made;
+            public readonly HashSet<IMethodSymbol> Lacks = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+        }
+
+        /// <summary>A member of EF's: its code is EF's, which the tracker models (an override of the program's is a member of its own).</summary>
+        private static bool OfEfAlone(IMethodSymbol m) =>
+            m.DeclaringSyntaxReferences.Length == 0 &&
+            (IsEfMethod(m) || m.ContainingType != null && (KernelTypes.Ef.IsContextType(m.ContainingType) || IsTransactionType(m.ContainingType)));
+
+        /// <summary>Is the member's code not the one a call of it runs: abstract, an interface's, or one a class may override?</summary>
+        private static bool Dispatched(IMethodSymbol m) =>
+            m.IsAbstract || m.IsVirtual || m.IsOverride && !m.IsSealed && m.ContainingType?.IsSealed != true || m.ContainingType?.TypeKind == TypeKind.Interface;
+
+        /// <summary>
+        /// The entity types a graph that starts at an e may hold: what its members lead to (a field or a property of an
+        /// entity's type, or a collection of one; EF's navigations are among them), and so on; with each type, those
+        /// that derive from it.
+        /// </summary>
+        private static List<EfModel.Entity> Reached(IEnumerable<EfModel.Entity> from)
+        {
+            var seen = from.Distinct().ToList();
+            void Add(ITypeSymbol t)
+            {
+                if (KernelTypes.Ef.EntityOf(t) is EfModel.Entity to && !seen.Contains(to))
+                {
+                    seen.Add(to);
+                }
+            }
+            for (int i = 0; i < seen.Count; i++)
+            {
+                foreach (var derived in KernelTypes.Ef.Entities.Where(x => Inherits(x.Type, seen[i].Type)))
+                {
+                    Add(derived.Type);
+                }
+                for (var b = seen[i].Type; b != null; b = b.BaseType)
+                {
+                    foreach (var member in b.GetMembers().Where(x => !x.IsStatic))
+                    {
+                        var type = member switch { IFieldSymbol f => f.Type, IPropertySymbol q => q.Type, _ => null };
+                        Add(type);
+                        Add(type is IArrayTypeSymbol a ? a.ElementType : null);
+                        foreach (var argument in (type as INamedTypeSymbol)?.TypeArguments ?? System.Collections.Immutable.ImmutableArray<ITypeSymbol>.Empty)
+                        {
+                            Add(argument);
+                        }
+                    }
+                }
+            }
+            return seen;
+        }
+
+        /// <summary>
+        /// The entity types whose state an operation on an e's graph may change: what the graph may hold; and, of
+        /// Remove, what its cascade reaches, the dependents by a foreign key, with or without a navigation (null,
+        /// any, where the model isn't EF's own: its foreign keys aren't all known).
+        /// </summary>
+        private static List<EfModel.Entity> Changed(string how, EfModel.Entity e)
+        {
+            if (how is not ("Remove" or "Delete"))
+            {
+                return Reached(new[] { e });
+            }
+            if (!KernelTypes.Ef.FromRuntime)
+            {
+                return null;
+            }
+            var seen = Reached(new[] { e });
+            for (int i = 0; i < seen.Count; i++)
+            {
+                foreach (var next in Reached(seen[i].Dependents).Where(x => !seen.Contains(x)).ToList())
+                {
+                    seen.Add(next);
+                }
+            }
+            return seen;
+        }
+
+        /// <summary>
+        /// A method that runs no operation of EF's, nor anything that might: what contexts track changes in it only by
+        /// its writes of entities' columns (an unchanged entity is modified then).
+        /// </summary>
+        internal static bool OnlyWritesColumns(IMethodSymbol m) =>
+            KernelTypes.Ef != null && !m.IsVirtual && !m.IsAbstract && m.ContainingType?.TypeKind != TypeKind.Interface &&
+            !(m.IsOverride && !m.IsSealed && !m.ContainingType.IsSealed) && !EfEffectsOf(m).Operates;
+
+        /// <summary>A value of EF's: a context, a set, a query, an entry, a transaction, anything of its namespaces.</summary>
+        private static bool OfEf(ITypeSymbol t) =>
+            t != null && (KernelTypes.Ef.IsContextType(t) || t.ContainingNamespace?.ToDisplayString().StartsWith("Microsoft.EntityFrameworkCore") == true ||
+                          t.Name is "IQueryable" or "IOrderedQueryable" || t.AllInterfaces.Any(i => i.Name == "IQueryable"));
 
         private static readonly Dictionary<IMethodSymbol, EfEffects> _efEffects = new Dictionary<IMethodSymbol, EfEffects>(SymbolEqualityComparer.Default);
 
-        private EfEffects EfEffectsOf(IMethodSymbol m)
+        /// <summary>The summaries made short of a method still being summarized (a cycle of calls).</summary>
+        private static readonly List<IMethodSymbol> _efEffectsShort = new List<IMethodSymbol>();
+
+        /// <summary>
+        /// The summary of a method: its own code's effects and its callees'. One is made at a time. In a cycle of
+        /// calls, a callee's is short of the callers' still being made (Lacks); it serves those, and is made again
+        /// once the caller it lacks is.
+        /// </summary>
+        private static EfEffects EfEffectsOf(IMethodSymbol m)
         {
             m = m.OriginalDefinition;
-            lock (_efEffects) if (_efEffects.TryGetValue(m, out var known))
+            lock (_efEffects)
             {
-                return known;
+                if (_efEffects.TryGetValue(m, out var known))
+                {
+                    return known;
+                }
+                var e = new EfEffects();
+                _efEffects[m] = e;
+                Summarize(m, e);
+                e.Made = true;
+                e.Lacks.Remove(m);
+                foreach (var callee in _efEffectsShort.Where(x => _efEffects[x].Lacks.Contains(m)).ToList())
+                {
+                    _efEffects.Remove(callee);
+                    _efEffectsShort.Remove(callee);
+                }
+                if (e.Lacks.Count > 0)
+                {
+                    _efEffectsShort.Add(m);
+                }
+                return e;
             }
-            var e = new EfEffects();
-            lock (_efEffects) _efEffects[m] = e; // (a recursive call adds nothing)
+        }
+
+        /// <summary>A callee's summary, for a caller's: what it lacks, the caller's lacks too.</summary>
+        private static EfEffects Called(IMethodSymbol callee, EfEffects by)
+        {
+            var inner = EfEffectsOf(callee);
+            if (!inner.Made)
+            {
+                by.Lacks.Add(callee.OriginalDefinition);
+            }
+            by.Lacks.UnionWith(inner.Lacks);
+            return inner;
+        }
+
+        private static void Summarize(IMethodSymbol m, EfEffects e)
+        {
             foreach (var r in m.DeclaringSyntaxReferences)
             {
                 var node = r.GetSyntax();
                 var model = KernelTypes.Compilation.ModelOf(node.SyntaxTree);
+                // (anything of EF's in its hands may be run: a context, a set or a query it enumerates, an entry; and
+                // the program's members it reaches other than by a call, a constructor's body or a property's)
+                foreach (var x in node.DescendantNodes().OfType<ExpressionSyntax>())
+                {
+                    if (!(x is SimpleNameSyntax or MemberAccessExpressionSyntax or InvocationExpressionSyntax or BaseObjectCreationExpressionSyntax or ThisExpressionSyntax or ElementAccessExpressionSyntax))
+                    {
+                        continue;
+                    }
+                    var type = model.GetTypeInfo(x).Type;
+                    if (OfEf(type))
+                    {
+                        e.Operates = true;
+                    }
+                    foreach (var reached in model.GetSymbolInfo(x).Symbol switch
+                    {
+                        IMethodSymbol { MethodKind: MethodKind.Constructor } made => new[] { made },
+                        IPropertySymbol property => new[] { property.GetMethod, property.SetMethod },
+                        _ => new IMethodSymbol[0],
+                    })
+                    {
+                        if (reached != null && reached.DeclaringSyntaxReferences.Length > 0 && !SymbolEqualityComparer.Default.Equals(reached.OriginalDefinition, m))
+                        {
+                            var member = Called(reached, e);
+                            e.Operates |= reached.IsAbstract || reached.IsVirtual || reached.IsOverride || member.Operates;
+                        }
+                    }
+                }
                 foreach (var inv in node.DescendantNodes().OfType<InvocationExpressionSyntax>())
                 {
                     if (!(model.GetSymbolInfo(inv).Symbol is IMethodSymbol called))
@@ -1359,6 +2051,7 @@ namespace CsVerify.Verifier.Boogie
                         t.Catches.Any(c => !c.Block.DescendantNodes().OfType<ThrowStatementSyntax>().Any()));
                     if (IsEfMethod(called) || called.ContainingType != null && KernelTypes.Ef.IsContextType(called.ContainingType) || IsTransactionType(called.ContainingType))
                     {
+                        e.Operates = true;
                         if (name == "SaveChanges")
                         {
                             e.Saves = true;
@@ -1375,23 +2068,48 @@ namespace CsVerify.Verifier.Boogie
                         {
                             e.BulkUpdates = true;
                         }
+                        // (a member of the program's own context: what its code does, too)
+                        if (called.DeclaringSyntaxReferences.Length > 0 && !SymbolEqualityComparer.Default.Equals(called.OriginalDefinition, m))
+                        {
+                            var own = Called(called, e);
+                            e.Saves |= own.Saves;
+                            e.BulkUpdates |= own.BulkUpdates;
+                            e.Breaks |= own.Breaks || own.Saves && swallowed;
+                        }
+                    }
+                    else if (called.MethodKind == MethodKind.DelegateInvoke)
+                    {
+                        e.Operates = true;
                     }
                     else if (called.DeclaringSyntaxReferences.Length > 0 && !SymbolEqualityComparer.Default.Equals(called.OriginalDefinition, m))
                     {
-                        var inner = EfEffectsOf(called);
+                        var inner = Called(called, e);
+                        e.Operates |= inner.Operates || called.IsAbstract || called.IsVirtual || called.IsOverride || called.ContainingType?.TypeKind == TypeKind.Interface;
                         e.Saves |= inner.Saves;
                         e.BulkUpdates |= inner.BulkUpdates;
                         e.Breaks |= inner.Breaks || inner.Saves && swallowed;
                     }
                 }
             }
-            return e;
         }
 
         /// <summary>
         /// After a call of the program's: what it may have done to any context, in this method's record. It may have
         /// broken one, saved outside the transaction the caller had open, or changed rows the caller tracks.
         /// </summary>
+        /// <summary>
+        /// Before a call of the program's that may save (its code, or code not seen: a virtual or interface member's):
+        /// what this method changed holds its invariants, as at a save of its own.
+        /// </summary>
+        private void BeforeACallThatMaySave(IMethodSymbol callee, SyntaxNode at)
+        {
+            if (_touched == null || callee == null || callee.DeclaringSyntaxReferences.Length == 0 || !EfEffectsOf(callee).Saves && !Dispatched(callee))
+            {
+                return;
+            }
+            SavedValid(null, at, $"'{callee.Name}' may save");
+        }
+
         private void TrackerCallEffects(IMethodSymbol callee)
         {
             if (_failed == null || callee == null || callee.DeclaringSyntaxReferences.Length == 0)

@@ -1397,6 +1397,19 @@ public static class C
         public void ReturningTheTask_LeavesItToTheCaller() => Assert.Empty(Errors("M",
             "public static class C { public static Task<int> M(Shop db) { return db.SaveChangesAsync(); } }"));
 
+        /// <summary>
+        /// One of two tasks, by a conditional or a switch expression, is one operation started: returned, or awaited,
+        /// as the whole is (#152). Two started and one awaited is still two.
+        /// </summary>
+        [Fact]
+        public void OneOfTwoTasks_IsOneOperation()
+        {
+            Assert.Empty(Errors("M", "public static class C { public static Task<Order?> M(Shop db, int? id) => id is null ? db.Orders.OrderByDescending(o => o.Id).FirstOrDefaultAsync() : db.Orders.FirstOrDefaultAsync(o => o.Id == id); }"));
+            Assert.Empty(Errors("M", "public static class C { public static Task<int> M(Shop db, int k) => k switch { 0 => db.Orders.CountAsync(), _ => db.Customers.CountAsync() }; }"));
+            Assert.Empty(Errors("M", "public static class C { public static async Task<int> M(Shop db, bool all) { return await (all ? db.Orders.CountAsync() : db.Customers.CountAsync()); } }"));
+            Assert.Equal(new[] { "CSV1036", "CSV1036" }, Errors("M", "public static class C { public static async Task<int> M(Shop db, bool all) { var a = db.Orders.CountAsync(); var b = db.Customers.CountAsync(); return await (all ? a : b); } }"));
+        }
+
         [Fact]
         public void AContextInTaskRun_IsReported() => Assert.Equal(new[] { "CSV1036" }, Errors("M",
             "public static class C { public static async Task M(Shop db) { await Task.Run(() => db.Orders.Count()); } }"));
@@ -1427,7 +1440,8 @@ public sealed class Db(DbContextOptions<Db> options) : DbContext(options)
 public sealed class Store(Db db)
 {
     public async Task<Payee?> FindPayee(long id) => await db.Set<Payee>().AsNoTracking().SingleOrDefaultAsync(p => p.Id == id);
-    public Task<Payee?> ByName(string name) => db.Set<Payee>().AsNoTracking().FirstOrDefaultAsync(p => p.Name == name);
+    public Task<Payee?> ByName(string name) => db.Set<Payee>().AsNoTracking().OrderBy(p => p.Id).FirstOrDefaultAsync(p => p.Name == name);
+    public Task<Payee?> AnyByName(string name) => db.Set<Payee>().AsNoTracking().FirstOrDefaultAsync(p => p.Name == name);
     public async Task Add(string name)
     {
         db.Set<Payee>().Add(new Payee { Name = name });
@@ -1436,8 +1450,10 @@ public sealed class Store(Db db)
 }");
             Assert.True(r.Errors("FindPayee").Length == 0, r.Explain("FindPayee"));
             Assert.True(r.Errors("Add").Length == 0, r.Explain("Add"));
-            // (a query's task returned by a method that isn't async: the caller's to await, as ReturningTheTask_LeavesItToTheCaller)
+            // (a query's task returned by a method that isn't async: the caller's to await, as ReturningTheTask_LeavesItToTheCaller;
+            // the query is read where it is made, and checked as an awaited one is)
             Assert.True(r.Errors("ByName").Length == 0, r.Explain("ByName"));
+            Assert.Equal(new[] { "CSV1031" }, r.Errors("AnyByName"));
         }
 
         [Fact]
@@ -3041,6 +3057,61 @@ public sealed class Seeder
         }
 
         [Fact]
+        public void AddRange_OfElementsASelectMakes_LeavesEveryGeneratedKeyUnset()
+        {
+            // PR 150's comment of 2026-12-10: an entity whose class has an initializer (Text = """") is one a Select makes
+            // too: what the object's initializer doesn't set is its own initializer's value or its default, so a key
+            // the database generates (an alternate key too, a Guid with a default) is still to be generated. A list
+            // made of the sequence where it is given is read as one held by a local is
+            const string seeder = @"using Microsoft.EntityFrameworkCore.Metadata.Builders;
+public class Voucher { public long Id { get; set; } public Guid Reference { get; set; } public string Text { get; set; } = """"; }
+public class Batch { public long Id { get; set; } public string Name { get; set; } = """"; public List<Voucher> Vouchers { get; set; } = new(); }
+public sealed class VoucherConfiguration : IEntityTypeConfiguration<Voucher>
+{
+    public void Configure(EntityTypeBuilder<Voucher> builder)
+    {
+        builder.HasKey(x => x.Id);
+        builder.HasAlternateKey(x => x.Reference);
+        builder.Property(x => x.Reference).HasDefaultValueSql(""NEWID()"");
+    }
+}
+public sealed class Store : DbContext
+{
+    public DbSet<Voucher> Vouchers { get; set; } = null!;
+    public DbSet<Batch> Batches { get; set; } = null!;
+    protected override void OnModelCreating(ModelBuilder b) => b.ApplyConfiguration(new VoucherConfiguration());
+}
+public sealed class Seeder
+{
+    private readonly Store store;
+    public Seeder(Store store) => this.store = store;
+    public async Task Later(List<string> texts)
+    {
+        var rows = texts.Select(t => new Voucher { Text = t });
+        await store.Vouchers.AddRangeAsync(rows);
+    }
+    public void Now(List<string> texts) => store.Vouchers.AddRange(texts.Select(t => new Voucher { Text = t }));
+    public void OfInts(List<int> values) => store.Vouchers.AddRange(values.Select(v => new Voucher()));
+    public void OfAList(List<string> texts) => store.Vouchers.AddRange(texts.Select(t => new Voucher { Text = t }).ToList());
+    public void One(string text) => store.Vouchers.Add(new Voucher { Text = text });
+    public void Referenced(List<Guid> references) => store.Vouchers.AddRange(references.Select(r => new Voucher { Reference = r }));
+    public void Batches(List<string> names) => store.Batches.AddRange(names.Select(n => new Batch { Name = n }));
+}";
+            var r = VerifyEf(seeder);
+            // (a collection navigation's initializer makes a new list of each entity, empty: nothing comes along)
+            foreach (var ok in new[] { "Later", "Now", "OfInts", "OfAList", "One", "Batches" })
+            {
+                Assert.True(r.Errors(ok).Length == 0, r.Explain(ok));
+            }
+            Assert.Equal(new[] { "CSV1033" }, r.Errors("Referenced"));
+            // (each is read, not left out: no "is not verified")
+            foreach (var read in new[] { "Later", "Now", "OfInts", "OfAList", "Referenced", "Batches" })
+            {
+                Assert.DoesNotContain(r.Methods.Single(m => m.Name.EndsWith("." + read)).Diagnostics, d => d.Id == "CSV1902");
+            }
+        }
+
+        [Fact]
         public void AFilteredUniqueIndex_CountsWhereTheQueryMeetsItsFilter()
         {
             // #137, AB: a unique index is one among the rows its filter keeps, so it fixes a row for a query whose rows
@@ -3087,6 +3158,15 @@ public sealed class Carrier
     public long Id { get; set; }
     public Licence? Licence { get; set; }
 }
+public enum Phase { Drafted, Signed, Ended }
+public sealed class Lease
+{
+    public long Id { get; set; }
+    public long UnitRowId { get; set; }
+    public long TenantRowId { get; set; }
+    public bool IsCurrent { get; set; }
+    public Phase Phase { get; set; }
+}
 public sealed class Driver
 {
     public long Id { get; set; }
@@ -3111,10 +3191,32 @@ public sealed class Db(DbContextOptions<Db> options) : DbContext(options)
         b.Entity<Licence>().HasIndex(x => x.Number).IsUnique().HasFilter(""[LicenceNo] IS NOT NULL AND [IsDeleted] = 0"");
         b.Entity<Carrier>().HasOne(c => c.Licence).WithOne().HasForeignKey<Licence>(""CarrierId"");
         b.Entity<Driver>().HasOne(d => d.Carrier).WithOne().HasForeignKey<Driver>(""CarrierId"");
+        b.Entity<Lease>().Property(x => x.Phase).HasConversion<string>();
+        b.Entity<Lease>().HasIndex(x => x.UnitRowId).IsUnique().HasFilter(""[IsCurrent] = 1"");
+        b.Entity<Lease>().HasIndex(x => x.TenantRowId).IsUnique().HasFilter(""[Phase] = 'Signed'"");
     }
 }
 public sealed class Store(Db db)
 {
+    public async Task<Lease?> Current(long unit, CancellationToken ct) =>
+        await db.Set<Lease>().Where(l => l.UnitRowId == unit && l.IsCurrent).SingleOrDefaultAsync(ct);
+    public async Task<Lease?> CurrentSaid(long unit, CancellationToken ct) =>
+        await db.Set<Lease>().SingleOrDefaultAsync(l => l.UnitRowId == unit && l.IsCurrent == true, ct);
+    public async Task<Lease?> Past(long unit, CancellationToken ct) =>
+        await db.Set<Lease>().Where(l => l.UnitRowId == unit && !l.IsCurrent).SingleOrDefaultAsync(ct);
+    public async Task<Lease?> AnyLease(long unit, CancellationToken ct) =>
+        await db.Set<Lease>().Where(l => l.UnitRowId == unit).SingleOrDefaultAsync(ct);
+    public async Task<Lease?> Signed(long tenant, CancellationToken ct) =>
+        await db.Set<Lease>().Where(l => l.TenantRowId == tenant && l.Phase == Phase.Signed).SingleOrDefaultAsync(ct);
+    public async Task<Lease?> InPhase(long tenant, Phase phase, CancellationToken ct)
+    {
+        Spec.Requires(phase == Phase.Signed);
+        return await db.Set<Lease>().Where(l => l.TenantRowId == tenant && l.Phase == phase).SingleOrDefaultAsync(ct);
+    }
+    public async Task<Lease?> InAnyPhase(long tenant, Phase phase, CancellationToken ct) =>
+        await db.Set<Lease>().Where(l => l.TenantRowId == tenant && l.Phase == phase).SingleOrDefaultAsync(ct);
+    public async Task<Lease?> NotEnded(long tenant, CancellationToken ct) =>
+        await db.Set<Lease>().Where(l => l.TenantRowId == tenant && l.Phase != Phase.Ended).SingleOrDefaultAsync(ct);
     public async Task<Job?> Open(long owner, CancellationToken ct) =>
         await db.Set<Job>().Where(j => j.OwnerRowId == owner && j.State != JobState.Done).SingleOrDefaultAsync(ct);
     public async Task<Job?> Running(long owner, CancellationToken ct) =>
@@ -3160,7 +3262,9 @@ public sealed class Store(Db db)
         await db.Set<Driver>().Where(d => d.Carrier.Licence!.Number == number).SingleOrDefaultAsync(ct);
 }");
             var wrong = new System.Collections.Generic.List<string>();
-            foreach (var ok in new[] { "Open", "Running", "InState", "Labelled", "Coded", "Made", "InLane", "Licensed" })
+            // (#152: a filter [C] = v, a key among the rows that hold v in C: a bool column the query has as a conjunct, or
+            // a column it fixes to v)
+            foreach (var ok in new[] { "Open", "Running", "InState", "Labelled", "Coded", "Made", "InLane", "Licensed", "Current", "CurrentSaid", "Signed", "InPhase" })
             {
                 if (r.Errors("Store." + ok).Length != 0)
                 {
@@ -3169,11 +3273,132 @@ public sealed class Store(Db db)
             }
             // (nothing said of the filter's column; fixed to the value the filter leaves out; to a value that may be it;
             // a value the model can't name: its converter reads '' as one)
-            foreach (var bad in new[] { "AnyOf", "Finished", "InAnyState", "LabelledAny", "MadeAny", "Tagged" })
+            // (of [C] = v: the column fixed to another value, not fixed, fixed to a value that may not be v, or only
+            // said not to be another)
+            foreach (var bad in new[] { "AnyOf", "Finished", "InAnyState", "LabelledAny", "MadeAny", "Tagged", "Past", "AnyLease", "InAnyPhase", "NotEnded" })
             {
                 if (!r.Errors("Store." + bad).SequenceEqual(new[] { "CSV1001" }))
                 {
                     wrong.Add(bad + " verifies: " + r.Explain("Store." + bad));
+                }
+            }
+            Assert.True(wrong.Count == 0, string.Join("\n", wrong));
+        }
+
+        [Fact]
+        public void AnIncludedCollection_HasNoTwoRowsAlikeByAKey()
+        {
+            // #152: the rows an Include loads are rows of one table, read at once, so no two are alike by a key of their
+            // type, a filtered unique index among them. What an entity needs of its collection is a precondition of
+            // its method (a predicate, as Dafny's Valid()), which the code that loads the entity proves
+            var r = VerifyEf(@"using CsVerify.Ef;
+public sealed class Lease
+{
+    public long Id { get; set; }
+    public long UnitId { get; set; }
+    public int Floor { get; set; }
+    public bool IsCurrent { get; set; }
+}
+public sealed class Meter
+{
+    public long Id { get; set; }
+    public long UnitId { get; set; }
+    public bool IsMain { get; set; }
+}
+public sealed class Unit
+{
+    public long Id { get; set; }
+    public List<Lease> Leases { get; set; } = new List<Lease>();
+    public HashSet<Meter> Meters { get; set; } = new HashSet<Meter>();
+
+    [GhostFunction] public bool OneCurrent() => Spec.Forall(0, Leases.Count, i => Spec.Forall(0, Leases.Count, j => i == j || !Leases[i].IsCurrent || !Leases[j].IsCurrent));
+
+    public Lease? Current()
+    {
+        Spec.Requires(OneCurrent());
+        return Leases.SingleOrDefault(l => l.IsCurrent);
+    }
+}
+public sealed class Db(DbContextOptions<Db> options) : DbContext(options)
+{
+    protected override void OnModelCreating(ModelBuilder b)
+    {
+        b.Entity<Unit>().HasMany(u => u.Leases).WithOne().HasForeignKey(l => l.UnitId);
+        b.Entity<Lease>().HasIndex(l => l.UnitId).IsUnique().HasFilter(""[IsCurrent] = 1"");
+        b.Entity<Lease>().HasIndex(l => new { l.UnitId, l.Floor }).IsUnique();
+        b.Entity<Unit>().HasMany(u => u.Meters).WithOne().HasForeignKey(m => m.UnitId);
+        b.Entity<Meter>().HasIndex(m => m.UnitId).IsUnique().HasFilter(""[IsMain] = 1"");
+    }
+}
+public sealed class Store(Db db)
+{
+    public async Task<Lease?> CurrentOf(long id)
+    {
+        var u = await db.Set<Unit>().AsNoTracking().Include(x => x.Leases).SingleOrDefaultAsync(x => x.Id == id);
+        return u == null ? null : u.Current();
+    }
+    public async Task<Lease?> Direct(long id)
+    {
+        var u = await db.Set<Unit>().AsNoTracking().Include(x => x.Leases).SingleOrDefaultAsync(x => x.Id == id);
+        return u == null ? null : u.Leases.SingleOrDefault(l => l.IsCurrent);
+    }
+    public async Task<Lease?> OnFloor(long id, int floor)
+    {
+        var u = await db.Set<Unit>().AsNoTracking().Include(x => x.Leases).SingleOrDefaultAsync(x => x.Id == id);
+        return u == null ? null : u.Leases.SingleOrDefault(l => l.Floor == floor);
+    }
+    public async Task<Lease?> ById(long id, long lease)
+    {
+        var u = await db.Set<Unit>().AsNoTracking().Include(x => x.Leases).SingleOrDefaultAsync(x => x.Id == id);
+        return u == null ? null : u.Leases.SingleOrDefault(l => l.Id == lease);
+    }
+    public async Task<Meter?> Main(long id)
+    {
+        var u = await db.Set<Unit>().AsNoTracking().Include(x => x.Meters).SingleOrDefaultAsync(x => x.Id == id);
+        return u == null ? null : u.Meters.SingleOrDefault(m => m.IsMain);
+    }
+    public async Task<Lease?> Past(long id)
+    {
+        var u = await db.Set<Unit>().AsNoTracking().Include(x => x.Leases).SingleOrDefaultAsync(x => x.Id == id);
+        return u == null ? null : u.Leases.SingleOrDefault(l => !l.IsCurrent);
+    }
+    public async Task<Lease?> Changed(long id)
+    {
+        var u = await db.Set<Unit>().AsNoTracking().Include(x => x.Leases).SingleOrDefaultAsync(x => x.Id == id);
+        if (u == null || u.Leases.Count < 2)
+        {
+            return null;
+        }
+        u.Leases[0].IsCurrent = true;
+        return u.Current();
+    }
+    public async Task<Lease?> Tracked(long id)
+    {
+        var u = await db.Set<Unit>().Include(x => x.Leases).SingleOrDefaultAsync(x => x.Id == id);
+        return u == null ? null : u.Current();
+    }
+    public async Task<Lease?> TrackedFirst(long id)
+    {
+        Spec.Requires(!db.Tracks<Unit>(x => true) && !db.Tracks<Lease>(x => true));
+        var u = await db.Set<Unit>().Include(x => x.Leases).SingleOrDefaultAsync(x => x.Id == id);
+        return u == null ? null : u.Current();
+    }
+}");
+            var wrong = new System.Collections.Generic.List<string>();
+            foreach (var ok in new[] { "Unit.OneCurrent", "Unit.Current", "Store.CurrentOf", "Store.Direct", "Store.OnFloor", "Store.ById", "Store.TrackedFirst", "Store.Main" })
+            {
+                if (r.Errors(ok).Length != 0)
+                {
+                    wrong.Add(r.Explain(ok));
+                }
+            }
+            // (no key says it; the program changed a row since; a context that may have tracked the rows, as the
+            // program left them)
+            foreach (var bad in new[] { "Past", "Changed", "Tracked" })
+            {
+                if (!r.Errors("Store." + bad).SequenceEqual(new[] { "CSV1001" }))
+                {
+                    wrong.Add(bad + ": " + r.Explain("Store." + bad));
                 }
             }
             Assert.True(wrong.Count == 0, string.Join("\n", wrong));

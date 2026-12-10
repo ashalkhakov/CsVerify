@@ -94,6 +94,45 @@ namespace CsVerify.Bcl
         }
     }
 
+    /// <summary>
+    /// A set read through its interface: its queries are functions of the state, which change nothing, whichever set
+    /// is behind it. (Where that is a HashSet, a query's value is the HashSet's own.)
+    /// </summary>
+    [ContractsFor(typeof(IReadOnlySet<>))]
+    public static class ReadOnlySetContracts<T>
+    {
+        [Pure] public static bool Contains(IReadOnlySet<T> @this, T item) => throw null!;
+
+        [Pure] public static bool IsSubsetOf(IReadOnlySet<T> @this, IEnumerable<T> other) => throw null!;
+
+        [Pure] public static bool IsSupersetOf(IReadOnlySet<T> @this, IEnumerable<T> other) => throw null!;
+
+        [Pure] public static bool IsProperSubsetOf(IReadOnlySet<T> @this, IEnumerable<T> other) => throw null!;
+
+        [Pure] public static bool IsProperSupersetOf(IReadOnlySet<T> @this, IEnumerable<T> other) => throw null!;
+
+        [Pure] public static bool Overlaps(IReadOnlySet<T> @this, IEnumerable<T> other) => throw null!;
+
+        [Pure] public static bool SetEquals(IReadOnlySet<T> @this, IEnumerable<T> other) => throw null!;
+    }
+
+    /// <summary>ISet's queries, likewise. (Its Contains is ICollection's.)</summary>
+    [ContractsFor(typeof(ISet<>))]
+    public static class SetContracts<T>
+    {
+        [Pure] public static bool IsSubsetOf(ISet<T> @this, IEnumerable<T> other) => throw null!;
+
+        [Pure] public static bool IsSupersetOf(ISet<T> @this, IEnumerable<T> other) => throw null!;
+
+        [Pure] public static bool IsProperSubsetOf(ISet<T> @this, IEnumerable<T> other) => throw null!;
+
+        [Pure] public static bool IsProperSupersetOf(ISet<T> @this, IEnumerable<T> other) => throw null!;
+
+        [Pure] public static bool Overlaps(ISet<T> @this, IEnumerable<T> other) => throw null!;
+
+        [Pure] public static bool SetEquals(ISet<T> @this, IEnumerable<T> other) => throw null!;
+    }
+
     [ContractsFor(typeof(Stack<>))]
     public static class StackContracts<T>
     {

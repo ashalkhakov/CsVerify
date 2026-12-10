@@ -120,13 +120,20 @@ namespace CsVerify.Verifier.Boogie
                 Callee = callee,
                 Function = StubName(callee),
                 Plain = true,
-                Args = StubModels(callee, _program.ContractOf(callee)).Select(m => (MExpr)new MVar(m.Name)).Concat(receiver == null ? args : new[] { receiver }.Concat(args)).ToArray(),
+                // (one of the state: the state first)
+                Args = (ReadsState(callee) ? new MExpr[] { new MOp("$state") } : new MExpr[0])
+                    .Concat(StubModels(callee, _program.ContractOf(callee)).Select(m => (MExpr)new MVar(m.Name))).Concat(receiver == null ? args : new[] { receiver }.Concat(args)).ToArray(),
             };
 
-        /// <summary>The models a collection's [Pure] member is a function of (its version aside); none for another stub's.</summary>
+        /// <summary>The models a collection's [Pure] member is a function of (its version aside); none for a string's or a static stub's.</summary>
         public static List<HeapMap> StubModels(IMethodSymbol callee, Contract contract)
         {
             var models = IsCollection(callee.ContainingType) ? ModelsOf((INamedTypeSymbol)callee.ContainingType).Where(m => m.Name != VersionMap).ToList() : new List<HeapMap>();
+            // (one of the state: and of what the kernel has no model of)
+            if (ReadsState(callee))
+            {
+                models.Add(MapOf(HiddenMap));
+            }
             // (and the models its stub declares, that its contract reads)
             if (contract != null)
             {
@@ -571,9 +578,12 @@ namespace CsVerify.Verifier.Boogie
             var given = Given(fn.Callee, receiver, args);
             var saved = _facts.ToList();
             var sig = _program.Signature(fn.Callee);
+            var defined = receiver == null || IsStruct(fn.Callee.ContainingType) ? new List<MExpr>() : new List<MExpr> { NotNull(receiver) };
             foreach (var r in sig.Requires)
             {
-                need(Spec(r.Expr, out _).Substitute(given));
+                var pre = Spec(r.Expr, out _).Substitute(given);
+                defined.Add(pre);
+                need(pre);
             }
             // (and, of one that may throw, where it doesn't: a part of the domain of a function that reads it, too)
             if (sig.Partial && sig.FunctionBody != null && _domainOf.Add(fn.Callee))
@@ -581,6 +591,7 @@ namespace CsVerify.Verifier.Boogie
                 try
                 {
                     var domain = Spec(new KOp("$domain", sig.FunctionBody), out _).Substitute(given);
+                    defined.Add(domain);
                     need(domain);
                     inDomain?.Invoke(domain);
                 }
@@ -607,13 +618,38 @@ namespace CsVerify.Verifier.Boogie
             {
                 _p.AddField(ff);
             }
-            return new MFnApp
+            var app = new MFnApp
             {
                 Callee = fn.Callee,
                 Function = FunctionName(fn.Callee),
                 Fields = _program.FunctionFields(fn.Callee),
                 Args = (receiver == null ? args : new[] { receiver }.Concat(args)).ToArray(),
             };
+            ResultFacts(fn.Callee, app, defined);
+            return app;
+        }
+
+        private static readonly HashSet<string> This = new HashSet<string> { "this" };
+
+        /// <summary>
+        /// What a function's application lets one assume where it is defined: its value has its type, not null where
+        /// that says so, as its call's result has in code. Not of a constructor's own object before it is built.
+        /// </summary>
+        private void ResultFacts(IMethodSymbol callee, MExpr app, List<MExpr> defined)
+        {
+            if (!IsNullable(callee.ReturnType) || !NotNullResult(callee))
+            {
+                return;
+            }
+            var fact = Implies(And(defined), NotNull(app));
+            if (!(_p.IsCtor && app.Mentions(This)))
+            {
+                (app.Mentions(_bound) ? _boundFacts : _facts).Add(fact);
+            }
+            else if (_p.ThisEscapes && _inBody)
+            {
+                _facts.Add(Implies(new MVar(BuiltFlag), fact));
+            }
         }
     }
 }

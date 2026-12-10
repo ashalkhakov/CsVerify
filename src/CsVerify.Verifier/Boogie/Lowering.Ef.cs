@@ -338,6 +338,14 @@ namespace CsVerify.Verifier.Boogie
                 TrackedIncludes(t, rows, len, member, at, new KVar(k));
                 _known = null;
                 RowsThere(RowsMade(e, rows, len, member), at);
+                // (a row the context didn't track is the database's, and holds its class's invariants; one it tracked is
+                // the instance the program left)
+                if (HasTrustedInvariant(e.Type))
+                {
+                    _known = outer;
+                    var iv = Atom();
+                    LinqFact(Over(KLit.Zero, len, iv, Implies(Eq(State(t.Context, Sel(rows, iv)), I(EfDetached)), TrustedInvariant(e.Type, Sel(rows, iv), at)), trigger: new KExpr[] { Sel(rows, iv) }), at);
+                }
                 _known = outer == null ? new KVar(k) : (KExpr)AndAlso(outer, new KVar(k));
                 TrackedRows(t.Context, isRow);
             }
@@ -712,6 +720,12 @@ namespace CsVerify.Verifier.Boogie
                 }
                 // (and the Guids its columns hold are Guids there are: none a later Guid.NewGuid gives)
                 GuidsOfRows(m, at);
+                // (each as the database has it: its class's invariants hold, the database being trusted code)
+                if (HasTrustedInvariant(m.Entity.Type))
+                {
+                    var x = Atom();
+                    LinqFact(All(m, x, TrustedInvariant(m.Entity.Type, x, at)), at);
+                }
             }
             _known = known;
             return before;
@@ -729,15 +743,12 @@ namespace CsVerify.Verifier.Boogie
         }
 
         /// <summary>
-        /// The rows a tracked query gives are allocated from here on (the context's own, or made now), and the Guids
-        /// in their columns are Guids there are: stated where the program makes new Guids.
+        /// The rows a tracked query gives are allocated from here on (the context's own, or made now): what a call
+        /// leaves as it was, it leaves of them. And the Guids in their columns are Guids there are, where the program
+        /// makes new Guids.
         /// </summary>
         private void RowsThere(Made top, SyntaxNode at)
         {
-            if (!KernelTypes.FreshGuids)
-            {
-                return;
-            }
             _p.AddModifies("$Alloc");
             _p.AddAnyWrite("$Alloc");
             var r = new KVar("r$");
@@ -778,7 +789,8 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>
         /// What the paths load of each object of a level: an included reference is the row its
         /// foreign key names (not null where the key can't be), an included List holds only rows with this object's key,
-        /// each through its type's filters; new objects, each; and so on down each path.
+        /// each through its type's filters; new objects, each; no two of them alike by a key of their type (AlikeByAKey:
+        /// they are rows of one table, read at once); and so on down each path.
         /// </summary>
         private void Loaded(DbTable t, Made level, List<List<IPropertySymbol>> paths, List<Made> made, SyntaxNode at)
         {
@@ -825,6 +837,15 @@ namespace CsVerify.Verifier.Boogie
                     var x3 = Atom();
                     LinqFact(All(level, x3, Over(KLit.Zero, Sel(SizeMap, Column(nav, x3)), j2, AndAlso(AndAlso(Ne(ListItem(list, Column(nav, x3), j2), Null), Not(Sel("$Alloc", ListItem(list, Column(nav, x3), j2)))),
                         AndAlso(AndAlso(Isa(ListItem(list, Column(nav, x3), j2), d), ForeignKey(cfk, ListItem(list, Column(nav, x3), j2), e.Key[0], x3)), Filtered(t, d, ListItem(list, Column(nav, x3), j2)))))), at);
+                    foreach (var alike in AlikeByAKey(d, cfk, !t.IgnoreFilters))
+                    {
+                        var x4 = Atom();
+                        var first = Atom();
+                        var second = Atom();
+                        var items = Column(nav, x4);
+                        LinqFact(All(level, x4, Over(KLit.Zero, Sel(SizeMap, items), first, Over(KLit.Zero, Sel(SizeMap, items), second,
+                            Implies(Ne(first, second), Not(alike(ListItem(list, items, first), ListItem(list, items, second))))))), at);
+                    }
                     var x = Atom();
                     var lists = ChildOf(level, KAbs.Of(x, Column(nav, x)), false, null, at);
                     made.Add(lists);
@@ -849,6 +870,16 @@ namespace CsVerify.Verifier.Boogie
                     var fresh = AndAlso(Ne(z, Null), Not(Sel("$Alloc", z)));
                     var row = AndAlso(AndAlso(Isa(z, sd), ForeignKey(sfk, z, e.Key[0], x3)), Filtered(t, sd, z));
                     LinqFact(All(level, x3, Objects(z, Implies(Sel(members, Column(nav, x3), Key(z, set.TypeArguments[0])), AndAlso(fresh, row)))), at);
+                    foreach (var alike in AlikeByAKey(sd, sfk, !t.IgnoreFilters))
+                    {
+                        var x4 = Atom();
+                        var first = Atom();
+                        var second = Atom();
+                        var held = Column(nav, x4);
+                        LinqFact(All(level, x4, Objects(first, Objects(second, Implies(
+                            AndAlso(AndAlso(Sel(members, held, Key(first, set.TypeArguments[0])), Sel(members, held, Key(second, set.TypeArguments[0]))), Ne(first, second)),
+                            Not(alike(first, second)))))), at);
+                    }
                     var x = Atom();
                     var sets = ChildOf(level, KAbs.Of(x, Column(nav, x)), false, null, at);
                     made.Add(sets);
@@ -932,6 +963,10 @@ namespace CsVerify.Verifier.Boogie
                 return null;
             }
             var kept = new List<(string, string, bool)>();
+            // (the heap as it is now: the columns are kept as fields of it, all those of one kind in one frame)
+            var heap = "ef$kept" + _temps++;
+            _p.AddLocal(KLocal.Of(heap, HeapType));
+            Emit(KAssign.Of(heap, new KVar(HeapVar)));
             // (the tracker's state, whole: a context is this code's alone while it runs, CSV1036)
             if (_failed != null)
             {
@@ -950,7 +985,7 @@ namespace CsVerify.Verifier.Boogie
             foreach (var p in made)
             {
                 _p.AddField(p);
-                KeepMap(FieldMap(p), "[Ref]" + TypeOf(FieldType(p)), true, kept);
+                kept.Add((FieldMap(p), heap, true));
             }
             if (_unshared == null)
             {
@@ -976,7 +1011,13 @@ namespace CsVerify.Verifier.Boogie
             }
             foreach (var (map, type) in maps.Distinct().Where(m => !kept.Any(k => k.Item1 == m.Item1)))
             {
-                KeepMap(map, type, false, kept);
+                if (InHeap(map))
+                {
+                    kept.Add((map, heap, false));
+                } else
+                {
+                    KeepMap(map, type, false, kept);
+                }
             }
             return kept;
         }
@@ -1133,7 +1174,14 @@ namespace CsVerify.Verifier.Boogie
             {
                 return;
             }
-            foreach (var (map, snap, whole) in kept)
+            // (the fields in the heap: those kept at every object, and those kept at the objects no other code reaches,
+            // each kind one frame of the heap kept before, Dafny's)
+            foreach (var of in kept.Where(k => InHeap(k.map)).GroupBy(k => (k.snapshot, k.whole)))
+            {
+                Emit(KAssume.Of(new KOp(HeapKept, new KExpr[] { new KVar(of.Key.snapshot), of.Key.whole ? KLit.True : new KVar(_unshared) }
+                    .Concat(of.Select(k => (KExpr)new KLit(k.map)).OrderBy(k => ((KLit)k).Text, System.StringComparer.Ordinal)).ToArray())));
+            }
+            foreach (var (map, snap, whole) in kept.Where(k => !InHeap(k.map)))
             {
                 if (whole)
                 {
@@ -1234,7 +1282,7 @@ namespace CsVerify.Verifier.Boogie
         /// == or != of strings in a database query's lambda, with SQL's nulls (UseRelationalNulls): where an operand that may
         /// be null (declared so, and not the literal null) is, unknown, for each comparison; else as it is.
         /// </summary>
-        private KExpr RelationalStrings(IBinaryOperation b, KExpr value, KExpr l, KExpr r)
+        private KExpr RelationalStrings(Operator b, KExpr value, KExpr l, KExpr r)
         {
             if (_inDatabase == 0 || KernelTypes.Ef?.RelationalNulls != true || !(b.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals))
             {
@@ -1505,7 +1553,7 @@ namespace CsVerify.Verifier.Boogie
         private readonly HashSet<SyntaxNode> _untranslatable = new HashSet<SyntaxNode>();
 
         /// <summary>A column or a navigation: an auto-property with a setter, or one the configuration names, not [NotMapped].</summary>
-        private static bool Mapped(IPropertySymbol p, EfModel.Entity e) =>
+        internal static bool Mapped(IPropertySymbol p, EfModel.Entity e) =>
             e.References.Contains(p) || e.Collections.Contains(p) || e.Configured.Contains(p.OriginalDefinition) ||
             IsField(p) && (p.SetMethod != null || MetadataEntities.Current?.Columns.Contains(p.OriginalDefinition) == true) &&
             !p.GetAttributes().Any(a => a.AttributeClass?.Name == "NotMappedAttribute");

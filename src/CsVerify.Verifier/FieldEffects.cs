@@ -510,26 +510,31 @@ namespace CsVerify.Verifier
             }
         }
 
+        /// <summary>The calls a binary operator applied stands for: the operator's own, and of a string made of an object, its ToString.</summary>
+        private void ImpliedByOperator(Direct d, BinaryOperatorKind kind, IMethodSymbol op, ITypeSymbol type, IOperation left, IOperation right)
+        {
+            AddOwn(d, op);
+            if (kind == BinaryOperatorKind.Add && type?.SpecialType == SpecialType.System_String && (op == null || op.ContainingType.SpecialType == SpecialType.System_String))
+            {
+                AddToString(d, left);
+                AddToString(d, right);
+            }
+        }
+
         /// <summary>The call an operation stands for, where it is one nobody wrote as a call.</summary>
         private void Implied(Direct d, IOperation op)
         {
             switch (op)
             {
                 case IBinaryOperation b:
-                    AddOwn(d, b.OperatorMethod);
-                    // (a string made of an object: its ToString)
-                    if (b.OperatorKind == BinaryOperatorKind.Add && b.Type?.SpecialType == SpecialType.System_String &&
-                        (b.OperatorMethod == null || b.OperatorMethod.ContainingType.SpecialType == SpecialType.System_String))
-                    {
-                        AddToString(d, b.LeftOperand);
-                        AddToString(d, b.RightOperand);
-                    }
+                    ImpliedByOperator(d, b.OperatorKind, b.OperatorMethod, b.Type, b.LeftOperand, b.RightOperand);
                     break;
                 case IUnaryOperation u:
                     AddOwn(d, u.OperatorMethod);
                     break;
+                // (x op= y: what x op y stands for)
                 case ICompoundAssignmentOperation ca:
-                    AddOwn(d, ca.OperatorMethod);
+                    ImpliedByOperator(d, ca.OperatorKind, ca.OperatorMethod, ca.Type, ca.Target, ca.Value);
                     break;
                 case IIncrementOrDecrementOperation id:
                     AddOwn(d, id.OperatorMethod);
@@ -997,13 +1002,18 @@ namespace CsVerify.Verifier
         /// <summary>
         /// The heap fields a call may change, other than the fields of the object a constructor call builds:
         /// everything reachable writes (a reachable constructor's own self-writes are to an object built then).
+        /// Without the members the kernel has a model of, where it asks so: what those write, their models say.
         /// </summary>
-        public (HashSet<ISymbol> fields, bool all) WritesOf(IMethodSymbol m)
+        public (HashSet<ISymbol> fields, bool all) WritesOf(IMethodSymbol m, System.Func<IMethodSymbol, bool> modelled = null)
         {
             var fields = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
             bool all = false;
             foreach (var r in Reachable(m))
             {
+                if (modelled != null && modelled(r))
+                {
+                    continue;
+                }
                 var d = DirectOf(r);
                 fields.UnionWith(d.Writes);
                 all |= d.All;
@@ -1073,6 +1083,40 @@ namespace CsVerify.Verifier
                              ReadsOf(callee).Count > 0)
                     {
                         return $"it calls '{access}', which reads the mutable state of another object";
+                    }
+                }
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// An entity's invariant is a row's: assumed of a row the database gives and proved of one a save writes, so
+        /// it may read only the entity's own columns. Returns why it reads more, or null.
+        /// </summary>
+        public string RowInvariantDependence(IMethodSymbol invariant, System.Func<ISymbol, bool> column)
+        {
+            foreach (var m in Reachable(invariant))
+            {
+                var c = _engine.ContractOf(m);
+                if (!c.HasSource)
+                {
+                    continue;
+                }
+                foreach (var name in c.Declaration.DescendantNodes().OfType<SimpleNameSyntax>())
+                {
+                    var s = c.Model.GetSymbolInfo(name).Symbol;
+                    if (s == null || !IsHeapField(s))
+                    {
+                        continue;
+                    }
+                    var access = name.Parent is MemberAccessExpressionSyntax ma && ma.Name == name ? ma : null;
+                    if (m.IsStatic || name.Parent is MemberBindingExpressionSyntax || access != null && !(access.Expression is ThisExpressionSyntax))
+                    {
+                        return $"it reads '{access ?? (SyntaxNode)name}' of another object, which is another row's";
+                    }
+                    if (!column(s))
+                    {
+                        return $"it reads '{name}', which is no column of the row (a navigation, or a member EF doesn't map)";
                     }
                 }
             }

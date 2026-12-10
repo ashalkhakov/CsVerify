@@ -179,6 +179,55 @@ public static class BuilderContracts
         }
 
         [Fact]
+        public void PureStubs_OfLibraryObjects_AreFunctionsOfTheState()
+        {
+            // (the kernel has no model of a Uri, a Stopwatch or what is behind an IFormatProvider: a [Pure] stub of a member
+            // is a function of the object, its arguments and the state, its postconditions that function's axioms)
+            const string stubs =
+                "[ContractsFor(typeof(System.Uri))] public static class UriContracts { [Pure] public static bool IsBaseOf(System.Uri @this, System.Uri uri) => throw null!; " +
+                "[Pure] public static int get_Port(System.Uri @this) { Spec.Ensures<int>(r => r >= -1); throw null!; } } " +
+                "[ContractsFor(typeof(System.Diagnostics.Stopwatch))] public static class StopwatchContracts { [Pure] public static bool get_IsRunning(System.Diagnostics.Stopwatch @this) => throw null!; } " +
+                "[ContractsFor(typeof(System.IFormatProvider))] public static class FormatContracts { [Pure] public static object GetFormat(System.IFormatProvider @this, System.Type formatType) => throw null!; } ";
+            var r = Verify(stubs + @"
+public sealed class C
+{
+    private readonly List<string> lines = new();
+    private int n;
+    public bool Frame(System.Uri a, System.Uri b) { Spec.Ensures(lines.Count == Spec.Old(lines.Count)); return a.IsBaseOf(b); }
+    public bool Twice(System.Uri a, System.Uri b) { Spec.Ensures<bool>(r => r); return a.IsBaseOf(b) == a.IsBaseOf(b); }
+    public bool AcrossAWrite(System.Uri a, System.Uri b) { Spec.Ensures<bool>(r => r); var x = a.IsBaseOf(b); n = 1; return x == a.IsBaseOf(b); }
+    public void InAContract(System.Uri a, System.Uri b) { Spec.Requires(a.IsBaseOf(b)); Spec.Assert(a.IsBaseOf(b)); }
+    public void ByItsPostcondition(System.Uri u) { Spec.Assert(u.Port >= -1); }
+    public void NotByMore(System.Uri u) { Spec.Assert(u.Port > 0); }
+    public bool ThroughAnInterface(System.IFormatProvider p) { Spec.Ensures<bool>(r => r); return p.GetFormat(null) == p.GetFormat(null); }
+    public void Running(System.Diagnostics.Stopwatch sw) { Spec.Assert(sw.IsRunning == sw.IsRunning); }
+    public void Started(System.Diagnostics.Stopwatch sw) { var a = sw.IsRunning; sw.Start(); Spec.Assert(a == sw.IsRunning); }
+    public void AnotherStarted(System.Diagnostics.Stopwatch sw, System.Diagnostics.Stopwatch other) { var a = sw.IsRunning; other.Start(); Spec.Assert(a == sw.IsRunning); }
+    // (a method that starts it, whatever its frame: no frame is of what the kernel has no model of)
+    public static void Starts(System.Diagnostics.Stopwatch sw) { Spec.Modifies(ObjSet.Empty); sw.Start(); }
+    public void StartedInACall(System.Diagnostics.Stopwatch sw) { var a = sw.IsRunning; Starts(sw); Spec.Assert(a == sw.IsRunning); }
+    public void InALoop(System.Diagnostics.Stopwatch sw, int[] xs)
+    {
+        var a = sw.IsRunning;
+        for (int i = 0; i < xs.Length; i++) { Spec.Invariant(0 <= i && i <= xs.Length); if (xs[i] == 0) { sw.Stop(); } }
+        Spec.Assert(a == sw.IsRunning);
+    }
+}");
+            foreach (var good in new[] { "C.Frame", "C.Twice", "C.InAContract", "C.ByItsPostcondition", "C.ThroughAnInterface", "C.Running" })
+                Assert.True(r[good].Verified, good + ": " + string.Join("; ", r[good].Diagnostics.Select(d => d.Message)));
+            // (any write may change what it reads: nothing says what a library object reads)
+            Assert.Equal(new[] { "CSV1002" }, r.Errors("C.AcrossAWrite"));
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("C.NotByMore"));
+            // (a call without a contract may change the object, and any other the library holds)
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("C.Started"));
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("C.AnotherStarted"));
+            Assert.Empty(r.Errors("C.Starts"));
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("C.StartedInACall"));
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("C.InALoop"));
+            Assert.Contains("System.Uri.IsBaseOf(System.Uri)", r.Assumptions);
+        }
+
+        [Fact]
         public void StubContracts_AreTrusted_AndCounted()
         {
             // a wrong stub makes a false claim provable: its contract is assumed, never checked against the library

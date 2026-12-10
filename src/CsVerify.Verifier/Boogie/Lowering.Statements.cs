@@ -554,9 +554,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 case ICompoundAssignmentOperation ca:
                 {
-                    var v = Operands(ca.Target, ca.Value);
-                    Assign(ca.Target, IsBitwise(ca.OperatorKind) && IsIntegral(ca.Type) ? Bitwise(ca.OperatorKind, v[0], v[1], ca.Type, inSpec: false)
-                                                                                         : Arith(Op(ca.OperatorKind), v[0], v[1], ca.Type, ca.Syntax, ca.IsChecked));
+                    Assign(ca.Target, Application(ca));
                     return;
                 }
                 default:
@@ -1247,7 +1245,7 @@ namespace CsVerify.Verifier.Boogie
                         InstanceAt = instanceAt,
                     });
                     // (an entity's column written: modified, for a context tracking it unchanged)
-                    TrackerFieldWrite(field, instance, target.Syntax, onThis && _p.IsCtor);
+                    TrackerFieldWrite(field, instance, (target as IMemberReferenceOperation)?.Instance?.Type, target.Syntax, onThis && _p.IsCtor);
                     return;
                 }
                 case IArrayElementReferenceOperation me when IsMultiArray(me.ArrayReference.Type) && me.Indices.Length == ((IArrayTypeSymbol)me.ArrayReference.Type).Rank:

@@ -69,6 +69,20 @@ namespace CsVerify.Verifier.Boogie
             {
                 return named;
             }
+            // (and a test for one of its type parameters, x is R, or a cast to one, (R)x: for the type the call has for it,
+            // of a value of the type the call has for that)
+            if (_defining.Count > 0 && e is IIsTypeOperation test && Resolve(test.TypeOperand) is ITypeSymbol tested && !SymbolEqualityComparer.Default.Equals(tested, test.TypeOperand))
+            {
+                var value = Spec(test.ValueOperand, result);
+                var isOne = InstanceOf(value, _elementTypes.TryGetValue(value, out var of) ? of : Resolve(test.ValueOperand.Type), tested);
+                return test.IsNegated ? Not(isOne) : isOne;
+            }
+            if (_defining.Count > 0 && e is IConversionOperation { IsImplicit: false, OperatorMethod: null } cast && Resolve(cast.Type) is ITypeSymbol target &&
+                !SymbolEqualityComparer.Default.Equals(target, cast.Type))
+            {
+                var value = Spec(cast.Operand, result);
+                return CastTo(value, _elementTypes.TryGetValue(value, out var of) ? of : Resolve(Unconverted(cast.Operand).Type), target, _defining.Peek().At);
+            }
             // (and the default of one of its type parameters: of the type the call has for it)
             if (_defining.Count > 0 && Unconverted(e) is IDefaultValueOperation none && Resolve(none.Type) is ITypeSymbol actual &&
                 !SymbolEqualityComparer.Default.Equals(actual, none.Type))
@@ -235,7 +249,7 @@ namespace CsVerify.Verifier.Boogie
                                                          p.Parameter.Ordinal < _m.Parameters.Length:
                     return new KVar(Local(_m.Parameters[p.Parameter.Ordinal]));
                 // (a list member's stub: its @this is the receiver, the rest the member's own parameters)
-                case IParameterReferenceOperation p when _contract.IsStub && (IsCollection(_m.ContainingType) || LibraryStub(_m)) && _contract.Stub != null &&
+                case IParameterReferenceOperation p when _contract.IsStub && (IsCollection(_m.ContainingType) || LibraryStub(_m) || IsStateFunction(_m)) && _contract.Stub != null &&
                                                          SymbolEqualityComparer.Default.Equals(p.Parameter.ContainingSymbol.OriginalDefinition, _contract.Stub.OriginalDefinition):
                     return SpecStubParameter(p);
                 // (one it assigns: its variable; as it was on entry, in Spec.Old, the parameter itself)
@@ -281,6 +295,13 @@ namespace CsVerify.Verifier.Boogie
                     return Spec(obj.Instance, result);
                 // (a [Pure] computed property: its getter, a function; in a contract class, the member it specifies)
                 // (of a type parameter's type, read where the type is known: the value in the box, as a field's is)
+                // (a [Pure] getter of a library object or interface, by its stub: a function of the state)
+                case IPropertyReferenceOperation fp when fp.Instance != null && fp.Property.GetMethod is IMethodSymbol fg && IsStateFunction(fg):
+                    if (InAssertion(fp.Syntax))
+                    {
+                        Assumed(fg.OriginalDefinition);
+                    }
+                    return StateFunctionCall(fg, fp.Instance, fp.Arguments.OrderBy(a => a.Parameter.Ordinal).Select(a => a.Value), fp.Syntax, LowerMode.Spec(result));
                 case IPropertyReferenceOperation cp when Specified(cp.Property) is IPropertySymbol sp && IsComputed(sp) && sp.GetMethod != null && _isFunction(sp.GetMethod):
                     return Unbox(new KFnCall
                     {
@@ -340,8 +361,7 @@ namespace CsVerify.Verifier.Boogie
                 // (a started task's Result, in a specification: what it gave (its join, and that it has finished, are code's))
                 case IPropertyReferenceOperation { Property.Name: "Result", Instance: ILocalReferenceOperation srl } when _tasks.TryGetValue(srl.Local, out var srt) && srt.Result != null:
                     return new KVar(srt.Result);
-                case IPropertyReferenceOperation sr when sr.Instance != null && (IsCollectionInterface(sr.Property.ContainingType) &&
-                                                         (sr.Property.Name == "Count" && sr.Arguments.Length == 0 || sr.Property.IsIndexer && sr.Arguments.Length == 1) || GenericCount(sr)):
+                case IPropertyReferenceOperation sr when sr.Instance != null && (IfcReads(sr.Property) || GenericCount(sr)):
                     return Ifc(sr, sr.Property.IsIndexer ? Spec(sr.Arguments[0].Value, result) : null, Spec(sr.Instance, result), inSpec: true);
                 case IPropertyReferenceOperation { Property.Name: "Count", Instance: IPropertyReferenceOperation { Property.Name: "Keys" or "Values", Instance: { } sd } } when CollectionOf(sd.Type) is INamedTypeSymbol sdc && CollectionKind(sdc) == "Dictionary":
                     return Model("Size", sdc, Spec(sd, result));
@@ -492,7 +512,7 @@ namespace CsVerify.Verifier.Boogie
                 case IBinaryOperation sb when IsString(sb.LeftOperand.Type) && IsString(sb.RightOperand.Type) &&
                                              (sb.OperatorMethod == null || IsString(sb.OperatorMethod.ContainingType)) &&
                                              sb.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals or BinaryOperatorKind.Add:
-                    return RelationalStrings(sb, StringBinary(sb.OperatorKind, Spec(sb.LeftOperand, result), Spec(sb.RightOperand, result)), Spec(sb.LeftOperand, result), Spec(sb.RightOperand, result));
+                    return RelationalStrings(Operator.Of(sb), StringBinary(sb.OperatorKind, Spec(sb.LeftOperand, result), Spec(sb.RightOperand, result)), Spec(sb.LeftOperand, result), Spec(sb.RightOperand, result));
                 // (two maps of one collection's model, or one and a constant map: as the storage has them)
                 case IBinaryOperation mb when mb.OperatorMethod != null && mb.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals &&
                                               SpecSymbols.IsCsVerifyType(mb.OperatorMethod.ContainingType, "Map`2") && (ModelMap(mb.LeftOperand) ?? ModelMap(mb.RightOperand)) is var (eqOf, eqModel) &&
@@ -541,6 +561,13 @@ namespace CsVerify.Verifier.Boogie
                 // (a collection's [Pure] member, List.IndexOf, Stack.Peek: a function of its models, its stub's contract its axioms)
                 case IInvocationOperation cm when cm.Instance != null && CollectionFunction(cm.TargetMethod) is IMethodSymbol fm:
                     return SpecCollectionMethod(cm, fm, result);
+                // (a [Pure] member of a library object or interface, by its stub: a function of the state)
+                case IInvocationOperation sf when sf.Instance != null && IsStateFunction(sf.TargetMethod):
+                    if (InAssertion(sf.Syntax))
+                    {
+                        Assumed(sf.TargetMethod.OriginalDefinition);
+                    }
+                    return StateFunctionCall(sf.TargetMethod, sf.Instance, sf.Arguments.OrderBy(a => a.Parameter.Ordinal).Select(a => a.Value), sf.Syntax, LowerMode.Spec(result));
                 case IInvocationOperation st when !_isFunction(st.TargetMethod) && IsStub(st.TargetMethod.OriginalDefinition):
                     // (in an assertion of the body's: the proof assumes the stub)
                     if (InAssertion(st.Syntax))
@@ -584,7 +611,10 @@ namespace CsVerify.Verifier.Boogie
                     KExpr Tracked(KExpr context) => AndAlso(AndAlso(Ne(State(context, new KVar(q)), I(EfDetached)), Isa(new KVar(q), entity)), Spec(held.ReturnedValue, result));
                     if (!any)
                     {
-                        return KQuant.Exists(q, "Ref", Tracked(Spec(Unconverted(args[0].Value), result)));
+                        // (used of each object the proof reads the tracker's entry of: where it denies there is one, of
+                        // whatever the context is shown to track)
+                        var context = Spec(Unconverted(args[0].Value), result);
+                        return KQuant.Over(false, q, "Ref", null, Tracked(context), new KExpr[] { State(context, new KVar(q)) });
                     }
                     // (none of any context: one quantifier of the context and the entity, used of each entry of the tracker named)
                     var c = "c$" + fn.Symbol.Parameters[0].Name;
@@ -999,6 +1029,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 Model = items.Name,
                 Domain = dict ? bound.Name : null,
+                ItemType = ic.TypeArguments[dict ? 1 : 0],
                 Array = Spec(li.Instance, result),
                 Index = dict ? Key(Spec(li.Arguments[0].Value, result), ic.TypeArguments[0]) : Spec(li.Arguments[0].Value, result),
                 InSpec = true,

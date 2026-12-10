@@ -60,6 +60,11 @@ namespace CsVerify.Tests
             Assert.Equal(new[] { "CSV1035" }, r.Errors("Nested"));
             Assert.Equal(new[] { "CSV1036", "CSV1036" }, r.Errors("Both"));
             Assert.Equal(new[] { "CSV1036" }, r.Errors("Background"));
+            // (an entity's invariant: CouponBugs.cs)
+            Assert.Equal(new[] { "CSV1015" }, r.Errors("HalfUsed"));
+            Assert.Equal(new[] { "CSV1015" }, r.Errors("AddedWrong"));
+            Assert.Equal(new[] { "CSV1001" }, r.Errors("UsedOfAny"));
+            Assert.Equal(new[] { "CSV1015" }, r.Errors("Expire"));
         }
     }
 }

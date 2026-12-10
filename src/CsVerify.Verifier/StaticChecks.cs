@@ -84,9 +84,17 @@ namespace CsVerify.Verifier
             {
                 return;
             }
-            if (SpecSymbols.IsInvariant(_method) && !Data.IsData(_method.ContainingType) && !SpecSymbols.IsOwned(_method.ContainingType) && !IsImmutableClass(_method.ContainingType))
+            // (of a mutable class: what trusted code is held to, where it is a function of the object)
+            if (SpecSymbols.IsInvariant(_method) && !Data.IsData(_method.ContainingType) && !SpecSymbols.IsOwned(_method.ContainingType) && !IsImmutableClass(_method.ContainingType) &&
+                !DataTypes.Invariants(_method.ContainingType).Any(i => SymbolEqualityComparer.Default.Equals(i.OriginalDefinition, _method.OriginalDefinition)))
             {
-                Warn(MethodLocationNode(), $"[Invariant] '{_method.Name}' is not used: {_method.ContainingType.Name} is mutable. Make it immutable (readonly fields) or [Owned], or state the invariant as a Valid() precondition (Dafny style)");
+                Warn(MethodLocationNode(), $"[Invariant] '{_method.Name}' is not used: an invariant is a [Pure] bool method of the object, with no parameters");
+            }
+            // (an entity's: a row's, assumed of what the database gives and proved of what a save writes)
+            if (SpecSymbols.IsInvariant(_method) && _engine.Ef?.EntityOf(_method.ContainingType) is EfModel.Entity row && Boogie.KernelTypes.HasTrustedInvariant(_method.ContainingType) &&
+                _engine.Fields.RowInvariantDependence(_method, s => s is IPropertySymbol p && !row.References.Contains(p) && !row.Collections.Contains(p) && Boogie.Lowering.Mapped(p, row)) is string more)
+            {
+                Report("CSV1015", MethodLocationNode(), $"invariant '{_method.Name}' of the entity {_method.ContainingType.Name} must be of the row's own columns: {more}", isError: true);
             }
             if (SpecSymbols.IsInvariant(_method) && (Data.IsData(_method.ContainingType) || SpecSymbols.IsOwned(_method.ContainingType) || IsImmutableClass(_method.ContainingType)) &&
                 _engine.Fields.InvariantDependence(_method, !Data.IsData(_method.ContainingType)) is string why)

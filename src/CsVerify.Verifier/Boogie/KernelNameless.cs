@@ -151,6 +151,7 @@ namespace CsVerify.Verifier.Boogie
                 String = el.String,
                 Model = el.Model,
                 Domain = el.Domain,
+                ItemType = el.ItemType,
                 Array = Visit(el.Array),
                 Index = Visit(el.Index),
                 ArrayType = el.ArrayType,

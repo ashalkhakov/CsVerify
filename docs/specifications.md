@@ -37,6 +37,7 @@ ATS separates the **statics** (types and indices, reasoned about at compile time
 | static lists of elements | `Seq<T>`: ghost sequence with `s[i]`, `Update`, `Drop`, `Concat`, `Seq.Const`, `==` |
 | static function | `[GhostFunction]`: specification-only, its body is ghost context (quantifiers, `Seq`), unfolded at each use |
 | Dafny's `opaque function` and `reveal F();` | `[Opaque]` on a `[Pure]` or `[GhostFunction]`: where it is applied, its contract is known and its body is not, until `Spec.Reveal(F);`. From that statement on, on its path, the body is unfolded as any function's. A lemma that reveals it for its own proof gives its caller the lemma's conclusion alone |
+| Dafny's function that reads the heap, and its function without a body | a `[Pure]` member that reads through a set, dictionary or list interface, or a `[Pure]` stub of a library object: a function of the whole state, the first defined by its body. Its value is the same until something is written; a lemma's call writes nothing |
 | linear logic on views (used exactly once) | `[Linear]` types checked by the `LinearityAnalyzer` on Roslyn's control-flow graph |
 | frame rule `(ext)` | calls only change what they receive by `ref`/`out`, and the arrays and fields they may write (inferred) |
 | nested views: a node's view holding the rest of the list's | `[Owns] Node? Next` in an `[Owned]` class; `Own.Take(ref n.Next, out var v)` unfolds, `Own.Give(ref n.Next, x, v)` folds |

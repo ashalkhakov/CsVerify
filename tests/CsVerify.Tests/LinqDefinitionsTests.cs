@@ -403,6 +403,150 @@ public static class M
             Assert.Equal(new[] { "CSV1004" }, r.Errors("M.Same"));
         }
 
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void AnObjectALambdaMakes_OfAClassOfAReferencedProject_HasItsInitializersWhereItsSourceIsGiven(bool sources)
+        {
+            // (the class is another project's: with its sources (--project-reference) its initializers are read, in
+            // their own compilation's files; of its assembly alone nothing is known of what its constructor does)
+            var r = Harness.VerifyWithLibrary(@"using System.Collections.Generic;
+namespace Lib
+{
+    public abstract class Named { public string Name { get; set; } = """"; }
+    public sealed class Sack : Named
+    {
+        public int V { get; set; }
+        public int Kind { get; set; } = 7;
+        public List<int> Items { get; } = new();
+    }
+    public static class Maps { public static Sack ToSack(int x, int kind) => new Sack { V = x, Kind = kind }; }
+}", @"using System.Collections.Generic;
+using System.Linq;
+using Lib;
+public static class I
+{
+    public static void Made(List<int> xs)
+    {
+        Spec.Requires(xs.Count == 2 && xs[0] == 4);
+        var sacks = xs.Select(x => new Sack { V = x }).ToList();
+        Spec.Assert(sacks[0].V == 4);
+        Spec.Assert(sacks[0].Kind == 7 && sacks[0].Name == """" && sacks[0].Items.Count == 0 && sacks[0].Items != sacks[1].Items);
+    }
+    public static void Mapped(List<int> xs, int kind)
+    {
+        Spec.Requires(xs.Count == 1 && xs[0] == 4);
+        int k = kind;
+        var sacks = xs.Select(x => Maps.ToSack(x, k)).ToList();
+        Spec.Assert(sacks[0].V == 4 && sacks[0].Kind == kind && sacks[0].Name == """");
+    }
+}", sources);
+            if (sources)
+            {
+                Verifies(r, "I.Made", "I.Mapped");
+            }
+            else
+            {
+                Assert.NotEmpty(r.Errors("I.Made"));
+            }
+        }
+
+        [Fact]
+        public void AnObjectALambdaMakes_HasWhatItsClassesInitializersGiveIt()
+        {
+            // (a constructor nobody wrote runs its class's initializers, and its base's: a member the object's
+            // initializer doesn't set is its own initializer's value, where that is a function, else its default. An
+            // initializer that makes an object makes one of each: a class of the program's as the lambda's own is
+            // made, a library's collection by its constructor's contract. A class whose base's constructor has a
+            // body, or whose initializer calls what writes, isn't read so: the lambda is some code, and nothing is
+            // known of what it gives or leaves)
+            var r = Harness.Verify(@"using System.Collections.Generic; using System.Linq;
+public class Tagged { public int Kind { get; set; } = 3; public string Name { get; set; } = """"; }
+public sealed class Item : Tagged { public int V { get; set; } public int Weight { get; set; } = 2 * 5; public int W { get; set; } private readonly object gate = new object(); }
+public sealed class Bag { public int V { get; set; } public List<int> Items { get; } = new List<int>(); }
+public sealed class Part { public int N { get; set; } public int Kind { get; set; } = 7; }
+public sealed class Crate
+{
+    public int V { get; set; }
+    public Part Part { get; set; } = new Part();
+    public HashSet<int> Seen { get; } = new HashSet<int>();
+    public List<int> More { get; set; } = [];
+    public List<int> Sized { get; set; } = new List<int>(4);
+}
+public static class Clock { public static int Ticks; public static int Next() { Spec.Modifies(ObjSet.Empty); Ticks = 1; return 1; } }
+public sealed class Stamped { public int V { get; set; } public int At { get; } = Clock.Next(); }
+public class Counted { public static int Made; public Counted() { Made = 1; } }
+public sealed class Tally : Counted { public int V { get; set; } }
+public static class I
+{
+    public static void Values(List<int> xs)
+    {
+        Spec.Requires(xs.Count == 2 && xs[0] == 4);
+        var items = xs.Select(x => new Item { V = x }).ToList();
+        Spec.Assert(items[0].V == 4 && items[0].Kind == 3 && items[1].Weight == 10 && items[1].W == 0 && items[0].Name != null);
+    }
+    public static void Set(List<int> xs)
+    {
+        Spec.Requires(xs.Count == 1);
+        var items = xs.Select(x => new Item { V = x, Kind = 8 }).ToList();
+        Spec.Assert(items[0].Kind == 8 && items[0].Weight == 10);
+    }
+    public static void NotItsDefault(List<int> xs)
+    {
+        Spec.Requires(xs.Count == 1);
+        var items = xs.Select(x => new Item { V = x }).ToList();
+        Spec.Assert(items[0].Kind == 0);
+    }
+    public static int First(List<int> xs) { Spec.Requires(xs.Count > 0); Spec.Ensures<int>(v => v == 3); return xs.Select(x => new Item { V = x }).First().Kind; }
+    public static void MakesMore(List<int> xs, List<int> old)
+    {
+        Spec.Requires(xs.Count == 2 && xs[0] == 4);
+        var bags = xs.Select(x => new Bag { V = x }).ToList();
+        Spec.Assert(bags[0].V == 4 && bags[0].Items != null && bags[0].Items.Count == 0);
+        Spec.Assert(bags[0].Items != bags[1].Items && bags[0].Items != old);
+    }
+    public static void OneList(List<int> xs)
+    {
+        Spec.Requires(xs.Count == 2);
+        var bags = xs.Select(x => new Bag { V = x }).ToList();
+        Spec.Assert(bags[0].Items == bags[1].Items);
+    }
+    public static void Inside(List<int> xs)
+    {
+        Spec.Requires(xs.Count == 2 && xs[1] == 6);
+        var crates = xs.Select(x => new Crate { V = x }).ToList();
+        var c = crates[1];
+        Spec.Assert(c.V == 6 && c.Part != null && c.Part.Kind == 7 && c.Part.N == 0 && c.Part != crates[0].Part);
+        Spec.Assert(c.Seen != null && !c.Seen.Contains(3) && c.More != null && c.More.Count == 0 && c.Sized.Count == 0);
+    }
+    public static void Written(List<int> xs)
+    {
+        Spec.Requires(xs.Count == 1 && xs[0] == 2);
+        var crates = xs.Select(x => new Crate { V = x, Part = new Part { N = x + 1 } }).ToList();
+        Spec.Assert(crates[0].Part.N == 3 && crates[0].Part.Kind == 7);
+    }
+    public static void CallsWhatWrites(List<int> xs)
+    {
+        Spec.Requires(xs.Count == 1);
+        int ticks = Clock.Ticks;
+        var ss = xs.Select(x => new Stamped { V = x }).ToList();
+        Spec.Assert(Clock.Ticks == ticks);
+    }
+    public static void RunsABody(List<int> xs)
+    {
+        Spec.Requires(xs.Count == 1);
+        int made = Counted.Made;
+        var ts = xs.Select(x => new Tally { V = x }).ToList();
+        Spec.Assert(Counted.Made == made);
+    }
+}");
+            Verifies(r, "I.Values", "I.Set", "I.First", "I.MakesMore", "I.Inside", "I.Written");
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("I.NotItsDefault"));
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("I.OneList"));
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("I.RunsABody"));
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("I.CallsWhatWrites"));
+        }
+
         [Fact]
         public void AnOuterJoinsLambda_IsCheckedOnThePairsItIsGiven()
         {
@@ -863,6 +1007,128 @@ public static class T
                 Assert.Equal(new[] { "CSV1001" }, r.Errors(m));
             }
             Assert.Equal(new[] { "CSV1004" }, r.Errors("T.Counted"));
+        }
+
+        private const string Zoo = @"using System.Collections.Generic;
+using System.Linq;
+public abstract class Animal { public int Legs { get; protected set; } }
+public sealed class Dog : Animal
+{
+    public int Age { get; }
+    public Dog(int age) { Spec.Ensures(Age == age); Age = age; }
+}
+public sealed class Cat : Animal { }
+public abstract record Shape;
+public sealed record Circle(int R) : Shape;
+public sealed record Square(int Side) : Shape;
+";
+
+        /// <summary>#147: OfType&lt;T&gt; is Where(x => x is T).Select(x => (T)x), over a sequence that doesn't say its elements' type.</summary>
+        [Fact]
+        public void OfType_KeepsTheElementsOfTheType_InOrder_AsThatType()
+        {
+            var r = Harness.Verify(Zoo + @"public sealed class Shelter
+{
+    private readonly List<Animal> animals = new();
+    public IEnumerable<Dog> Dogs => animals.OfType<Dog>();
+    public Dog? FirstPuppy() => Dogs.FirstOrDefault(d => d.Age < 1);
+    public int CountDogs() { Spec.Ensures<int>(r => 0 <= r && r <= animals.Count); return animals.OfType<Dog>().Count(); }
+    public void Admit(Animal a) { animals.Add(a); }
+    // (what it reads is the list as it is then)
+    public int AfterAdmit(Animal a)
+    {
+        var before = animals.OfType<Dog>().Count();
+        Admit(a);
+        var after = animals.OfType<Dog>().Count();
+        Spec.Assert(after == before);
+        return after;
+    }
+}
+public static class P
+{
+    public static void Mixed()
+    {
+        var mixed = new List<Animal> { new Dog(3), new Cat(), new Dog(0) };
+        var dogs = mixed.OfType<Dog>().ToList();
+        Spec.Assert(dogs.Count == 2);
+        Spec.Assert(dogs[0] == mixed[0] && dogs[1] == mixed[2]);
+        Spec.Assert(dogs[1].Age == 0);
+    }
+    public static void NoCatIsADog()
+    {
+        var mixed = new List<Animal> { new Dog(3), new Cat(), new Dog(0) };
+        var dogs = mixed.OfType<Dog>().ToList();
+        Spec.Assert(dogs.Count == 3);
+    }
+    public static void EachIsOne(List<Animal> xs)
+    {
+        var dogs = xs.OfType<Dog>().ToList();
+        Spec.Assert(dogs.Count <= xs.Count);
+        Spec.Assert(Spec.Forall(0, dogs.Count, i => dogs[i] != null));
+    }
+    public static void Composed(List<Animal> xs)
+    {
+        var old = xs.Where(a => a.Legs == 4).OfType<Dog>().Where(d => d.Age > 5).ToList();
+        Spec.Assert(Spec.Forall(0, old.Count, i => old[i].Age > 5));
+    }
+    public static int InALoop(List<Animal> xs)
+    {
+        Spec.Ensures<int>(r => 0 <= r && r <= 100);
+        int n = 0;
+        foreach (var d in xs.OfType<Dog>()) { Spec.Invariant(0 <= n && n <= 100); if (d.Age > 1 && n < 100) { n++; } }
+        return n;
+    }
+    public static void Records()
+    {
+        var xs = new List<Shape> { new Circle(1), new Square(2), new Circle(3) };
+        var circles = xs.OfType<Circle>().ToList();
+        Spec.Assert(circles.Count == 2 && circles[1].R == 3);
+    }
+    public static void NoSquareIsACircle()
+    {
+        var xs = new List<Shape> { new Circle(1), new Square(2), new Circle(3) };
+        Spec.Assert(xs.OfType<Square>().Count() == 2);
+    }
+    public static int OfAnArray(Shape[] xs) { Spec.Ensures<int>(r => r <= xs.Length); return xs.OfType<Circle>().Count(); }
+    // (a value as an object is a box of it: no element of the list)
+    public static int Boxes(List<object> xs) => xs.OfType<int>().Count();
+    public static int Values(List<int> xs) => xs.OfType<int>().Count();
+}");
+            Verifies(r, "Shelter.get_Dogs", "Shelter.FirstPuppy", "Shelter.CountDogs", "P.Mixed", "P.EachIsOne", "P.Composed", "P.InALoop", "P.Records", "P.OfAnArray");
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("AfterAdmit"));
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("NoCatIsADog"));
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("NoSquareIsACircle"));
+            Assert.Contains(r.Diagnostics, d => d.Id == "CSV1902" && d.Message.Contains("'P.Boxes' is not verified: a type test for int (a value type: its boxes aren't tested)"));
+            Assert.Contains(r.Diagnostics, d => d.Id == "CSV1902" && d.Message.Contains("'P.Values' is not verified: LINQ: a sequence of int read as objects"));
+        }
+
+        /// <summary>Cast&lt;T&gt; gives each element as a T, and throws where one isn't: up is free, down is to be shown.</summary>
+        [Fact]
+        public void Cast_GivesEachElementAsTheType_WhichEachMustBe()
+        {
+            var r = Harness.Verify(Zoo + @"public static class P
+{
+    public static void Up(List<Dog> ds)
+    {
+        var animals = ds.Cast<Animal>().ToList();
+        Spec.Assert(animals.Count == ds.Count);
+        Spec.Assert(Spec.Forall(0, ds.Count, i => animals[i] == ds[i]));
+    }
+    public static void Down(List<Animal> xs)
+    {
+        Spec.Requires(Spec.Forall(0, xs.Count, i => xs[i] is Dog));
+        var dogs = xs.Cast<Dog>().ToList();
+        Spec.Assert(dogs.Count == xs.Count);
+    }
+    public static int DownOfAny(List<Animal> xs) => xs.Cast<Dog>().Count();
+    public static int DownOfShapes(List<Shape> xs)
+    {
+        Spec.Requires(Spec.Forall(0, xs.Count, i => xs[i] is Circle));
+        return xs.Cast<Circle>().Count();
+    }
+}");
+            Verifies(r, "P.Up", "P.Down", "P.DownOfShapes");
+            Assert.Equal(new[] { "CSV1001" }, r.Errors("DownOfAny"));
         }
     }
 }

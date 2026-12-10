@@ -936,6 +936,8 @@ namespace CsVerify.Verifier.Boogie
         [System.ThreadStatic] public static System.Func<Microsoft.CodeAnalysis.Operations.IInvocationOperation, bool> WritesFieldsAt;
         /// <summary>May a library member run the program's code (what it is handed, its receiver)? A stub's call changes what it says, and, where it may, anything.</summary>
         [System.ThreadStatic] public static System.Func<IMethodSymbol, bool> RunsUserCode;
+        /// <summary>The program's methods that override or implement a member (the Engine's).</summary>
+        [System.ThreadStatic] public static System.Func<IMethodSymbol, IEnumerable<IMethodSymbol>> OverridesOf;
         /// <summary>The program's Entity Framework model (the Engine's), where it references EF Core.</summary>
         [System.ThreadStatic] public static EfModel Ef;
 
@@ -983,10 +985,12 @@ namespace CsVerify.Verifier.Boogie
         [System.ThreadStatic] public static System.Func<IMethodSymbol, bool> MayTouchArrays;
         /// <summary>CsVerify's effects analysis of a method: the fields it (or what it calls) writes, and whether it may write any.</summary>
         [System.ThreadStatic] public static System.Func<IMethodSymbol, (IEnumerable<ISymbol> fields, bool all)> FieldEffectsOf;
+        /// <summary>The same, less what the members the kernel has a model of (those the predicate holds of) write.</summary>
+        [System.ThreadStatic] public static System.Func<IMethodSymbol, System.Func<IMethodSymbol, bool>, (IEnumerable<ISymbol> fields, bool all)> FieldEffectsBut;
         /// <summary>May a value of this type's ToString change something of the program's (the Engine's effects analysis)?</summary>
         [System.ThreadStatic] public static System.Func<ITypeSymbol, bool> StringOfWrites, HandsOver;
 
-        /// <summary>A function that reads a collection behind an interface, so takes the whole state (BoogieTranslator.ReadsWholeState).</summary>
+        /// <summary>A function of the state, which takes every map of it (BoogieTranslator.TakesState).</summary>
         [System.ThreadStatic] public static System.Func<IMethodSymbol, bool> WholeStateFunction;
         /// <summary>The semantic model of a tree of the program's (the Engine's, made once).</summary>
         [System.ThreadStatic] public static System.Func<SyntaxTree, SemanticModel> TreeModel;
@@ -1016,6 +1020,26 @@ namespace CsVerify.Verifier.Boogie
         public static bool IsReadOnlyDictionary(ITypeSymbol t) =>
             t is INamedTypeSymbol { TypeKind: TypeKind.Interface, Arity: 2, Name: "IReadOnlyDictionary" } d && d.ContainingNamespace?.ToDisplayString() == "System.Collections.Generic" &&
             d.TypeArguments.All(InSubset);
+
+        /// <summary>
+        /// A member of an object whose state the kernel has no model of (a library object, a library's interface): where
+        /// its contract is [Pure], a function of its receiver, its arguments and the state (as Dafny's function without
+        /// a body is of the heap).
+        /// </summary>
+        public static bool ReadsState(IMethodSymbol m) =>
+            m != null && !m.IsStatic && !m.IsGenericMethod && m.DeclaringSyntaxReferences.Length == 0 && m.MethodKind is MethodKind.Ordinary or MethodKind.PropertyGet &&
+            m.ContainingType is INamedTypeSymbol t && (t.TypeKind == TypeKind.Interface && t.DeclaringSyntaxReferences.Length == 0 || IsLibraryObject(t)) &&
+            !IfcReads(m.AssociatedSymbol as IPropertySymbol);
+
+        /// <summary>
+        /// A library member that is one procedure or function per construction of its type (not one for all its type's
+        /// arguments): a collection's, and one that reads the state, whose contract names that type's state functions.
+        /// </summary>
+        public static bool PerConstruction(IMethodSymbol m) => IsCollection(m.ContainingType) || ReadsState(m);
+
+        /// <summary>A collection interface's Count or element: the kernel has a model of these (IfcRead).</summary>
+        public static bool IfcReads(IPropertySymbol p) =>
+            p != null && IsCollectionInterface(p.ContainingType) && (p.Name == "Count" && p.Parameters.Length == 0 || p.IsIndexer && p.Parameters.Length == 1);
 
         /// <summary>A library class the kernel models another way: a collection (or a generic one of System.Collections.Generic), an exception, a delegate, a string, a task, a semaphore.</summary>
         private static bool ModeledOtherwise(INamedTypeSymbol n) =>
@@ -1119,10 +1143,6 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         public static bool IsComparedStruct(ITypeSymbol t) => IsStruct(t) && HasStructEquality(t);
 
-        /// <summary>A set through its interface (IReadOnlySet&lt;T&gt;, ISet&lt;T&gt;): a HashSet's model where it is one, else the state's.</summary>
-        public static bool IsSetInterface(ITypeSymbol t) =>
-            t is INamedTypeSymbol { TypeKind: TypeKind.Interface, Arity: 1, Name: "IReadOnlySet" or "ISet" } n && n.ContainingNamespace?.ToDisplayString() == "System.Collections.Generic";
-
         /// <summary>The program's own classes or structs that implement a collection interface: then a read through it is unknown at each read.</summary>
         public static bool ImplementedHere(INamedTypeSymbol ifc)
         {
@@ -1179,6 +1199,10 @@ namespace CsVerify.Verifier.Boogie
             "System.Collections.Generic.List<T>", "System.Collections.Generic.Dictionary<TKey, TValue>",
             "System.Collections.Generic.HashSet<T>", "System.Collections.Generic.Stack<T>", "System.Collections.Generic.Queue<T>",
         };
+
+        /// <summary>The modeled collections' definitions.</summary>
+        public static IEnumerable<INamedTypeSymbol> ModeledCollections() =>
+            Collections.Select(c => Compilation?.GetTypeByMetadataName(c.Substring(0, c.IndexOf('<')) + "`" + (c.Count(x => x == ',') + 1))).Where(t => t != null);
 
         /// <summary>The collection's kind: List, Dictionary, HashSet, Stack, Queue (null: not one).</summary>
         public static string CollectionKind(ITypeSymbol t) =>
@@ -1344,7 +1368,7 @@ namespace CsVerify.Verifier.Boogie
         public static string BoogieOf(string kind) => KindNamed(kind).Type;
 
         /// <summary>What a map of the heap is of: what is allocated, a tree's roots, arrays' cells, a field, a collection's model, EF's tracker.</summary>
-        public enum MapKind { Allocated, Root, Elements, Field, Model, Tracker }
+        public enum MapKind { Allocated, Root, Elements, Field, Model, Tracker, Heap }
 
         /// <summary>
         /// A map of the heap, a global of the program: what it is of, the types of its indices after the object, its
@@ -1369,17 +1393,71 @@ namespace CsVerify.Verifier.Boogie
             }
 
             /// <summary>An object's row: its indices to its values.</summary>
-            public string Row => string.Concat(Keys.Select(k => $"[{k}]")) + Value;
+            public string Row => Kind == MapKind.Heap ? HeapRow : string.Concat(Keys.Select(k => $"[{k}]")) + Value;
 
-            public string Type => "[Ref]" + Row;
+            public string Type => Kind == MapKind.Heap ? HeapType : "[Ref]" + Row;
 
             /// <summary>The index of its rows where they hold references or boxes, one index each (null of any other map).</summary>
             public string HeldKey => Keys.Length == 1 && Value is "Ref" or "Box" && Keys[0] is "int" or "Ref" or "bool" or "Box" ? Keys[0] : null;
         }
 
         public const string AllocMap = "$Alloc", RootMap = "$root";
+
+        /// <summary>
+        /// The heap, Dafny's: one variable, [Ref][Field]Box, an object's fields to their values, boxed. A field is a
+        /// constant of type Field; its value at an object is read($Heap, o, f), unboxed, and written by update. A
+        /// procedure that writes any field modifies $Heap, and its frame says which fields of which objects.
+        /// </summary>
+        public const string HeapVar = "$Heap", HeapType = "Heap", HeapRow = "$Row";
+
+        /// <summary>A field's values in a heap that a term names (another state's), as a map: of the heap and the field's name.</summary>
+        public const string FieldIn = "$fieldIn";
+        /// <summary>
+        /// Fields are in the heap what they were in an earlier one (a heap kept in a local), at the objects of a set
+        /// (true: at every object): the earlier heap, the set, then the fields. Dafny's frame condition, as a term.
+        /// </summary>
+        public const string HeapKept = "$heapKept";
+        /// <summary>Fields of one object are in the heap what they were in an earlier one: the earlier heap, the object, then the fields.</summary>
+        public const string ObjectKept = "$objectKept";
+
+        /// <summary>A map whose values are in the heap: a field's.</summary>
+        public static bool InHeap(string name) => MapOf(name) is { Kind: MapKind.Field };
+
+        /// <summary>These maps as the program's variables: the heap once for the fields in it, the others themselves.</summary>
+        public static IEnumerable<string> Variables(IEnumerable<string> maps)
+        {
+            var all = maps.ToList();
+            return (all.Any(m => InHeap(m) || m == HeapVar) ? new[] { HeapVar } : new string[0]).Concat(all.Where(m => !InHeap(m) && m != HeapVar));
+        }
+
+        /// <summary>A copy of a map kept under a prefix (a call's, a loop's): the variable it is in, and its type. A field's is the heap's copy.</summary>
+        public static (string name, string type) Kept(string prefix, string map) =>
+            InHeap(map) || map == HeapVar ? (prefix + HeapVar, HeapType) : (prefix + map, MapOf(map).Type);
+
+        [System.ThreadStatic] private static Dictionary<string, (string prefix, string map)> _copies;
+
+        /// <summary>The name a term reads a map's kept copy by: a variable's, as the map's is.</summary>
+        public static string Copy(string prefix, string map)
+        {
+            (_copies ??= new Dictionary<string, (string, string)>(System.StringComparer.Ordinal))[prefix + map] = (prefix, map);
+            return prefix + map;
+        }
+
+        /// <summary>The map a name is a kept copy of, and the copy's prefix; null of any other name.</summary>
+        public static (string prefix, string map)? CopyOf(string name) => _copies != null && _copies.TryGetValue(name, out var c) ? c : ((string, string)?)null;
         public const string SizeMap = "$F.$M.Size", VersionMap = "$F.$M.Version", LengthMap = "$F.$M.Length";
         public const string TrackerState = "$F.$ef.State", TrackerUnsaved = "$F.$ef.Unsaved", TrackerInTx = "$F.$ef.InTx";
+
+        /// <summary>
+        /// The state the kernel has no model of, of each library object: what a library's [Pure] member reads of one
+        /// (ReadsState) is a function of this and the rest of the state. A library member that isn't [Pure] may change
+        /// that of the objects it is handed. Not a part of the state that the collections read through interfaces are of.
+        /// </summary>
+        public const string HiddenMap = "$F.$M.Hidden";
+
+        /// <summary>A value whose state the kernel has no model of: a library object, a library's interface.</summary>
+        public static bool HasHiddenState(ITypeSymbol t) =>
+            t != null && (IsLibraryObject(t) || t.TypeKind == TypeKind.Interface && t.DeclaringSyntaxReferences.Length == 0);
 
         /// <summary>In a set of maps written: any of a collection's models.</summary>
         public const string AnyModel = "$M.";
@@ -1391,9 +1469,11 @@ namespace CsVerify.Verifier.Boogie
         {
             new HeapMap { Name = AllocMap, Kind = MapKind.Allocated, Value = "bool" },
             new HeapMap { Name = RootMap, Kind = MapKind.Root, Value = "Ref" },
+            new HeapMap { Name = HeapVar, Kind = MapKind.Heap, Keys = new[] { "Field" }, Value = "Box" },
             new HeapMap { Name = SizeMap, Kind = MapKind.Model, Value = "int" },
             new HeapMap { Name = LengthMap, Kind = MapKind.Model, Value = "int" },
             new HeapMap { Name = VersionMap, Kind = MapKind.Model, Value = "int" },
+            new HeapMap { Name = HiddenMap, Kind = MapKind.Model, Value = "int" },
             new HeapMap { Name = BoxItems, Kind = MapKind.Model, Keys = new[] { "int" }, Value = "Box", Range = BoxKindName },
             new HeapMap { Name = TrackerState, Kind = MapKind.Tracker, Keys = new[] { "Ref" }, Value = "int" },
             new HeapMap { Name = TrackerUnsaved, Kind = MapKind.Tracker, Value = "bool" },
@@ -1404,6 +1484,7 @@ namespace CsVerify.Verifier.Boogie
         public static void ForgetHeapMaps()
         {
             _heapMaps = NoMapsYet();
+            _copies = null;
             _typeFunctions = null;
             _delegateSignatures = null;
         }
@@ -1426,7 +1507,7 @@ namespace CsVerify.Verifier.Boogie
         public static bool IsHeapMap(string name) => MapOf(name) != null;
 
         /// <summary>A map from an object to its value or its row: a field's, a model's, the tracker's.</summary>
-        public static bool IsObjectMap(string name) => MapOf(name) is { Kind: MapKind.Field or MapKind.Model or MapKind.Tracker };
+        public static bool IsObjectMap(string name) => MapOf(name) is { Kind: MapKind.Field or MapKind.Model or MapKind.Tracker or MapKind.Heap };
 
         /// <summary>A map of arrays' cells.</summary>
         public static bool IsElementMap(string name) => MapOf(name) is { Kind: MapKind.Elements };
@@ -1555,13 +1636,12 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>
         /// A class of the program whose objects are plain mutable state: not generic, not static, not a record (a data
         /// type), derived from object, with no virtual members, interfaces or overrides (which run code a call can't
-        /// see), and none of CsVerify's attributes on it or its fields ([Owned], [Invariant], locks, atomics, models).
+        /// see), and none of CsVerify's attributes on it or its fields but those HasSpecAttributes and MemberOfTheSubset
+        /// allow. An [Invariant] of one that is neither immutable nor [Owned] isn't used (HasObjectInvariant).
         /// </summary>
         public static bool IsClass(ITypeSymbol t) =>
             t is INamedTypeSymbol n && PlainClassOfTheProgram(n) && BaseOfTheSubset(n) && n.ContainingNamespace?.ToDisplayString() != SpecSymbols.Namespace &&
-            InterfacesOfTheSubset(n) && !SpecSymbols.IsContractsClass(n) && !HasSpecAttributes(n) && n.GetMembers().All(m => MemberOfTheSubset(n, m)) &&
-            // (an invariant of an [Owned] class travels with its view; any other's is an immutable object's, assumed of every one)
-            (SpecSymbols.IsOwned(n) || !HasInvariantMethods(n) || Immutable(n));
+            InterfacesOfTheSubset(n) && !SpecSymbols.IsContractsClass(n) && !HasSpecAttributes(n) && n.GetMembers().All(m => MemberOfTheSubset(n, m));
 
         /// <summary>
         /// A class declared in the program: not static, not a record but a sealed one that isn't data (a value object: an
@@ -1640,7 +1720,7 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>One of CsVerify's attributes on the class but [Owned], [RunsConcurrently] and the lock order's.</summary>
         private static bool HasSpecAttributes(INamedTypeSymbol n) =>
-            n.GetAttributes().Any(a => a.AttributeClass?.ContainingNamespace?.ToDisplayString() == SpecSymbols.Namespace && a.AttributeClass.Name is not ("OwnedAttribute" or "RunsConcurrentlyAttribute" or "LockLevelAttribute" or "TakesNoLocksAttribute" or "SensitiveAttribute"));
+            n.GetAttributes().Any(a => a.AttributeClass?.ContainingNamespace?.ToDisplayString() == SpecSymbols.Namespace && a.AttributeClass.Name is not ("OwnedAttribute" or "TrustedAttribute" or "RunsConcurrentlyAttribute" or "LockLevelAttribute" or "TakesNoLocksAttribute" or "SensitiveAttribute"));
 
         /// <summary>
         /// A member a class of the subset may have: no virtual one but overrides a call can see; a field with none of
@@ -1668,9 +1748,43 @@ namespace CsVerify.Verifier.Boogie
         private static bool HasInvariantMethods(INamedTypeSymbol n) =>
             n.GetMembers().OfType<IMethodSymbol>().Any(m => m.GetAttributes().Any(a => a.AttributeClass?.Name == "InvariantAttribute"));
 
-        /// <summary>A class whose fields never change once it is built (each readonly, or an auto-property without a setter).</summary>
-        private static bool Immutable(INamedTypeSymbol n) =>
-            n.GetMembers().OfType<IFieldSymbol>().Where(f => !f.IsStatic && !f.IsConst).All(f => f.IsReadOnly);
+        /// <summary>
+        /// A class whose fields never change once it is built: its own and its bases', each of the program's, and each
+        /// readonly or an auto-property without a setter (an init-only one is set while the object is built: by its
+        /// initializer, or a with's).
+        /// </summary>
+        public static bool Immutable(INamedTypeSymbol n)
+        {
+            for (var s = n.OriginalDefinition; s != null && s.SpecialType != SpecialType.System_Object; s = s.BaseType?.OriginalDefinition)
+            {
+                if (s.TypeKind != TypeKind.Class || s.DeclaringSyntaxReferences.Length == 0 ||
+                    s.GetMembers().OfType<IFieldSymbol>().Any(f => !f.IsStatic && !f.IsConst && !f.IsReadOnly))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// A class whose objects are built by a constructor and an initializer together: it has a required member, which
+        /// each initializer sets (a constructor marked [SetsRequiredMembers] sets them itself).
+        /// </summary>
+        public static bool BuiltByInitializer(IMethodSymbol constructor)
+        {
+            if (constructor.GetAttributes().Any(a => a.AttributeClass?.Name == "SetsRequiredMembersAttribute"))
+            {
+                return false;
+            }
+            for (var s = constructor.ContainingType; s != null && s.SpecialType != SpecialType.System_Object; s = s.BaseType)
+            {
+                if (s.GetMembers().Any(m => m is IPropertySymbol { IsRequired: true } || m is IFieldSymbol { IsRequired: true }))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
 
         /// <summary>
         /// An immutable class with invariants (not [Owned]): proved where each object is built, and assumed of every
@@ -1678,6 +1792,18 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         public static bool HasObjectInvariant(ITypeSymbol t) =>
             t is INamedTypeSymbol n && IsClass(n) && !SpecSymbols.IsOwned(n) && HasInvariantMethods(n) && Immutable(n);
+
+        /// <summary>
+        /// A mutable class with invariants (not [Owned]): its invariant is the contract of trusted code about it.
+        /// Assumed of an object trusted code gives (a [Trusted] method's result, a row an EF query reads) and proved of
+        /// one given to it (a [Trusted] method's argument, an entity SaveChanges writes). In verified code nothing is
+        /// assumed of it: a method that needs it requires it, as Dafny's Valid().
+        /// </summary>
+        public static bool HasTrustedInvariant(ITypeSymbol t) =>
+            t is INamedTypeSymbol n && IsClass(n) && !SpecSymbols.IsOwned(n) && !Immutable(n) && DataTypes.Invariants(n).Any();
+
+        /// <summary>A [Trusted] method of the program (or of a [Trusted] class of it): its body isn't verified.</summary>
+        public static bool IsTrustedCode(IMethodSymbol m) => m.OriginalDefinition.DeclaringSyntaxReferences.Length > 0 && SpecSymbols.IsTrusted(m.OriginalDefinition);
 
         /// <summary>
         /// A class of the program that derives from t and whose objects aren't built while t's constructor runs: its own
@@ -1770,6 +1896,12 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>A non-nullable reference type, in an enabled nullable context (an oblivious one promises nothing).</summary>
         /// (Not a type parameter's: where T : class may be instantiated with K?.)
         public static bool NotNullable(ITypeSymbol t) => IsGhost(t) ? NotNullable(GhostOf(t)) : t.IsReferenceType && t.NullableAnnotation == NullableAnnotation.NotAnnotated && !(t is ITypeParameterSymbol);
+
+        /// <summary>A member whose result is never null: by its type, or a type parameter's by its type argument (Dictionary&lt;string, Item&gt;'s GetOrAdd gives an Item).</summary>
+        public static bool NotNullResult(IMethodSymbol m) =>
+            StaticChecks.IsNonNullableReturn(m) ||
+            m.OriginalDefinition.ReturnType is ITypeParameterSymbol && NotNullable(m.ReturnType) &&
+            !m.OriginalDefinition.GetReturnTypeAttributes().Any(a => a.AttributeClass?.Name == "MaybeNullAttribute");
 
         /// <summary>
         /// A parameter not null: of a non-nullable type, or oblivious (a nullable-disabled context's) where a method it
@@ -1972,6 +2104,13 @@ namespace CsVerify.Verifier.Boogie
         public static bool IsModeledClass(ITypeSymbol t) =>
             t is INamedTypeSymbol n && n.IsReferenceType && n.TypeKind is TypeKind.Class or TypeKind.Interface && !n.IsGenericType && n.ContainingType?.IsGenericType != true &&
             n.SpecialType != SpecialType.System_Object && !IsData(n) && !IsDelegate(n);
+
+        /// <summary>
+        /// A type whose references are known to be instances of it (Dafny's $Is of a class or a trait): a class or an
+        /// interface with dynamic types. Not a string (a value here, as there).
+        /// </summary>
+        public static bool HasInstances(ITypeSymbol t) =>
+            t != null && !IsGhost(t) && IsModeledClass(t) && !IsString(t) && TypeOf(t) == "Ref";
 
         /// <summary>A lambda or a local function: a unit of its own, which nothing calls as a procedure.</summary>
         public static bool IsNested(IMethodSymbol m) => m.MethodKind is MethodKind.AnonymousFunction or MethodKind.LocalFunction;

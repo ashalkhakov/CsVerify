@@ -53,7 +53,7 @@ namespace CsVerify.Verifier.Boogie
             _contractOf = contractOf;
             _p = new KProcedure
             {
-                Method = IsCollection(m.ContainingType) ? m : m.OriginalDefinition,
+                Method = PerConstruction(m) ? m : m.OriginalDefinition,
                 Contract = contract,
                 Result = result,
                 Name = Name(m),
@@ -231,6 +231,11 @@ namespace CsVerify.Verifier.Boogie
                 }
                 _p.Frame = Spec(_contract.Modifies, null);
                 LentRoots(_contract.Modifies);
+            }
+            else
+            {
+                _p.Frame = FrameOf(_contract.Default, _m);
+                _p.FrameIsDefault = _p.Frame != null;
             }
             ContractOf(this, _contract);
             LibraryCalls();
@@ -566,10 +571,7 @@ namespace CsVerify.Verifier.Boogie
             // (a loop fact's value on the loop's entry, taken on each way in)
             foreach (var (h, var, value) in _entryValues)
             {
-                foreach (var into in _p.Blocks.Where(x => x.Ordinal < h && x.Jump is KGoto g && g.Targets.Contains(KBlock.Start(h))))
-                {
-                    into.AddStmt(KSpecStmt.AssumedFree(Eq(new KVar(var), value), _decl, argumentAt: _decl));
-                }
+                AtLoopEntry(h, var, value);
             }
             // (no task started in a loop is running at the method's entry)
             // (each loop it's started in: the one of the last round was awaited on every way back, so at the head none is running)
@@ -601,12 +603,16 @@ namespace CsVerify.Verifier.Boogie
                 });
             }
             FinallyEnds();
+            ValidAtReturn();
+            NoRecordUnread();
             LoopCauses();
-            // (a function of its contract alone is of the memory it takes: where its body reads a collection through an
-            // interface, whose value is of whatever is behind it, that must be the whole state)
-            if (ofContractAlone && _p.UsesState && KernelTypes.WholeStateFunction?.Invoke(_m) != true)
+            // (a function is of the memory it takes: where it reads a collection through an interface or a state
+            // function, whose value is of whatever is behind it, that must be the whole state)
+            bool readsState = ofContractAlone && _p.UsesState || _p.FunctionBody != null && OfWholeState(_p.FunctionBody);
+            readsState |= _isFunction(_m) && _m.DeclaringSyntaxReferences.Length > 0 && _p.Requires.Concat(_p.Ensures).Any(s => OfWholeState(s.Expr));
+            if (readsState && KernelTypes.WholeStateFunction?.Invoke(_m) != true)
             {
-                throw new NotTranslated("a [Pure] member whose expression reads a collection through an interface: a value of the whole state, which this function doesn't take");
+                throw new NotTranslated("a [Pure] member that reads through an interface, a value of the whole state, which this function doesn't take");
             }
             return _p;
         }

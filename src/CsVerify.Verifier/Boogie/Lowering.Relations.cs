@@ -58,10 +58,10 @@ namespace CsVerify.Verifier.Boogie
             /// <summary>Every column NOT NULL, of the row itself: no two rows tie in an order by them.</summary>
             public bool Total;
             /// <summary>
-            /// Of a unique index with a filter: a key only among the rows that don't hold these values in these columns
-            /// (EfModel.Entity.KeysUnless). Empty: a key of all the rows.
+            /// Of a unique index with a filter: a key only among the rows that hold these values in these columns, or
+            /// don't (EfModel.Entity.KeysAmong). Empty: a key of all the rows.
             /// </summary>
-            public List<(ColumnPath column, EfRuntimeModel.StoredValue value)> Unless = new List<(ColumnPath, EfRuntimeModel.StoredValue)>();
+            public List<(ColumnPath column, EfRuntimeModel.StoredValue value, bool holds)> Among = new List<(ColumnPath, EfRuntimeModel.StoredValue, bool)>();
         }
 
         private sealed class Rel
@@ -69,8 +69,12 @@ namespace CsVerify.Verifier.Boogie
             public EfModel.Entity Table;
             public List<RelKey> Keys;
             public HashSet<ColumnPath> Constant = new HashSet<ColumnPath>();
-            /// <summary>What each constant column is fixed to, and what a predicate says a column is not (C != v).</summary>
+            /// <summary>
+            /// What each constant column is fixed to (a bool column the predicate has as a conjunct, C or !C: Truth), and
+            /// what a predicate says a column is not (C != v).
+            /// </summary>
             public Dictionary<ColumnPath, IOperation> Fixed = new Dictionary<ColumnPath, IOperation>();
+            public Dictionary<ColumnPath, bool> Truth = new Dictionary<ColumnPath, bool>();
             public List<(ColumnPath column, IOperation value)> Not = new List<(ColumnPath, IOperation)>();
             /// <summary>The columns the rows are sorted by, outermost first (null: an order the database doesn't fix).</summary>
             public List<ColumnPath> Order;
@@ -80,8 +84,8 @@ namespace CsVerify.Verifier.Boogie
             public ColumnPath ProjectedValue;
             public bool Projected;
 
-            public bool AtMostOne => Keys.Any(k => k.Unless.Count == 0 && k.Columns.IsSubsetOf(Constant));
-            public bool Ordered => Order != null && Keys.Any(k => k.Unless.Count == 0 && k.Total && k.Columns.IsSubsetOf(Order));
+            public bool AtMostOne => Keys.Any(k => k.Among.Count == 0 && k.Columns.IsSubsetOf(Constant));
+            public bool Ordered => Order != null && Keys.Any(k => k.Among.Count == 0 && k.Total && k.Columns.IsSubsetOf(Order));
 
             public Rel Copy() => new Rel
             {
@@ -89,6 +93,7 @@ namespace CsVerify.Verifier.Boogie
                 Keys = Keys,
                 Constant = new HashSet<ColumnPath>(Constant),
                 Fixed = new Dictionary<ColumnPath, IOperation>(Fixed),
+                Truth = new Dictionary<ColumnPath, bool>(Truth),
                 Not = Not.ToList(),
                 Order = Order?.ToList(),
                 Projection = Projection,
@@ -148,9 +153,9 @@ namespace CsVerify.Verifier.Boogie
                 yield return new RelKey { Columns = key.Select(c => prefix.Then(c)).ToHashSet(), Total = total && key.All(c => ColumnNamed(e, c) is { NotNull: true }) };
             }
             // (and its unique indexes that are keys among the rows their filters keep)
-            foreach (var (columns, unless, whereFiltered) in e.KeysUnless.Where(k => filtered || !k.whereFiltered))
+            foreach (var (columns, among, whereFiltered) in e.KeysAmong.Where(k => filtered || !k.whereFiltered))
             {
-                yield return new RelKey { Columns = columns.Select(c => prefix.Then(c)).ToHashSet(), Total = false, Unless = unless.Select(u => (prefix.Then(u.column), u.value)).ToList() };
+                yield return new RelKey { Columns = columns.Select(c => prefix.Then(c)).ToHashSet(), Total = false, Among = among.Select(u => (prefix.Then(u.column), u.value, u.holds)).ToList() };
             }
             if (depth >= 3)
             {
@@ -170,7 +175,7 @@ namespace CsVerify.Verifier.Boogie
                     var rest = key.Where(c => !columns.Contains(c)).Select(c => prefix.Then(c)).ToList();
                     foreach (var k in KeysOf(to, prefix.Then(nav.Name), depth + 1, false, filtered))
                     {
-                        yield return new RelKey { Columns = rest.Concat(k.Columns).ToHashSet(), Total = false, Unless = k.Unless };
+                        yield return new RelKey { Columns = rest.Concat(k.Columns).ToHashSet(), Total = false, Among = k.Among };
                     }
                 }
             }
@@ -283,6 +288,13 @@ namespace CsVerify.Verifier.Boogie
                     r.Constant.Add(col);
                     r.Fixed[col] = col.Equals(PathOf(eq.LeftOperand, p, r)) ? eq.RightOperand : eq.LeftOperand;
                 }
+                // (a bool column, or its negation: fixed to that)
+                else if ((c is IUnaryOperation { OperatorKind: UnaryOperatorKind.Not } no ? Unconverted(no.Operand) : c) is var flag && flag.Type?.SpecialType == SpecialType.System_Boolean &&
+                         PathOf(flag, p, r) is { IsRow: false } truth && ColumnAt(r.Table, truth) is { Scalar: true })
+                {
+                    r.Constant.Add(truth);
+                    r.Truth[truth] = ReferenceEquals(flag, c);
+                }
                 // (a column that isn't a value: the rows left are among those an index's filter [C] <> v keeps)
                 else if (c is IBinaryOperation { OperatorKind: BinaryOperatorKind.NotEquals } ne)
                 {
@@ -301,21 +313,26 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>
         /// Where a filter's rows are one at most by a key that is one only among the rows an index's filter keeps
-        /// (RelKey.Unless): what makes each row the predicate keeps one of those. The predicate fixes the key's columns;
-        /// and for each value v a column C must not hold, it fixes C to a value that isn't v (rows equal to a value
-        /// aren't null there) or says C != v itself. Null: no such key.
+        /// (RelKey.Among): what makes each row the predicate keeps one of those. The predicate fixes the key's columns;
+        /// for each value v a column C must hold, it fixes C to v; and for each v that C must not hold, it fixes C to a
+        /// value that isn't v (rows equal to a value aren't null there) or says C != v itself. Null: no such key.
         /// </summary>
         private KExpr AtMostOneWhen(Rel r)
         {
-            foreach (var key in r.Keys.Where(k => k.Unless.Count > 0 && k.Columns.IsSubsetOf(r.Constant)))
+            foreach (var key in r.Keys.Where(k => k.Among.Count > 0 && k.Columns.IsSubsetOf(r.Constant)))
             {
                 var when = new List<KExpr>();
-                foreach (var (column, value) in key.Unless)
+                foreach (var (column, value, holds) in key.Among)
                 {
                     KExpr met = null;
                     try
                     {
-                        met = r.Fixed.TryGetValue(column, out var to) ? IsValue(to, value, false)
+                        // (no row is equal to null in SQL, nor to what no value is stored as: an index of none)
+                        met = holds && value.Kind is EfRuntimeModel.StoredValue.Kinds.None or EfRuntimeModel.StoredValue.Kinds.Null ? null
+                            : r.Truth.TryGetValue(column, out bool flag) ? (value.Kind is EfRuntimeModel.StoredValue.Kinds.True or EfRuntimeModel.StoredValue.Kinds.Default &&
+                                                                              (flag == (value.Kind == EfRuntimeModel.StoredValue.Kinds.True)) == holds ? KLit.True : null)
+                            : r.Fixed.TryGetValue(column, out var to) ? IsValue(to, value, holds)
+                            : holds ? null
                             : r.Not.Where(n => n.column.Equals(column)).Select(n => IsValue(n.value, value, true)).FirstOrDefault(x => x != null);
                     }
                     catch (NotTranslated)
@@ -356,24 +373,72 @@ namespace CsVerify.Verifier.Boogie
             {
                 return null;
             }
-            KExpr same;
-            if (value.Kind == EfRuntimeModel.StoredValue.Kinds.Default && v.Type.IsValueType)
+            return Same(() => Expr(v), v.Type, value) is KExpr same ? (equal ? same : Not(same)) : null;
+        }
+
+        /// <summary>That a value of a type (not null) is the one the model names; null where that can't be said.</summary>
+        private static KExpr Same(System.Func<KExpr> v, ITypeSymbol type, EfRuntimeModel.StoredValue value) => value.Kind switch
+        {
+            EfRuntimeModel.StoredValue.Kinds.Default when type.IsValueType => Eq(v(), KernelTypes.Default(type)),
+            EfRuntimeModel.StoredValue.Kinds.True when type.SpecialType == SpecialType.System_Boolean => v(),
+            EfRuntimeModel.StoredValue.Kinds.Number when IsIntegral(type) || type.TypeKind == TypeKind.Enum => Eq(v(), KLit.Of(value.Number)),
+            EfRuntimeModel.StoredValue.Kinds.EmptyString when IsString(type) => Eq(new KOp("slen", v()), KLit.Zero),
+            _ => null,
+        };
+
+        /// <summary>
+        /// What no two rows of an entity that share a foreign key both meet, by each of the entity's own keys (its
+        /// key, alternate keys, unique indexes): they hold the key's other columns alike, not null, and each is among
+        /// the rows the key is one of (an index's filter, RelKey.Among). A key with a column that is no field of the
+        /// class (a shadow column, a property with code), or a filter on a nullable column: none.
+        /// </summary>
+        private IEnumerable<System.Func<KExpr, KExpr, KExpr>> AlikeByAKey(EfModel.Entity d, IPropertySymbol shared, bool filtered)
+        {
+            foreach (var key in KeysOf(d, ColumnPath.Row, 0, true, filtered).Where(k => k.Columns.All(c => c.Names.Count == 1) && k.Among.All(a => a.column.Names.Count == 1)))
             {
-                same = Eq(Expr(v), KernelTypes.Default(v.Type));
+                var columns = key.Columns.Select(c => c.Names[0]).Where(c => c != shared.Name).Select(c => ColumnNamed(d, c)).ToList();
+                var among = key.Among.Select(a => (column: ColumnNamed(d, a.column.Names[0]), a.value, a.holds)).ToList();
+                // (read of the objects: a column that is a field of theirs)
+                if (columns.Any(c => c?.Property == null || !IsField(c.Property) || !c.Scalar) ||
+                    among.Any(a => a.column?.Property == null || !IsField(a.column.Property) || !a.column.NotNull || IsNullableValue(a.column.Type)))
+                {
+                    continue;
+                }
+                KExpr InIndex(KExpr row)
+                {
+                    KExpr all = KLit.True;
+                    foreach (var (column, value, holds) in among)
+                    {
+                        // (no value is stored as it: every row isn't it; null: no row is equal to it, or unequal)
+                        var met = value.Kind == EfRuntimeModel.StoredValue.Kinds.None ? (holds ? null : KLit.True)
+                            : Same(() => Column(column.Property, row), column.Type, value) is KExpr same ? (holds ? same : Not(same)) : null;
+                        if (met == null)
+                        {
+                            return null;
+                        }
+                        all = AndAlso(all, met);
+                    }
+                    return all;
+                }
+                if (InIndex(KLit.Null) == null)
+                {
+                    continue;
+                }
+                foreach (var c in columns)
+                {
+                    _p.AddField(c.Property.OriginalDefinition);
+                }
+                foreach (var a in among)
+                {
+                    _p.AddField(a.column.Property.OriginalDefinition);
+                }
+                yield return (a, b) => columns.Aggregate(AndAlso(InIndex(a), InIndex(b)), (alike, c) =>
+                {
+                    var (va, vb) = (Column(c.Property, a), Column(c.Property, b));
+                    var same = IsString(c.Type) ? new KOp("streq", va, vb) : Eq(va, vb);
+                    return AndAlso(alike, c.NotNull ? same : AndAlso(AndAlso(NotNull(va), NotNull(vb)), same));
+                });
             }
-            else if (value.Kind == EfRuntimeModel.StoredValue.Kinds.Number && (IsIntegral(v.Type) || v.Type.TypeKind == TypeKind.Enum))
-            {
-                same = Eq(Expr(v), KLit.Of(value.Number));
-            }
-            else if (value.Kind == EfRuntimeModel.StoredValue.Kinds.EmptyString && IsString(v.Type))
-            {
-                same = Eq(new KOp("slen", Expr(v)), KLit.Zero);
-            }
-            else
-            {
-                return null;
-            }
-            return equal ? same : Not(same);
         }
 
         /// <summary>A projection: the rows, one to one, in their order; its members read back to the columns they are.</summary>
@@ -493,7 +558,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 return;
             }
-            foreach (var key in r.Keys.Where(k => k.Columns.Count == 1 && k.Unless.Count == 0))
+            foreach (var key in r.Keys.Where(k => k.Columns.Count == 1 && k.Among.Count == 0))
             {
                 var path = key.Columns.First();
                 // (a column the elements have: a property of a class, not null, a value or a string)

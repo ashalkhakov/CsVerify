@@ -109,6 +109,15 @@ namespace CsVerify.Verifier.Boogie
             }
         }
 
+        /// <summary>The variable is the value where the loop is entered, on each way in.</summary>
+        private void AtLoopEntry(int head, string var, KExpr value)
+        {
+            foreach (var into in _p.Blocks.Where(x => x.Ordinal < head && x.Jump is KGoto g && g.Targets.Contains(KBlock.Start(head))))
+            {
+                into.AddStmt(KSpecStmt.AssumedFree(Eq(new KVar(var), value), _decl, argumentAt: _decl));
+            }
+        }
+
         private KExpr Offset(int k, KExpr rv) => k == 0 ? rv : Plus(rv, KLit.Of(k));
 
         private void Conjuncts(IOperation o, List<IBinaryOperation> comparisons)

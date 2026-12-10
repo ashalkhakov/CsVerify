@@ -77,8 +77,8 @@ CSV1006) and the measure's value; on each edge back to a head, the measure gone 
 result not null and each postcondition well-defined and holding (CSV1002). A callee's requires and measure are its
 contract lowered over its parameters, given the arguments.
 
-**Heap** gives memory Dafny's encoding: an array write is an update of its element type's map, a field write one of
-the field's map (`KMapUpdate`); an array allocation is a reference not allocated before, of the length, then
+**Heap** gives memory Dafny's encoding: an array write is an update of its element type's map, a field write an
+update of the heap at the object and the field (`KMapUpdate`); an array allocation is a reference not allocated before, of the length, then
 allocated, with its elements the default or the initializer's; `new C(...)` allocates an object the same way, sets its
 fields to their defaults and calls the constructor on it. What a procedure writes is what it modifies; a field it
 writes only at the object its constructor builds, or at objects it allocates, keeps its value at every other object.
@@ -86,8 +86,14 @@ It also gives each loop its frame: what none of its statements may write is as i
 (below, "A loop keeps what it doesn't write").
 
 **What the heap holds is allocated.** A reference held in a field, an array's cell or a collection's model, of an
-allocated object, is null or allocated, in every state: a field's by `GoodField` (a `free requires` at entry, a
-`free ensures` of whatever modifies its map); a cell's and a model's row by `$held.K(map, $Alloc)`, a predicate an
+allocated object, is null or allocated, in every state. A field's by the heap's own predicate, `$there.heap(h, a)`
+of a heap and what is allocated with it (Dafny's good heap, whose `alloc` is a field of it; here `$Alloc` is a map
+beside it still): it is in `$Heap`'s `where` clause, so known at entry, after each call that writes the heap and
+at each loop head, and one axiom for each reference field unfolds it where the field is read
+(`$there.heap(h, a) && a[o] && f(h, o) != null ==> a[f(h, o)]`, triggered by the predicate and the read). A
+procedure's text has no line for it. What an `[Owns]` field holds is in its container's tree the same way
+(`$trees.heap(h, a, root)`, one line at entry and one of what writes such a field or the roots). A cell's and a
+model's row by `$held.K(map, $Alloc)`, a predicate an
 axiom unfolds (`$held.int(m, a) && a[o] ==> m[o][j] == null || a[m[o][j]]`). The second is said where a delegate's
 frame may ask it: in a procedure that speaks of a delegate in a state (`$preS`, `$postS`, `$readsS`, `$frame`,
 itself or in the contract of what it calls), at entry, after each call and at each loop head. So what a list held
@@ -310,21 +316,67 @@ checks its sizes aren't negative (CSV1003) and fills its initializer's cells.
 `object`, with no virtual members or interfaces but `IEquatable<C>` of itself or a base and a library's outside
 `System` (a referenced project's: its members are the class's own methods, checked against the interface's contract,
 which for a library's is none), and none of CsVerify's attributes: not `[Owned]`, no `[Invariant]`,
-no locks or atomics) is a `Ref`, as an array is. Each of its fields and auto-properties is a map `$F.C.f: [Ref]T`
-(Dafny's heap encoding); a static field is the map's value at `null`, the one object no reference aliases. The map
-of a field whose type has a range (an integer; a decimal; a `DateTime`'s or a `TimeSpan`'s ticks), or is a struct
-with such a part (a nullable struct's value's too), has a `where` clause keeping every value in it; one of a data
-type's says each value is null or one of the type's cases, by its tag.
-Each map of the heap has a declaration in the engine (`HeapMap`: what it is of, a field, arrays' cells, a collection's
-model, EF's tracker; the types of its indices after the object; its values' type), made where the map is named. A pass
-that asks whether a name is a field's map or the cells', or what a model's row is, asks the declaration.
-- `o.f` reads `$F.C.f[o]`, and `o.f = v` writes it, each asserting `o != null` first (CSV1013; `this` needs none).
+no locks or atomics) is a `Ref`, as an array is. Its fields and auto-properties are in the heap, which is Dafny's:
+one variable, `$Heap`, each object's fields to their values, boxed (Dafny's `[ref][Field]Box`). A field is a constant,
+`const unique $F.C.f: Field`; its value at an object is `$Unbox(read($Heap, o, $F.C.f)): T`, and a write is
+`$Heap := update($Heap, o, $F.C.f, $Box(v))`, after which the heap is a good one (`assume $IsGoodHeap($Heap)`). A
+static field is the field's value at `null`, the one object no reference aliases. A field whose type has a range (an
+integer; a decimal; a `DateTime`'s or a `TimeSpan`'s ticks), or is a struct with such a part (a nullable struct's
+value's too), has Dafny's type axiom, which keeps its value in the range in every good heap; one of a data type's
+says each value is null or one of the type's cases, by its tag:
+
+```boogie
+const unique $F.Account.Balance: Field;
+axiom (forall $h: Heap, o: Ref :: { read($h, o, $F.Account.Balance) }
+  $IsGoodHeap($h) ==> -2147483648 <= ($Unbox(read($h, o, $F.Account.Balance)): int) && ... <= 2147483647);
+```
+
+To the solver a heap is a value of its own, and its cells are one array. Dafny has Boogie write its maps as
+functions with the two axioms of select and store (`/typeEncoding:a`, no theory of arrays), so its heap is no array
+of the solver's: nothing decides which of two heaps are equal. That is kept: `Heap` is a type of its own. But the two
+axioms are matched to a depth, and read through a chain of sixty stores a field's value is lost (a method that sets
+sixty fields can't prove the first one's value; Dafny raises the solver's threshold, `smt.qi.eager_threshold`, and has
+the limit further out), where a constructor of a class of many fields writes more. So a heap's cells are an array of
+the theory, which decides select and store at any depth:
+
+```boogie
+type Heap;
+function $cells(h: Heap): [Ref, Field]Box;
+function {:inline} read(H: Heap, r: Ref, f: Field): Box { $cells(H)[r, f] }
+function update(H: Heap, r: Ref, f: Field, v: Box): Heap;
+axiom (forall h: Heap, r: Ref, f: Field, v: Box :: { update(h, r, f, v) } $cells(update(h, r, f, v)) == $cells(h)[r, f := v]);
+```
+
+An array of cells is an argument of no function and a value in no other array, so the theory makes no question of
+which two are equal. (With `Heap` itself an array, `[Ref][Field]Box`, it did: a heap is an argument of predicates and
+functions, `$IsGoodHeap`, `$HeapSucc`, every function that reads a field; for each two heaps of a body that differ the
+theory made an object they differ at, whose fields were then read in every heap, and a proof that fails ran until
+its time was up. Turning the theory's extensionality off stops that, and with it the proofs that two multisets or
+two sequences are equal because they hold the same.) An object's fields together are `$fields(h, o)`, equal in two
+heaps where the object is as it was; `$cells(h)[o, f] == $at($fields(h, o), f)`, said where either is a term.
+
+`$HeapSucc` is transitive through an anchor (`{ $IsHeapAnchor(a), $HeapSucc(a, b), $HeapSucc(b, c) }`): Dafny's
+frame axiom of a function asks it of an anchor and a later heap only, and of every three of a hundred heaps written
+one after another the axiom was a million instances.
+
+So a program's declarations grow with its fields, and a procedure's text doesn't: it modifies `$Heap`, however many
+fields it or what it calls may write. (With a map for each field, each procedure named every map it might write and
+framed each: a program of 1,500 fields and 2,000 procedures was 450 MB of text.) The arrays' cells, the collections'
+models and EF's tracker are maps of their own still, a fixed few.
+Each field and each of those maps has a declaration in the engine (`HeapMap`: what it is of, a field, arrays' cells, a
+collection's model, EF's tracker; the types of its indices after the object; its values' type), made where it is
+named. A pass that asks whether a name is a field's or the cells', or what a model's row is, asks the declaration.
+- `o.f` reads the heap at `o` and `$F.C.f`, and `o.f = v` updates it, each asserting `o != null` first (CSV1013; `this` needs none).
 - A field of non-nullable type is never null once its object is built: each write asserts it (CSV1014), each read
   assumes it (but `this`'s, in its constructor; and but an EF entity's reference navigation, which EF sets, to the
   row it loads or to nothing: [Entity Framework](entity-framework.md)), and a constructor asserts at each return that it set it (CSV1014),
   as is a static one whose initializer makes an object, is a string literal or calls a method whose return type isn't
   nullable (a static one that starts null, `= null!`, promises nothing),
   unless it is `required`. A specification that reads one assumes it where it is evaluated.
+- A function's value has its type (Dafny's consequence axiom): a specification that applies a function whose result
+  type isn't nullable assumes the value isn't null, where the function is defined (its receiver not null, its
+  precondition holding), as code that calls it does. Not of `this` in its constructor, until it is built. So
+  `Spec.Requires(View.Contains(k))` is well-defined where `View` is a getter of a non-nullable type.
 - A local of non-nullable reference type has each write asserted not null (CSV1014).
 - An instance method is a procedure with `this` (not null, allocated) first; `o.M(...)` asserts `o != null`.
   A virtual call is a call of the static target's contract, which overrides are checked against (see Inheritance).
@@ -363,7 +415,7 @@ keeps a local `perm: [Ref]bool`, the objects whose views it holds:
 
 A call changes an `[Owned]` object's fields only where it holds the view: `this`, the views it gets, and objects it
 makes. So a procedure that writes such a field ensures it unchanged at every other object allocated before:
-`free ensures (forall o: Ref :: old($Alloc[o]) && o != this && o != p$v ==> $F.C.f[o] == old($F.C.f[o]))`. Its
+`free ensures (forall o: Ref, f: Field :: { read($Heap, o, f) } f == $F.C.f && old($Alloc[o]) && o != this && o != p$v ==> read($Heap, o, f) == read(old($Heap), o, f))`. Its
 preconditions are checked well-defined with the views' invariants assumed, as at entry. `v.Obj.Value` in a
 specification is the view's object. `Own.ToAcc` and `Own.FromAcc` change nothing here: a view and `Spec.Acc` are one
 permission.
@@ -427,7 +479,11 @@ many of each instance it holds, and `owner: [Ref]Inst`, which instance each fold
   come back (they were owned by it), its facts hold, and the rest of its footprint goes to one of the instances in it.
 - A call can change only what it was given. The caller snapshots, before the call, what it still holds (in hand, or
   folded into an instance it holds) and assumes it unchanged after: the `[Owned]` field maps the callee writes, and
-  `owner`.
+  `owner`. Each of these facts has the map's read after the call as its trigger, as every frame has (Calls and
+  frames): with the solver's choice, the snapshot's reads are triggers too, and after a few calls each fact is
+  instantiated at every object of every state before. (The facts of cells below are left to the solver's choice: a
+  cell read before the call is a trigger too, so what an array literal's cells hold is known after a call that
+  compares another array's with them, `buf[i] == str[i]`, where nothing reads them after it.)
 - A loop that exchanges permissions (folds, unfolds, or calls what gives or takes them) has its invariant's go round
   it: given up on the way in and on each back edge, received at the head with what was held outside it, and at each
   back edge nothing held outside it may have been used up (CSV1016).
@@ -500,7 +556,9 @@ contract alone. An ordinary function may call one over a predicate.
 `{:builtin "fp.add RNE"}`), `==` is IEEE's (`fp.eq`: NaN isn't itself, -0.0 is 0.0), `<` and the rest are false at
 NaN, a literal is its bits (`$fp.bits32(1065353216bv32)`). An integer converts through the reals (`(_ to_fp 8 24) RNE`
 of `real(i)`), a float to the other float type rounds; a float cast to an integer type truncates and must fit, not
-NaN, infinite or out of range (CSV1010), its value then `int(fp.to_real(trunc(x)))`. `float.IsNaN` and the other tests
+NaN, infinite or out of range (CSV1010), its value then the number of SMT-LIB's conversion to a bit-vector of the
+type's width (`fp.to_sbv`, `fp.to_ubv`, toward zero), not `int(fp.to_real(trunc(x)))`: of a float's real value the
+solver reasons through rationals, and the same proof took it 6 seconds or more than 5 minutes by its random seed. `float.IsNaN` and the other tests
 are Z3's, `Math.Abs`, `Sqrt`, `Floor`, `Ceiling`, `Truncate`, `Round` (to even), `FusedMultiplyAdd` exact, `Min` and
 `Max` .NET's (NaN if either is; -0.0 below 0.0); `Sin`, `Exp` and the like are values not known. `%` is C's `fmod`: IEEE's
 remainder (`fp.rem`) moved by `|y|` to `x`'s sign where it differs, which is exact. Fields, records and arrays of floats hold them as they are (`$E.Single`,
@@ -616,14 +674,25 @@ source, in `Sum`'s "every partial sum is in range") is read once, before the ind
 would be one of each index.
 
 **Objects made for each element.** A lambda whose body makes an object (`MadeBy`: a positional record's
-constructor, or a constructor that runs nothing with an initializer of auto-properties, each value pure) is read as
-any lambda the reader applies, and where it is applied under bound indices it gives a map of objects, one of each
+constructor, or a constructor that runs only initializers with an initializer of auto-properties, each value pure) is
+read as any lambda the reader applies, and where it is applied under bound indices it gives a map of objects, one of each
 (`MadeOfEach`): not null, not allocated before, each the object of its indices alone (a map from an object back to
 each index), with the properties the lambda gives them, of that element. What is allocated afterwards is what was
 and these objects, written once the comprehension has been read (`MadeAreAllocated`); two lambdas' objects, and
 two readings', are apart because each is made outside what the one before it allocated. Where a lambda's
 applications are checked, at an arbitrary element on a path of its own, the lambda's own procedure makes the
-object, so what its body must show is shown of the element it was given. The hand-written case for `Select` is a
+object, so what its body must show is shown of the element it was given. A constructor that runs only initializers
+(`InitializersRun`) is one nobody wrote, or an empty one, of the class and of each base the program declares, as
+`ImplicitConstructor` reads it where the object is made by a statement: a member the object's initializer doesn't
+set is its own initializer's value where it has one, and its type's default where it has none. A value is a
+function (`Pure`), or it makes an object and nothing else (`MakesOnly`), written in the lambda or in the class: a
+class of the program's by such a creation in turn, which is made as the lambda's own object is (`MadeIn`, a second
+map of objects, each outside what was allocated and what the comprehension made before it); or a library's
+collection by a constructor that has a contract (`new List<T>()`, and `[]` where C# makes it with one), a new
+object of which the contract's postconditions hold and its preconditions are checked. A class with a constructor
+that has a body, or an initializer that calls what writes, makes an array or copies a collection, isn't read so:
+its lambda is a delegate the library calls, which may change anything and gives elements nothing is known of. In
+a database query's `Select` (`MadeSequence`) a value that makes an object isn't read either. The hand-written case for `Select` is a
 database query's only.
 
 **Groups and sequences as values.** A group (`IGrouping`, Boogie's `int`) is a value with a key, a length and
@@ -730,7 +799,16 @@ kind (Dafny's `$IsAlloc`, of each type constructor), in every state, as Dafny's 
 forgotten: a `where` clause of each map, which Boogie assumes at a procedure's entry, after a call that modifies the
 map and at the head of a loop that does. An allocated object's field (the field's map), an allocated collection's
 elements, members, keys and values, and an allocated array's cells (each model's map): a Guid is one there is, a
-reference null or allocated, a box either. What a context tracks is allocated (the tracker's map). The parts of a
+reference null or allocated, a box either. What a context tracks is allocated (the tracker's map). (All of this as `where` clauses
+is said where the program makes new Guids. In every program, that a reference an allocated collection or array holds
+is allocated is a `free requires` of each procedure that reads the map, and a `free ensures` of one that writes it
+(`$held.K(map, $Alloc)`, as `$there.heap` is of the fields): a call's frame is of the objects allocated before it, so
+without it a list's other elements are not known to be as they were after a call that changes one. It is said per
+procedure, not as the map's `where` clause, which would put a quantifier into every proof: a lemma of products, which
+the solver's nonlinear arithmetic decides only undisturbed, went from half a second to no answer. (So is a
+method's own record of the tracker, `ef$failed`, `ef$read` and the others: the statements that begin it at entry
+are left out of a method none of whose other statements reads it.) An entity a
+context tracks is allocated in every program too, and so is a row a tracked query gives, from the query on.) The parts of a
 struct's, a tuple's or a nullable's value that is allocated, which one a collection holds is: `$there($Alloc)`, said
 where `$Alloc` is declared and after each write of it (`$there(a) && a[t]` gives each part of `t` there in `a`). So a
 new Guid is in no list, set, dictionary or array, bare or in a typed id, at any depth. What a collection interface
@@ -852,7 +930,9 @@ library calls whose results aren't known (not null where declared so); a specifi
 
 **Quantifiers in code.** A `Spec.Forall` or `Spec.Exists` in code (a `[Pure]` or ghost function's body) is
 mathematics, read as the source has it; its body's checks (null, bounds, division, a function's precondition) are
-asserted for every value in its range, under the conditions before them.
+asserted for every value in its range, under the conditions before them. A collection's element there (`xs[i]` in a `[GhostFunction]`'s body, a
+dictionary's `d[k]`) is its model's, checked as its indexer is: the collection not null, the index within it
+(CSV1003) or the key in it (CSV1001).
 
 **Inheritance.** A class of the subset may derive from another, and have virtual, abstract and override methods (an
 override only of the program's members, an abstract member's contract from its contract class), as
@@ -864,8 +944,17 @@ override only of the program's members, an abstract member's contract from its c
   none; a base's contract names its parameters, which are the override's by position;
 - in its `$wf` procedure, where its own precondition isn't assumed, an override's precondition follows from each
   base's, and its `Spec.Modifies` lies within theirs (CSV1018);
-- a virtual member's procedure modifies what any of its overrides writes, and everything
-  where it has no `Spec.Modifies` (an override not seen may write anything);
+- a member of the program's that may be overridden (an interface's, abstract, virtual) and gives no `Spec.Modifies`
+  has Dafny's default frame, no object (`Contract.Default`, set in `Engine.ContractOf`; `FrameDefault.Self`, its own
+  object, for a setter and an event's accessors); a body that overrides or implements it inherits that frame
+  (`Contract.Inherit`, `Lowering.FrameOf`) and is held to it as to a written one (CSV1017), and one that says more
+  is CSV1018 (`Contract.BaseDefaults`). A member a call may dispatch modifies every map, its frame written or
+  default (a body not seen may write any field of the frame's objects), and its frame conditions keep the objects'
+  state outside the frame; under a default frame, but for the maps EF's own operations write
+  (`KProcedure.FrameIsDefault`, `Lowering.WrittenByEf`: the tracker's, generated keys, row versions), which no
+  frame is asked of. Not a member that overrides or implements a library's, nor a `[Pure]`, a
+  `[Trusted]` or an `[Owned]` class's: those are as their stubs, definitions and views say, and without a frame a
+  virtual member's procedure modifies everything (an override not seen may write anything);
 - `base(...)` in a constructor calls the base class's constructor on `this`; a new object's fields, inherited ones
   too, are their defaults; a constructor ensures the non-nullable fields it sets aren't null.
 
@@ -886,17 +975,57 @@ override only of the program's members, an abstract member's contract from its c
   must write nothing, and may call a helper of the program that builds the exception and writes nothing either
   (`Stored ?? throw Missing("phase")`). Left as code, known by its contract (none): one that reads itself; one whose
   arithmetic throws where it overflows (a `checked` operation, an integer's `/` or `%` by what may be zero or -1,
-  `Math.Abs`), which in code ends the path; one that reads a collection through an interface (a value of the whole
-  state); one whose expression isn't a specification's. A computed property that is none of these, in a contract,
+  `Math.Abs`), which in code ends the path; one whose expression isn't a specification's. One that reads a collection
+  through an interface is a function of the state (below, Functions of the state), as one marked `[Pure]` is. A computed property that is none of these, in a contract,
   is CSV1902, saying so; an abstract or virtual `[Pure]` member is a function of its contract alone (an
-  override may answer the call), of every field the program names, with no definition;
+  override may answer the call), of the state (below, Functions of the state), with no definition; a call of one
+  through its object, in code, assumes its result is the function's (as a call of Dafny's function is the function's
+  value) where every override is `[Pure]`, and `base.M()`, the base's body, does not;
 - on `this`, a member whose override in this class (or a base) is sealed, or whose class is, is that override;
   a contract class's member is the member it specifies;
 - `Spec.Reads(R)` of a `[Pure]` member is Dafny's frame axiom: two memories that agree on every object in `R` give it
   one value; its body reads only objects in `R` (CSV1017).
 
-An immutable class (each instance field readonly) may have `[Invariant]`s, as a data type does. Each constructor
-proves them at every return (CSV1015, "when the constructor of C returns"). They are assumed of every object of the
+A mutable class's `[Invariant]`s (neither immutable nor `[Owned]`: `KernelTypes.HasTrustedInvariant`) are what
+trusted code is held to. A call of a `[Trusted]` method of the program proves them of its receiver and its arguments
+(`Checks.GivenToTrustedCode`, CSV1015) and assumes them of its result, its `ref` and `out` arguments and the object
+its constructor built (`GivenByTrustedCode`); nothing else assumes or proves them. A `[Trusted]` class is a class of
+the subset like any other: its objects are passed and kept, its methods are called by their contracts. Entity
+Framework is trusted code too: a row read holds them (`RowValid`, and the rows of `ReadTable`), and a save proves
+them of the entities the method changed (`SavedValid`, over `ef$touched`, the method's record: set where it writes a
+column, where it tracks an entity, and after a call that runs no operation of EF's, of the objects whose columns
+differ from a snapshot taken before it). The record holds an object only as an entity of a type the change could be
+of: each update is `ef$touched[o] := ef$touched[o] || $isa.T(o) || ...`, of the written expression's type, of the
+types an `Add`'s graph reaches (`Lowering.Reached`), of those and a `Remove`'s dependents by foreign key
+(`Lowering.Changed`). Its variable says so in a `where` clause (`KLocal.Among`), which a loop's head and a call keep, so
+`SavedValid` of an entity type the method changed none of is proved from the record alone. After a call that may run
+EF's operations (its code, or code not seen), the objects whose columns differ go to a record of each context,
+`ef$called[c][o]`, for the contexts that held them before the call (a snapshot of `$ef.State`): an entity a context
+came to hold in the call is the callee's. Whether a callee writes those columns is the effects analysis' answer
+less EF's own members (`FieldEffects.WritesOf` with `OfEfAlone`): what they write, the tracker's model says, and an
+`async` callee's frame holds every field only for what ran while it awaited. A call of code not seen is one that
+may save, as one whose code saves is.
+Once a save's checks are made, each record keeps only the entities that don't hold their invariants there
+(`Answered`: a fresh map, said equal to the record less those). A third record,
+`ef$handed`, is of each context: the entities whose state there an operation of the method's own changed (`Add`,
+`Attach`, `Update`, `Remove`, an entry's state set), less what a save of its own wrote since. Each return
+(`ValidAtReturn`, CSV1015) proves the invariants of those the context still tracks, but as deleted; and of the
+entities of the other two records that a context didn't hold at entry (`ef$entered`, `$ef.State` there) and writes
+now, in a procedure that may run EF's operations. The second is each such procedure's postcondition, which
+`EntitiesAfterACall` assumes of every entity a context didn't hold before the call and writes after it: one the
+callee didn't change is as its own callee left it, or as the database gave it. A loop that changes a record keeps
+the same as Houdini's candidate; and each loop of such a procedure, that a context holds nothing it didn't where
+the loop began (`ef$began`), and that what one came to hold since entry is valid. A record, its entry and its saves' statements are there only in a procedure that
+uses it. A procedure that runs no operation of EF's (`Lowering.OnlyWritesColumns`,
+from its code and its callees') ensures, of the tracker's states, that each entry is as it was or went from unchanged
+to modified, of an entity in its frame where it has one.
+
+An immutable class (each instance field readonly, its bases' too; a sealed record that is no data type is one) may
+have `[Invariant]`s, as a data type does. They are proved where an object has been built (CSV1015): at each return of
+a constructor ("when the constructor of C returns"); at `new C()` of a constructor nobody wrote, which has no
+procedure; and, where an initializer sets init-only members after the constructor (an object initializer, a `with`),
+once it has run, at the next read of the object (`KConstructed`, "of the object '...' builds"). A class with a
+`required` member is built only by its initializers, so its constructor proves nothing. They are assumed of every object of the
 class that comes in: a parameter, `this` (except in an invariant, or what one calls), a field read, a call's result,
 a new object. `object` is a reference type of the subset.
 
@@ -933,13 +1062,28 @@ A `[Pure]` member whose every override is `[Pure]` writes nothing when called, w
 
 **Dynamic types.** Objects of the program's classes and interfaces (not generic, not `object`, a record, an exception
 or a delegate) have the exceptions' `dtype` and `sub`: `o is C` is `o != null &&
-sub(dtype(o), T#C)`; `new C(...)` is exactly a C (`dtype(o) == T#C`); in code, a value of a static type is an instance
-of it where it's tested (a fact assumed there; in a specification none is needed). `sub` is C#'s derivation, base
+sub(dtype(o), T#C)`; `new C(...)` is exactly a C (`dtype(o) == T#C`). A reference is null or an instance of its static type, Dafny's
+`$Is` of every variable, field and result: `this`, a parameter (`free requires`), a `ref` or `out` one and a result
+(`free ensures`) and a local (`where`, so wherever it is forgotten: a loop's head) each
+have `v == null || sub(dtype(v), T#C)` (`MathTypes.OfClass`, with the type's other facts in the printer's `Ranges`).
+A field's value and an array's element have it where code reads them (`Lowering.Read`: the value in a temporary, the
+fact assumed of it). Not on the field's map: a `where` of every object's field is asked of every field term the
+solver has, at each entry, call and loop head, and a program of a thousand methods took two and a half times as long
+with it. So a field read only in a specification has no type. Not a string (a value here, as in Dafny), nor what a
+collection holds. In code, a value is an instance of
+its static type also where it's tested, and where it is converted to a base type (`Rule r = e;`). `sub` is C#'s
+derivation, base
 types and interfaces; unrelated classes have no instance in common, nor have a sealed type and one not above it, and a
-sealed type's instances are of it exactly. Which named types derive from which is said of each pair
-(`sub(T#D, T#B)`, `!sub(T#B, T#D)`), and a type below one is below what that one derives from, one axiom for each
-such pair (`sub(t, T#D) ==> sub(t, T#B)`, asked at `sub(t, T#D)`). There is no transitivity axiom: with every pair
-stated, the solver would instantiate it for every three types named, in every procedure of the program. Unrelated
+sealed type's instances are of it exactly: an object of a sealed class is none of an interface the class doesn't
+implement, so a call through the interface that changes its own object leaves it as it was. A named type that
+derives from another says so (`sub(T#D, T#B)`), and a type below one is below what that one derives from, one axiom
+for each such pair (`sub(t, T#D) ==> sub(t, T#B)`, asked at `sub(t, T#D)`). That no other named type is below one is
+one axiom a type: `sub(t, T#B) && $tnamed(t) ==> t == T#B || t == T#D || ..`, with `$tnamed` of each constant. So the
+table grows with the derivations the program has, not with the pairs of its types (every class a value is declared
+of is named: a fact for each pair was a third of a million lines for six hundred classes). Dafny has `implements$J`
+of the classes that extend a trait and nothing of those that don't; a C# class's interfaces are its declaration's,
+so here it is said. There is no transitivity axiom: the solver would instantiate it for every three types named, in
+every procedure of the program. Unrelated
 classes are apart by the class a type is under at their nearest common ancestor, Boogie's own encoding of its partial
 orders: `sub(t, T#C) ==> $under(T#B, t) == T#C` for each class `C`, with `B` the nearest class named above it (or
 `T$top`); one axiom a class, where one for each pair would again be instantiated for every third. Type tests (`is C`, `is C x`, `is not C`, `switch` on them), `as` (`o`
@@ -959,8 +1103,9 @@ makes nothing, `rest` is the slice itself: its `Length` the count between, `rest
 `0 <= i < rest.Length` (CSV1012), nothing else of it; `a is [1, ..] b` binds `b` to the array); a string's constant pattern (`s is "a"`, a string's value). A boxed value is an object of
 its own. A box of an integer, a `bool`, a `char` or an enum holds its value: boxing says so, and a pattern that tests
 an `object` (or an interface) as that type (`o is 2601`, `o is int n`, `o is > 0`, `o is Status.Open`) holds where the
-object isn't null, is a box of that type, and the value it holds is as the pattern says. A box of another value type
-(a `decimal`, a struct, a nullable) is not modeled: a pattern that unboxes one is not translated (CSV1902, unboxing).
+object isn't null, is a box of that type, and the value it holds is as the pattern says. A nullable value boxes as
+C# has it: to null where it has no value, to its value's box where it has one (`Lowering.Boxed`). A box of another
+value type (a `decimal`, a struct) is not modeled: a pattern that unboxes one is not translated (CSV1902, unboxing).
 
 **Frames.** `Spec.Modifies(W)`, Dafny's dynamic frames: `W` is an `ObjSet` (`ObjSet.Empty`, `ObjSet.Of(x)`, `.Add(x)`,
 `.Union(s)`, `.Contains(x)`), a `[Ref]bool`. Its procedure writes a field or an array's cell only of an object in `W`
@@ -988,10 +1133,69 @@ writes (an element map, a field map, or `$Alloc` when it allocates), and those o
 what the callee modifies is unknown. Allocation
 only grows: `free ensures (forall r: Ref :: old($Alloc[r]) ==> $Alloc[r])`. A field written only at objects allocated
 since the call began (a constructor's own object, or a new one's defaults) is unchanged at every other:
-`free ensures (forall o: Ref :: { $F.C.f[o] } old($Alloc[o]) ==> $F.C.f[o] == old($F.C.f[o]))`: a constructor's writes to its own
+`free ensures (forall o: Ref, f: Field :: { read($Heap, o, f) } $fs.3(f) && old($Alloc[o]) ==> read($Heap, o, f) == read(old($Heap), o, f))`: a constructor's writes to its own
 object aren't the caller's. Every such fact (this one, an `[Owned]` field's, `Spec.Modifies`'s, an atomic field's
-steps) has the map's read after the call as its trigger, as Dafny's frame axiom has `read($Heap, o, f)`: it is asked
-where the caller reads the field. Left to the solver, `$Alloc[o]` is a trigger too, and then every object known
+steps) is Dafny's frame condition, with the heap's read after the call as its trigger: it is asked where the caller
+reads a field.
+
+**A procedure's frame of the heap.** A procedure that may write a field modifies `$Heap`, and says what stays:
+- the heap follows the one it was called in, `free ensures $HeapSucc(old($Heap), $Heap)`;
+- of the fields it may write, each rule above (written only at new objects; an `[Owned]` field outside the views;
+  outside `Spec.Modifies`'s objects) is one line over the fields the rule is of, with the rule's guard on `o`:
+  `free ensures (forall o: Ref, f: Field :: { read($Heap, o, f) } $fs.3(f) && old($Alloc[o]) && !w[o] ==> read($Heap, o, f) == read(old($Heap), o, f))`;
+- every other field is as it was at every object, Dafny's frame condition (a location is unchanged unless it is one
+  the procedure may write): `!($fs.2(f) || $fs.3(f) || $fs.7(f)) ==> read($Heap, o, f) == read(old($Heap), o, f)`,
+  said with the rules' own sets and the set of the written fields no rule is of. A `Field` is not known to be one
+  of the program's constants, so "the fields it doesn't write" can't be a list of them: a function of the whole heap
+  (one an override may answer) is unchanged where every field is, and whether an arbitrary field is under a rule or
+  under this line is decided by the same predicates;
+- where a rule is of every field it writes, Dafny's object granularity too: `$Heap[o] == old($Heap)[o]` of each
+  such object, its fields all together, which is what two states that agree on an object are compared by.
+
+A set of fields is written out where it has a few (`f == $F.C.a || f == $F.C.b`), and named where it has many:
+`function $fs.7(f: Field): bool`, defined once by one axiom (`$fs.7(f) <==> f == ... || ...`), however many
+procedures write that set. So a frame's text is a few lines whatever the program's size.
+
+**A field at every object is no value**: there is no map of one field to copy, compare or assign. A statement that
+gives a field a value at every object (a context that saves its rows' keys) is Dafny's forall statement: the heap is
+kept (`$hv := $Heap`), havocked, assumed to follow the kept one with every other field as it was, and to have the field
+at each object as the statement says, read in the kept heap. Fields to be the same after a statement as before it (an
+entity's columns across an `await`, the columns an invariant reads across a call) are compared with a kept heap too:
+one local of type `Heap`, and one frame of it for the fields kept at every object, one for those kept at a set of
+objects, whatever the number of columns. So is what a constructor keeps across a call it makes before its object is
+handed to anyone (the object's fields are as in the heap before the call: `forall f :: S(f) ==> read($Heap, this, f) ==
+read(own$0, this, f)`): a local for each field, read before each call, was a read through the whole chain of writes
+at every call of a constructor of a hundred fields.
+
+```boogie
+ef$kept0 := $Heap;
+call $await$0(...);
+assume (forall o$k: Ref, f$k: Field :: { read($Heap, o$k, f$k) } $fs.3(f$k) ==> read($Heap, o$k, f$k) == read(ef$kept0, o$k, f$k));
+assume (forall o$k: Ref, f$k: Field :: { read($Heap, o$k, f$k) } $fs.4(f$k) && ef$unshared[o$k] ==> read($Heap, o$k, f$k) == read(ef$kept0, o$k, f$k));
+```
+
+**A function that reads fields takes the heap** (`h$Heap: Heap`, once, whatever fields it reads), and has Dafny's
+frame axiom, of the fields it reads (those of its body and contract, and of the functions it applies): in a heap that
+follows another and has those fields as they were, at every object, its value is what it was.
+
+```boogie
+axiom (forall ly: LayerType, h$Heap: Heap, this: Ref, g$Heap: Heap ::
+  { $IsHeapAnchor(h$Heap), $HeapSucc(h$Heap, g$Heap), f$C.Total(ly, g$Heap, this) }
+  $IsGoodHeap(h$Heap) && $IsGoodHeap(g$Heap) && $IsHeapAnchor(h$Heap) && $HeapSucc(h$Heap, g$Heap) ==>
+  (forall o: Ref, f: Field :: (f == $F.C.a || f == $F.C.b) ==> read(h$Heap, o, f) == read(g$Heap, o, f)) ==>
+  f$C.Total(ly, h$Heap, this) == f$C.Total(ly, g$Heap, this));
+```
+
+So a write of another field, or a call that writes none of them, leaves it as it was: what a function of the two
+fields' maps alone had by being applied to the same maps. One with `Spec.Reads` has the axiom of the objects too
+(two heaps that agree on those fields at the objects it reads).
+
+**What Boogie checked of a map for each field, the translation checks of the heap.** Boogie checks that a body
+assigns only the variables its header modifies, and that a function's axioms name only its parameters. The heap is
+one variable and one parameter, so of fields these are checked where the program is printed (`HeapErrors`): each
+write of a field in a body, and each call's callee's fields, are among those the procedure's header frames; each
+field a function's axioms read is one its frame axiom is of. One that fails is a translation error at its line, as a
+type error is: its method is not verified. Left to the solver, `$Alloc[o]` is a trigger too, and then every object known
 allocated has every field read, each read gives an object known allocated (the good heap below), and so on. A method without `Spec.Modifies` that writes only arrays it
 makes (`MayWriteHeap` infers it) leaves every array allocated before as it was (a free
 postcondition), and so may be called under a caller's `Spec.Modifies`. The same holds of any collection a method
@@ -999,13 +1203,16 @@ makes (`Heap.MadeHere`): a local that is only ever assigned an allocation (a new
 collection's constructor) or another such local holds an object no caller had, so a store through it, and a
 collection's member called only on such locals (`l.Add(x)` of `var l = new List<int>()`), is none of the
 procedure's writes at objects allocated before the call: the map is as it was at every one of those. Dafny's good heap: a reference in a field of an
-allocated object is to an allocated object (`free requires`, and `free ensures` of the fields a procedure modifies), so
+allocated object is to an allocated object (`$there.heap($Heap, $Alloc)`, the heap's `where` clause), so
 a new object is none of them.
 
 **Methods whose bodies don't translate.** A method whose contract translates but whose body doesn't is a procedure of
 its contract alone for its callers (as an abstract member is), so they are Boogie's still; it may write what the
 effects analysis (`FieldEffects`) says it and its callees write (any field, where that says so), and every array
 unless it writes none (`MayWriteHeap`); a constructor, the fields of the new object it sets too, at that object only.
+A lemma or a ghost method whose body isn't translated (`Arith.MulMonotone`, a `[Trusted]` lemma) modifies nothing: its
+call is erased, so the state after it is the state before it (Dafny's `$Heap == old($Heap)` of a lemma), and what was
+read of the state before the call, a function of it or a collection behind an interface, is what it is after.
 The analysis reads what the code does, which is more than the calls written in it. A constructor runs its class's
 initializers and then the constructor it chains to (`this(...)`, or `base(...)`, written or not), so what those set
 and write, it sets and writes; a primary constructor and one nobody wrote are their initializers and their base's
@@ -1034,9 +1241,9 @@ its own: a store writes the object it stores to (a field's, an array's cell); a 
 says it may (the objects of its `Spec.Modifies`, as a set over the arguments; nothing allocated before, where the
 callee writes a map only at the objects it makes); a delegate's call writes what its `$frame` holds, for any
 arguments, which is nothing where `Spec.ChangesNothing` is known of it. So the translation snapshots, on the way in,
-each map the loop writes (`s$`*h*`$F.C.f`, `s$`*h*`$E.T`, a collection's models) and what is allocated
-(`s$`*h*`$Alloc`), and assumes at the head, for each such map, that every object allocated then and outside those
-frames is as it was:
+the heap (`s$`*h*`$Heap`), each map the loop writes (`s$`*h*`$E.T`, a collection's models) and what is allocated
+(`s$`*h*`$Alloc`), and assumes at the head, for each such map and each field in the heap it writes, that every object
+allocated then and outside those frames is as it was:
 
 ```boogie
 assume (forall r: Ref :: { $F.$M.Size[r] } s$3$Alloc[r] && !(lambda r$: Ref :: r$ == l$ys)[r] &&
@@ -1045,8 +1252,19 @@ assume (forall r: Ref :: { $F.$M.Size[r] } s$3$Alloc[r] && !(lambda r$: Ref :: r
 
 Where the loop writes a map only by stores at objects it doesn't reassign (no call or delegate may write it, and no
 object made in the loop has it written), the same is said without a quantifier: the map is the entry's but for those
-rows, `assume $F.C.f == s$3$F.C.f[l$x := $F.C.f[l$x]];`. The solver then has nothing to satisfy when it refutes an
-inferred loop fact that doesn't hold.
+rows, `assume $F.$M.Size == s$3$F.$M.Size[l$x := $F.$M.Size[l$x]];`. The solver then has nothing to satisfy when it
+refutes an inferred loop fact that doesn't hold. Of a field in the heap it is the field at every object but those,
+`(forall r: Ref :: { read($Heap, r, $F.C.f) } r != l$x ==> read($Heap, r, $F.C.f) == read(s$3$Heap, r, $F.C.f))`.
+
+The heap is one variable, so Boogie forgets all of it at the head of a loop that writes any field. Dafny's loop
+frame gives the rest back: the fields the loop's body doesn't write, by its own statements or through what it calls
+(each callee writes what its header says), are what they were in the heap kept on entry, and the heap follows that
+one:
+
+```boogie
+assume (forall o: Ref, f: Field :: { read($Heap, o, f) } !(f == $F.C.n) ==> read($Heap, o, f) == read(s$3$Heap, o, f))
+    && $HeapSucc(s$3$Heap, $Heap);
+```
 
 A frame counts only where it is the same at every iteration: said of variables the loop doesn't assign, and reading
 no state. A store through a variable the loop assigns counts where the variable holds, whatever the path from the
@@ -1186,7 +1404,7 @@ CSV1001): a key is one it has, never null; a value isn't known. `Keys.Count` and
 `Values.Count` are its `Count`.
 
 Through their interfaces (`IList<T>`, `IReadOnlyList<T>`, `ICollection<T>`, `IReadOnlyCollection<T>`, and a set's,
-`IReadOnlySet<T>` and `ISet<T>`, whose `Contains` is the `HashSet`'s where it is one), a collection is
+`IReadOnlySet<T>` and `ISet<T>`, whose queries are state functions, below), a collection is
 a reference of one of three kinds: an array (`$arr`), a modeled collection (`$coll`: a `List`'s, or another's whose
 `Count` is `Size`), or anything else; a conversion from an array or a collection says which, and a value of an array's
 or a modeled collection's type is one wherever it comes from: one made, a parameter, a result, a field (its map's
@@ -1730,9 +1948,46 @@ stub a proof assumes is listed with the method. In a specification, `a ?? b` is 
 where it isn't null (a nullable value's value), and `a?.m` null where `a` is, else `m` of it (a value made a
 nullable one).
 
+**State functions.** A `[Pure]` stub of an instance member of an object the kernel has no model of (a library class
+that is no collection, a library's interface; not one the kernel reads itself, a collection interface's `Count` and
+indexer) is a function `lib$T.M(s: St, hidden: [Ref]int, this, args)`, applied to `$st(...)` and `$F.$M.Hidden`: Dafny's
+function without a body, of the heap. Its postconditions are its axioms, where its preconditions hold, with the state's
+maps read by their projections (`$st.$F.C.f(s)`). `$F.$M.Hidden` stands for the state of such objects, which no map of
+the program holds: it is not in `$st` (so a list interface's `$ocount` is not of it), a library call without a contract
+writes it at each such object it is handed (as it writes an unmodeled collection's `Version`), and a procedure of a
+stub's contract or of a body that isn't translated modifies it (not a lemma's or a ghost method's, which modifies
+nothing). No `Spec.Modifies` frame is of it, as none is of what a library call changes. One function and one procedure per construction of
+the type (`lib$IReadOnlySet<int>.Contains`), as for a collection's members, since a contract names the type's other
+state functions (`TryGetValue`'s, `ContainsKey` and the indexer). Where one modeled collection of the subset implements
+the interface at these type arguments (found by matching: `Dictionary<K, V>` for
+`IReadOnlyCollection<KeyValuePair<K, V>>`) and its member is a function of its models, an axiom links them:
+`$coll(this) ==> lib$I.M(s, hidden, this, args) == lib$C.M(models, this, args)`, Dafny's override axiom. A member
+that an implementation in the program gives without `[Pure]` is no function: a call of it is a library call.
+
+**Functions of the state.** A `[Pure]` member of the program that reads a state function, or a collection behind an
+interface, in its body or its contract is a function of the state, as Dafny's function that reads the heap takes the
+heap: it takes every map of the state (the arrays', each field's, each model's, and `$F.$M.Hidden`), so its axioms can
+name the state, `$st(h...)` of its parameters. So is one an override may answer (which reads what any of them might,
+and whose dispatch axiom equates it with each override's function, of the same maps), one with no definition whose
+declaration names such a collection, and one that calls a function of the state. Its body is its definition, of every
+state, and its postconditions are axioms, as any function's:
+`f$C.Has(ly, maps, this, x) == lib$IReadOnlySet<int>.Contains($st(maps), hidden, hSeen[this], x)`. An application gives it
+the maps as they are (all of them, whatever the application's procedure reads), or a call frame's snapshots of them in
+`old(...)`. Its value is the same until something is written. A member taken as a function for its body alone (no
+`[Pure]`) that reads through an interface is one of these too: `public bool HasRows => Rows.Count > 0;`.
+
 **Lifted arithmetic.** `+`, `-` and `*` of two nullable values of one integral type (`int? + int?`) are null where
 either is, else the operation of their values, checked as code's arithmetic is (the values 0 where either is null,
-which can't overflow). Static properties' getters and setters are methods, as instance ones are.
+which can't overflow). `&`, `|` and `^` of two `bool?` are three-valued (C# 12.13.5): `&` is false where either is
+false, `|` true where either is true, else null where either is null, else the values'. Static properties' getters
+and setters are methods, as instance ones are.
+
+**Compound assignment.** `x op= y` is `x := x op y`, as Dafny's and Boogie's frontends desugar it: one lowering of
+a binary operator applied to two operands (`Lowering.Operator`) serves the binary expression and the compound
+assignment, so every operator the one has (a `bool`'s `|`, a string's `+`, a lifted one, a decimal's, a
+`DateTime`'s, the program's own, a library's) the other has. The assignment's type is the operator's result
+converted to the target's (`byte += int` is checked, or wraps, at `byte`); one through a user-defined conversion
+isn't translated. As an expression it is assigned to a variable of its own first, which is its value.
 
 `this` that the flow graph captures before a later operand that branches (`M(a ?? b)`, the receiver taken before
 the argument) is `this` where it is read, in a constructor and anywhere else.
@@ -1863,7 +2118,8 @@ their procedures are verified (`/proc:`); with `--cache`, a method proved before
 Boogie ([Faster runs](running.md#faster-runs)). Each is first tried whole in a quarter of
 the time limit (at least 10 s). One that times out is verified once more an assertion at a time
 (`/vcsSplitOnEveryAssert`, for it alone, with the whole limit):
-a long one that is hard as a whole is often easy split (Base64's encoder, decoder and round trip, Utf8's decoder). A
+a long one that is hard as a whole is often easy split (a decoder with a dozen returns, each of which proves the
+whole postcondition: better written as a method for each part, as the samples' Base64 and Utf8 are). A
 method split proves all of is verified. A failure split finds is not yet one: Boogie reports the solver's unknown,
 where it gives up, as a failure, and split, without what it learned from the others, it gives up more (a correct loop
 invariant over `3 * k`, say). So such a method is verified whole once more, with four times the time: a failure that
@@ -1878,6 +2134,13 @@ only where Boogie said its procedure was correct.
 The solver is given the same input each time the same program is verified: Boogie emits the declarations in the
 program's order (`/normalizeDeclarationOrder:0`; its own order of them differs from one process to the next, and the
 solver's time with it, tenfold for a query it has to search). So a method that verifies, or fails, does so again.
+
+A procedure's proof has only the declarations it reaches (Boogie's `/prune`, as Dafny runs it): the functions and
+constants its body and contracts name, the axioms whose trigger's symbols are among them, and what those name in
+turn. An axiom with no trigger of its own (a constant's value, `sub(T#D, T#B)`) is reached from anything it mentions:
+the runner marks each `{:include_dep}` in the parsed program, so the text `--boogie-out` writes has no such
+attribute, and Boogie run on it with `/prune` would drop them. So a proof doesn't depend on what else the program
+declares: a lemma of arithmetic has no type table and no collection's axioms, in whatever program it is.
 
 At most two runs go at a time, sharing the cores, each on a thread pool of its own. A run that does nothing for five
 time limits (five minutes at least) has lost a solver's answer and is ended; a run that a solver ended (Boogie's fatal
