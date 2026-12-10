@@ -2515,11 +2515,13 @@ namespace CsVerify.Verifier.Boogie
             var seen = LinqMapTerm("int", "int");
             var j2 = Atom();
             var k = Atom();
-            LinqFact(Over(KLit.Zero, n, j2, Implies(Sel(first, j2), Over(KLit.Zero, j2, k, Not(same.At(k, j2))))), at);
+            // (both are of first, and used where first[j] is a term: left to the solver, the trigger is an element of
+            // the source, so the element the second names, seen[j], is one both are used of again, without end)
+            LinqFact(Over(KLit.Zero, n, j2, Implies(Sel(first, j2), Over(KLit.Zero, j2, k, Not(same.At(k, j2)))), trigger: new KExpr[] { Sel(first, j2) }), at);
             var j3 = Atom();
             // (each use of this names an element the solver hadn't, seen[j], of which every fact of the source's elements
             // is then an instance, this one too: used of the elements the program names and of few made from them, Late)
-            LinqFact(Over(KLit.Zero, n, j3, Implies(Not(Sel(first, j3)), AndAlso(Between(KLit.Zero, Sel(seen, j3), j3), same.At(Sel(seen, j3), j3))), weight: Late), at);
+            LinqFact(Over(KLit.Zero, n, j3, Implies(Not(Sel(first, j3)), AndAlso(Between(KLit.Zero, Sel(seen, j3), j3), same.At(Sel(seen, j3), j3))), trigger: new KExpr[] { Sel(first, j3) }, weight: Late), at);
             // (at a literal index of a sequence of literal length it is used at once: the one it names is before it, so
             // over a sequence written out the first occurrences are computed, as far as its length; the length named,
             // for the trigger)
