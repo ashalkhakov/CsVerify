@@ -291,8 +291,8 @@ A `virtual` property of an entity class that nothing overrides is as one that is
 column), unless the program references EF's proxies, whose lazy loading would load it where it's read. In a query's
 lambda, `Contains` of a list it captures through an interface (`IReadOnlyList<long>`) is SQL's `IN`, a value of the
 row not known. A selector that makes an object (an initializer of auto-properties, after a constructor that runs
-nothing) makes a new object of each row, its properties the row's values; one that makes a record's data value, that
-value. A tracked query's `Include` of a reference by a shadow foreign key loads null or one of the type's rows.
+only its class's initializers) makes a new object of each row, its properties the row's values; one that makes a
+record's data value, that value. A tracked query's `Include` of a reference by a shadow foreign key loads null or one of the type's rows.
 `EF.Property<T>(x, "Name")` is the column of that name: the class's property, or a shadow column's value, not known.
 A query filter the verifier doesn't read (of a type it doesn't have, say) says nothing of the rows, as one left
 out; the query is read all the same. The lambdas the model's builders take (`HasQueryFilter(x => ...)`,
@@ -357,7 +357,9 @@ where they are called, before other code runs, so what the caller says of an ent
 (`Spec.Requires(s.Id == 0)`) is still so. `AddRange` of a sequence is `Add` of each
 element: every one added, none null, and none of a key or alternate key value the context tracks or another element
 has (CSV1033), which keys still to be generated never are (`Spec.Forall(0, xs.Count, i => xs[i] != null && xs[i].Id == 0)`; elements a
-`Select` makes there, `xs.Select(x => new T { ... })`, are new, and what the initializer doesn't set is its default).
+`Select` makes there, `xs.Select(x => new T { ... })`, are new, and what the initializer doesn't set is what the class's
+own initializer gives it, `public string Text { get; set; } = "";`, or its default; a list made of them where it is
+given, `AddRange(xs.Select(...).ToList())`, is read as one a local holds).
 
 **Generated keys.** Which properties EF generates is its model's to say: a property of the key or of an alternate key
 with `ValueGenerated.OnAdd` that is no foreign key's (an integer or `Guid` key by convention, one with

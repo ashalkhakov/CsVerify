@@ -1275,8 +1275,8 @@ namespace CsVerify.Verifier.Boogie
         }
 
         /// <summary>The lambdas that make an object (MadeBy), by their bodies: what each makes.</summary>
-        private readonly Dictionary<IOperation, (IObjectCreationOperation made, List<(IPropertySymbol member, IOperation value)> members, IInvocationOperation through)> _makers =
-            new Dictionary<IOperation, (IObjectCreationOperation, List<(IPropertySymbol, IOperation)>, IInvocationOperation)>();
+        private readonly Dictionary<IOperation, (IObjectCreationOperation made, List<(ISymbol member, IOperation value)> members, IInvocationOperation through)> _makers =
+            new Dictionary<IOperation, (IObjectCreationOperation, List<(ISymbol, IOperation)>, IInvocationOperation)>();
 
         /// <summary>What is allocated once the objects made in the comprehension being read are (MadeOfEach); null where none was made.</summary>
         private KExpr _madeAllocated;
@@ -1289,10 +1289,10 @@ namespace CsVerify.Verifier.Boogie
         /// lambda's applications are being checked, at an arbitrary element on a path of its own, the lambda's own
         /// procedure makes the object: here it is some object.
         /// </summary>
-        private KExpr MadeOfEach(IObjectCreationOperation made, List<(IPropertySymbol member, IOperation value)> members, IInvocationOperation through)
+        private KExpr MadeOfEach(IObjectCreationOperation made, List<(ISymbol member, IOperation value)> members, IInvocationOperation through)
         {
             var at = made.Syntax;
-            KExpr Value(IOperation v) => through != null ? WithInlined(through, null, _ => Spec(v, null)) : Spec(v, null);
+            KExpr Value(IOperation v) => InItsFile(v, () => through != null ? WithInlined(through, null, _ => Spec(v, null)) : Spec(v, null));
             if (_checking > 0 || _side > 0)
             {
                 var some = Declare("t$" + _temps++, made.Type);
@@ -1322,10 +1322,10 @@ namespace CsVerify.Verifier.Boogie
             foreach (var (member, value) in members)
             {
                 _p.AddField(member.OriginalDefinition);
-                ShapeFact(Eq(Column(member, one), Value(value)), at);
+                ShapeFact(Eq(Member(member, one), Value(value)), at);
             }
-            // (a constructor that runs nothing: each field the initializer doesn't set is its type's default)
-            if (!(made.Initializer == null && PositionalRecord(made.Constructor)) && RunsNothing(made.Type.BaseType))
+            // (a constructor that runs only initializers: each field that has none, and the object's sets nothing, is its type's default)
+            if (!(made.Initializer == null && PositionalRecord(made.Constructor)))
             {
                 foreach (var f in InstanceFields(made.Type).Where(f => !IsTypeParameter(FieldType(f)) && !members.Any(m => SymbolEqualityComparer.Default.Equals(m.member.OriginalDefinition, f))))
                 {

@@ -318,10 +318,12 @@ calling only `[Pure]` members: `x => x > k`, `s => s.Length == 3`) is inlined as
 sequence with no match, `ElementAt` past the end) is reported (CSV1001). The lambda's own obligations are checked where
 the member's definition applies it, of the element it is given there: in `xs.Where(t => t.Owner != null)
 .Select(t => t.Owner!.Value)`, the selector's `t` passed the filter. A lambda that makes an object
-(`x => new Dto { V = x }`, a constructor that runs nothing and an initializer of auto-properties) makes a new object
+(`x => new Dto { V = x }`, a constructor that runs only its class's initializers, each a function, and an initializer
+of auto-properties) makes a new object
 of each element it is applied to, in any member read so: `Select`, a `Zip`'s or a `Join`'s result selector, a
 `Select` inside a `SelectMany`'s lambda. The objects are different, none is one there was before, and each has the
-values the lambda gave it. With another lambda, or another source, the call is a library call as before.
+values the lambda gave it; a member it doesn't set has its own initializer's value (`public int Kind { get; set; } = 3;`),
+or its default. With another lambda, or another source, the call is a library call as before.
 
 A lambda may ask a collection (`x => known.Contains(x)`, `x => names.ContainsKey(x)`: a function of the collection
 and the value) and may state a precondition (`x => { Spec.Requires(x > 0); return 10 / x; }`), which is checked

@@ -566,7 +566,7 @@ namespace CsVerify.Verifier.Boogie
                         _nestedReads++;
                         break;
                     case IAssignmentOperation _: case IIncrementOrDecrementOperation _: case IObjectCreationOperation _: case IArrayCreationOperation _:
-                    case IAnonymousFunctionOperation _: case IAwaitOperation _:
+                    case ICollectionExpressionOperation _: case IAnonymousFunctionOperation _: case IAwaitOperation _:
                         return false;
                     case IInvocationOperation defined when _nestedReads > 0 && DefinitionOf(defined.TargetMethod) is IMethodSymbol definition && Readable(definition):
                         _nestedReads++;
@@ -853,12 +853,12 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>
         /// A selector that makes an object of a class: a positional record's constructor of values, or a constructor
-        /// that runs nothing with an initializer setting auto-properties to values; each value pure, of the lambda's
-        /// parameter. Written in the lambda, or in a method of the program the lambda (or a method group) calls and
-        /// does nothing else, read as its body (InlinedBody). The creation, the parameter, each property with its
-        /// value, and that call; else null.
+        /// that runs only its class's initializers (InitializersRun) with an initializer setting auto-properties to
+        /// values; each value pure, the object initializer's of the lambda's parameter. Written in the lambda, or in a
+        /// method of the program the lambda (or a method group) calls and does nothing else, read as its body
+        /// (InlinedBody). The creation, the parameter, each member with its value, and that call; else null.
         /// </summary>
-        private (IObjectCreationOperation made, IParameterSymbol p, List<(IPropertySymbol member, IOperation value)> members, IInvocationOperation through)? MadeSelector(IOperation arg) =>
+        private (IObjectCreationOperation made, IParameterSymbol p, List<(ISymbol member, IOperation value)> members, IInvocationOperation through)? MadeSelector(IOperation arg) =>
             GivenLambda(arg) is { Symbol.Parameters: [var p] } fn && MadeBy(fn) is var (made, members, through) ? (made, p, members, through) : null;
 
         /// <summary>The lambda an argument is: written there, held by a variable, a query clause's, or a method group's.</summary>
@@ -867,8 +867,11 @@ namespace CsVerify.Verifier.Boogie
             : Unconverted(arg) is IAnonymousFunctionOperation quoted ? quoted
             : Unconverted(arg) is IFlowAnonymousFunctionOperation fq ? LambdaBySymbol(fq) : null;
 
-        /// <summary>The object a lambda makes (MadeSelector's, of any parameters): the creation, each property with its value, and the call it is made through.</summary>
-        private (IObjectCreationOperation made, List<(IPropertySymbol member, IOperation value)> members, IInvocationOperation through)? MadeBy(IAnonymousFunctionOperation fn)
+        /// <summary>
+        /// The object a lambda makes (MadeSelector's, of any parameters): the creation, each member with its value (what
+        /// the object's initializer sets it to; else what its own initializer does), and the call it is made through.
+        /// </summary>
+        private (IObjectCreationOperation made, List<(ISymbol member, IOperation value)> members, IInvocationOperation through)? MadeBy(IAnonymousFunctionOperation fn)
         {
             if (fn == null || fn.Body.Operations.Length != 1 || fn.Body.Operations[0] is not IReturnOperation { ReturnedValue: { } body })
             {
@@ -886,7 +889,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 return null;
             }
-            var members = new List<(IPropertySymbol, IOperation)>();
+            var members = new List<(ISymbol member, IOperation value)>();
             if (oc.Initializer == null && PositionalRecord(ctor))
             {
                 // (a property the kernel keeps, its value; one it doesn't, a value of the record's own, nothing said of it)
@@ -898,10 +901,7 @@ namespace CsVerify.Verifier.Boogie
                     }
                 }
             }
-            else if (ctor.Parameters.Length == 0 && (ctor.IsImplicitlyDeclared ||
-                     ctor.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is Microsoft.CodeAnalysis.CSharp.Syntax.ConstructorDeclarationSyntax { Body.Statements.Count: 0, Initializer: null }) &&
-                     !oc.Type.GetMembers().Any(m => m.DeclaringSyntaxReferences.Any(r => r.GetSyntax() is Microsoft.CodeAnalysis.CSharp.Syntax.PropertyDeclarationSyntax { Initializer: not null } or
-                                                                                           Microsoft.CodeAnalysis.CSharp.Syntax.VariableDeclaratorSyntax { Initializer: not null })))
+            else if (ctor.Parameters.Length == 0 && InitializersRun((INamedTypeSymbol)oc.Type) is { } run)
             {
                 // (with an initializer, or none: new Cell())
                 foreach (var init in oc.Initializer?.Initializers ?? System.Collections.Immutable.ImmutableArray<IOperation>.Empty)
@@ -911,6 +911,19 @@ namespace CsVerify.Verifier.Boogie
                         return null;
                     }
                     members.Add((ip, v));
+                }
+                // (a member's own initializer runs first: its value, where the object's initializer sets nothing else;
+                // of a member the kernel doesn't keep, only that it is a function)
+                foreach (var (member, own) in run)
+                {
+                    if (IsField(member) && !members.Any(m => SymbolEqualityComparer.Default.Equals(m.member.OriginalDefinition, member.OriginalDefinition)))
+                    {
+                        members.Add((member, own));
+                    }
+                    else if (!InItsFile(own, () => Pure(own, null, 0)))
+                    {
+                        return null;
+                    }
                 }
             }
             else
@@ -922,8 +935,8 @@ namespace CsVerify.Verifier.Boogie
             _quietCalls += _inDatabase == 0 ? 1 : 0;
             try
             {
-                var read = members.Select(m => m.Item2).Concat(locals.Select(x => x.value)).Concat(through?.Arguments.Select(a => a.Value) ?? Enumerable.Empty<IOperation>());
-                if (!read.All(v => Pure(v, null, 0)))
+                var read = members.Select(m => m.value).Concat(locals.Select(x => x.value)).Concat(through?.Arguments.Select(a => a.Value) ?? Enumerable.Empty<IOperation>());
+                if (!read.All(v => InItsFile(v, () => Pure(v, null, 0))))
                 {
                     return null;
                 }
@@ -935,28 +948,58 @@ namespace CsVerify.Verifier.Boogie
             return (oc, members, through);
         }
 
-        /// <summary>Do the constructors of a class and of its bases, each without parameters, run nothing: no body, no initializer of a member?</summary>
-        private static bool RunsNothing(INamedTypeSymbol t)
+        /// <summary>
+        /// What a class's constructor without parameters runs, where it and its bases' run only their classes'
+        /// initializers (each one nobody wrote, or empty; a library's base runs nothing of the program's): each member
+        /// that has an initializer, with its value. Null where one of them runs more.
+        /// </summary>
+        private List<(ISymbol member, IOperation value)> InitializersRun(INamedTypeSymbol type)
         {
-            for (; t != null && t.SpecialType != SpecialType.System_Object; t = t.BaseType)
+            var run = new List<(ISymbol, IOperation)>();
+            for (var t = type.OriginalDefinition; t != null && t.SpecialType != SpecialType.System_Object && t.DeclaringSyntaxReferences.Length > 0; t = t.BaseType?.OriginalDefinition)
             {
                 var ctor = t.InstanceConstructors.FirstOrDefault(c => c.Parameters.Length == 0);
-                if (ctor == null || t.DeclaringSyntaxReferences.Length == 0 ||
-                    !(ctor.IsImplicitlyDeclared || ctor.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is Microsoft.CodeAnalysis.CSharp.Syntax.ConstructorDeclarationSyntax { Body.Statements.Count: 0, Initializer: null }) ||
-                    t.GetMembers().Any(m => m.DeclaringSyntaxReferences.Any(r => r.GetSyntax() is Microsoft.CodeAnalysis.CSharp.Syntax.PropertyDeclarationSyntax { Initializer: not null } or
-                                                                                 Microsoft.CodeAnalysis.CSharp.Syntax.VariableDeclaratorSyntax { Initializer: not null })))
+                if (ctor == null || !(ctor.IsImplicitlyDeclared ||
+                    ctor.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is Microsoft.CodeAnalysis.CSharp.Syntax.ConstructorDeclarationSyntax { Body.Statements.Count: 0, Initializer: null }))
                 {
-                    return false;
+                    return null;
+                }
+                foreach (var (member, init) in FieldEffects.Initializers(t).Where(x => !IsLockObject(x.member)))
+                {
+                    var tree = init.SyntaxTree == _model.SyntaxTree ? _model : KernelTypes.TreeModel?.Invoke(init.SyntaxTree) ?? _model.Compilation.GetSemanticModel(init.SyntaxTree);
+                    if (tree.GetOperation(init) is not ISymbolInitializerOperation { Value: { } value })
+                    {
+                        return null;
+                    }
+                    run.Add((member.OriginalDefinition, value));
                 }
             }
-            return true;
+            return run;
         }
+
+        /// <summary>An operation read with its own file's model: an initializer's value, of a class declared in another file.</summary>
+        private T InItsFile<T>(IOperation op, Func<T> read)
+        {
+            var model = _model;
+            try
+            {
+                _model = op.Syntax.SyntaxTree == model.SyntaxTree ? model : KernelTypes.TreeModel?.Invoke(op.Syntax.SyntaxTree) ?? model.Compilation.GetSemanticModel(op.Syntax.SyntaxTree);
+                return read();
+            }
+            finally
+            {
+                _model = model;
+            }
+        }
+
+        /// <summary>A member of an object: its field.</summary>
+        private KExpr Member(ISymbol member, KExpr o) => new KField { Field = member.OriginalDefinition, Instance = o, OnThis = false, At = _decl, InstanceAt = _decl };
 
         /// <summary>
         /// Select's new objects (MadeSelector): one of each element, different, none allocated before and each allocated
         /// now, its properties the values of its element.
         /// </summary>
-        private LSeq MadeSequence(LSeq src, IObjectCreationOperation made, IParameterSymbol p, List<(IPropertySymbol member, IOperation value)> members, IInvocationOperation through, SyntaxNode at)
+        private LSeq MadeSequence(LSeq src, IObjectCreationOperation made, IParameterSymbol p, List<(ISymbol member, IOperation value)> members, IInvocationOperation through, SyntaxNode at)
         {
             // (a library's call of scalars in a value: it may throw where the elements are made)
             if (_inDatabase == 0 && (members.Any(m => HasQuietCalls(m.value, 0)) || through != null && HasQuietCalls(through, 0)))
@@ -977,10 +1020,10 @@ namespace CsVerify.Verifier.Boogie
             {
                 _p.AddField(m.OriginalDefinition);
                 var j = Atom();
-                ShapeFact(Over(KLit.Zero, n, j, Eq(Column(m, Sel(objs, j)), Apply((v, p, null), src.Elem.At(j), j, through))), at);
+                ShapeFact(Over(KLit.Zero, n, j, Eq(Member(m, Sel(objs, j)), InItsFile(v, () => Apply((v, p, null), src.Elem.At(j), j, through)))), at);
             }
-            // (a constructor that runs nothing: each field the initializer doesn't set is its type's default)
-            if (!(made.Initializer == null && PositionalRecord(made.Constructor)) && RunsNothing(made.Type.BaseType))
+            // (a constructor that runs only initializers: each field that has none, and the object's sets nothing, is its type's default)
+            if (!(made.Initializer == null && PositionalRecord(made.Constructor)))
             {
                 foreach (var f in InstanceFields(made.Type).Where(f => !IsTypeParameter(FieldType(f)) && !members.Any(m => SymbolEqualityComparer.Default.Equals(m.member.OriginalDefinition, f))))
                 {
@@ -1229,7 +1272,8 @@ namespace CsVerify.Verifier.Boogie
             {
                 return compiled;
             }
-            if (src is IInvocationOperation q && (IsEnumerableCall(q.TargetMethod) || IsQueryableMethod(q.TargetMethod)))
+            // (one that gives a collection, ToList's: no query but a value, made here and read below as any list is)
+            if (src is IInvocationOperation q && (IsEnumerableCall(q.TargetMethod) || IsQueryableMethod(q.TargetMethod)) && !(IsArray(src.Type) || IsCollection(src.Type)))
             {
                 return Query(q);
             }

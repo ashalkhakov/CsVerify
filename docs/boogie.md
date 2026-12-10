@@ -624,14 +624,20 @@ source, in `Sum`'s "every partial sum is in range") is read once, before the ind
 would be one of each index.
 
 **Objects made for each element.** A lambda whose body makes an object (`MadeBy`: a positional record's
-constructor, or a constructor that runs nothing with an initializer of auto-properties, each value pure) is read as
-any lambda the reader applies, and where it is applied under bound indices it gives a map of objects, one of each
+constructor, or a constructor that runs only initializers with an initializer of auto-properties, each value pure) is
+read as any lambda the reader applies, and where it is applied under bound indices it gives a map of objects, one of each
 (`MadeOfEach`): not null, not allocated before, each the object of its indices alone (a map from an object back to
 each index), with the properties the lambda gives them, of that element. What is allocated afterwards is what was
 and these objects, written once the comprehension has been read (`MadeAreAllocated`); two lambdas' objects, and
 two readings', are apart because each is made outside what the one before it allocated. Where a lambda's
 applications are checked, at an arbitrary element on a path of its own, the lambda's own procedure makes the
-object, so what its body must show is shown of the element it was given. The hand-written case for `Select` is a
+object, so what its body must show is shown of the element it was given. A constructor that runs only initializers
+(`InitializersRun`) is one nobody wrote, or an empty one, of the class and of each base the program declares, as
+`ImplicitConstructor` reads it where the object is made by a statement: a member the object's initializer doesn't
+set is its own initializer's value where it has one, and its type's default where it has none. Each such value is
+a function (`Pure`), so a class with an initializer that makes an object (`= new List<T>()`, `= []`), or with a
+constructor that has a body, isn't read so: its lambda is a delegate the library calls, which may change anything
+and gives elements nothing is known of. The hand-written case for `Select` is a
 database query's only.
 
 **Groups and sequences as values.** A group (`IGrouping`, Boogie's `int`) is a value with a key, a length and

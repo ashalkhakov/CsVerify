@@ -3057,6 +3057,57 @@ public sealed class Seeder
         }
 
         [Fact]
+        public void AddRange_OfElementsASelectMakes_LeavesEveryGeneratedKeyUnset()
+        {
+            // PR 150's comment of 2026-12-10: an entity whose class has an initializer (Text = """") is one a Select makes
+            // too: what the object's initializer doesn't set is its own initializer's value or its default, so a key
+            // the database generates (an alternate key too, a Guid with a default) is still to be generated. A list
+            // made of the sequence where it is given is read as one held by a local is
+            const string seeder = @"using Microsoft.EntityFrameworkCore.Metadata.Builders;
+public class Voucher { public long Id { get; set; } public Guid Reference { get; set; } public string Text { get; set; } = """"; }
+public sealed class VoucherConfiguration : IEntityTypeConfiguration<Voucher>
+{
+    public void Configure(EntityTypeBuilder<Voucher> builder)
+    {
+        builder.HasKey(x => x.Id);
+        builder.HasAlternateKey(x => x.Reference);
+        builder.Property(x => x.Reference).HasDefaultValueSql(""NEWID()"");
+    }
+}
+public sealed class Store : DbContext
+{
+    public DbSet<Voucher> Vouchers { get; set; } = null!;
+    protected override void OnModelCreating(ModelBuilder b) => b.ApplyConfiguration(new VoucherConfiguration());
+}
+public sealed class Seeder
+{
+    private readonly Store store;
+    public Seeder(Store store) => this.store = store;
+    public async Task Later(List<string> texts)
+    {
+        var rows = texts.Select(t => new Voucher { Text = t });
+        await store.Vouchers.AddRangeAsync(rows);
+    }
+    public void Now(List<string> texts) => store.Vouchers.AddRange(texts.Select(t => new Voucher { Text = t }));
+    public void OfInts(List<int> values) => store.Vouchers.AddRange(values.Select(v => new Voucher()));
+    public void OfAList(List<string> texts) => store.Vouchers.AddRange(texts.Select(t => new Voucher { Text = t }).ToList());
+    public void One(string text) => store.Vouchers.Add(new Voucher { Text = text });
+    public void Referenced(List<Guid> references) => store.Vouchers.AddRange(references.Select(r => new Voucher { Reference = r }));
+}";
+            var r = VerifyEf(seeder);
+            foreach (var ok in new[] { "Later", "Now", "OfInts", "OfAList", "One" })
+            {
+                Assert.True(r.Errors(ok).Length == 0, r.Explain(ok));
+            }
+            Assert.Equal(new[] { "CSV1033" }, r.Errors("Referenced"));
+            // (each is read, not left out: no "is not verified")
+            foreach (var read in new[] { "Later", "Now", "OfInts", "OfAList", "Referenced" })
+            {
+                Assert.DoesNotContain(r.Methods.Single(m => m.Name.EndsWith("." + read)).Diagnostics, d => d.Id == "CSV1902");
+            }
+        }
+
+        [Fact]
         public void AFilteredUniqueIndex_CountsWhereTheQueryMeetsItsFilter()
         {
             // #137, AB: a unique index is one among the rows its filter keeps, so it fixes a row for a query whose rows

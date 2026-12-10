@@ -404,6 +404,60 @@ public static class M
         }
 
         [Fact]
+        public void AnObjectALambdaMakes_HasWhatItsClassesInitializersGiveIt()
+        {
+            // (a constructor nobody wrote runs its class's initializers, and its base's: a member the object's
+            // initializer doesn't set is its own initializer's value, where that is a function, else its default. A
+            // class whose initializer makes an object, or whose base's constructor has a body, isn't read so: the
+            // lambda is some code, and nothing is known of what it gives or leaves)
+            var r = Harness.Verify(@"using System.Collections.Generic; using System.Linq;
+public class Tagged { public int Kind { get; set; } = 3; public string Name { get; set; } = """"; }
+public sealed class Item : Tagged { public int V { get; set; } public int Weight { get; set; } = 2 * 5; public int W { get; set; } private readonly object gate = new object(); }
+public sealed class Bag { public int V { get; set; } public List<int> Items { get; } = new List<int>(); }
+public class Counted { public static int Made; public Counted() { Made = 1; } }
+public sealed class Tally : Counted { public int V { get; set; } }
+public static class I
+{
+    public static void Values(List<int> xs)
+    {
+        Spec.Requires(xs.Count == 2 && xs[0] == 4);
+        var items = xs.Select(x => new Item { V = x }).ToList();
+        Spec.Assert(items[0].V == 4 && items[0].Kind == 3 && items[1].Weight == 10 && items[1].W == 0 && items[0].Name != null);
+    }
+    public static void Set(List<int> xs)
+    {
+        Spec.Requires(xs.Count == 1);
+        var items = xs.Select(x => new Item { V = x, Kind = 8 }).ToList();
+        Spec.Assert(items[0].Kind == 8 && items[0].Weight == 10);
+    }
+    public static void NotItsDefault(List<int> xs)
+    {
+        Spec.Requires(xs.Count == 1);
+        var items = xs.Select(x => new Item { V = x }).ToList();
+        Spec.Assert(items[0].Kind == 0);
+    }
+    public static int First(List<int> xs) { Spec.Requires(xs.Count > 0); Spec.Ensures<int>(v => v == 3); return xs.Select(x => new Item { V = x }).First().Kind; }
+    public static void MakesMore(List<int> xs)
+    {
+        Spec.Requires(xs.Count == 1 && xs[0] == 4);
+        var bags = xs.Select(x => new Bag { V = x }).ToList();
+        Spec.Assert(bags.Count != 1 || bags[0] == null || bags[0].V == 4);
+    }
+    public static void RunsABody(List<int> xs)
+    {
+        Spec.Requires(xs.Count == 1);
+        int made = Counted.Made;
+        var ts = xs.Select(x => new Tally { V = x }).ToList();
+        Spec.Assert(Counted.Made == made);
+    }
+}");
+            Verifies(r, "I.Values", "I.Set", "I.First");
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("I.NotItsDefault"));
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("I.MakesMore"));
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("I.RunsABody"));
+        }
+
+        [Fact]
         public void AnOuterJoinsLambda_IsCheckedOnThePairsItIsGiven()
         {
             // (LeftJoin's and RightJoin's definitions: each element with its matches, or with default where it has
