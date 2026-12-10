@@ -403,6 +403,54 @@ public static class M
             Assert.Equal(new[] { "CSV1004" }, r.Errors("M.Same"));
         }
 
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void AnObjectALambdaMakes_OfAClassOfAReferencedProject_HasItsInitializersWhereItsSourceIsGiven(bool sources)
+        {
+            // (the class is another project's: with its sources (--project-reference) its initializers are read, in
+            // their own compilation's files; of its assembly alone nothing is known of what its constructor does)
+            var r = Harness.VerifyWithLibrary(@"using System.Collections.Generic;
+namespace Lib
+{
+    public abstract class Named { public string Name { get; set; } = """"; }
+    public sealed class Sack : Named
+    {
+        public int V { get; set; }
+        public int Kind { get; set; } = 7;
+        public List<int> Items { get; } = new();
+    }
+    public static class Maps { public static Sack ToSack(int x, int kind) => new Sack { V = x, Kind = kind }; }
+}", @"using System.Collections.Generic;
+using System.Linq;
+using Lib;
+public static class I
+{
+    public static void Made(List<int> xs)
+    {
+        Spec.Requires(xs.Count == 2 && xs[0] == 4);
+        var sacks = xs.Select(x => new Sack { V = x }).ToList();
+        Spec.Assert(sacks[0].V == 4);
+        Spec.Assert(sacks[0].Kind == 7 && sacks[0].Name == """" && sacks[0].Items.Count == 0 && sacks[0].Items != sacks[1].Items);
+    }
+    public static void Mapped(List<int> xs, int kind)
+    {
+        Spec.Requires(xs.Count == 1 && xs[0] == 4);
+        int k = kind;
+        var sacks = xs.Select(x => Maps.ToSack(x, k)).ToList();
+        Spec.Assert(sacks[0].V == 4 && sacks[0].Kind == kind && sacks[0].Name == """");
+    }
+}", sources);
+            if (sources)
+            {
+                Verifies(r, "I.Made", "I.Mapped");
+            }
+            else
+            {
+                Assert.NotEmpty(r.Errors("I.Made"));
+            }
+        }
+
         [Fact]
         public void AnObjectALambdaMakes_HasWhatItsClassesInitializersGiveIt()
         {
