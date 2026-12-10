@@ -79,8 +79,17 @@ public static class P
         for (int i = 0; i < n; i++) { Spec.Invariant(k.X == 5); s.Step(); }
     }
     public static void NotVacuous(IStep s, Cell k) { Spec.Assert(false); }
+    // (a local that isn't nullable is not null where a loop forgets it, and of its class too)
+    public static Open Last(Open first, Open[] more)
+    {
+        Spec.Requires(Spec.Forall(0, more.Length, i => more[i] != null));
+        Open last = first;
+        for (int i = 0; i < more.Length; i++) { last.Y = i; last = more[i]; }
+        last.Y = 0;
+        return last;
+    }
 }");
-            foreach (var good in new[] { "P.Sealed", "P.Fields", "P.Results", "P.Elements", "P.Unrelated", "P.InALoop", "Counting.Step", "Holder.Get" })
+            foreach (var good in new[] { "P.Sealed", "P.Fields", "P.Results", "P.Elements", "P.Unrelated", "P.InALoop", "P.Last", "Counting.Step", "Holder.Get" })
             {
                 Assert.True(r.Errors(good).Length == 0, r.Explain(good));
             }

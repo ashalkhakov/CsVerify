@@ -1680,7 +1680,9 @@ namespace CsVerify.Verifier.Boogie
             foreach (var a in all)
             {
                 Line($"axiom $tnamed({TypeConst(a)});");
-                foreach (var b in all.Where(b => !SymbolEqualityComparer.Default.Equals(a, b) && DerivesFromOrImplements(a, b)))
+                // (the named types it derives from: found from its own bases and interfaces, not by asking each type)
+                foreach (var b in Supertypes(a).Where(below.ContainsKey).Where(b => !SymbolEqualityComparer.Default.Equals(a, b))
+                             .Distinct(SymbolEqualityComparer.Default).Cast<ITypeSymbol>().OrderBy(TypeConst, System.StringComparer.Ordinal).ToList())
                 {
                     below[b].Add(a);
                     Line($"axiom sub({TypeConst(a)}, {TypeConst(b)});");
@@ -1710,22 +1712,23 @@ namespace CsVerify.Verifier.Boogie
                 ITypeSymbol above = null;
                 for (var c = (a as INamedTypeSymbol)?.BaseType; c != null && above == null; c = c.BaseType)
                 {
-                    above = all.FirstOrDefault(x => SymbolEqualityComparer.Default.Equals(x, c.OriginalDefinition));
+                    above = below.ContainsKey(c.OriginalDefinition) ? c.OriginalDefinition : null;
                 }
                 Line($"axiom (forall t: Ty :: {{ sub(t, {TypeConst(a)}) }} sub(t, {TypeConst(a)}) ==> $under({(above == null ? "T$top" : TypeConst(above))}, t) == {TypeConst(a)});");
             }
         }
 
-        private bool DerivesFromOrImplements(ITypeSymbol a, ITypeSymbol b)
+        /// <summary>The definitions of a type's base classes and of all its interfaces.</summary>
+        private static IEnumerable<ITypeSymbol> Supertypes(ITypeSymbol a)
         {
             for (var c = (a as INamedTypeSymbol)?.BaseType; c != null; c = c.BaseType)
             {
-                if (SymbolEqualityComparer.Default.Equals(c.OriginalDefinition, b.OriginalDefinition))
-                {
-                    return true;
-                }
+                yield return c.OriginalDefinition;
             }
-            return a.AllInterfaces.Any(i => SymbolEqualityComparer.Default.Equals(i.OriginalDefinition, b.OriginalDefinition));
+            foreach (var i in a.AllInterfaces)
+            {
+                yield return i.OriginalDefinition;
+            }
         }
 
         /// <summary>
@@ -2652,12 +2655,15 @@ namespace CsVerify.Verifier.Boogie
                 // (a set with members of known kinds: stated where it has any, so that a proof with none has no quantifier of it)
                 // (of each context, where it is a map of such sets)
                 var member = l.Raw == "[Ref][Ref]bool" ? $"{l.Name}[c$w][o$w]" : $"{l.Name}[o$w]";
-                Line(l.Raw != null && l.Among is { Count: > 0 } ? $"  var {l.Name}: {l.Raw} where (forall {(l.Raw == "[Ref][Ref]bool" ? "c$w: Ref, " : "")}o$w: Ref :: {{ {member} }} {member} ==> {string.Join(" || ", l.Among.Select(f => Apply(f, "o$w")))});" :
-                     l.Raw != null ? $"  var {l.Name}: {l.Raw};" :
-                     l.Type != null && Ranges(new MVar(l.Name), l.Type, cx).Concat(GuidsOf(l, cx)).ToList() is { Count: > 0 } ranges ? $"  var {l.Name}: {TypeOf(l.Type)} where {string.Join(" && ", ranges)};" :
-                     l.Symbol is { } and not IParameterSymbol && (IsData(l.Type) || IsGhost(l.Type) && IsData(GhostOf(l.Type))) && _caseTags != null ? $"  var {l.Name}: Ref where {ByTag(MathTypes.OfType(new MVar(l.Name), l.Type), cx)};" :
-                     l.Symbol is { } and not IParameterSymbol && IsNullable(l.Type) && NotNullable(l.Type) && TypeOf(l.Type) == "Ref" ? $"  var {l.Name}: Ref where {l.Name} != null;" :
-                     $"  var {l.Name}: {TypeOf(l.Type)};");
+                var declared = l.Raw != null && l.Among is { Count: > 0 } ? $"  var {l.Name}: {l.Raw} where (forall {(l.Raw == "[Ref][Ref]bool" ? "c$w: Ref, " : "")}o$w: Ref :: {{ {member} }} {member} ==> {string.Join(" || ", l.Among.Select(f => Apply(f, "o$w")))})" :
+                     l.Raw != null ? $"  var {l.Name}: {l.Raw}" :
+                     l.Type != null && Ranges(new MVar(l.Name), l.Type, cx, instance: false).Concat(GuidsOf(l, cx)).ToList() is { Count: > 0 } ranges ? $"  var {l.Name}: {TypeOf(l.Type)} where {string.Join(" && ", ranges)}" :
+                     l.Symbol is { } and not IParameterSymbol && (IsData(l.Type) || IsGhost(l.Type) && IsData(GhostOf(l.Type))) && _caseTags != null ? $"  var {l.Name}: Ref where {ByTag(MathTypes.OfType(new MVar(l.Name), l.Type), cx)}" :
+                     l.Symbol is { } and not IParameterSymbol && IsNullable(l.Type) && NotNullable(l.Type) && TypeOf(l.Type) == "Ref" ? $"  var {l.Name}: Ref where {l.Name} != null" :
+                     $"  var {l.Name}: {TypeOf(l.Type)}";
+                // (and an instance of its static type, or null: with whichever of those it has)
+                var typed = l.Raw == null && l.Type != null && StaticType(new MVar(l.Name), l.Type) is MExpr ofType ? E(ofType, cx) : null;
+                Line(declared + (typed == null ? "" : (declared.Contains(" where ") ? " && " : " where ") + typed) + ";");
             }
             foreach (var x in ins)
             {

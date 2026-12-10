@@ -507,7 +507,12 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         public static bool WrittenByEf(string map) =>
             KernelTypes.MapOf(map) is { Kind: MapKind.Tracker } ||
-            KernelTypes.Ef != null && KernelTypes.Ef.Entities.SelectMany(e => GeneratedProperties(e).Concat(e.RowVersions.Where(IsField))).Any(p => FieldMap(p.OriginalDefinition) == map);
+            KernelTypes.Ef != null && GivenByTheDatabase.GetValue(KernelTypes.Ef, model => new HashSet<string>(
+                model.Entities.SelectMany(e => GeneratedProperties(e).Concat(e.RowVersions.Where(IsField))).Select(p => FieldMap(p.OriginalDefinition)), System.StringComparer.Ordinal)).Contains(map);
+
+        /// <summary>The maps of the columns the database gives a row saved, of a model: read from it once (it is asked of every map of every procedure printed).</summary>
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<EfModel, HashSet<string>> GivenByTheDatabase =
+            new System.Runtime.CompilerServices.ConditionalWeakTable<EfModel, HashSet<string>>();
 
         /// <summary>The properties of an entity's keys that EF generates, each once (as the entity has them: of its type, where its class is generic).</summary>
         private static IEnumerable<IPropertySymbol> GeneratedProperties(EfModel.Entity e) =>
