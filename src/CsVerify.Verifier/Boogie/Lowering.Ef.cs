@@ -1022,7 +1022,13 @@ namespace CsVerify.Verifier.Boogie
             return kept;
         }
 
-        private readonly Dictionary<IPropertySymbol, bool> _writtenOnlyWhenMade = new Dictionary<IPropertySymbol, bool>(SymbolEqualityComparer.Default);
+        /// <summary>
+        /// Of a program, by type: the properties the type's code writes outside its constructors. A fact of the program,
+        /// found once: asked again by each method at each await, with the type's bodies bound again each time, it was
+        /// most of the time a program of many entities took to translate.
+        /// </summary>
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Compilation, System.Collections.Concurrent.ConcurrentDictionary<INamedTypeSymbol, HashSet<ISymbol>>> _writtenLater =
+            new System.Runtime.CompilerServices.ConditionalWeakTable<Compilation, System.Collections.Concurrent.ConcurrentDictionary<INamedTypeSymbol, HashSet<ISymbol>>>();
 
         /// <summary>
         /// Does no code write the property once its object is made? Without a setter or with an init one; or with a private
@@ -1030,41 +1036,56 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         private bool WrittenOnlyWhenMade(IPropertySymbol p)
         {
-            if (_writtenOnlyWhenMade.TryGetValue(p, out var known))
-            {
-                return known;
-            }
-            bool result;
             if (p.IsStatic || p.DeclaringSyntaxReferences.Length == 0)
             {
-                result = false;
+                return false;
             }
-            else if (p.SetMethod == null || p.SetMethod.IsInitOnly)
+            if (p.SetMethod == null || p.SetMethod.IsInitOnly)
             {
-                result = true;
+                return true;
             }
-            else if (p.SetMethod.DeclaredAccessibility != Accessibility.Private)
+            if (p.SetMethod.DeclaredAccessibility != Accessibility.Private)
             {
-                result = false;
+                return false;
             }
-            else
+            var compilation = _model.Compilation;
+            var later = _writtenLater.GetValue(compilation, _ => new System.Collections.Concurrent.ConcurrentDictionary<INamedTypeSymbol, HashSet<ISymbol>>(SymbolEqualityComparer.Default))
+                .GetOrAdd(p.ContainingType, t => WrittenOutsideItsConstructors(t, compilation));
+            return !later.Contains(p);
+        }
+
+        /// <summary>The type's properties that its code writes elsewhere than in a constructor of it, of the object made.</summary>
+        private static HashSet<ISymbol> WrittenOutsideItsConstructors(INamedTypeSymbol type, Compilation compilation)
+        {
+            var later = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+            var names = type.GetMembers().OfType<IPropertySymbol>().Select(p => p.Name).ToHashSet();
+            foreach (var r in type.DeclaringSyntaxReferences)
             {
-                result = true;
-                foreach (var r in p.ContainingType.DeclaringSyntaxReferences)
+                var node = r.GetSyntax();
+                SemanticModel model = null;
+                foreach (var target in node.DescendantNodes().Select(Written).Where(x => x != null))
                 {
-                    var node = r.GetSyntax();
-                    var model = _model.Compilation.ModelOf(node.SyntaxTree);
-                    foreach (var target in node.DescendantNodes().Select(Written).Where(x => x != null))
+                    // (a write of a property names it: of anything else, no symbol is asked for)
+                    var name = target switch
                     {
-                        if (SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(target).Symbol?.OriginalDefinition, p) && !InOwnConstructor(target, p.ContainingType, model))
-                        {
-                            result = false;
-                        }
+                        Microsoft.CodeAnalysis.CSharp.Syntax.IdentifierNameSyntax i => i.Identifier.Text,
+                        Microsoft.CodeAnalysis.CSharp.Syntax.MemberAccessExpressionSyntax m => m.Name.Identifier.Text,
+                        Microsoft.CodeAnalysis.CSharp.Syntax.MemberBindingExpressionSyntax m => m.Name.Identifier.Text,
+                        _ => null,
+                    };
+                    if (name == null || !names.Contains(name))
+                    {
+                        continue;
+                    }
+                    model ??= compilation.ModelOf(node.SyntaxTree);
+                    if (model.GetSymbolInfo(target).Symbol?.OriginalDefinition is IPropertySymbol written && SymbolEqualityComparer.Default.Equals(written.ContainingType, type) &&
+                        !InOwnConstructor(target, type, model))
+                    {
+                        later.Add(written);
                     }
                 }
             }
-            _writtenOnlyWhenMade[p] = result;
-            return result;
+            return later;
         }
 
         /// <summary>What a node writes: an assignment's target, an increment's operand, a ref or out argument; else null.</summary>

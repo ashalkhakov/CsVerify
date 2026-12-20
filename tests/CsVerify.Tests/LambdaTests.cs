@@ -472,5 +472,62 @@ public static class P
 }", overflow: false);
             Assert.Equal(new[] { "CSV1002" }, r.Errors("P.Counting"));
         }
+
+        /// <summary>
+        /// An anonymous type with a member that may be null is one type where a query makes it and where a lambda takes
+        /// it: its symbol shows the member with its ? in one place and without in the other, and a type constant named
+        /// by that was two names, one of them not declared (the lambda was then not verified, and the program
+        /// translated again without it).
+        /// </summary>
+        [Fact]
+        public void AnAnonymousTypeWithANullableMember_IsOneType_WhereItIsMadeAndWhereALambdaTakesIt()
+        {
+            var r = Harness.Verify(@"
+#nullable enable
+using System.Collections.Generic;
+using System.Linq;
+public sealed class Label { public string Text = """"; }
+public struct Row { public long Id; public Label? Tag; }
+public sealed record Summary(long Id, string? Tag);
+public static class P
+{
+    public static List<Summary> Of(List<Row> rows) =>
+        (from p in rows
+         where p.Id > 0
+         select new { p.Id, p.Tag })
+        .ToList()
+        .Select(p => new Summary(p.Id, p.Tag?.Text))
+        .ToList();
+}", overflow: false);
+            Assert.All(r.Methods, m => Assert.True(!m.NotVerified && !m.Diagnostics.Any(d => d.IsError), m.Name + ": " + string.Join("; ", m.Diagnostics.Select(d => d.Id + " " + d.Message))));
+        }
+
+        /// <summary>
+        /// Two methods of one name and the same parameter types are two procedures where C# tells them apart: by the
+        /// number of their type parameters, and by a parameter taken by reference.
+        /// </summary>
+        [Fact]
+        public void Overloads_ThatDifferByTypeParametersOrByReference_AreTwoProcedures()
+        {
+            var r = Harness.Verify(@"
+#nullable enable
+using CsVerify;
+public class Outcome
+{
+    public static Outcome Failure(int kind, string message = """") { Spec.Ensures<Outcome>(o => o != null); return new Outcome(); }
+    public static Outcome<T> Failure<T>(int kind, string message = """") { Spec.Ensures<Outcome<T>>(o => o != null); return new Outcome<T>(); }
+    public static void Swap(int a, int b) { }
+    public static void Swap(ref int a, ref int b) { Spec.Ensures(a == Spec.Old(b) && b == Spec.Old(a)); (a, b) = (b, a); }
+}
+public class Outcome<T> : Outcome { }
+public static class P
+{
+    public static Outcome Plain() { Spec.Ensures<Outcome>(o => o != null); return Outcome.Failure(1); }
+    public static Outcome<int> Typed() { Spec.Ensures<Outcome<int>>(o => o != null); return Outcome.Failure<int>(1); }
+    public static int Swapped() { Spec.Ensures<int>(x => x == 2); int x = 1, y = 2; Outcome.Swap(x, y); Outcome.Swap(ref x, ref y); return x; }
+}", overflow: false);
+            Assert.Equal(7, r.Methods.Count);
+            Assert.All(r.Methods, m => Assert.True(!m.NotVerified && !m.Diagnostics.Any(d => d.IsError), m.Name + ": " + string.Join("; ", m.Diagnostics.Select(d => d.Id + " " + d.Message))));
+        }
     }
 }

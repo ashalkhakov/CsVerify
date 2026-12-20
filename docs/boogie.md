@@ -1065,7 +1065,9 @@ or a delegate) have the exceptions' `dtype` and `sub`: `o is C` is `o != null &&
 sub(dtype(o), T#C)`; `new C(...)` is exactly a C (`dtype(o) == T#C`). A reference is null or an instance of its static type, Dafny's
 `$Is` of every variable, field and result: `this`, a parameter (`free requires`), a `ref` or `out` one and a result
 (`free ensures`) and a local (`where`, so wherever it is forgotten: a loop's head) each
-have `v == null || sub(dtype(v), T#C)` (`MathTypes.OfClass`, with the type's other facts in the printer's `Ranges`).
+have `v == null || sub(dtype(v), T#C)` (`MathTypes.OfClass`, with the type's other facts in the printer's `Ranges`). A type's
+constant is named by the type as C# shows it without the `?` of a reference that may be null: an anonymous type with
+such a member is shown with the `?` where a query makes it and without it where a lambda takes it, and it is one type.
 A field's value and an array's element have it where code reads them (`Lowering.Read`: the value in a temporary, the
 fact assumed of it). Not on the field's map: a `where` of every object's field is asked of every field term the
 solver has, at each entry, call and loop head, and a program of a thousand methods took two and a half times as long

@@ -843,7 +843,15 @@ namespace CsVerify.Verifier.Boogie
         }
 
         /// <summary>An exception type's constant (Ty).</summary>
-        public static string TypeConst(ITypeSymbol t) => "T#" + Ident(t.OriginalDefinition.ToDisplayString());
+        public static string TypeConst(ITypeSymbol t) => "T#" + Ident(t.OriginalDefinition.ToDisplayString(Unannotated));
+
+        /// <summary>
+        /// A type as C# shows it, without the ? of a reference that may be null: string? and string are one type, and an
+        /// anonymous type with a member of either is one type too, though its symbol where it is made and where a
+        /// lambda takes it show the member differently.
+        /// </summary>
+        private static readonly SymbolDisplayFormat Unannotated = SymbolDisplayFormat.CSharpErrorMessageFormat.WithMiscellaneousOptions(
+            SymbolDisplayFormat.CSharpErrorMessageFormat.MiscellaneousOptions & ~SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
 
         /// <summary>What may be null: a reference or a string.</summary>
         public static bool IsNullable(ITypeSymbol t) => IsGhost(t) ? IsNullable(GhostOf(t)) : IsRef(t) || IsString(t) || IsException(t) || IsDelegate(t) || IsData(t) || IsNullableValue(t) || IsEfFactory(t) || IsEfTransaction(t) || IsQueryHandle(t);
@@ -2012,8 +2020,14 @@ namespace CsVerify.Verifier.Boogie
             return new KOp("wrap", e, Number(lo), Number(BigInteger.Pow(2, Widths[Sp(t)].bits)));
         }
 
+        /// <summary>
+        /// A method's procedure: named by what C# tells its overloads apart by, its type, its name, the number of its type
+        /// parameters and its parameters' types, each by value or by reference (M(int) and M&lt;T&gt;(int) are two methods,
+        /// and so are M(int) and M(ref int)).
+        /// </summary>
         public static string Name(IMethodSymbol m) =>
-            Ident(m.ContainingType.ToDisplayString() + "." + (IsNested(m) ? "nested$" + m.Locations.FirstOrDefault()?.SourceSpan.Start : m.Name) + "$" + string.Join("$", m.Parameters.Select(p => p.Type.ToDisplayString())));
+            Ident(m.ContainingType.ToDisplayString() + "." + (IsNested(m) ? "nested$" + m.Locations.FirstOrDefault()?.SourceSpan.Start : m.Name) + (m.Arity > 0 ? "`" + m.Arity : "") + "$" +
+                  string.Join("$", m.Parameters.Select(p => (p.RefKind == RefKind.None ? "" : "ref ") + p.Type.ToDisplayString())));
 
         /// <summary>A query clause's own parameter: the object its previous clause made, or the group of group ... into g (never null).</summary>
         /// <summary>A parameter of a value converter's lambda (HasConversion): EF never gives it null.</summary>
