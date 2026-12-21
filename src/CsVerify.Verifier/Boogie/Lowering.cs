@@ -206,6 +206,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 Captures(_graph);
             }
+            RefuseStaticDispatch();
             // (a data type's member: this is one of its cases, which the program declares)
             if (_p.HasThis && IsData(_m.ContainingType))
             {

@@ -992,6 +992,13 @@ override only of the program's members, an abstract member's contract from its c
   implementation inherits their contracts as an override does. A member that returns a task is awaited as an async
   method of the program is: a call of it, its contract of the task's result, other code running meanwhile (what the
   method doesn't hold is forgotten, its confined objects kept);
+- an interface's `static abstract` member is no procedure: an implementation inherits nothing of it (a class's static
+  method is verified and called by its own contract), so no contract holds of every implementation. A body that uses
+  one through a type parameter is refused (`Lowering.RefuseStaticDispatch`, CSV1902); to its callers it is its
+  contract, and modifies everything (`Engine.IsOverridable`). A `[Pure]` one is no function either: a function's
+  arguments leave out the type argument that chose the implementation, so `F<A>()` and `F<B>()` would be equal. An
+  implementation of a static member that has a contract is refused too, as it isn't checked against it (CSV1018 and
+  the inherited postconditions are an instance member's);
 - a property with code (or an abstract or an interface one) is its accessors: a read calls its getter, a write its
   setter; a `[Pure]` one is a function;
 - **expression functions** (SPARK's): a getter, a method or an operator whose body is one expression with no effects

@@ -1629,11 +1629,12 @@ namespace CsVerify.Verifier.Boogie
         public static bool IsDisposal(ITypeSymbol t) => t?.ToDisplayString() is "System.IDisposable" or "System.IAsyncDisposable";
 
         /// <summary>
-        /// An interface's member of the subset: abstract, not static, none of CsVerify's attributes but [Pure] and
+        /// An interface's member of the subset: abstract (a static one too, whose uses through a type parameter are
+        /// refused, Lowering.StaticMembers), none of CsVerify's attributes but [Pure] and
         /// [RunsConcurrently] (its task runs alongside its caller, which the concurrency checks see).
         /// </summary>
         private static bool InterfaceMemberOfTheSubset(ISymbol m) =>
-            m.IsAbstract && !m.IsStatic && !m.GetAttributes().Any(a => a.AttributeClass?.ContainingNamespace?.ToDisplayString() == SpecSymbols.Namespace && a.AttributeClass.Name is not ("RunsConcurrentlyAttribute" or "PureAttribute"));
+            m.IsAbstract && !m.GetAttributes().Any(a => a.AttributeClass?.ContainingNamespace?.ToDisplayString() == SpecSymbols.Namespace && a.AttributeClass.Name is not ("RunsConcurrentlyAttribute" or "PureAttribute"));
 
         /// <summary>
         /// A property computed by code (or an abstract or an interface one, specified by its contract): its getter and

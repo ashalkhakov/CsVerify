@@ -968,10 +968,13 @@ namespace CsVerify.Verifier
         /// <summary>What these files are compiled to: a program where one has top-level statements (a library has none, CS8805), else a library.</summary>
         internal static OutputKind OutputOf(IEnumerable<SyntaxTree> trees) => trees.Any(HasTopLevelCode) ? OutputKind.ConsoleApplication : OutputKind.DynamicallyLinkedLibrary;
 
-        /// <summary>A member whose body is not known at the call: virtual, abstract, an interface member (not sealed).</summary>
+        /// <summary>
+        /// A member whose body is not known at the call: virtual, abstract, an interface member (not sealed); a static one
+        /// only where it is an interface's, abstract or virtual, called through a type parameter.
+        /// </summary>
         internal static bool IsOverridable(IMethodSymbol m) =>
             (m.IsVirtual || m.IsAbstract || m.IsOverride || m.ContainingType?.TypeKind == TypeKind.Interface) &&
-            !m.IsSealed && m.ContainingType?.IsSealed != true && !m.IsStatic;
+            !m.IsSealed && m.ContainingType?.IsSealed != true && (!m.IsStatic || Boogie.Lowering.IsStaticInterfaceMember(m));
 
         public static VerificationResult VerifyFiles(IEnumerable<string> paths, VerifierOptions options) =>
             VerifySources(paths.Select(p => (p, File.ReadAllText(p))), options);
