@@ -127,8 +127,20 @@ namespace CsVerify.Verifier
         /// </summary>
         public IReadOnlyCollection<string> Causes = Array.Empty<string>();
 
-        public override string ToString() =>
-            $"{Span.Path}({Span.StartLinePosition.Line + 1},{Span.StartLinePosition.Character + 1}): {(IsError ? "error" : "warning")} {Id}: {Message}";
+        public override string ToString() => Format(withEnd: false);
+
+        /// <summary>
+        /// The diagnostic in MSBuild's canonical format, on one line: MSBuild reads its tools' output line by line, and
+        /// a message that quotes a call written on several lines would be cut at the first. With its end,
+        /// file(line,col,endLine,endCol), an IDE can underline all of the code it is about.
+        /// </summary>
+        public string Format(bool withEnd)
+        {
+            var (start, end) = (Span.StartLinePosition, Span.EndLinePosition);
+            var position = $"{start.Line + 1},{start.Character + 1}" + (withEnd ? $",{end.Line + 1},{end.Character + 1}" : "");
+            var message = System.Text.RegularExpressions.Regex.Replace(Message, @"\s*[\r\n]\s*", " ");
+            return $"{Span.Path}({position}): {(IsError ? "error" : "warning")} {Id}: {message}";
+        }
     }
 
     public sealed class MethodResult

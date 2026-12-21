@@ -2,8 +2,8 @@
   <!--
     Runs the CsVerify verifier after Build when CsVerifyEnabled is true:
       dotnet build -p:CsVerifyEnabled=true
-    Its diagnostics use the canonical "file(line,col): error CSVnnnn: ..." format, so MSBuild and IDEs (and CI
-    systems reading MSBuild's output) list them like compiler errors. Extra arguments go in CsVerifyArgs.
+    Its diagnostics use the canonical "file(line,col,endLine,endCol): error CSVnnnn: ..." format, so MSBuild and IDEs
+    (and CI systems reading MSBuild's output) list them like compiler errors. Extra arguments go in CsVerifyArgs.
 
     The verifier is the csverify.dll next to this file's directory (a build of src/CsVerify.Verifier), or else the
     dotnet-csverify tool (this file comes with the CsVerify package): install it as a local or global tool
@@ -139,7 +139,24 @@
   <Target Name="CsVerify" AfterTargets="Build" DependsOnTargets="_CsVerifyInputs"
           Condition="'$(CsVerifyEnabled)' == 'true' and '$(IsTestProject)' != 'true' and '$(CsVerifyExclude)' != 'true'"
           Inputs="$(IntermediateOutputPath)csverify.inputs" Outputs="$(IntermediateOutputPath)csverify.stamp">
-    <Exec Command="$(_CsVerifyRun)" />
+    <Exec Command="$(_CsVerifyRun)" EnvironmentVariables="CSVERIFY_ERROR_END=1" IgnoreExitCode="true" ConsoleToMSBuild="true">
+      <Output TaskParameter="ExitCode" PropertyName="_CsVerifyExitCode" />
+      <Output TaskParameter="ConsoleOutput" ItemName="_CsVerifyOutput" />
+    </Exec>
+    <PropertyGroup>
+      <_CsVerifyOutputText>@(_CsVerifyOutput, ' ')</_CsVerifyOutputText>
+      <!-- (-1 is MSBuild's own, for a run that succeeded but whose warnings are errors: warnaserror) -->
+      <_CsVerifyLocated Condition="$(_CsVerifyOutputText.Contains(': error CS')) or '$(_CsVerifyExitCode)' == '-1'">true</_CsVerifyLocated>
+      <_CsVerifyHint Condition="!$(_CsVerifyOutputText.Contains('csverify: '))"> (install the tool: dotnet tool install dotnet-csverify)</_CsVerifyHint>
+    </PropertyGroup>
+    <!-- a failed run fails this target, and so what comes after the build (a pack, the projects that reference this one).
+         Not by Exec's own error, "exited with code 1", which says nothing: the verifier's errors are at their places in
+         the code; and where there are none (the tool isn't installed, no Z3, an unknown option), what it wrote says
+         why, which MSBuild doesn't take for an error -->
+    <Error Condition="'$(_CsVerifyExitCode)' != '0' and '$(_CsVerifyLocated)' == 'true'" Code="CSV1000" File="$(MSBuildProjectFullPath)"
+           Text="$(MSBuildProjectName) is not verified: the verifier's other errors say where in the code" />
+    <Error Condition="'$(_CsVerifyExitCode)' != '0'" Code="CSV1000" File="$(MSBuildProjectFullPath)"
+           Text="$(MSBuildProjectName) is not verified: '$(CsVerifyCommand)' failed with exit code $(_CsVerifyExitCode)$(_CsVerifyHint): $(_CsVerifyOutputText)" />
     <Touch Files="$(IntermediateOutputPath)csverify.stamp" AlwaysCreate="true" />
   </Target>
 
@@ -192,7 +209,21 @@
     <PropertyGroup>
       <_CsVerifyCheckedOption Condition="'$(CsVerifyChecked)' == 'true'">--checked</_CsVerifyCheckedOption>
     </PropertyGroup>
-    <Exec Command="$(CsVerifyCommand) erase $(_CsVerifyCheckedOption) --out &quot;$(CsVerifyErasedDir).&quot; @&quot;$(IntermediateOutputPath)csverify-erase.rsp&quot;" />
+    <Exec Command="$(CsVerifyCommand) erase $(_CsVerifyCheckedOption) --out &quot;$(CsVerifyErasedDir).&quot; @&quot;$(IntermediateOutputPath)csverify-erase.rsp&quot;"
+          EnvironmentVariables="CSVERIFY_ERROR_END=1" IgnoreExitCode="true" ConsoleToMSBuild="true">
+      <Output TaskParameter="ExitCode" PropertyName="_CsVerifyEraseExitCode" />
+      <Output TaskParameter="ConsoleOutput" ItemName="_CsVerifyEraseOutput" />
+    </Exec>
+    <PropertyGroup>
+      <_CsVerifyEraseOutputText>@(_CsVerifyEraseOutput, ' ')</_CsVerifyEraseOutputText>
+      <_CsVerifyEraseLocated Condition="$(_CsVerifyEraseOutputText.Contains(': error CS')) or '$(_CsVerifyEraseExitCode)' == '-1'">true</_CsVerifyEraseLocated>
+      <_CsVerifyEraseHint Condition="!$(_CsVerifyEraseOutputText.Contains('csverify: '))"> (install the tool: dotnet tool install dotnet-csverify)</_CsVerifyEraseHint>
+    </PropertyGroup>
+    <!-- (as the CsVerify target's) -->
+    <Error Condition="'$(_CsVerifyEraseExitCode)' != '0' and '$(_CsVerifyEraseLocated)' == 'true'" Code="CSV1000" File="$(MSBuildProjectFullPath)"
+           Text="$(MSBuildProjectName)'s proofs are not erased: csverify's other errors say where in the code" />
+    <Error Condition="'$(_CsVerifyEraseExitCode)' != '0'" Code="CSV1000" File="$(MSBuildProjectFullPath)"
+           Text="$(MSBuildProjectName)'s proofs are not erased: '$(CsVerifyCommand)' failed with exit code $(_CsVerifyEraseExitCode)$(_CsVerifyEraseHint): $(_CsVerifyEraseOutputText)" />
     <ItemGroup>
       <Compile Remove="@(Compile)" />
       <Compile Include="$(CsVerifyErasedDir)**/*.cs" />

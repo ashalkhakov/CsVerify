@@ -62,6 +62,12 @@ options:
 
        csverify erase --out <dir> ...   writes the program with every proof erased (csverify erase -h)";
 
+        /// <summary>
+        /// Whether diagnostics are printed with the end of the code they are about: the MSBuild targets ask for it. (By
+        /// the environment, not an option: the package's targets may run an older tool, which would refuse the option)
+        /// </summary>
+        private static bool WithEnds => Environment.GetEnvironmentVariable("CSVERIFY_ERROR_END") == "1";
+
         /// <summary>The colours the console had when the run began (Windows, where they are the console's own state).</summary>
         private static (ConsoleColor text, ConsoleColor back)? _colors;
 
@@ -144,7 +150,7 @@ options:
                 RestoreColors();
                 foreach (var d in result.Diagnostics)
                 {
-                    Console.WriteLine(d);
+                    Console.WriteLine(d.Format(WithEnds));
                 }
                 if (given.Verbose)
                 {
@@ -385,7 +391,7 @@ run on the program and on the erased one (what they generate is not written: the
                 }
                 foreach (var d in result.Errors)
                 {
-                    Console.WriteLine(d);
+                    Console.WriteLine(d.Format(WithEnds));
                 }
                 Console.WriteLine(result.Success
                     ? $"csverify erase: {result.Files.Count} files written to {outDir}; the {(checkedBuild ? "checked" : "erased")} program compiles"
