@@ -2560,6 +2560,9 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>A running value's map (Running), before its recurrence is said (Recurs).</summary>
         private KExpr RunningLayers(string type) => LinqMapTerm(type, "int", "LayerType");
 
+        /// <summary>The map of layers a running value's read is of.</summary>
+        private static KExpr CountLayers(KExpr read) => ((KOp)read).Args[0];
+
         /// <summary>A running value at an index and a layer: one read of both.</summary>
         private static KExpr At(KExpr layers, KExpr index, KExpr layer) => new KOp("sel2", layers, index, layer);
 
@@ -2635,6 +2638,13 @@ namespace CsVerify.Verifier.Boogie
             ShapeFact(Over(KLit.Zero, Plus(n, KLit.One), j3, AndAlso(Le(KLit.Zero, c(j3)), Le(c(j3), j3))), at);
             var j = Atom();
             LinqFact(Over(KLit.Zero, n, j, Implies(keep.At(j), Eq(Sel(ix, c(j)), j))), at);
+            // (over a sequence written out, whose indices are literals (Recurs): where each match lands, said at the layer
+            // its count is computed at, so that the element at a literal place is the source's there)
+            var j4 = Atom();
+            var fly = "ly$" + _atoms++;
+            var placed = At(CountLayers(c(j4)), j4, new KOp("$LS", new KVar(fly)));
+            LinqFact(KQuant.BlockWith(j4.Name, "int", KQuant.Over(true, fly, "LayerType", null,
+                Implies(AndAlso(Between(KLit.Zero, j4, n), keep.At(j4)), Eq(Sel(ix, placed), j4)), new KExpr[] { new KOp("$pattern", placed, Literal(j4)) })), at);
             var i2 = Atom();
             LinqFact(Over(KLit.Zero, c(n), i2, AndAlso(AndAlso(Between(KLit.Zero, Sel(ix, i2), n), keep.At(Sel(ix, i2))), Eq(c(Sel(ix, i2)), i2))), at);
             // (of a tracked query's, known only where the context tracked none: each match is one of the source's
@@ -3014,7 +3024,9 @@ namespace CsVerify.Verifier.Boogie
                     }
                     return rv;
                 }
-                case "Max" or "Min" when args.Count <= 2 && IsIntegral(callType):
+                // (a date's or a time's ticks too, which its order is; a query's in the database, of dates: not every
+                // provider orders a column of times)
+                case "Max" or "Min" when args.Count <= 2 && (IsIntegral(callType) || IsOpaqueTicks(callType) && (_inDatabase == 0 || callType.Name is "DateTime" or "DateOnly")):
                 {
                     var s = MappedSequence(args, call, callType);
                     CheckPrecondition(Gt(s.Length, KLit.Zero), "Q.Count(source) > 0", at, name);
@@ -3080,7 +3092,7 @@ namespace CsVerify.Verifier.Boogie
                     {
                         CheckPrecondition(Gt(s.Length, KLit.Zero), "Q.Count(source) > 0", at, name);
                     }
-                    var count = new KOp("$fp.ofReal64", new KOp("$toreal", s.Length));
+                    var count = FloatOfInteger(s.Length, Range(SpecialType.System_Int32), "64", inSpec: false);
                     if (s.Type.SpecialType == SpecialType.System_Double)
                     {
                         var (acc, _) = Running("float53e11", KLit.Zero, FloatLiteral(0.0, callType), s.Length, (added, j) => new KOp("$fp.add64", added, s.Elem.At(j)), at);
@@ -3092,7 +3104,7 @@ namespace CsVerify.Verifier.Boogie
                     }
                     // (an integer average: summed as long, exactly, then divided as doubles)
                     var (sum, _) = Running("int", KLit.Zero, KLit.Zero, s.Length, (added, j2) => Plus(added, s.Elem.At(j2)), at);
-                    return LinqValue(new KOp("$fp.div64", new KOp("$fp.ofReal64", new KOp("$toreal", sum(s.Length))), count), callType, at);
+                    return LinqValue(new KOp("$fp.div64", FloatOfInteger(sum(s.Length), Range(SpecialType.System_Int64), "64", inSpec: false), count), callType, at);
                 }
                 // (a fold over an accumulator that is no scalar, a string built up: its step runs once for each element,
                 // changes nothing and takes whatever it is given; what the fold gives isn't known, but of its type)

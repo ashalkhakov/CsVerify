@@ -1051,8 +1051,8 @@ public static class P
         var mixed = new List<Animal> { new Dog(3), new Cat(), new Dog(0) };
         var dogs = mixed.OfType<Dog>().ToList();
         Spec.Assert(dogs.Count == 2);
-        Spec.Assert(dogs[0] == mixed[0] && dogs[1] == mixed[2]);
         Spec.Assert(dogs[1].Age == 0);
+        Spec.Assert(dogs[0] == mixed[0] && dogs[1] == mixed[2]);
     }
     public static void NoCatIsADog()
     {

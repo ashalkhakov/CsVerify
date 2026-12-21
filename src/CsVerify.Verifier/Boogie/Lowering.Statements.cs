@@ -659,6 +659,9 @@ namespace CsVerify.Verifier.Boogie
                 // (EF's Entry(o).State = s, of a state known here: no value to read)
                 case ISimpleAssignmentOperation efs when efs.Value.ConstantValue.HasValue && efs.Value.ConstantValue.Value is int && TrackerAssign(efs.Target, null):
                     return;
+                // (EF's Entry(o).CurrentValues["P"] = v: v as it is, before it is boxed)
+                case ISimpleAssignmentOperation named when _failed != null && NamedValueAssign(named):
+                    return;
                 case ISimpleAssignmentOperation rb when rb.IsRef && rb.Target is ILocalReferenceOperation { Local: { RefKind: not RefKind.None } rbl }:
                     BindRef(rbl, rb.Value, rb.Syntax);
                     return;

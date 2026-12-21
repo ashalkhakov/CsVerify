@@ -153,7 +153,7 @@ namespace CsVerify.Analyzers
         /// <summary>EF's DbContext.Entry and an entry's Property: an entry read, as the verifier models them (Lowering.EfEntries).</summary>
         private static bool EntryRead(IMethodSymbol m) =>
             m.Name == "Entry" && m.ContainingType?.ToDisplayString() == "Microsoft.EntityFrameworkCore.DbContext" ||
-            m.Name == "Property" && m.ContainingType is { Name: "EntityEntry" } t && t.ContainingNamespace?.ToDisplayString() == "Microsoft.EntityFrameworkCore.ChangeTracking";
+            (m.Name == "Property" && m.ContainingType is { Name: "EntityEntry" } || m.Name == "GetValue" && m.ContainingType is { Name: "PropertyValues" }) && m.ContainingType is { } t && t.ContainingNamespace?.ToDisplayString() == "Microsoft.EntityFrameworkCore.ChangeTracking";
 
         private static void CheckAllocation(OperationAnalysisContext context)
         {

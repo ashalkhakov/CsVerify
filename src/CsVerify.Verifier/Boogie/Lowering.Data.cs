@@ -629,6 +629,10 @@ namespace CsVerify.Verifier.Boogie
                 case { } vo when vo.OperatorMethod != null && vo.OperatorMethod.IsImplicitlyDeclared && vo.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals &&
                                               IsValueObject(vo.OperatorMethod.ContainingType) && !OwnEquals(vo.OperatorMethod.ContainingType):
                     return ValueObjectEquality(vo, mode);
+                // (a record others may derive from, or that derives from one: by its fields and its run-time type)
+                case { } ro when ro.OperatorMethod != null && ro.OperatorMethod.IsImplicitlyDeclared && ro.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals &&
+                                              IsObjectRecord(ro.OperatorMethod.ContainingType):
+                    return ObjectRecordEquality(ro, mode);
                 // (where its own Equals decides: the same object, or the left one's Equals of the right, a function)
                 case { } ve when ve.OperatorMethod != null && ve.OperatorMethod.IsImplicitlyDeclared && ve.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals &&
                                               IsValueObject(ve.OperatorMethod.ContainingType) && OwnEquals(ve.OperatorMethod.ContainingType):
@@ -1297,6 +1301,127 @@ namespace CsVerify.Verifier.Boogie
                 : OrElse(Eq(l, r), AndAlso(AndAlso(NotNull(l), NotNull(r)), FieldsEqual(l, r, eq.OperatorMethod.ContainingType, eq.Syntax, 0)));
             return eq.OperatorKind == BinaryOperatorKind.Equals ? same : Not(same);
         }
+
+        /// <summary>A record class of the program's that is an object, and not a sealed one of no base (IsValueObject).</summary>
+        private static bool IsObjectRecord(ITypeSymbol t) =>
+            t is INamedTypeSymbol { TypeKind: TypeKind.Class, IsRecord: true } n && n.DeclaringSyntaxReferences.Length > 0 && !IsData(n) && !IsValueObject(n) && IsClass(n);
+
+        /// <summary>Does a record write part of its equality itself: an Equals, or the EqualityContract it goes by?</summary>
+        private static bool OwnEquality(INamedTypeSymbol t) =>
+            OwnEquals(t) || t.GetMembers("EqualityContract").Any(m => !m.IsImplicitlyDeclared);
+
+        /// <summary>
+        /// A record's synthesized == where its objects may be of a derived record: the same reference; or neither null,
+        /// both of one run-time type, each field equal by EqualityComparer&lt;T&gt;.Default, and what a derived one adds
+        /// equal too. That much is known of two of exactly this type; of two others, only what being equal says of
+        /// them. A field whose comparison isn't known (a sequence's) is equal where it is one value, else maybe. Where a
+        /// record of the hierarchy writes its own equality, nothing is known but of one reference.
+        /// </summary>
+        private KExpr ObjectRecordEquality(Operator eq, LowerMode mode)
+        {
+            var type = (INamedTypeSymbol)eq.OperatorMethod.ContainingType;
+            var (l, r) = (Operand(eq.LeftOperand, mode), Operand(eq.RightOperand, mode));
+            bool equals = eq.OperatorKind == BinaryOperatorKind.Equals;
+            if (Unconverted(eq.LeftOperand).ConstantValue is { HasValue: true, Value: null } || Unconverted(eq.RightOperand).ConstantValue is { HasValue: true, Value: null })
+            {
+                return equals ? Eq(l, r) : Not(Eq(l, r));
+            }
+            var derived = RecordsBelow(type);
+            var hierarchy = derived.ToList();
+            for (var b = type; b is { IsRecord: true }; b = b.BaseType)
+            {
+                hierarchy.Add(b);
+            }
+            if (hierarchy.Any(OwnEquality) || hierarchy.Any(t => t.DeclaringSyntaxReferences.Length == 0))
+            {
+                return EqualityNotKnown(l, r, eq, mode);
+            }
+            KExpr equal = KLit.True, identical = KLit.True;
+            foreach (var f in InstanceFields(type))
+            {
+                _p.AddField(f);
+                KExpr Read(KExpr o) => new KField { Field = f, Instance = o, NoNull = true, At = eq.Syntax, InstanceAt = eq.Syntax };
+                KExpr known;
+                try
+                {
+                    known = ValuesEqual(Read(l), Read(r), FieldType(f), eq.Syntax, 1);
+                }
+                catch (NotTranslated)
+                {
+                    known = null;
+                }
+                if (known != null)
+                {
+                    equal = AndAlso(equal, known);
+                }
+                else
+                {
+                    identical = AndAlso(identical, Eq(Read(l), Read(r)));
+                }
+            }
+            // (in a specification, what isn't known of the two is a relation of the references: one that lasts, so of
+            // records nothing changes)
+            if (mode.InSpec && (derived.Count > 0 || !identical.Equals(KLit.True)) &&
+                derived.Append(type).SelectMany(t => InstanceFields(t)).Any(f => f is IFieldSymbol { IsReadOnly: false } || f is IPropertySymbol { SetMethod: { IsInitOnly: false } }))
+            {
+                throw new NotTranslated("== of " + type.Name + " in a specification: a record of properties that are set, whose comparison isn't all known");
+            }
+            StaticType(l, type, mode.InSpec);
+            StaticType(r, type, mode.InSpec);
+            _p.AddClassType(type.OriginalDefinition);
+            KExpr Exactly(KExpr o) => Eq(new KOp("dtype", o), new KLit(TypeConst(type)));
+            KExpr maybe;
+            if (mode.InSpec)
+            {
+                maybe = new KOp("$dataEq", l, r);
+            }
+            else
+            {
+                var unknown = Declare("t$" + _temps++, eq.Type);
+                Emit(KHavoc.Of(unknown));
+                maybe = new KVar(unknown);
+            }
+            var two = AndAll(new[]
+            {
+                NotNull(l), NotNull(r), Eq(new KOp("dtype", l), new KOp("dtype", r)), equal,
+                OrElse(type.IsSealed ? identical : AndAlso(Exactly(l), identical), maybe),
+            });
+            return equals ? OrElse(Eq(l, r), two) : Not(OrElse(Eq(l, r), two));
+        }
+
+        /// <summary>The program's records that derive from a record, at any depth.</summary>
+        private List<INamedTypeSymbol> RecordsBelow(INamedTypeSymbol type)
+        {
+            if (!_recordsOf.TryGetValue(KernelTypes.Compilation, out var all))
+            {
+                all = new List<INamedTypeSymbol>();
+                void Types(IEnumerable<INamedTypeSymbol> of)
+                {
+                    foreach (var t in of)
+                    {
+                        if (t is { IsRecord: true, TypeKind: TypeKind.Class })
+                        {
+                            all.Add(t);
+                        }
+                        Types(t.GetTypeMembers());
+                    }
+                }
+                void Namespace(INamespaceSymbol ns)
+                {
+                    Types(ns.GetTypeMembers());
+                    foreach (var inner in ns.GetNamespaceMembers())
+                    {
+                        Namespace(inner);
+                    }
+                }
+                Namespace(KernelTypes.Compilation.Assembly.GlobalNamespace);
+                _recordsOf.AddOrUpdate(KernelTypes.Compilation, all);
+            }
+            return all.Where(t => !SymbolEqualityComparer.Default.Equals(t, type.OriginalDefinition) && DataTypes.Derives(t, type.OriginalDefinition)).ToList();
+        }
+
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Compilation, List<INamedTypeSymbol>> _recordsOf =
+            new System.Runtime.CompilerServices.ConditionalWeakTable<Compilation, List<INamedTypeSymbol>>();
 
         /// <summary>Each field of two objects of a value object, neither null, equal as EqualityComparer&lt;T&gt;.Default compares it.</summary>
         private KExpr FieldsEqual(KExpr l, KExpr r, ITypeSymbol type, SyntaxNode at, int depth)

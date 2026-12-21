@@ -530,8 +530,8 @@ namespace CsVerify.Verifier.Boogie
         private static bool TracksOnly(IInvocationOperation inv) =>
             KernelTypes.Ef != null && IsEfMethod(inv.TargetMethod) && inv.Instance != null && (KernelTypes.Ef.IsContextType(inv.Instance.Type) || DbSetEntity(inv.Instance.Type) != null) &&
             inv.TargetMethod.Name is "Add" or "AddRange" or "Attach" or "AttachRange" or "Update" or "UpdateRange" or "Remove" or "RemoveRange" or "Entry" ||
-            // (an entry's: Property, Reload)
-            KernelTypes.Ef != null && inv.Instance != null && IsEntryType(inv.Instance.Type);
+            // (an entry's: Property, Reload, a reference and its Load, its values and their SetValues)
+            KernelTypes.Ef != null && inv.Instance != null && (IsEntryType(inv.Instance.Type) || IsEfMethod(inv.TargetMethod) && inv.Instance.Type is { Name: "ReferenceEntry" or "PropertyValues" });
 
         /// <summary>
         /// A list a database query made, which nothing else holds: ToList or ToArray of one (awaited, for the Async

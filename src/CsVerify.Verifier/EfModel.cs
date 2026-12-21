@@ -155,6 +155,18 @@ namespace CsVerify.Verifier
         /// </summary>
         public bool ExactStrings => _providers.Count > 0 && _providers.All(p => p == "UseSqlite" || p == "UseInMemoryDatabase") && !_collation;
 
+        /// <summary>
+        /// Is SQL Server the program's one database: the only provider the sources name, or, where they name none (a
+        /// library of entities and queries), the only one the project references?
+        /// </summary>
+        public bool SqlServerOnly { get; private set; }
+
+        /// <summary>
+        /// Does EF load a navigation of an entity it doesn't track, as it does since EF Core 8 (what it loads isn't tracked
+        /// either)? Before, it throws.
+        /// </summary>
+        public bool LoadsUntracked => DbContextType.ContainingAssembly.Identity.Version.Major >= 8;
+
         /// <summary>The providers the sources name, and whether they set a collation (ExactStrings).</summary>
         private readonly HashSet<string> _providers = new HashSet<string>();
         private bool _collation;
@@ -164,6 +176,13 @@ namespace CsVerify.Verifier
             "UseSqlServer", "UseAzureSql", "UseAzureSynapse", "UseSqlite", "UseNpgsql", "UseMySql", "UseMySQL", "UseOracle",
             "UseInMemoryDatabase", "UseCosmos", "UseFirebird", "UseJet", "UseDb2", "UseSpanner",
         };
+
+        /// <summary>Is this the assembly of a provider of another database than SQL Server?</summary>
+        private static bool OtherProvider(string assembly) =>
+            assembly is "Microsoft.EntityFrameworkCore.Sqlite" or "Microsoft.EntityFrameworkCore.Sqlite.Core" or "Microsoft.EntityFrameworkCore.InMemory" or "Microsoft.EntityFrameworkCore.Cosmos" ||
+            assembly.StartsWith("Npgsql", StringComparison.Ordinal) || assembly.StartsWith("Pomelo", StringComparison.Ordinal) || assembly.StartsWith("MySql", StringComparison.Ordinal) ||
+            assembly.StartsWith("Oracle", StringComparison.Ordinal) || assembly.StartsWith("FirebirdSql", StringComparison.Ordinal) || assembly.StartsWith("EntityFrameworkCore.Jet", StringComparison.Ordinal) ||
+            assembly.StartsWith("IBM.EntityFrameworkCore", StringComparison.Ordinal) || assembly.StartsWith("Google.Cloud.EntityFrameworkCore", StringComparison.Ordinal);
 
         /// <summary>
         /// A library's own classes that are entities of this run's model, as EF's own model has them (Identity's
@@ -197,6 +216,9 @@ namespace CsVerify.Verifier
                 .Select(i => i.Expression is MemberAccessExpressionSyntax ma ? ma.Name.Identifier.Text : (i.Expression as IdentifierNameSyntax)?.Identifier.Text)
                 .Where(n => n != null).ToList();
             _providers.UnionWith(called.Where(n => Providers.Contains(n)));
+            var referenced = compilation.ReferencedAssemblyNames.Select(a => a.Name).ToList();
+            SqlServerOnly = _providers.Count > 0 ? _providers.All(p => p is "UseSqlServer" or "UseAzureSql")
+                : referenced.Contains("Microsoft.EntityFrameworkCore.SqlServer") && !referenced.Any(OtherProvider);
             _namesGenerators = called.Any(n => n.Contains("HiLo") || n.StartsWith("HasValueGenerator", StringComparison.Ordinal));
             _collation = called.Any(n => n == "UseCollation" || n == "Collate") ||
                 userTrees.Any(t => t.GetRoot().DescendantNodes().OfType<LiteralExpressionSyntax>()

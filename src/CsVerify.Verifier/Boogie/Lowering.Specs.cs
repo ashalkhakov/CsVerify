@@ -89,6 +89,10 @@ namespace CsVerify.Verifier.Boogie
             {
                 return Default(actual) ?? throw new NotTranslated("LINQ: the default of " + actual);
             }
+            if (KernelTypes.Ef != null && NamedValueRead(e, result, spec: true) is KExpr ofName)
+            {
+                return ofName;
+            }
             if (KernelTypes.Ef != null && e is IInvocationOperation { Instance: not null } ei && EntryReadOnly(ei))
             {
                 return EntryTerm(ei, result, spec: true);

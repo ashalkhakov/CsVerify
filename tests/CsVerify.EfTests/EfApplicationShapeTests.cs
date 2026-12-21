@@ -1,3 +1,4 @@
+using System.Linq;
 using Xunit;
 
 namespace CsVerify.Tests
@@ -74,6 +75,169 @@ public sealed class F
             Assert.Empty(r.Errors("F.Found"));
             Assert.Equal(new[] { "CSV1013" }, r.Errors("F.Missing"));
             Assert.Contains("CSV1035", r.Errors("F.Unsaved"));
+        }
+
+        private const string Linked = @"
+#nullable enable
+public sealed class Owner { public long Id { get; set; } public string Name { get; set; } = """"; public List<Code> Codes { get; set; } = new(); }
+public sealed class Code { public long Id { get; set; } public int N { get; set; } public string Value { get; set; } = """"; public string? Note { get; set; } public long OwnerId { get; set; } public Owner? Owner { get; set; } }
+public sealed class CodeDto { public int N { get; set; } public string? Note { get; set; } public string Extra { get; set; } = """"; }
+public sealed class NullDto { public string? Value { get; set; } }
+public class OpenDto { public int N { get; set; } }
+public sealed class MoreDto : OpenDto { public long Id { get; set; } }
+public sealed class Db : DbContext { public Db(DbContextOptions<Db> o) : base(o) { } public DbSet<Code> Codes => Set<Code>(); public DbSet<Owner> Owners => Set<Owner>(); }
+";
+
+        /// <summary>#145: an entry's values by name, and SetValues from an entity or another object.</summary>
+        [Fact]
+        public void AnEntrysValues_ByName_AndSetValues()
+        {
+            var r = EfHarness.VerifyEf(Linked + @"
+public static class F
+{
+    public static string Original(Db db, Code c) => (string)db.Entry(c).OriginalValues[nameof(Code.Value)]!;
+    public static int OriginalOf(Db db, Code c) => db.Entry(c).OriginalValues.GetValue<int>(""N"");
+    public static string NullOriginal(Db db, Code c) => (string)db.Entry(c).OriginalValues[""Note""]!;
+    public static void FalseOriginal(Db db, Code c) { Spec.Assert(db.Entry(c).OriginalValues.GetValue<int>(""N"") == c.N); }
+    public static void Current(Db db, Code c) { c.N = 3; var n = (int)db.Entry(c).CurrentValues[""N""]!; Spec.Assert(n == 3); }
+    public static void Set(Db db, Code c) { db.Entry(c).CurrentValues[""N""] = 5; Spec.Assert(c.N == 5); }
+    public static void FalseSet(Db db, Code c) { db.Entry(c).CurrentValues[""N""] = 5; Spec.Assert(c.N == 6); }
+    public static void Copy(Db db, Code c, Code from) { Spec.Requires(c.Id == from.Id); db.Entry(c).CurrentValues.SetValues(from); Spec.Assert(c.N == from.N && c.Value == from.Value && c.Id == from.Id); }
+    public static void CopyKey(Db db, Code c, Code from) { db.Entry(c).CurrentValues.SetValues(from); }
+    public static void CopyDto(Db db, Code c, CodeDto d) { var v = c.Value; db.Entry(c).CurrentValues.SetValues(d); Spec.Assert(c.N == d.N && c.Note == d.Note && c.Value == v); }
+    public static void FalseCopy(Db db, Code c, CodeDto d) { int n = c.N; db.Entry(c).CurrentValues.SetValues(d); Spec.Assert(c.N == n); }
+    public static void CopyNull(Db db, Code c, NullDto d) { db.Entry(c).CurrentValues.SetValues(d); }
+    public static void CopyOpen(Db db, Code c, OpenDto d) { db.Entry(c).CurrentValues.SetValues(d); }
+}", overflow: false);
+            foreach (var m in new[] { "F.Original", "F.OriginalOf", "F.Current", "F.Set", "F.Copy", "F.CopyDto" })
+                Assert.Empty(r.Errors(m));
+            foreach (var m in new[] { "F.FalseOriginal", "F.FalseSet", "F.FalseCopy" })
+                Assert.Equal(new[] { "CSV1004" }, r.Errors(m));
+            Assert.Equal(new[] { "CSV1014" }, r.Errors("F.NullOriginal"));
+            Assert.Equal(new[] { "CSV1033" }, r.Errors("F.CopyKey"));
+            Assert.Equal(new[] { "CSV1014" }, r.Errors("F.CopyNull"));
+            // (it may be a MoreDto, whose Id EF would set)
+            Assert.Equal(new[] { "CSV1902" }, r.Errors("F.CopyOpen"));
+        }
+
+        /// <summary>#145: a reference loaded explicitly: the row the foreign key names, which EF links to what else it tracks.</summary>
+        [Fact]
+        public void AReferenceLoaded_IsTheRowItsKeyNames()
+        {
+            var r = EfHarness.VerifyEf(Linked + @"
+public static class F
+{
+    private const EntityState Not = EntityState.Detached;
+    public static async Task<string> Loaded(Db db) { var c = await db.Codes.FirstOrDefaultAsync(x => x.Id == 1); if (c == null) return """"; await db.Entry(c).Reference(x => x.Owner).LoadAsync(); return c.Owner?.Name ?? """"; }
+    public static Task Given(Db db, Code c) { Spec.Requires(db.Entry(c).State != Not); return db.Entry(c).Reference(""Owner"").LoadAsync(); }
+    public static Task Untracked(Db db, Code c) => db.Entry(c).Reference(x => x.Owner).LoadAsync();
+    public static async Task<string> Missing(Db db) { var c = await db.Codes.FirstOrDefaultAsync(x => x.Id == 1); if (c == null) return """"; await db.Entry(c).Reference(x => x.Owner).LoadAsync(); return c.Owner!.Name; }
+    public static void Row(Db db, Code c) { Spec.Requires(db.Entry(c).State != Not && c.Owner == null); c.N = 3; db.Entry(c).Reference(x => x.Owner).Load(); Spec.Assert(c.N == 3); Spec.Assert(c.Owner == null || c.Owner.Id == c.OwnerId && db.Entry(c.Owner).State != Not); }
+    public static void FalseTracked(Db db, Code c) { Spec.Requires(c.Owner == null); db.Entry(c).Reference(x => x.Owner).Load(); Spec.Assert(c.Owner == null || db.Entry(c.Owner).State != Not); }
+    public static void FalseNull(Db db, Code c) { Spec.Requires(db.Entry(c).State != Not && c.Owner == null); db.Entry(c).Reference(x => x.Owner).Load(); Spec.Assert(c.Owner == null); }
+    public static void FalseOther(Db db, Code c, Code d) { Spec.Requires(db.Entry(c).State != Not && db.Entry(d).State != Not && d.Owner == null); db.Entry(c).Reference(x => x.Owner).Load(); Spec.Assert(d.Owner == null); }
+    public static void FalseList(Db db, Code c, Owner o) { Spec.Requires(db.Entry(c).State != Not && db.Entry(o).State != Not && o.Codes.Count == 0); db.Entry(c).Reference(x => x.Owner).Load(); Spec.Assert(o.Codes.Count == 0); }
+    public static async Task Each(Db db) { var cs = await db.Codes.Where(x => x.N > 3).ToListAsync(); foreach (var c in cs) { await db.Entry(c).Reference(x => x.Owner).LoadAsync(); } }
+    public static void FalseEach(Db db) { var cs = db.Codes.Where(x => x.N > 3).ToList(); foreach (var c in cs) { db.Entry(c).Reference(x => x.Owner).Load(); Spec.Assert(false); } }
+}", overflow: false);
+            foreach (var m in new[] { "F.Loaded", "F.Given", "F.Untracked", "F.Row", "F.Each" })
+                Assert.Empty(r.Errors(m));
+            Assert.Equal(new[] { "CSV1013" }, r.Errors("F.Missing"));
+            foreach (var m in new[] { "F.FalseTracked", "F.FalseNull", "F.FalseOther", "F.FalseList", "F.FalseEach" })
+                Assert.Equal(new[] { "CSV1004" }, r.Errors(m));
+        }
+
+        /// <summary>
+        /// EF links what it comes to track with what it tracked, by their keys, and clears the links of what is deleted: a
+        /// navigation that held nothing isn't known to after a query, Find, Attach, SaveChanges, or Entry. What a query
+        /// without tracking or of columns reads links nothing; a reference that is set stays set, and collections only grow.
+        /// </summary>
+        [Fact]
+        public void Navigations_MayBeLinked_ByWhatEfTracks()
+        {
+            var r = EfHarness.VerifyEf(Linked + @"
+public static class Bad
+{
+    public static void Query(Db db) { var c = db.Codes.FirstOrDefault(x => x.Id == 1); if (c != null && c.Owner == null) { var o = db.Owners.FirstOrDefault(x => x.Id == c.OwnerId); Spec.Assert(c.Owner == null); } }
+    public static void QueryList(Db db) { var o = db.Owners.FirstOrDefault(x => x.Id == 1); if (o != null && o.Codes.Count == 0) { var c = db.Codes.Where(x => x.OwnerId == 1).ToList(); Spec.Assert(o.Codes.Count == 0); } }
+    public static void Find(Db db, Code c) { Spec.Requires(db.Entry(c).State != EntityState.Detached && c.Owner == null); var o = db.Owners.Find(1L); Spec.Assert(c.Owner == null); }
+    public static void Attach(Db db, Code c) { Spec.Requires(db.Entry(c).State != EntityState.Detached && c.Owner == null); db.Attach(new Owner { Id = 1 }); Spec.Assert(c.Owner == null); }
+    public static void Remove(Db db, Code c, Owner o) { Spec.Requires(db.Entry(c).State != EntityState.Detached && c.Owner == o && o.Codes.Count == 1 && db.Entry(o).State != EntityState.Detached); db.Remove(o); Spec.Assert(c.Owner == o); }
+    public static void RemoveList(Db db, Owner o) { Spec.Requires(o.Codes.Count == 1 && db.Entry(o).State != EntityState.Detached); db.Remove(o); Spec.Assert(o.Codes.Count == 1); }
+    public static void Save(Db db, Code c) { Spec.Requires(db.Entry(c).State != EntityState.Detached && c.Owner == null); c.OwnerId = 2; db.SaveChanges(); Spec.Assert(c.Owner == null); }
+    public static void Entry(Db db, Code c) { Spec.Requires(db.Entry(c).State != EntityState.Detached && c.Owner == null); c.OwnerId = 2; var s = db.Entry(c).State; Spec.Assert(c.Owner == null); }
+    public static void Key(Db db, Code c) { Spec.Requires(db.Entry(c).State != EntityState.Detached && c.Owner == null); db.Entry(c).Property(x => x.OwnerId).CurrentValue = 2; Spec.Assert(c.Owner == null); }
+    static void Q(Db db) { var l = db.Owners.ToList(); }
+    public static void Call(Db db, Code c) { Spec.Requires(db.Entry(c).State != EntityState.Detached && c.Owner == null); Q(db); Spec.Assert(c.Owner == null); }
+}
+public static class Good
+{
+    public static void Columns(Db db) { var c = db.Codes.FirstOrDefault(x => x.Id == 1); if (c != null && c.N == 4) { var o = db.Owners.ToList(); Spec.Assert(c.N == 4); } }
+    public static void NoTracking(Db db) { var c = db.Codes.FirstOrDefault(x => x.Id == 1); if (c != null && c.Owner == null) { var o = db.Owners.AsNoTracking().FirstOrDefault(x => x.Id == 1); Spec.Assert(c.Owner == null); } }
+    public static void Projection(Db db) { var c = db.Codes.FirstOrDefault(x => x.Id == 1); if (c != null && c.Owner == null) { var o = db.Owners.Select(x => x.Name).ToList(); Spec.Assert(c.Owner == null); } }
+    public static void StaysSet(Db db, Code c) { if (c.Owner != null) { var o = db.Owners.ToList(); Spec.Assert(c.Owner != null); } }
+    public static void Untracked(Db db, Code c) { Spec.Requires(db.Entry(c).State == EntityState.Detached && c.Owner == null); var o = db.Owners.ToList(); Spec.Assert(db.Entry(c).State != EntityState.Detached || c.Owner == null); }
+    public static void Grows(Db db, Owner o) { if (o.Codes.Count > 0) { var f = o.Codes[0]; var l = db.Codes.ToList(); Spec.Assert(o.Codes.Count > 0 && o.Codes[0] == f); } }
+    public static void SaveUnchanged(Db db) { var c = db.Codes.FirstOrDefault(x => x.Id == 1); if (c != null) { var o = c.Owner; c.N = 4; db.SaveChanges(); Spec.Assert(c.N == 4); } }
+    public static void Own(Db db) { var xs = new List<Code> { new Code() }; var l = db.Codes.ToList(); Spec.Assert(xs.Count == 1); }
+    public static void Adds(Db db) { var xs = new List<Code>(); xs.Add(new Code()); var l = db.Codes.ToList(); Spec.Assert(xs.Count == 1); }
+}
+public static class Bad2
+{
+    public static void Leaked(Db db, Owner o) { Spec.Requires(db.Entry(o).State != EntityState.Detached); var xs = new List<Code>(); o.Codes = xs; var l = db.Codes.ToList(); Spec.Assert(xs.Count == 0); }
+}", overflow: false);
+            foreach (var m in new[] { "Bad.Query", "Bad.QueryList", "Bad.Find", "Bad.Attach", "Bad.Remove", "Bad.RemoveList", "Bad.Save", "Bad.Entry", "Bad.Key", "Bad.Call", "Bad2.Leaked" })
+                Assert.Contains("CSV1004", r.Errors(m));
+            foreach (var m in new[] { "Columns", "NoTracking", "Projection", "StaysSet", "Untracked", "Grows", "SaveUnchanged", "Own", "Adds" })
+                Assert.Empty(r.Errors("Good." + m));
+        }
+
+        /// <summary>#145: raw SQL is rejected, whatever runs it; in a [Trusted] method, what it may have changed is stale.</summary>
+        [Fact]
+        public void RawSql_IsRejected()
+        {
+            var r = EfHarness.VerifyEf(Model + @"
+public static class S
+{
+    public static Task<List<int>> Scalar(Db db) => db.Database.SqlQueryRaw<int>(""SELECT 1 AS Value"").ToListAsync();
+    public static Task<int> Statement(Db db, long c) => db.Database.ExecuteSqlInterpolatedAsync($""UPDATE Codes SET N = 0 WHERE Id = {c}"");
+    public static int Now(Db db) => db.Database.ExecuteSqlRaw(""DELETE FROM Codes"");
+    public static async Task<List<Code>> Rows(Db db, long c) => await db.Codes.FromSql($""SELECT * FROM Codes WHERE Id = {c}"").Where(x => x.N > 3).ToListAsync();
+    public static async Task<Code?> Later(Db db, long c) { var q = db.Codes.FromSqlInterpolated($""SELECT * FROM Codes WHERE Id = {c}""); return await q.FirstOrDefaultAsync(); }
+    [Trusted] public static Task<int> Kept(Db db) => db.Database.ExecuteSqlRawAsync(""DELETE FROM Codes"");
+    public static async Task Stale(Db db) { var c = await db.Codes.FirstOrDefaultAsync(x => x.Id == 1); await Kept(db); if (c != null) { c.N = 4; await db.SaveChangesAsync(); } }
+}", overflow: false);
+            foreach (var m in new[] { "S.Scalar", "S.Statement", "S.Now", "S.Rows", "S.Later" })
+                Assert.Equal(new[] { "CSV1902" }, r.Errors(m));
+            Assert.DoesNotContain(r.Diagnostics, d => d.Message.Contains("Kept"));
+            Assert.Contains("CSV1033", r.Errors("S.Stale"));
+        }
+
+        /// <summary>#145: ExecuteUpdate's arithmetic on the row is SQL Server's to fail on; another database may store it wrapped.</summary>
+        [Theory]
+        [InlineData("UseSqlServer", false)]
+        [InlineData("UseSqlite", true)]
+        [InlineData(null, true)]
+        public void ExecuteUpdatesArithmetic_IsCheckedByProvider(string? provider, bool reported)
+        {
+            // (the provider by the name the program calls)
+            var r = EfHarness.VerifyEf(Model + (provider == null ? "" : @"
+public static class Provider { public static DbContextOptionsBuilder " + provider + @"(this DbContextOptionsBuilder b, string s) => b; }
+public static class Startup { public static void Use(DbContextOptionsBuilder b) { b." + provider + @"(""x""); } }") + @"
+public static class U
+{
+    public static async Task Up(Db db) { await db.Codes.Where(x => x.Id == 1).ExecuteUpdateAsync(s => s.SetProperty(c => c.N, c => c.N + 1)); }
+}
+public static class V
+{
+    public static async Task Client(Db db, int k) { await db.Codes.Where(x => x.Id == 1).ExecuteUpdateAsync(s => s.SetProperty(c => c.N, c => c.N + (k + 1))); }
+    public static int Own(int n) => n + 1;
+}");
+            var up = r.Diagnostics.Where(d => d.Id == "CSV1010").Select(d => d.Message).ToList();
+            Assert.Equal(reported, up.Any(m => m.Contains("'c.N + 1'")));
+            // (what doesn't read the row, EF computes in C#)
+            Assert.Contains(up, m => m.Contains("'k + 1'"));
+            Assert.Contains(up, m => m.Contains("'n + 1'"));
         }
     }
 }

@@ -824,9 +824,20 @@ namespace CsVerify.Verifier.Boogie
                     });
                 }
                 RowValid(eo, ee, KLit.True, at);
+                Relinked(ec, eo, ee, at);
                 SetLocal(_stale, ec, eo, KLit.False);
                 SetStates(ec, Store(States(ec), eo, I(Unchanged)));
                 MayThrow();
+                return (true, null);
+            }
+            if (name == "Load" && ReferenceLoaded(inv) is { } reference)
+            {
+                LoadReference(reference, at);
+                return (true, null);
+            }
+            if (name == "SetValues" && EntryValues(inv.Instance) != null)
+            {
+                SetValues(inv);
                 return (true, null);
             }
             // (Database: BeginTransaction; ChangeTracker: Clear)
@@ -986,6 +997,8 @@ namespace CsVerify.Verifier.Boogie
             NotNullHere(c, entry.Instance, entry.Syntax);
             var o = Once(arg);
             NotNullHere(o, arg, entry.Syntax);
+            // (Entry detects the entity's changes: a foreign key written, and it is linked by it)
+            Relinked(c, o, e, entry.Syntax, OrElse(Written(o, c), Eq(State(c, o), I(Deleted))));
             return (c, o, e);
         }
 
@@ -1124,6 +1137,15 @@ namespace CsVerify.Verifier.Boogie
             SetStates(c, Store(Ite(new KVar(empty), States(c), others), o, next));
             TouchedWhere(y => Ne(State(c, y), Sel(before, y)), Changed(how, e), handedTo: c);
             SetUnsaved(c, how == "Attach" ? OrElse(OrElse(Unsaved(c), new KVar(unsetNow)), Not(new KVar(empty))) : KLit.True);
+            // (EF links what it came to track with the rest; of what is deleted, it clears the links)
+            if (how is "Remove" or "Delete")
+            {
+                NavigationsMayChange(Changed(how, e), at, (y, _) => Ne(State(c, y), I(EfDetached)), _ => KLit.True, c, linksOnly: false);
+            }
+            else
+            {
+                NavigationsMayLink(c, Reached(new[] { e }), at, when: OrElse(Eq(Sel(before, o), I(EfDetached)), Not(new KVar(empty))));
+            }
             Generate(c, before, Graph(e), at);
         }
 
@@ -1177,6 +1199,7 @@ namespace CsVerify.Verifier.Boogie
             var before = StatesNow(c);
             SetStates(c, next);
             TouchedWhere(y => Ne(State(c, y), Sel(before, y)), Changed("Add", e), handedTo: c);
+            NavigationsMayLink(c, Reached(new[] { e }), at);
             Generate(c, before, Graph(e), at);
         }
 
@@ -1440,6 +1463,7 @@ namespace CsVerify.Verifier.Boogie
                 GeneratedGuids(p, value, at);
                 Emit(KRow.Of(map, null, MapLambda("y$", "Ref", Ite(AndAlso(Eq(State(c, y), I(Added)), NotSet(p, Sel(map, y))), Sel(value, y), Sel(map, y)))));
             }
+            LinksDetected(c, at);
             SetLocal(_savedAlone, c, OrElse(Sel(_savedAlone, c), Not(InTx(c))));
             // (what it wrote is answered for, here)
             if (_handed != null)
@@ -1496,6 +1520,7 @@ namespace CsVerify.Verifier.Boogie
             EntityThere(rv, e);
             // (the tracked one as the program left it, or the row the database gave)
             RowValid(rv, e, Eq(State(c, rv), I(EfDetached)), inv.Syntax);
+            NavigationsMayLink(c, new[] { e }, inv.Syntax, when: AndAlso(Ne(rv, Null), Eq(State(c, rv), I(EfDetached))));
             SetStates(c, Store(States(c), rv, Ite(AndAlso(Ne(rv, Null), Eq(State(c, rv), I(EfDetached))), I(Unchanged), State(c, rv))));
             MayThrow();
             return rv;
@@ -1684,23 +1709,8 @@ namespace CsVerify.Verifier.Boogie
             // (a column's value: the entity's property written, where the column is known and the class has it)
             if (pr.Property.Name == "CurrentValue" && value != null && StaticColumn(held) is { p: { } column } set)
             {
-                var (_, of, _) = EntryParts(held, null, spec: false);
-                var entity = RefOnce(of);
-                var here = target.Syntax;
-                if (IsNullable(column.Type) && NotNullable(column.Type))
-                {
-                    Emit(KCheck.Of(NotNull(value), "CSV1014", here, $"'{here}' is set to a value that might be null, and {column.Name} isn't nullable"));
-                }
-                _p.AddField(column.OriginalDefinition);
-                Emit(new KFieldStore
-                {
-                    Field = column.OriginalDefinition,
-                    Instance = entity,
-                    Value = value,
-                    At = here,
-                    InstanceAt = here,
-                });
-                TrackerFieldWrite(column, entity, set.e.Type, here);
+                var (by, of, _) = EntryParts(held, null, spec: false);
+                WriteColumn(column, RefOnce(by), RefOnce(of), set.e, value, target.Syntax);
                 return true;
             }
             if (pr.Property.Name != "State" || IsPropertyEntry(held.Type))
@@ -1738,6 +1748,7 @@ namespace CsVerify.Verifier.Boogie
             }
             // (a state not known here: anything)
             SetStates(c, Store(States(c), o, value));
+            NavigationsMayChange(Reached(new[] { e }), at, (y, _) => Ne(State(c, y), I(EfDetached)), _ => KLit.True, c, linksOnly: false);
             Touched(o, new[] { e }, handedTo: c);
             var u = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Boolean));
             Emit(KHavoc.Of(u));
@@ -1759,6 +1770,7 @@ namespace CsVerify.Verifier.Boogie
             var before = StatesNow(c);
             SetStates(c, Store(States(c), o, I(state)));
             Touched(o, new[] { e }, handedTo: c);
+            NavigationsMayLink(c, new[] { e }, at, when: Eq(Sel(before, o), I(EfDetached)));
             if (state == Modified)
             {
                 SetUnsaved(c, KLit.True);
@@ -2093,7 +2105,7 @@ namespace CsVerify.Verifier.Boogie
                         {
                             e.Breaks = true;
                         }
-                        else if (name is "ExecuteUpdate" or "ExecuteDelete")
+                        else if (name is "ExecuteUpdate" or "ExecuteDelete" || name.StartsWith("ExecuteSql", System.StringComparison.Ordinal))
                         {
                             e.BulkUpdates = true;
                         }

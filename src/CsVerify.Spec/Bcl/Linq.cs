@@ -406,6 +406,35 @@ namespace CsVerify.Bcl
 
         public static int Max<T>(IEnumerable<T> source, Func<T, int> selector) => Max(Select(source, selector));
 
+        // where they throw, only: of a source with no elements, where null is no value of theirs (InvalidOperationException).
+        // Comparer<K>.Default says which is given: the verifier has its order for dates and times
+        public static T? Min<T>(IEnumerable<T> source)
+        {
+            Spec.Requires(Q.Count(source) > 0 || default(T) == null);
+            throw null!;
+        }
+
+        public static T? Max<T>(IEnumerable<T> source)
+        {
+            Spec.Requires(Q.Count(source) > 0 || default(T) == null);
+            throw null!;
+        }
+
+        public static K? Min<T, K>(IEnumerable<T> source, Func<T, K> selector)
+        {
+            Spec.Requires(Q.Count(source) > 0 || default(K) == null);
+            // (each element's value is computed: the selector is applied to every element)
+            Spec.Requires(Q.Count(Select(source, selector)) == Q.Count(source));
+            throw null!;
+        }
+
+        public static K? Max<T, K>(IEnumerable<T> source, Func<T, K> selector)
+        {
+            Spec.Requires(Q.Count(source) > 0 || default(K) == null);
+            Spec.Requires(Q.Count(Select(source, selector)) == Q.Count(source));
+            throw null!;
+        }
+
         public static long Min(IEnumerable<long> source)
         {
             Spec.Requires(Q.Count(source) > 0);
