@@ -167,6 +167,19 @@ namespace CsVerify.Verifier
         /// </summary>
         public bool LoadsUntracked => DbContextType.ContainingAssembly.Identity.Version.Major >= 8;
 
+        /// <summary>
+        /// The foreign keys kept in properties of the program's classes: a column of the dependent's, the principal, and the
+        /// navigations of either end (null where there is none).
+        /// </summary>
+        private readonly List<(IPropertySymbol Column, Entity Principal, IPropertySymbol ToPrincipal, IPropertySymbol ToDependent)> _keyLinks =
+            new List<(IPropertySymbol, Entity, IPropertySymbol, IPropertySymbol)>();
+
+        public IEnumerable<(IPropertySymbol Column, Entity Principal, IPropertySymbol ToPrincipal, IPropertySymbol ToDependent)> ForeignKeyLinks() =>
+            // (as EF's model has them, and as the conventions find them for what it wasn't read of)
+            _keyLinks.Concat(Entities.SelectMany(d => d.ForeignKeys.Where(k => EntityOf(k.Key.Type) != null)
+                    .Select(k => (k.Value, EntityOf(k.Key.Type), k.Key, KnownInverse(k.Key, out var back) ? back : null))))
+                .Concat(Entities.SelectMany(p => p.CollectionKeys.Select(k => (k.Value, p, KnownInverse(k.Key, out var back) ? back : null, k.Key))));
+
         /// <summary>The providers the sources name, and whether they set a collation (ExactStrings).</summary>
         private readonly HashSet<string> _providers = new HashSet<string>();
         private bool _collation;

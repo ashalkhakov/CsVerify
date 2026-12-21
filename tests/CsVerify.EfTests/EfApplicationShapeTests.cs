@@ -192,6 +192,61 @@ public static class Bad2
                 Assert.Empty(r.Errors("Good." + m));
         }
 
+        /// <summary>
+        /// #163: EF sets a foreign key from the navigations where it detects changes or comes to track a graph, whoever changed
+        /// them; a nullable one it clears. An entity whose navigations no code here changes keeps its key through a save.
+        /// </summary>
+        [Fact]
+        public void ForeignKeys_FollowTheNavigations()
+        {
+            var r = EfHarness.VerifyEf(@"
+#nullable enable
+public sealed class Owner { public long Id { get; set; } public string Name { get; set; } = """"; public List<Code> Codes { get; set; } = new(); public List<Opt> Opts { get; set; } = new(); }
+public sealed class Code { public long Id { get; set; } public int N { get; set; } public long OwnerId { get; set; } public Owner? Owner { get; set; } }
+public sealed class Opt { public long Id { get; set; } public int N { get; set; } public long? OwnerId { get; set; } public Owner? Owner { get; set; } }
+public sealed class Db : DbContext { public Db(DbContextOptions<Db> o) : base(o) { } public DbSet<Code> Codes => Set<Code>(); public DbSet<Owner> Owners => Set<Owner>(); public DbSet<Opt> Opts => Set<Opt>(); }
+public static class Bad
+{
+    static void Move(Code c, Owner o) { c.Owner = o; }
+    static void Save(Db db) { db.SaveChanges(); }
+    static void MoveAndSave(Db db, Code c, Owner o) { c.Owner = o; db.SaveChanges(); }
+    public static void Nav(Db db, Code c, Owner o) { Spec.Requires(db.Entry(c).State != EntityState.Detached && db.Entry(o).State != EntityState.Detached && c.OwnerId == 1 && o.Id == 2); c.Owner = o; db.SaveChanges(); Spec.Assert(c.OwnerId == 1); }
+    public static void NavEntry(Db db, Code c, Owner o) { Spec.Requires(db.Entry(c).State != EntityState.Detached && db.Entry(o).State != EntityState.Detached && c.OwnerId == 1 && o.Id == 2); c.Owner = o; var s = db.Entry(c).State; Spec.Assert(c.OwnerId == 1); }
+    public static void Graph(Db db) { var o = new Owner(); var c = new Code { OwnerId = 0 }; o.Codes.Add(c); db.Owners.Add(o); db.SaveChanges(); Spec.Assert(c.OwnerId == 0); }
+    public static void NewWithOwner(Db db, Owner o) { Spec.Requires(db.Entry(o).State != EntityState.Detached && o.Id == 2); var c = new Code { Owner = o, OwnerId = 1 }; db.Codes.Add(c); Spec.Assert(c.OwnerId == 1); }
+    public static void Attached(Db db) { var o = new Owner { Id = 2 }; var c = new Code { Id = 1, Owner = o, OwnerId = 1 }; db.Attach(c); Spec.Assert(c.OwnerId == 1); }
+    public static void IntoCollection(Db db, Code c, Owner o) { Spec.Requires(db.Entry(c).State != EntityState.Detached && db.Entry(o).State != EntityState.Detached && c.OwnerId == 1 && o.Id == 2); o.Codes.Add(c); db.SaveChanges(); Spec.Assert(c.OwnerId == 1); }
+    public static void IntoCollectionNav(Db db, Code c, Owner o) { Spec.Requires(db.Entry(c).State != EntityState.Detached && db.Entry(o).State != EntityState.Detached && c.OwnerId == 1 && o.Id == 2); Spec.Requires(c.Owner == null); o.Codes.Add(c); db.SaveChanges(); Spec.Assert(c.Owner == null); }
+    public static void IntoCollectionEntry(Db db, Code c, Owner o) { Spec.Requires(db.Entry(c).State != EntityState.Detached && db.Entry(o).State != EntityState.Detached && c.OwnerId == 1 && o.Id == 2); o.Codes.Add(c); var s = db.Entry(o).State; Spec.Assert(c.OwnerId == 1); }
+    public static void Cleared(Db db, Opt c) { Spec.Requires(db.Entry(c).State != EntityState.Detached && c.OwnerId == 1); c.Owner = null; db.SaveChanges(); Spec.Assert(c.OwnerId == 1); }
+    public static void Removed(Db db, Opt c, Owner o) { Spec.Requires(db.Entry(c).State != EntityState.Detached && db.Entry(o).State != EntityState.Detached && c.OwnerId == 1 && o.Id == 1); db.Remove(o); Spec.Assert(c.OwnerId == 1); }
+    public static void RemovedByState(Db db, Opt c, Owner o) { Spec.Requires(db.Entry(c).State != EntityState.Detached && db.Entry(o).State != EntityState.Detached && c.OwnerId == 1 && o.Id == 1); db.Entry(o).State = EntityState.Deleted; Spec.Assert(c.OwnerId == 1); }
+    public static void ByCallee(Db db, Code c, Owner o) { Spec.Requires(db.Entry(c).State != EntityState.Detached && db.Entry(o).State != EntityState.Detached && c.OwnerId == 1 && o.Id == 2); Move(c, o); db.SaveChanges(); Spec.Assert(c.OwnerId == 1); }
+    public static void SavedByCallee(Db db, Code c, Owner o) { Spec.Requires(db.Entry(c).State != EntityState.Detached && db.Entry(o).State != EntityState.Detached && c.OwnerId == 1 && o.Id == 2); c.Owner = o; Save(db); Spec.Assert(c.OwnerId == 1); }
+    public static void BothByCallee(Db db, Code c, Owner o) { Spec.Requires(db.Entry(c).State != EntityState.Detached && db.Entry(o).State != EntityState.Detached && c.OwnerId == 1 && o.Id == 2); MoveAndSave(db, c, o); Spec.Assert(c.OwnerId == 1); }
+    public static void ByDelegate(Db db, Code c, Owner o, Action f) { Spec.Requires(Spec.Total(f)); Spec.Requires(db.Entry(c).State != EntityState.Detached && db.Entry(o).State != EntityState.Detached && c.OwnerId == 1 && o.Id == 2); f(); var k = c.OwnerId; db.SaveChanges(); Spec.Assert(c.OwnerId == k); }
+    public static void LocalReads(Db db, Code c) { Spec.Requires(db.Entry(c).State != EntityState.Detached && c.Owner == null); c.OwnerId = 2; var n = db.Codes.Local.Count; Spec.Assert(c.Owner == null); }
+    public static void LocalKey(Db db, Code c, Owner o) { Spec.Requires(db.Entry(c).State != EntityState.Detached && db.Entry(o).State != EntityState.Detached && c.OwnerId == 1 && o.Id == 2); c.Owner = o; var n = db.Codes.Local.Count; Spec.Assert(c.OwnerId == 1); }
+    public static void Aliased(Db db, Code c, Owner o) { Spec.Requires(db.Entry(c).State != EntityState.Detached && db.Entry(o).State != EntityState.Detached && c.OwnerId == 1 && o.Id == 2); var l = o.Codes; l.Add(c); db.SaveChanges(); Spec.Assert(c.OwnerId == 1); }
+}
+public static class Good
+{
+    static void Save(Db db) { db.SaveChanges(); }
+    public static void Edit(Db db) { var c = db.Codes.FirstOrDefault(x => x.Id == 1); if (c != null) { var k = c.OwnerId; c.N = 4; db.SaveChanges(); Spec.Assert(c.OwnerId == k); } }
+    public static void EditOpt(Db db) { var c = db.Opts.FirstOrDefault(x => x.Id == 1); if (c != null) { var k = c.OwnerId; c.N = 4; db.SaveChanges(); Spec.Assert(c.OwnerId == k); } }
+    public static void AddByKey(Db db, long id) { var c = new Code { OwnerId = id }; db.Codes.Add(c); db.SaveChanges(); Spec.Assert(c.OwnerId == id); }
+    public static void KeySet(Db db, Code c) { Spec.Requires(db.Entry(c).State != EntityState.Detached); c.OwnerId = 2; db.SaveChanges(); Spec.Assert(c.OwnerId == 2); }
+    public static void OtherKept(Db db, Code c, Owner o, Code d) { Spec.Requires(db.Entry(c).State != EntityState.Detached && db.Entry(o).State != EntityState.Detached && c != d && d.Owner == null && d.OwnerId == 5); c.Owner = o; var s = db.Entry(c).State; Spec.Assert(d.OwnerId == 5); }
+    public static void RemoveRequired(Db db, Code c, Owner o) { Spec.Requires(db.Entry(c).State != EntityState.Detached && db.Entry(o).State != EntityState.Detached && c.OwnerId == 1); db.Remove(o); Spec.Assert(c.OwnerId == 1); }
+    public static void ReadsList(Db db, Owner o, Code c) { Spec.Requires(db.Entry(c).State != EntityState.Detached && c.OwnerId == 3); var n = o.Codes.Count; foreach (var x in o.Codes) { n = x.N; } db.SaveChanges(); Spec.Assert(c.OwnerId == 3); }
+    public static void CalleeSaves(Db db, Code c) { Spec.Requires(db.Entry(c).State != EntityState.Detached && c.OwnerId == 1); c.N = 3; Save(db); Spec.Assert(c.OwnerId == 1); }
+}", overflow: false);
+            foreach (var m in new[] { "Nav", "NavEntry", "Graph", "NewWithOwner", "Attached", "IntoCollection", "IntoCollectionNav", "IntoCollectionEntry", "Cleared", "Removed", "RemovedByState", "ByCallee", "SavedByCallee", "BothByCallee", "ByDelegate", "LocalReads", "LocalKey", "Aliased" })
+                Assert.Contains("CSV1004", r.Errors("Bad." + m));
+            foreach (var m in new[] { "Edit", "EditOpt", "AddByKey", "KeySet", "OtherKept", "RemoveRequired", "ReadsList", "CalleeSaves" })
+                Assert.Empty(r.Errors("Good." + m));
+        }
+
         /// <summary>#145: raw SQL is rejected, whatever runs it; in a [Trusted] method, what it may have changed is stale.</summary>
         [Fact]
         public void RawSql_IsRejected()

@@ -1137,6 +1137,7 @@ namespace CsVerify.Verifier.Boogie
             SetStates(c, Store(Ite(new KVar(empty), States(c), others), o, next));
             TouchedWhere(y => Ne(State(c, y), Sel(before, y)), Changed(how, e), handedTo: c);
             SetUnsaved(c, how == "Attach" ? OrElse(OrElse(Unsaved(c), new KVar(unsetNow)), Not(new KVar(empty))) : KLit.True);
+            KeysMayFollow(c, at);
             // (EF links what it came to track with the rest; of what is deleted, it clears the links)
             if (how is "Remove" or "Delete")
             {
@@ -1199,6 +1200,7 @@ namespace CsVerify.Verifier.Boogie
             var before = StatesNow(c);
             SetStates(c, next);
             TouchedWhere(y => Ne(State(c, y), Sel(before, y)), Changed("Add", e), handedTo: c);
+            KeysMayFollow(c, at);
             NavigationsMayLink(c, Reached(new[] { e }), at);
             Generate(c, before, Graph(e), at);
         }
@@ -1625,6 +1627,8 @@ namespace CsVerify.Verifier.Boogie
             var c = Once(ctxOp);
             NotNullHere(c, ctxOp, local.Syntax);
             var at = local.Syntax;
+            // (reading it detects changes)
+            LinksDetected(c, at);
             var el = new KVar(LinqMap("[int]Ref"));
             var idx = new KVar(LinqMap("[Ref]int"));
             var n = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Int32));
@@ -1748,6 +1752,7 @@ namespace CsVerify.Verifier.Boogie
             }
             // (a state not known here: anything)
             SetStates(c, Store(States(c), o, value));
+            KeysMayFollow(c, at);
             NavigationsMayChange(Reached(new[] { e }), at, (y, _) => Ne(State(c, y), I(EfDetached)), _ => KLit.True, c, linksOnly: false);
             Touched(o, new[] { e }, handedTo: c);
             var u = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Boolean));
@@ -1770,6 +1775,7 @@ namespace CsVerify.Verifier.Boogie
             var before = StatesNow(c);
             SetStates(c, Store(States(c), o, I(state)));
             Touched(o, new[] { e }, handedTo: c);
+            KeysMayFollow(c, at);
             NavigationsMayLink(c, new[] { e }, at, when: Eq(Sel(before, o), I(EfDetached)));
             if (state == Modified)
             {
@@ -2159,6 +2165,11 @@ namespace CsVerify.Verifier.Boogie
             }
             var e = EfEffectsOf(callee);
             var c = new KVar("c$");
+            // (a navigation this method changed, or the callee, may have been detected in it)
+            if (e.Operates)
+            {
+                KeysMayFollow(null, _decl);
+            }
             if (e.Breaks)
             {
                 var may = new KVar(LinqMap("[Ref]bool"));

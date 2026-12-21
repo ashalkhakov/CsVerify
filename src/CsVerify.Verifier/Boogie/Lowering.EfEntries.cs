@@ -531,7 +531,7 @@ namespace CsVerify.Verifier.Boogie
                 var other = new KVar(ValueMap(nav.Type.WithNullableAnnotation(NullableAnnotation.Annotated)));
                 if (linksOnly)
                 {
-                    Emit(KSpecStmt.AssumedFree(KQuant.ForAll("y$", "Ref", Implies(Ne(Sel(map, y), Null), Ne(Sel(other, y), Null))), at, argumentAt: at));
+                    Emit(KSpecStmt.AssumedFree(Said(y, Implies(Ne(Sel(map, y), Null), Ne(Sel(other, y), Null)), Sel(other, y)), at, argumentAt: at));
                 }
                 Emit(KRow.Of(map, null, MapLambda("y$", "Ref", Ite(of(y, nav.Type), Sel(other, y), Sel(map, y)))));
             }
@@ -540,16 +540,24 @@ namespace CsVerify.Verifier.Boogie
                 var tracked = AndAlso(lists(EfModel.NavigationTarget(nav.Type, out _)), Ne(State(c, y), I(EfDetached)));
                 _p.AddField(nav.OriginalDefinition);
                 var map = FieldMap(nav.OriginalDefinition);
-                // (one that is null, EF makes)
-                var other = new KVar(ValueMap(nav.Type.WithNullableAnnotation(NullableAnnotation.Annotated)));
-                Emit(KRow.Of(map, null, MapLambda("y$", "Ref", Ite(AndAlso(tracked, Eq(Sel(map, y), Null)), Sel(other, y), Sel(map, y)))));
+                // (one that is null, EF makes; one its class makes, and says is never null, isn't)
+                if (nav.NullableAnnotation != NullableAnnotation.NotAnnotated || !MadeByItsClass(nav))
+                {
+                    var other = new KVar(ValueMap(nav.Type.WithNullableAnnotation(NullableAnnotation.Annotated)));
+                    Emit(KRow.Of(map, null, MapLambda("y$", "Ref", Ite(AndAlso(tracked, Eq(Sel(map, y), Null)), Sel(other, y), Sel(map, y)))));
+                }
                 if ((MadeAsList(nav) ?? MadeAsSet(nav)) is not INamedTypeSymbol made)
                 {
                     continue;
                 }
                 var l = new KVar("l$");
                 var mayBe = new KVar(LinqMap("[Ref]bool"));
-                Emit(KSpecStmt.AssumedFree(KQuant.ForAll("l$", "Ref", Implies(Sel(mayBe, l), KQuant.Exists("y$", "Ref", AndAlso(tracked, Eq(Sel(map, y), l))))), at, argumentAt: at));
+                // (one of an entity the context tracks: there is one that may hold it, asked of them all at once. Which it is
+                // of each list would name an entity for every list the solver reads, with its own lists, at each step)
+                var any = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Boolean));
+                Emit(KHavoc.Of(any));
+                Emit(KSpecStmt.AssumedFree(Implies(new KVar(any), KQuant.Exists("y$", "Ref", AndAll(new[] { tracked, OrAny(KernelTypes.Ef.Entities.Where(x => x.Collections.Any(n => SymbolEqualityComparer.Default.Equals(n.OriginalDefinition, nav.OriginalDefinition))).Select(x => Isa(y, x))), Ne(Sel(map, y), Null) }))), at, argumentAt: at));
+                Emit(KSpecStmt.AssumedFree(Said(l, Implies(Sel(mayBe, l), new KVar(any)), Sel(mayBe, l)), at, argumentAt: at));
                 // (a list only the method holds is no entity's)
                 foreach (var own in ListsOfItsOwn(made))
                 {
@@ -566,7 +574,7 @@ namespace CsVerify.Verifier.Boogie
                     var changed = new KVar(LinqMap(m.Type));
                     if (m.Name == size.Name)
                     {
-                        Emit(KSpecStmt.AssumedFree(KQuant.ForAll("l$", "Ref", Le(linksOnly ? Sel(m.Name, l) : KLit.Zero, Sel(changed, l))), at, argumentAt: at));
+                        Emit(KSpecStmt.AssumedFree(Said(l, Le(linksOnly ? Sel(m.Name, l) : KLit.Zero, Sel(changed, l)), Sel(changed, l)), at, argumentAt: at));
                     }
                     else if (linksOnly && IsList(made) && m.Name == ModelOf("Items", made).Name)
                     {
@@ -580,24 +588,61 @@ namespace CsVerify.Verifier.Boogie
             }
         }
 
+        /// <summary>Does the navigation's declaration make its collection: = new(), or []?</summary>
+        private static bool MadeByItsClass(IPropertySymbol nav) =>
+            nav.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is Microsoft.CodeAnalysis.CSharp.Syntax.PropertyDeclarationSyntax
+            {
+                Initializer.Value: Microsoft.CodeAnalysis.CSharp.Syntax.BaseObjectCreationExpressionSyntax or Microsoft.CodeAnalysis.CSharp.Syntax.CollectionExpressionSyntax
+            };
+
         /// <summary>
         /// EF detects changes, for a save: it links an entity by the foreign key written since, and clears the links to and
         /// of what is deleted.
         /// </summary>
         private void LinksDetected(KExpr c, SyntaxNode at)
         {
+            KeysMayFollow(c, at);
+            // (an entity put into a collection, or taken out, isn't known to be changed itself)
+            if ((LinksChanged & Links.Collections) != 0)
+            {
+                NavigationsMayChange(null, at, (y, _) => Ne(State(c, y), I(EfDetached)), _ => KLit.True, c, linksOnly: false);
+                return;
+            }
             var d = new KVar("d$");
-            KExpr Some(ITypeSymbol type, KExpr changed) =>
-                KernelTypes.Ef.EntityOf(type) is EfModel.Entity e ? KQuant.Exists("d$", "Ref", AndAlso(changed, Isa(d, e))) : KLit.True;
+            // (asked once, before: it is no question of the entity whose navigation is read)
+            var some = new Dictionary<(ITypeSymbol, bool), KExpr>();
+            KExpr Some(ITypeSymbol type, bool deleted)
+            {
+                if (KernelTypes.Ef.EntityOf(type) is not EfModel.Entity e)
+                {
+                    return KLit.True;
+                }
+                if (!some.TryGetValue((e.Type, deleted), out var any))
+                {
+                    var known = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Boolean));
+                    Emit(KHavoc.Of(known));
+                    some[(e.Type, deleted)] = any = new KVar(known);
+                    var changed = Eq(State(c, d), I(Deleted));
+                    Emit(KSpecStmt.AssumedFree(Implies(any, KQuant.Exists("d$", "Ref", AndAlso(deleted ? changed : OrElse(Written(d, c), changed), Isa(d, e)))), at, argumentAt: at));
+                }
+                return any;
+            }
             NavigationsMayChange(null, at,
-                (y, to) => AndAlso(Ne(State(c, y), I(EfDetached)), OrElse(OrElse(Written(y, c), Eq(State(c, y), I(Deleted))), Some(to, Eq(State(c, d), I(Deleted))))),
-                of => Some(of, OrElse(Written(d, c), Eq(State(c, d), I(Deleted)))), c, linksOnly: false);
+                (y, to) => AndAlso(Ne(State(c, y), I(EfDetached)), OrElse(OrElse(Written(y, c), Eq(State(c, y), I(Deleted))), Some(to, deleted: true))),
+                of => Some(of, deleted: false), c, linksOnly: false);
         }
 
         /// <summary>EF links this entity by the foreign key it has now (where <paramref name="when"/>), to a row it tracks.</summary>
         private void Relinked(KExpr c, KExpr o, EfModel.Entity e, SyntaxNode at, KExpr when = null)
         {
             when ??= KLit.True;
+            // (the entity's own keys, by its references; and by its collections, of what they hold)
+            bool collections = (LinksChanged & Links.Collections) != 0 && KernelTypes.Ef.ForeignKeyLinks().Any(l => l.ToDependent != null && Inherits(e.Type, l.ToDependent.ContainingType));
+            KeysMayFollow(c, at, collections ? null : y => Eq(y, o));
+            if (collections)
+            {
+                NavigationsMayChange(new List<EfModel.Entity> { e }, at, (y, _) => Ne(State(c, y), I(EfDetached)), _ => KLit.True, c, linksOnly: false);
+            }
             var before = e.References.Where(IsField).Select(n =>
             {
                 _p.AddField(n.OriginalDefinition);

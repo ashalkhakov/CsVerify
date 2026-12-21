@@ -686,6 +686,52 @@ namespace CsVerify.Tests
             Assert.DoesNotContain(moved, to.Orders);
         }
 
+        /// <summary>When EF sets a foreign key from the navigations (KeysMayFollow), and when it leaves it.</summary>
+        [Fact]
+        public void ForeignKeys_FollowTheNavigations_WhereEfDetectsThem()
+        {
+            using var db = New();
+            var order = db.Orders.OrderBy(o => o.Id).First();
+            int first = order.CustomerId;
+            // (no navigation changed: a save leaves it, though the reference is null)
+            order.Total++;
+            order.Updated++;
+            db.SaveChanges();
+            Assert.Equal(first, order.CustomerId);
+            var to = db.Customers.First(c => c.Id != first);
+            order.Customer = to;
+            Assert.Equal(first, order.CustomerId);
+            _ = db.Entry(order).State;
+            Assert.Equal(to.Id, order.CustomerId);
+            // (into another's collection: its owner's entry, or a save, detects it; a query doesn't)
+            var from = db.Customers.Single(c => c.Id == first);
+            from.Orders.Add(order);
+            db.Customers.ToList();
+            Assert.Equal(to.Id, order.CustomerId);
+            _ = db.Entry(from).State;
+            Assert.Equal(first, order.CustomerId);
+            Assert.Same(from, order.Customer);
+            // (a local view detects changes as it is read)
+            order.Customer = to;
+            _ = db.Orders.Local.Count;
+            Assert.Equal(to.Id, order.CustomerId);
+
+            // (a graph: the new principal's key, once a save gives it)
+            using var other = New();
+            var added = new Order { Total = 1 };
+            var customer = new Customer { Email = "graph@x", Name = "Graph" };
+            customer.Orders.Add(added);
+            other.Add(customer);
+            other.SaveChanges();
+            Assert.NotEqual(0, added.CustomerId);
+            Assert.Equal(customer.Id, added.CustomerId);
+            // (one attached with a reference of another key: the reference's)
+            using var third = New();
+            var attached = new Order { Id = added.Id, CustomerId = 1, Customer = new Customer { Id = customer.Id } };
+            third.Attach(attached);
+            Assert.Equal(customer.Id, attached.CustomerId);
+        }
+
         [Fact]
         public void ExecuteUpdate_ThatOverflows_FailsOnSqlServerOnly()
         {

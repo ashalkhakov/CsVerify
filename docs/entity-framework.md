@@ -405,8 +405,16 @@ of one, beyond that it holds what it held, where the navigation leads to a type 
 one; a reference that held an entity still holds one. A foreign key written links its entity again at `Entry` of it or
 `SaveChanges` (at once where it is set through the entry): each reference is as it was, null, or the tracked row its key
 names. What is removed is taken out of the navigations to it. Queries without tracking, or of columns only, link nothing;
-nor does any of it touch the columns that aren't navigations, an entity the context doesn't track, or a list only the
-method holds.
+nor does any of it touch the references of an entity the context doesn't track, or a list only the method holds.
+
+A foreign key follows the navigations the other way: where EF detects changes (`Entry`, `SaveChanges`, a set's `Local`) or
+comes to track a graph (`Add`, `Attach`, `Update`, a state set), it sets the key of an entity to that of the one its
+reference holds, or whose collection it is in; a nullable key it clears where the entity is taken out of a navigation, or
+its principal is removed. So in a method that assigns a reference, changes a collection navigation or removes an entity,
+itself or by what it calls, a key isn't known after one of these, unless the reference is null or holds an entity of that
+key and no collection of such entities is changed. A method that does none of these keeps every key: a row read, edited
+and saved has the one it had. It takes the entities it is given to have their navigations detected already: a caller that
+assigns `c.Owner` and leaves the save to another method is the one that forgets `c.OwnerId`, after the call.
 
 **Raw SQL is rejected** (`FromSql`, `SqlQuery`, `ExecuteSql` and their forms: CSV1902): the verifier doesn't read SQL.
 Write it in LINQ, or as `ExecuteUpdate` or `ExecuteDelete`; or keep it in a `[Trusted]` method whose contract says what it

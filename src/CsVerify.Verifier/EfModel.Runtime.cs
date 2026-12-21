@@ -215,6 +215,10 @@ namespace CsVerify.Verifier
                 var toPrincipal = fk.ToPrincipal == null ? null : PropertiesOf(d.Type).FirstOrDefault(x => x.Name == fk.ToPrincipal);
                 var toDependent = fk.ToDependent == null ? null : PropertiesOf(p.Type).FirstOrDefault(x => x.Name == fk.ToDependent);
                 Pair(toPrincipal, toDependent);
+                foreach (var part in fk.Properties.Select(n => PropertiesOf(d.Type).FirstOrDefault(x => x.Name == n)).Where(x => x != null))
+                {
+                    _keyLinks.Add((part, p, toPrincipal, toDependent));
+                }
                 if (toPrincipal != null)
                 {
                     d.ReferenceColumns[toPrincipal] = fk.Properties;
