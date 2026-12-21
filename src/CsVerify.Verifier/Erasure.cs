@@ -64,7 +64,7 @@ namespace CsVerify.Verifier
             analyzerConfigs ??= new string[0];
             var warnings = new List<string>();
             // Bind with CSVERIFY_SPEC defined, like the verifier, so specification arguments have semantics too.
-            var parse = new CSharpParseOptions(LanguageVersion.Latest, preprocessorSymbols: new[] { SpecSymbols.SpecSymbol }.Concat(defines));
+            var parse = PreprocessorSymbols.Parse(defines);
             var userTrees = sources.Select(s => CSharpSyntaxTree.ParseText(s.text, parse, s.path)).ToList();
             var specTrees = Engine.SpecSources().Select(s => CSharpSyntaxTree.ParseText(s.text, parse, s.name)).ToList();
             var refs = ReferencesFor(references);
@@ -536,13 +536,31 @@ namespace CsVerify.Verifier
                         continue; // inside a region already deleted or replaced
                     } // inside a region already deleted or replaced
                     sb.Append(text, pos, span.Start - pos);
-                    // a deletion keeps the line breaks it spans, so the lines after it keep their numbers
-                    sb.Append(replacement ?? new string(text.Substring(span.Start, span.Length).Where(c => c == '\n').ToArray()));
+                    sb.Append(replacement ?? Deleted(span));
                     pos = span.End;
                 }
                 sb.Append(text, pos, text.Length - pos);
                 return sb.ToString();
             }
+
+            /// <summary>
+            /// What a deletion leaves: the line breaks it spans, so the lines after it keep their numbers, and the
+            /// preprocessor directives, whose other half may be outside it (an #if before a lemma, its #endif after).
+            /// </summary>
+            private string Deleted(TextSpan span)
+            {
+                var left = new StringBuilder();
+                int pos = span.Start;
+                foreach (var directive in _tree.GetRoot().DescendantTrivia(span).Where(t => t.IsDirective && span.Contains(t.FullSpan)))
+                {
+                    left.Append(LineBreaks(pos, directive.FullSpan.Start)).Append(directive.ToFullString());
+                    pos = directive.FullSpan.End;
+                }
+                return left.Append(LineBreaks(pos, span.End)).ToString();
+            }
+
+            private string LineBreaks(int start, int end) =>
+                new string('\n', _text.ToString(TextSpan.FromBounds(start, end)).Count(c => c == '\n'));
         }
     }
 }

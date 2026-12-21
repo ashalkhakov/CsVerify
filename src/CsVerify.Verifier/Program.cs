@@ -31,7 +31,8 @@ options:
                       (default: its arithmetic is linear, and a proof states the nonlinear facts it needs, Arith's lemmas)
   --assembly-name <name>  the program's assembly name (the project's, which the MSBuild target passes), so
                       that the internals InternalsVisibleTo grants it are visible
-  -d <SYMBOL>         extra preprocessor symbol (CSVERIFY_SPEC is always defined)
+  -d <SYMBOL>         extra preprocessor symbol, or a list as DefineConstants has it (CSVERIFY_SPEC is always
+                      defined): the program's; a referenced project has those its build describes
   -r <assembly.dll>   extra metadata reference
   -a <analyzer.dll>   run the source generators of this analyzer assembly on the program (generated
                       code is compiled, not verified)
@@ -351,7 +352,7 @@ run on the program and on the erased one (what they generate is not written: the
                             analyzerConfigs.Add(args[++i]);
                             break;
                         case "-d":
-                            defines.Add(args[++i]);
+                            defines.AddRange(PreprocessorSymbols.Split(args[++i]));
                             break;
                         case "-h": case "--help":
                             Console.WriteLine(EraseUsage);

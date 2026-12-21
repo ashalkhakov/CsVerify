@@ -67,6 +67,17 @@ grep -F "csverify: 6 of 6 methods verified" generated.txt
 dotnet build -p:CsVerifyErase=true -p:ImplicitUsings=enable
 rm Shop.Core/Codes.cs
 
+# code under a symbol of the project's DefineConstants, or of the SDK's, is verified; and erased, its specifications too
+printf 'using CsVerify;\nnamespace Shop.Core;\npublic static class Symbols\n{\n#if SHOP\n    public static int First(int[] a) { Spec.Requires(a.Length > 0); return a[0]; }\n#endif\n#if NET10_0_OR_GREATER\n    public static int Second(int[] a) => a[1];\n#endif\n}\n' > Shop.Core/Symbols.cs
+if dotnet build Shop.Core -p:CsVerifyEnabled=true '-p:DefineConstants="TRACE;SHOP"' > symbols.txt 2>&1; then
+    echo "error: the build passed with an out-of-bounds read under #if" >&2
+    exit 1
+fi
+grep -E "Symbols\.cs\(9,[0-9]+\): error CSV1003" symbols.txt
+grep -F "csverify: 6 of 7 methods verified" symbols.txt
+dotnet build Shop.Core -p:CsVerifyErase=true '-p:DefineConstants="TRACE;SHOP"'
+rm Shop.Core/Symbols.cs
+
 # erasure: the program without its proofs, compiled without the CsVerify assembly
 dotnet build -p:CsVerifyErase=true
 erased=Shop.Core/obj/csverify-erased/Debug/net10.0
@@ -121,6 +132,44 @@ if grep -E "/ref/Shop\.Core\.dll" rsp.txt; then
 fi
 dotnet build Shop.Rows -p:CsVerifyErase=true
 
+# a package's other version is verified against, though both were packed before the first run: a library's contracts,
+# shipped as source, of which version 2 promises less
+mkdir Prices Prices.Use
+cat > Prices/Prices.csproj <<'PROJECT'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><TargetFramework>net10.0</TargetFramework><PackageId>Shop.Prices.E2e</PackageId></PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="contracts/**" />
+    <None Include="contracts/$(Version)/Contracts.cs" Pack="true" PackagePath="contentFiles/cs/any/Contracts.cs" BuildAction="Compile" />
+  </ItemGroup>
+</Project>
+PROJECT
+printf 'namespace Prices;\npublic static class Price\n{\n    public static int Of(int item) => item;\n}\n' > Prices/Price.cs
+prices=e2e.$(date +%s)
+for floor in 0 -1; do
+    v=$([ "$floor" = 0 ] && echo 1.0.0 || echo 2.0.0)-$prices
+    mkdir -p "Prices/contracts/$v"
+    printf 'using CsVerify;\n[ContractsFor(typeof(Prices.Price))]\ninternal static class PriceContracts\n{\n    public static int Of(int item) { Spec.Ensures<int>(r => r >= %s); return 0; }\n}\n' "$floor" > "Prices/contracts/$v/Contracts.cs"
+    dotnet pack Prices -o "$nupkg" -p:Version="$v"
+done
+cat > Prices.Use/Prices.Use.csproj <<'PROJECT'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="CsVerify" Version="$(CsVerifyVersion)" />
+    <PackageReference Include="Shop.Prices.E2e" Version="$(PricesVersion)" />
+  </ItemGroup>
+</Project>
+PROJECT
+printf 'using CsVerify;\npublic static class Uses\n{\n    public static int Of(int item) { Spec.Ensures<int>(r => r >= 0); return Prices.Price.Of(item); }\n}\n' > Prices.Use/Uses.cs
+dotnet build Prices.Use -p:CsVerifyEnabled=true -p:PricesVersion="1.0.0-$prices" | tee prices.txt
+grep -F "csverify: 1 of 1 methods verified" prices.txt
+if dotnet build Prices.Use -p:CsVerifyEnabled=true -p:PricesVersion="2.0.0-$prices" > prices2.txt 2>&1; then
+    echo "error: the build passed with a package's weaker contract" >&2
+    exit 1
+fi
+grep -F "error CSV1002" prices2.txt
+
 # a layered solution (samples/Layered): a domain project and a data project, excluded, and the application, verified,
 # with the others as projects of their own that its compilation references. Every method of it verifies. (Under
 # Shop, for its NuGet.config, its CsVerify version and its tools)
@@ -131,7 +180,7 @@ grep -F "csverify: 18 of 18 methods verified" layered.txt
 dotnet csverify Layered/Layered.slnx 2>&1 | tee layered-solution.txt
 grep -F "csverify: 18 of 18 methods verified" layered-solution.txt
 # (App alone, the others built before: their descriptions as complete, Model's InternalsVisibleTo among them, #116)
-rm Layered/Layered.App/obj/Debug/net10.0/csverify.stamp
+# (which its options say: with no cache, it is verified again)
 dotnet build Layered/Layered.App --no-restore --no-dependencies -p:CsVerifyEnabled=true -p:CsVerifyCache=false 2>&1 | tee layered-alone.txt
 grep -F "csverify: 18 of 18 methods verified" layered-alone.txt
 grep -F "AssemblyInfo.cs" Layered/Layered.Model/obj/Debug/net10.0/csverify.project.rsp

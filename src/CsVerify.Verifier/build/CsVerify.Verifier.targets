@@ -22,12 +22,13 @@
   <!--
     What the verifier compiles of a project: its sources (the SDK's under obj/ too: global usings, assembly attributes;
     its source generators run in the verifier, whose code is compiled with the program, not verified), its references,
-    its generators and their configuration, its assembly name and its nullable context: what the compiler is given.
+    its generators and their configuration, its assembly name, its preprocessor symbols and its nullable context: what
+    the compiler is given.
     The targets that generate those sources run first, as before the compile: a project described to another without
     being built (dotnet build with no-dependencies) has them too, its InternalsVisibleTo among them.
   -->
   <PropertyGroup>
-    <_CsVerifyProjectDependsOn Condition="'$(UsingMicrosoftNETSdk)' == 'true'">GenerateGlobalUsings;GenerateAssemblyInfo;ResolvePackageAssets</_CsVerifyProjectDependsOn>
+    <_CsVerifyProjectDependsOn Condition="'$(UsingMicrosoftNETSdk)' == 'true'">GenerateGlobalUsings;GenerateAssemblyInfo;ResolvePackageAssets;AddImplicitDefineConstants</_CsVerifyProjectDependsOn>
   </PropertyGroup>
   <Target Name="_CsVerifyProjectArgs" DependsOnTargets="ResolveReferences;GenerateTargetFrameworkMonikerAttribute;$(_CsVerifyProjectDependsOn)">
     <ItemGroup>
@@ -40,6 +41,10 @@
       <_CsVerifyReference Include="@(ReferencePath)" Condition="'%(ReferencePath.FrameworkReferenceName)' != 'Microsoft.NETCore.App' And '%(Filename)' != 'CsVerify.Spec' And '%(Filename)' != 'CsVerify'" />
       <!-- the project's assembly name, so that what InternalsVisibleTo grants the project is visible -->
       <_CsVerifyProjectArg Include="--assembly-name $(AssemblyName)" />
+      <!-- its preprocessor symbols (the SDK's, NET10_0_OR_GREATER and the like, among them): the code under #if that is
+           compiled is what is verified -->
+      <_CsVerifyDefine Include="$(DefineConstants)" />
+      <_CsVerifyProjectArg Include="@(_CsVerifyDefine->'-d %(Identity)')" />
       <_CsVerifyProjectArg Include="@(Compile->'%(FullPath)')" />
       <_CsVerifyProjectArg Include="@(_CsVerifyReference->'-r %(FullPath)')" />
       <_CsVerifyProjectArg Include="@(_CsVerifyGenerator->'-a %(FullPath)')" />
@@ -58,13 +63,19 @@
       <_CsVerifyNullable>$(Nullable)</_CsVerifyNullable>
       <_CsVerifyNullable Condition="'$(_CsVerifyNullable)' == ''">disable</_CsVerifyNullable>
     </PropertyGroup>
+    <!-- the files among them, each with its time: what a run depends on besides its arguments. (A time that differs, not
+         one that is later: a package's files are as old as the package, whenever the project began to use it) -->
+    <ItemGroup>
+      <_CsVerifyFile Include="@(Compile);@(_CsVerifyReference);@(_CsVerifyGenerator);@(_CsVerifyNative);@(_CsVerifyEditorConfig)" />
+      <_CsVerifyFileTime Include="@(_CsVerifyFile->'%(FullPath) %(ModifiedTime)')" />
+    </ItemGroup>
   </Target>
 
   <!--
     A project as a project that references it gives it to the verifier (its option project-reference): a file of the
     arguments above, which the verifier compiles as a project of its own, referenced by the other's compilation. It
-    and the projects it references (that have this target: that use CsVerify too), each with its sources, which the
-    verifier's run depends on.
+    and the projects it references (that have this target: that use CsVerify too), each with the times of its files
+    (another file), which the verifier's run depends on.
   -->
   <Target Name="CsVerifyGetProject" DependsOnTargets="_CsVerifyProjectArgs;_CsVerifyReferencedProjects" Returns="@(_CsVerifyProject)">
     <ItemGroup>
@@ -72,9 +83,10 @@
       <_CsVerifyDescription Include="--nullable $(_CsVerifyNullable)" />
     </ItemGroup>
     <WriteLinesToFile File="$(IntermediateOutputPath)csverify.project.rsp" Lines="@(_CsVerifyDescription)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <WriteLinesToFile File="$(IntermediateOutputPath)csverify.project.inputs" Lines="@(_CsVerifyFileTime)" Overwrite="true" WriteOnlyWhenDifferent="true" />
     <ItemGroup>
       <_CsVerifyProject Include="$(ProjectDir)$(IntermediateOutputPath)csverify.project.rsp" CsVerifyKind="project" />
-      <_CsVerifyProject Include="@(Compile->'%(FullPath)')" CsVerifyKind="source" />
+      <_CsVerifyProject Include="$(ProjectDir)$(IntermediateOutputPath)csverify.project.inputs" CsVerifyKind="inputs" />
       <_CsVerifyProject Include="@(_CsVerifyReferencedProject)" />
     </ItemGroup>
   </Target>
@@ -89,10 +101,13 @@
     </MSBuild>
   </Target>
 
-  <!-- (not test projects, which are not written to be proved, nor projects that set CsVerifyExclude) -->
-  <Target Name="CsVerify" AfterTargets="Build" DependsOnTargets="_CsVerifyProjectArgs;_CsVerifyReferencedProjects"
-          Condition="'$(CsVerifyEnabled)' == 'true' and '$(IsTestProject)' != 'true' and '$(CsVerifyExclude)' != 'true'"
-          Inputs="@(Compile);@(_CsVerifyReferencedProject)" Outputs="$(IntermediateOutputPath)csverify.stamp">
+  <!--
+    The verifier's arguments (csverify.rsp), and what the last successful run (csverify.stamp) must be of to stand
+    (csverify.inputs, written only when it changes): the command and its options, the arguments, the files' times, the
+    referenced projects', and the verifier. Not the inputs' times against the stamp's: a package's other version, a
+    file taken away, an option or a symbol changed are no later file.
+  -->
+  <Target Name="_CsVerifyInputs" DependsOnTargets="_CsVerifyProjectArgs;_CsVerifyReferencedProjects">
     <ItemGroup>
       <_CsVerifyArgs Include="@(_CsVerifyProjectArg)" />
       <_CsVerifyProjectFile Include="@(_CsVerifyReferencedProject)" Condition="'%(CsVerifyKind)' == 'project'" />
@@ -104,8 +119,27 @@
     <ItemGroup Condition="'$(CsVerifyCache)' == 'true'">
       <_CsVerifyArgs Include="--cache $(CsVerifyCacheFile)" />
     </ItemGroup>
-    <WriteLinesToFile File="$(IntermediateOutputPath)csverify.rsp" Lines="@(_CsVerifyArgs)" Overwrite="true" />
-    <Exec Command="$(CsVerifyCommand) --nullable $(_CsVerifyNullable) $(CsVerifyArgs) @&quot;$(IntermediateOutputPath)csverify.rsp&quot;" />
+    <WriteLinesToFile File="$(IntermediateOutputPath)csverify.rsp" Lines="@(_CsVerifyArgs)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <PropertyGroup>
+      <_CsVerifyRun>$(CsVerifyCommand) --nullable $(_CsVerifyNullable) $(CsVerifyArgs) @&quot;$(IntermediateOutputPath)csverify.rsp&quot;</_CsVerifyRun>
+      <!-- a local tool's manifest, which has its version -->
+      <_CsVerifyToolManifest>$([MSBuild]::GetDirectoryNameOfFileAbove('$(MSBuildProjectDirectory)', '.config/dotnet-tools.json'))</_CsVerifyToolManifest>
+    </PropertyGroup>
+    <ItemGroup>
+      <_CsVerifyRunFile Include="$(MSBuildThisFileFullPath)" />
+      <_CsVerifyRunFile Include="$(MSBuildThisFileDirectory)../csverify.dll" Condition="Exists('$(MSBuildThisFileDirectory)../csverify.dll')" />
+      <_CsVerifyRunFile Include="$(_CsVerifyToolManifest)/.config/dotnet-tools.json" Condition="'$(_CsVerifyToolManifest)' != ''" />
+      <_CsVerifyRunFile Include="@(_CsVerifyReferencedProject->Distinct())" />
+      <_CsVerifyRunFileTime Include="@(_CsVerifyRunFile->'%(FullPath) %(ModifiedTime)')" />
+    </ItemGroup>
+    <WriteLinesToFile File="$(IntermediateOutputPath)csverify.inputs" Lines="$(_CsVerifyRun);@(_CsVerifyArgs);@(_CsVerifyFileTime);@(_CsVerifyRunFileTime)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+  </Target>
+
+  <!-- (not test projects, which are not written to be proved, nor projects that set CsVerifyExclude) -->
+  <Target Name="CsVerify" AfterTargets="Build" DependsOnTargets="_CsVerifyInputs"
+          Condition="'$(CsVerifyEnabled)' == 'true' and '$(IsTestProject)' != 'true' and '$(CsVerifyExclude)' != 'true'"
+          Inputs="$(IntermediateOutputPath)csverify.inputs" Outputs="$(IntermediateOutputPath)csverify.stamp">
+    <Exec Command="$(_CsVerifyRun)" />
     <Touch Files="$(IntermediateOutputPath)csverify.stamp" AlwaysCreate="true" />
   </Target>
 
@@ -147,6 +181,8 @@
     </PropertyGroup>
     <ItemGroup>
       <_CsVerifyEraseArgs Include="--assembly-name $(AssemblyName)" />
+      <_CsVerifyEraseDefine Include="$(DefineConstants)" />
+      <_CsVerifyEraseArgs Include="@(_CsVerifyEraseDefine->'-d %(Identity)')" />
       <_CsVerifyEraseArgs Include="@(Compile->'%(FullPath)')" />
       <_CsVerifyEraseArgs Include="@(ReferencePathWithRefAssemblies->'-r %(FullPath)')" />
       <_CsVerifyEraseArgs Include="@(Analyzer->'-a %(FullPath)')" Condition="'%(Filename)' != 'CsVerify.Analyzers'" />
