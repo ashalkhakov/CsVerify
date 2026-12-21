@@ -124,9 +124,14 @@ namespace CsVerify.Verifier.Boogie
             {
                 return StaticContext(m) || IsClass(m.ContainingType) || IsData(m.ContainingType);
             }
+            // (an interface's static abstract member: no procedure, as nothing holds its implementations to its contract, Lowering.StaticMembers)
+            if (Lowering.IsStaticInterfaceMember(m))
+            {
+                return false;
+            }
             if (m.IsStatic)
             {
-                return m.MethodKind is MethodKind.Ordinary or MethodKind.StaticConstructor or MethodKind.PropertyGet or MethodKind.PropertySet or MethodKind.UserDefinedOperator or MethodKind.Conversion;
+                return m.MethodKind is MethodKind.Ordinary or MethodKind.ExplicitInterfaceImplementation or MethodKind.StaticConstructor or MethodKind.PropertyGet or MethodKind.PropertySet or MethodKind.UserDefinedOperator or MethodKind.Conversion;
             }
             var ofItsType = OwnerTakesInstanceMember(m) && InstanceKindInSubset(m);
             return ofItsType || StructConstructor(m) || StructReader(m) || IsData(m.ContainingType) && Verifier.DataTypes.Delegates(m);

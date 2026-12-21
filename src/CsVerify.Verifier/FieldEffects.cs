@@ -266,8 +266,7 @@ namespace CsVerify.Verifier
             }
             _direct[m] = d = new Direct();
             // which body a virtual or interface call runs is not known statically: anything may be written
-            if ((m.IsVirtual || m.IsAbstract || m.IsOverride || m.ContainingType?.TypeKind == TypeKind.Interface) &&
-                !m.IsSealed && m.ContainingType?.IsSealed != true && !m.IsStatic)
+            if (Engine.IsOverridable(m))
             {
                 d.All = true;
             }
@@ -306,7 +305,7 @@ namespace CsVerify.Verifier
             {
                 // a library method cannot name user fields; it can reach them only by running user code it is handed
                 // (its receiver included: a delegate's Invoke)
-                d.All = RunsUserCode(m) && !c.IsPure; // (a [Pure] stub says it has no effects: trusted, like all it says)
+                d.All = (RunsUserCode(m) || Boogie.Lowering.IsStaticInterfaceMember(m)) && !c.IsPure; // (a [Pure] stub says it has no effects: trusted, like all it says)
                 LibraryModels(d, m, c);
                 return d;
             }
