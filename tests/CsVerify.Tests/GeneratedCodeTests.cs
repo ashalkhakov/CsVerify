@@ -2,6 +2,8 @@ using System;
 using System.IO;
 using System.Linq;
 using CsVerify.Verifier;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Xunit;
 
 namespace CsVerify.Tests
@@ -67,6 +69,47 @@ public static partial class Codes
             Assert.Empty(r.Errors("Inc"));
             // (without it, the partial method has no implementation)
             Assert.Contains(Engine.VerifySources(new[] { ("Codes.cs", Regex) }, new VerifierOptions()).CompilationErrors, d => d.Id == "CS8795");
+        }
+
+        /// <summary>A generator of this version, with an assembly of its own beside it, in a directory: it adds Made.Version.</summary>
+        private static string GeneratorOfVersion(string root, int version)
+        {
+            var directory = Directory.CreateDirectory(Path.Combine(root, version.ToString())).FullName;
+            var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES"))!.Split(Path.PathSeparator)
+                .Append(typeof(ISourceGenerator).Assembly.Location).Distinct().Select(r => (MetadataReference)MetadataReference.CreateFromFile(r)).ToList();
+            string Emit(string name, string source)
+            {
+                var path = Path.Combine(directory, name + ".dll");
+                var emitted = CSharpCompilation.Create(name, new[] { CSharpSyntaxTree.ParseText($"[assembly: System.Reflection.AssemblyVersion(\"{version}.0.0.0\")]"), CSharpSyntaxTree.ParseText(source) },
+                    references, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary)).Emit(path);
+                Assert.True(emitted.Success, string.Join("\n", emitted.Diagnostics));
+                references.Add(MetadataReference.CreateFromFile(path));
+                return path;
+            }
+            Emit("Versions.Helper", $"public static class Helper {{ public static string Text => \"public static class Made {{ public const int Version = {version}; }}\"; }}");
+            return Emit("Versions.Generator", @"using Microsoft.CodeAnalysis;
+[Generator(LanguageNames.CSharp)]
+public sealed class VersionGenerator : IIncrementalGenerator
+{
+    public void Initialize(IncrementalGeneratorInitializationContext context) =>
+        context.RegisterPostInitializationOutput(c => c.AddSource(""Made.g.cs"", Helper.Text));
+}");
+        }
+
+        [Fact]
+        public void TwoVersionsOfAGenerator_EachRunForItsProject()
+        {
+            // (a solution's projects, verified in one process: a package's version of a generator, a targeting pack's)
+            var root = Directory.CreateTempSubdirectory("csverify-generators-").FullName;
+            foreach (var version in new[] { 1, 2 })
+            {
+                var options = new VerifierOptions();
+                options.Analyzers.Add(GeneratorOfVersion(root, version));
+                var r = Engine.VerifySources(new[] { ("P.cs", $"using CsVerify; public static class P {{ public static void M() {{ Spec.Assert(Made.Version == {version}); }} }}") }, options);
+                Assert.Empty(r.Warnings);
+                Assert.Empty(r.CompilationErrors);
+                Assert.Empty(r.Errors("M"));
+            }
         }
 
         [Fact]

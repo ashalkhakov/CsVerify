@@ -81,43 +81,69 @@ namespace CsVerify.Verifier
         }
 
         /// <summary>
-        /// Loads a generator and the assemblies next to it into a context of its own; Roslyn's and the framework's are
-        /// the verifier's, so the generator's types are the ones the driver knows. Each assembly once per process.
+        /// Loads a generator into a context of its directory's, with the assemblies next to it, as the compiler does: the
+        /// projects of a solution may bring different versions of one generator (a package's, a targeting pack's), and a
+        /// context holds one assembly of a name. Roslyn's and the framework's assemblies are the verifier's, so the
+        /// generator's types are the ones the driver knows. Each file is loaded once per process.
         /// </summary>
-        private sealed class Loader : AssemblyLoadContext, IAnalyzerAssemblyLoader
+        private sealed class Loader : IAnalyzerAssemblyLoader
         {
             public static readonly Loader Instance = new Loader();
 
-            private readonly HashSet<string> _directories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            private readonly Dictionary<string, Assembly> _loaded = new Dictionary<string, Assembly>(StringComparer.OrdinalIgnoreCase);
+            private readonly Dictionary<string, DirectoryContext> _contexts = new Dictionary<string, DirectoryContext>(StringComparer.OrdinalIgnoreCase);
 
-            private Loader() : base("csverify-generators") { }
+            public void AddDependencyLocation(string fullPath) => ContextOf(Path.GetDirectoryName(fullPath));
 
-            public void AddDependencyLocation(string fullPath)
+            public Assembly LoadFromPath(string fullPath) => ContextOf(Path.GetDirectoryName(fullPath)).LoadFile(fullPath);
+
+            private DirectoryContext ContextOf(string directory)
             {
-                lock (_directories) _directories.Add(Path.GetDirectoryName(fullPath));
-            }
-
-            public Assembly LoadFromPath(string fullPath)
-            {
-                lock (_loaded)
+                lock (_contexts)
                 {
-                    AddDependencyLocation(fullPath);
-                    return _loaded.TryGetValue(fullPath, out var a) ? a : _loaded[fullPath] = LoadFromAssemblyPath(fullPath);
+                    return _contexts.TryGetValue(directory, out var c) ? c : _contexts[directory] = new DirectoryContext(this, directory);
                 }
             }
 
-            protected override Assembly Load(AssemblyName name)
+            /// <summary>An assembly that isn't next to the one that needs it: another directory's, of the version asked for if there is one.</summary>
+            private Assembly LoadFromAnother(AssemblyName name)
             {
-                // (Roslyn and the framework: the verifier's)
-                if (Default.Assemblies.Any(a => a.GetName().Name == name.Name) || name.Name.StartsWith("Microsoft.CodeAnalysis") || name.Name.StartsWith("System."))
-                {
-                    return null;
-                }
                 string[] directories;
-                lock (_directories) directories = _directories.ToArray();
-                var file = directories.Select(d => Path.Combine(d, name.Name + ".dll")).FirstOrDefault(File.Exists);
+                lock (_contexts) directories = _contexts.Keys.ToArray();
+                var files = directories.Select(d => Path.Combine(d, name.Name + ".dll")).Where(File.Exists).ToList();
+                var file = files.FirstOrDefault(f => AssemblyName.GetAssemblyName(f).Version == name.Version) ?? files.FirstOrDefault();
                 return file == null ? null : LoadFromPath(file);
+            }
+
+            private sealed class DirectoryContext : AssemblyLoadContext
+            {
+                private readonly Loader _loader;
+                private readonly string _directory;
+                private readonly Dictionary<string, Assembly> _loaded = new Dictionary<string, Assembly>(StringComparer.OrdinalIgnoreCase);
+
+                public DirectoryContext(Loader loader, string directory) : base("csverify-generators " + directory)
+                {
+                    _loader = loader;
+                    _directory = directory;
+                }
+
+                public Assembly LoadFile(string fullPath)
+                {
+                    lock (_loaded)
+                    {
+                        return _loaded.TryGetValue(fullPath, out var a) ? a : _loaded[fullPath] = LoadFromAssemblyPath(fullPath);
+                    }
+                }
+
+                protected override Assembly Load(AssemblyName name)
+                {
+                    // (Roslyn and the framework: the verifier's)
+                    if (Default.Assemblies.Any(a => a.GetName().Name == name.Name) || name.Name.StartsWith("Microsoft.CodeAnalysis") || name.Name.StartsWith("System."))
+                    {
+                        return null;
+                    }
+                    var beside = Path.Combine(_directory, name.Name + ".dll");
+                    return File.Exists(beside) ? LoadFile(beside) : _loader.LoadFromAnother(name);
+                }
             }
         }
     }
