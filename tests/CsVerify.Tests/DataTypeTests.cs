@@ -439,11 +439,14 @@ public static class Use
     public static void Other() { var o = new One(3); Spec.Assert(o.N == 4); }
     public static void Zero() { var o = new One(3); Spec.Assert(o.N == 0); }
     public static void Same(One a, One b) { Spec.Requires(a.N == b.N); Spec.Assert(a == b); }
+    public static void Unlike(One a, One b) { Spec.Assert(a == b); }
 }");
             Assert.Empty(r.Errors("Of"));
             Assert.Equal(new[] { "CSV1004" }, r.Errors("Other"));
             Assert.Equal(new[] { "CSV1004" }, r.Errors("Zero"));
-            Assert.Equal(new[] { "CSV1902" }, r.Errors("Same"));
+            // (its == compares its fields)
+            Assert.Empty(r.Errors("Same"));
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("Unlike"));
         }
 
         [Fact]

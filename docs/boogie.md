@@ -572,7 +572,12 @@ NaN, a literal is its bits (`$fp.bits32(1065353216bv32)`). An integer converts t
 of `real(i)`), a float to the other float type rounds; a float cast to an integer type truncates and must fit, not
 NaN, infinite or out of range (CSV1010), its value then the number of SMT-LIB's conversion to a bit-vector of the
 type's width (`fp.to_sbv`, `fp.to_ubv`, toward zero), not `int(fp.to_real(trunc(x)))`: of a float's real value the
-solver reasons through rationals, and the same proof took it 6 seconds or more than 5 minutes by its random seed. `float.IsNaN` and the other tests
+solver reasons through rationals, and the same proof took it 6 seconds or more than 5 minutes by its random seed.
+An integer of 32 bits or fewer becomes a float through its bits (`$fp.ofs32to64`), not the reals, for the same reason.
+A cast of such an integer divided by, or times, a constant double (`Scaled`) isn't of floats at all: it is a function
+of the integer (`$fp.quotient.`*bits*), with linear facts of the truncated value `t` (`ScaledFacts`): with `x` the exact
+quotient, a rational, `x >= t(1 - 2^-53)` and `x < (t + 1)(1 - 2^-54)`, which is where rounding to nearest may cross an
+integer. `float.IsNaN` and the other tests
 are Z3's, `Math.Abs`, `Sqrt`, `Floor`, `Ceiling`, `Truncate`, `Round` (to even), `FusedMultiplyAdd` exact, `Min` and
 `Max` .NET's (NaN if either is; -0.0 below 0.0); `Sin`, `Exp` and the like are values not known. `%` is C's `fmod`: IEEE's
 remainder (`fp.rem`) moved by `|y|` to `x`'s sign where it differs, which is exact. Fields, records and arrays of floats hold them as they are (`$E.Single`,
@@ -635,7 +640,8 @@ over a `List<Row>` and reported over a `List<Row?>` or an array that may hold nu
 definition applies inside `c ? a : b`, or to the right of `&&` or `||`, is checked where C# would evaluate it
 (`Under`). A static method group (`char.IsAsciiLetter`) is
 the lambda it stands for. `Select` maps it (with an index too), `Where` (with an index
-too) and `Distinct` filter it (a running count `c` of the matches and each match's index `ix`, increasing), `Take` and
+too) and `Distinct` filter it (a running count `c` of the matches and each match's index `ix`, increasing; over elements
+written out, that the match at `j` is the `c[j]`-th, for each literal `j`), `Take` and
 `Skip` keep the first `n` or the rest (`n` clamped to the length), `TakeLast` and `SkipLast` the last `n` or all
 but them, `TakeWhile` and `SkipWhile` up to the first element the predicate rejects or from it on (its index a
 fresh variable, of its definition), `Reverse` reads it backwards, `Append` and `Prepend` add one, `DefaultIfEmpty`
@@ -779,7 +785,7 @@ query filters, navigations, tokens; Lowering.Ef, Lowering.EfTracker):
   `$F.$ef.InTx`), which a call changes where its code does, and an await doesn't (a context is this code's alone while
   it runs, CSV1036); and the method's own record, none at entry: a failed save or rollback, a save outside a
   transaction, rows `ExecuteUpdate` changed behind the tracker, rows read without tracking and their tokens. `Add`,
-  `Attach`, `Update`, `Remove`, `Entry(e).State =`, `SaveChanges`, `Find`, `Entry(e).Reload`, `Database.BeginTransaction`,
+  `Attach`, `Update`, `Remove`, `Entry(e).State =`, `SaveChanges`, `Find`, `Entry(e).Reload`, `CurrentValues.SetValues`, `Reference(...).Load`, `Database.BeginTransaction`,
   `CurrentTransaction`, a transaction's `Commit`, `Rollback` and `Dispose`, `ChangeTracker.Clear`, `ExecuteUpdate` and
   `ExecuteDelete`, a write of an entity's column, and what a call of the program's may do (break a context, save, bulk
   update: read from its code) are checked (`Lowering.EfTracker`): CSV1033 (another tracked instance with the key or an alternate key's value,

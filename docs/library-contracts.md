@@ -376,7 +376,8 @@ rounding each step, so `{ 0.1, 0.2 }.Sum()` is not 0.3; `Min` is NaN if any elem
 are; `Average` is the sum over the count, but for the sign of a zero (.NET adds from 0.0 or from the first element
 by the source's kind, so an average of `-0.0`s is either zero). Over `decimal`, `Sum` adds in order from 0, each sum
 as decimal `+` gives it (rounded to what a decimal holds). Sums and bounds that need induction over an unknown
-length (a `double[]` of 2.0s averages to 2.0) are not proved. `float`, `decimal`, nullable sums and comparers are
+length (a `double[]` of 2.0s averages to 2.0) are not proved. `Min` and `Max` of `DateTime`s, `DateOnly`s,
+`TimeOnly`s and `TimeSpan`s are the first and the last in time. `float`, `decimal`, nullable sums and comparers are
 library calls.
 
 **Lazy LINQ.** `Select`, `Where`, `Take` and `Skip` (with pure lambdas, over what the verifier reads or over each

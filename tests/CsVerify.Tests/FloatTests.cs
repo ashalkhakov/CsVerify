@@ -99,5 +99,49 @@ public static class C {
             Assert.Empty(r.Errors("Exact"));
             Assert.Equal(new[] { "CSV1004" }, r.Errors("Wrong")); // IEEE's remainder would be 0.5; C#'s keeps x's sign
         }
+
+        /// <summary>#161: an int divided by, or times, a constant double, cast back: by linear facts, not the doubles' bits.</summary>
+        [Fact]
+        public void AScaledIntegerCastBack_IsDecidedByItsBounds()
+        {
+            var r = Harness.Verify(@"public static class C {
+    static int Fahrenheit(int c) => 32 + (int)(c / 0.5556);
+    static int Bounded(int c) { Spec.Requires(-100 <= c && c <= 100); return 32 + (int)(c / 0.5556); }
+    static void Exact() { int c = 10; Spec.Assert((int)(c / 0.5) == 20); Spec.Assert((int)(c * 1.8) == 18); }
+    static int Negative(int c) { Spec.Requires(c == -7); Spec.Ensures<int>(r => r == -3); return (int)(c * 0.5); }
+    static int NegativeScale(int c) { Spec.Requires(c == 7); Spec.Ensures<int>(r => r == -10); return (int)(c * -1.5); }
+    static int InSpec(int c) { Spec.Requires(0 <= c && c < 1000); Spec.Ensures<int>(r => r == (int)(c / 0.5556)); return (int)(c / 0.5556); }
+    static byte Fits(int c) { Spec.Requires(0 <= c && c <= 100); return (byte)(c * 2.55); }
+    static byte Over(int c) { Spec.Requires(0 <= c && c <= 101); return (byte)(c * 2.55); }
+    static int False_(int c) { Spec.Requires(0 <= c && c < 1000); Spec.Ensures<int>(r => r > c); return (int)(c * 1.1); }
+}");
+            foreach (var m in new[] { "Bounded", "Exact", "Negative", "NegativeScale", "InSpec", "Fits" })
+                Assert.Empty(r.Errors(m));
+            Assert.All(r.Errors("Fahrenheit"), e => Assert.Equal("CSV1010", e));
+            Assert.NotEmpty(r.Errors("Fahrenheit"));
+            Assert.Equal(new[] { "CSV1010" }, r.Errors("Over"));
+            Assert.Equal(new[] { "CSV1002" }, r.Errors("False_"));
+        }
+
+        /// <summary>The facts themselves (BoogiePrinter.ScaledFacts), of .NET's own doubles: exact at every integer near a boundary.</summary>
+        [Theory]
+        [InlineData(0.5556)] [InlineData(0.1)] [InlineData(1.8)] [InlineData(3.0)] [InlineData(1e-5)] [InlineData(2.55)] [InlineData(65536.0)]
+        public void ScaledFacts_HoldOfDoubles(double d)
+        {
+            var bits = (ulong)System.BitConverter.DoubleToInt64Bits(d);
+            var m = new System.Numerics.BigInteger(bits & 0xFFFFFFFFFFFFFUL | 1UL << 52);
+            int e = (int)(bits >> 52) - 1075;
+            var (over, under) = e >= 0 ? (m << e, System.Numerics.BigInteger.One) : (m, System.Numerics.BigInteger.One << -e);
+            var random = new System.Random(1);
+            for (int k = 0; k < 200000; k++)
+            {
+                long c = k < 100000 ? k : random.NextInt64(0, 1L << 32);
+                foreach (var (up, down, t) in new[] { (under, over, (long)(c / d)), (over, under, (long)(c * d)) })
+                {
+                    Assert.True((up * c << 54) < down * (t + 1) * ((System.Numerics.BigInteger.One << 54) - 1));
+                    Assert.True((up * c << 53) >= down * t * ((System.Numerics.BigInteger.One << 53) - 1));
+                }
+            }
+        }
 }
 }

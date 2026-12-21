@@ -309,7 +309,8 @@ object at each index, tracked or not. A `foreach` over such a list may call EF's
 `Entry` and still read its elements, since those change no list but navigations. Each element the loop hasn't reached
 yet keeps its tracking (an inferred invariant, kept where it holds), so `Remove` of each row a tracking query listed
 finds the instance its context tracks. `Remove` of an entity the context tracks, whose navigations all lead to its
-principals (a reference with its foreign key on it), changes only that entity's state.
+principals (a reference with its foreign key on it), changes only that entity's state, and takes it out of their
+collections.
 
 A private method with a list parameter that each of its calls passes the rows a tracked query gives, awaited
 there (`await Remove(await db.Items.Where(...).ToListAsync())`), on a context of this object's (a `readonly` field,
@@ -381,8 +382,41 @@ where it's called. An entry's `State` is read and set as the tracker has it; a p
 `o.P` where the column is known where it's read (a shadow column's, a value of its type), and its `OriginalValue` a
 value of its type; reading them changes nothing. Setting `CurrentValue` writes `o.P`, as an assignment does (an entity
 tracked unchanged is modified, a key's change is CSV1033). `Entity` is `o`, and `IsModified` is not known. `Entry` of a
-null entity throws, as EF does. A column the model hasn't, and an entry's `OriginalValues`, `CurrentValues` and
-`Reference`, aren't translated; nor is raw SQL.
+null entity throws, as EF does. A column the model hasn't isn't translated.
+
+An entry's values are read by a constant name, at the column's type: `(string)entry.OriginalValues["P"]!` or
+`entry.CurrentValues.GetValue<int>("P")`, as `Property("P")`'s; and `entry.CurrentValues["P"] = v` sets it.
+`entry.CurrentValues.SetValues(from)` sets each column that `from` has a property of the name of, `from` an entity or
+another object of a class of the program's that no other derives from (EF reads its run-time type), and leaves the
+others; the properties must have the columns' types. A key must be equal in both, or EF throws (CSV1033).
+`SetValues` of a dictionary or of another entry's values isn't translated.
+
+`entry.Reference(x => x.Owner).Load()`, and `LoadAsync()`, load the row the foreign key names: the navigation is then as
+it was, or that row, tracked, or null still where there is none. For an entity the context doesn't track, EF Core 8 and
+later load a row that isn't tracked either; before, EF throws (CSV1001 with EF Core 6 or 7;
+`Spec.Requires(db.Entry(e).State != EntityState.Detached)` asks it of a caller). EF links the row to what else
+the context tracks, so nothing is known after of the other navigations to and from its type. `Collection(...)`, `Query()`
+and `IsLoaded` aren't translated.
+
+**What EF links.** EF sets the navigations of the entities a context tracks to one another by their keys, whenever it comes
+to track one more: by a query with tracking (and what its `Include`s load), `Find`, `Add`, `Attach`, `Update`, or a state
+set. So after one of these, nothing is known of a tracked entity's reference that was null, nor of the size of a collection
+of one, beyond that it holds what it held, where the navigation leads to a type it may have come to track, or comes from
+one; a reference that held an entity still holds one. A foreign key written links its entity again at `Entry` of it or
+`SaveChanges` (at once where it is set through the entry): each reference is as it was, null, or the tracked row its key
+names. What is removed is taken out of the navigations to it. Queries without tracking, or of columns only, link nothing;
+nor does any of it touch the columns that aren't navigations, an entity the context doesn't track, or a list only the
+method holds.
+
+**Raw SQL is rejected** (`FromSql`, `SqlQuery`, `ExecuteSql` and their forms: CSV1902): the verifier doesn't read SQL.
+Write it in LINQ, or as `ExecuteUpdate` or `ExecuteDelete`; or keep it in a `[Trusted]` method whose contract says what it
+does. After a call of a method that runs `ExecuteSql`, what a context tracks may be stale, as after `ExecuteUpdate`.
+
+**Overflow in `ExecuteUpdate`.** `SetProperty(c => c.Attempts, c => c.Attempts + 1)` is computed by the database. SQL Server
+fails the statement where it overflows, so where that is the program's one provider (the only `Use...` it calls, or, if
+it calls none, the only provider it references), arithmetic on the row's columns there isn't checked. Elsewhere it is
+CSV1010: SQLite stores the wrong value. A part that doesn't read the row (`k + 1`), EF computes in C#, and it is
+checked with every provider.
 
 A private method of the same type that returns a query in one expression is read as that query where it's called, of
 its arguments: constants, and parameters and locals nothing writes after they have their value. A method that calls it
@@ -663,7 +697,7 @@ the caller's `await` of it gives is only its type's.
   SQLite and on SQL Server (`tests/CsVerify.EfTests`, `EfConformanceTests`): each rule above is run there, and where
   the two differ (collation, overflow in a query, overlapping operations), the model claims only what both do. Joins,
   groups and set operators are checked there against LINQ to Objects.
-- Raw SQL (`FromSql`, `ExecuteSql`) is a library call.
+- Raw SQL (`FromSql`, `SqlQuery`, `ExecuteSql`) is rejected (CSV1902).
 - An `ICollection` navigation EF makes a `HashSet` (one without an initializer) has no claim: what is read through
   `ICollection` isn't followed to the set it is. Declare it `HashSet<T>` to have one.
 - String members inside a query (`Contains`, `ToUpper`, `Length`...) translate, but their values are unknown: SQL

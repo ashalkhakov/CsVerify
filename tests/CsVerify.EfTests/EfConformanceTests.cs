@@ -609,6 +609,100 @@ namespace CsVerify.Tests
             Assert.Equal(0, order.Total);
         }
 
+        private sealed class OrderDto { public int Total { get; set; } public int? Rating { get; set; } public string Extra { get; set; } = "x"; }
+        private class KeyDto { public int Id { get; set; } }
+
+        [Fact]
+        public void SetValues_SetsTheColumnsNamedAlike_AndRefusesAnotherKey()
+        {
+            using var db = New();
+            var order = db.Orders.Single(o => o.Total == 70);
+            var (customer, id) = (order.CustomerId, order.Id);
+            db.Entry(order).CurrentValues.SetValues(new OrderDto { Total = 71, Rating = null });
+            Assert.Equal((71, null, customer, id), (order.Total, order.Rating, order.CustomerId, order.Id));
+            Assert.Equal(EntityState.Modified, db.Entry(order).State);
+            Assert.Equal(70, (int)db.Entry(order).OriginalValues[nameof(Order.Total)]!);
+            Assert.Equal(71, db.Entry(order).CurrentValues.GetValue<int>("Total"));
+            db.Entry(order).CurrentValues["Total"] = 72;
+            Assert.Equal(72, order.Total);
+            db.Entry(order).CurrentValues.SetValues(new KeyDto { Id = id });
+            Assert.Throws<InvalidOperationException>(() => db.Entry(order).CurrentValues.SetValues(new KeyDto { Id = id + 1000 }));
+        }
+
+        [Fact]
+        public void ReferenceLoad_GivesTheRowTheKeyNames_Tracked_AndLinksTheOthers()
+        {
+            using var db = New();
+            // (of one not tracked: a row not tracked either, since EF Core 8; before, it throws)
+            var untracked = db.Orders.AsNoTracking().First();
+            db.Entry(untracked).Reference(o => o.Customer).Load();
+            Assert.Equal(untracked.CustomerId, untracked.Customer!.Id);
+            Assert.Empty(db.ChangeTracker.Entries());
+            var orders = db.Orders.ToList();
+            Assert.All(orders, o => Assert.Null(o.Customer));
+            var first = orders.First(o => orders.Count(p => p.CustomerId == o.CustomerId) == 2);
+            db.Entry(first).Reference(o => o.Customer).Load();
+            Assert.Equal(first.CustomerId, first.Customer!.Id);
+            Assert.Equal(EntityState.Unchanged, db.Entry(first.Customer).State);
+            Assert.Equal(2, first.Customer.Orders.Count);
+            Assert.All(orders.Where(o => o.CustomerId == first.CustomerId), o => Assert.Same(first.Customer, o.Customer));
+            Assert.All(orders.Where(o => o.CustomerId != first.CustomerId), o => Assert.Null(o.Customer));
+        }
+
+        /// <summary>What links a tracked entity's navigations, and what doesn't (NavigationsMayLink, Relinked).</summary>
+        [Fact]
+        public void WhatEfTracks_IsLinkedToWhatItTracked()
+        {
+            void Linked(bool links, Action<Shop, int> read)
+            {
+                using var db = New();
+                var order = db.Orders.OrderBy(o => o.Id).First();
+                Assert.Null(order.Customer);
+                read(db, order.CustomerId);
+                Assert.Equal(links, order.Customer != null);
+                Assert.True(order.Customer == null || order.Customer.Id == order.CustomerId);
+            }
+            Linked(true, (db, id) => db.Customers.Single(c => c.Id == id));
+            Linked(true, (db, id) => db.Customers.Find(id));
+            Linked(true, (db, id) => db.Attach(new Customer { Id = id }));
+            Linked(true, (db, id) => db.Entry(new Customer { Id = id }).State = EntityState.Unchanged);
+            Linked(false, (db, id) => db.Customers.AsNoTracking().Single(c => c.Id == id));
+            Linked(false, (db, id) => db.Customers.Select(c => c.Name).ToList());
+
+            using var d = New();
+            var customers = d.Customers.ToList();
+            var moved = d.Orders.OrderBy(o => o.Id).First();
+            var from = moved.Customer!;
+            var to = customers.First(c => c.Id != moved.CustomerId);
+            // (a key written links when EF detects it: Entry, or a save)
+            moved.CustomerId = to.Id;
+            Assert.Same(from, moved.Customer);
+            _ = d.Entry(moved).State;
+            Assert.Same(to, moved.Customer);
+            Assert.Contains(moved, to.Orders);
+            // (through the entry, at once)
+            d.Entry(moved).Property(o => o.CustomerId).CurrentValue = from.Id;
+            Assert.Same(from, moved.Customer);
+            Assert.DoesNotContain(moved, to.Orders);
+        }
+
+        [Fact]
+        public void ExecuteUpdate_ThatOverflows_FailsOnSqlServerOnly()
+        {
+            using var db = New();
+            Func<int> up = () => db.Orders.Where(o => o.Total == 70).ExecuteUpdate(s => s.SetProperty(o => o.Total, o => o.Total + 2147483647));
+            if (CaseInsensitive)
+            {
+                Assert.ThrowsAny<Exception>(() => up());
+                Assert.Equal(1, db.Orders.Count(o => o.Total == 70));
+            }
+            else
+            {
+                Assert.Equal(1, up());
+                Assert.Equal(0, db.Orders.Count(o => o.Total == 70));
+            }
+        }
+
         // ---- transactions ----
 
         [Fact]

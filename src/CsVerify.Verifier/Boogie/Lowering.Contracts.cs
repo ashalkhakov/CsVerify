@@ -197,6 +197,42 @@ namespace CsVerify.Verifier.Boogie
         }
 
         /// <summary>
+        /// The properties a record's primary constructor sets through its base records' (record Leaf(int X) : Point(X, 0)),
+        /// each with what it is given: a parameter of this constructor, or a constant. Any other argument is left out.
+        /// </summary>
+        private static IEnumerable<(IPropertySymbol property, object value)> GivenToBases(IMethodSymbol ctor)
+        {
+            var given = ctor.Parameters.ToDictionary<IParameterSymbol, ISymbol, object>(p => p.OriginalDefinition, p => p, SymbolEqualityComparer.Default);
+            while (ctor is { MethodKind: MethodKind.Constructor, ContainingType: { IsRecord: true, TypeKind: TypeKind.Class } t } &&
+                   ctor.DeclaringSyntaxReferences.Select(r => r.GetSyntax()).OfType<TypeDeclarationSyntax>().FirstOrDefault() is { } declared &&
+                   declared.BaseList?.Types.OfType<PrimaryConstructorBaseTypeSyntax>().FirstOrDefault() is { } call &&
+                   KernelTypes.Compilation.ModelOf(call.SyntaxTree) is var model && model.GetSymbolInfo(call).Symbol is IMethodSymbol called)
+            {
+                var next = new Dictionary<ISymbol, object>(SymbolEqualityComparer.Default);
+                foreach (var (a, k) in call.ArgumentList.Arguments.Select((a, k) => (a, k)))
+                {
+                    var to = a.NameColon == null ? called.Parameters.ElementAtOrDefault(k) : called.Parameters.FirstOrDefault(p => p.Name == a.NameColon.Name.Identifier.Text);
+                    // (a conversion isn't what the parameter is: of its own type only)
+                    if (to == null || to.IsParams || !SymbolEqualityComparer.Default.Equals(model.GetTypeInfo(a.Expression).Type, to.Type))
+                    {
+                        continue;
+                    }
+                    if (model.GetSymbolInfo(a.Expression).Symbol is IParameterSymbol p ? given.TryGetValue(p.OriginalDefinition, out var value)
+                        : model.GetConstantValue(a.Expression) is { HasValue: true, Value: { } constant } && (value = constant) != null)
+                    {
+                        next[to.OriginalDefinition] = value;
+                        if (PositionalField(to.OriginalDefinition) is IPropertySymbol property && InSubset(property.Type) && !property.Type.TypeKind.Equals(TypeKind.TypeParameter))
+                        {
+                            yield return (property, value);
+                        }
+                    }
+                }
+                given = next;
+                ctor = called.OriginalDefinition;
+            }
+        }
+
+        /// <summary>
         /// The contract: its requires, its ensures (an inherited one where its precondition was weakened: promised where the
         /// base's held on entry), its measure; an override's own precondition and each base's, and the bases' frames.
         /// </summary>
@@ -224,6 +260,14 @@ namespace CsVerify.Verifier.Boogie
                     l._p.AddField(property);
                     l._p.AddEnsures(KSpec.Of(Eq(new KField { Field = property, Instance = new KVar("this"), OnThis = true, At = at, InstanceAt = at }, new KVar(Local(p))), at));
                 }
+            }
+            // (and those of its base records: what it gives their constructors, a parameter of its own or a constant)
+            foreach (var (property, value) in GivenToBases(l._m))
+            {
+                var at = l._decl ?? property.DeclaringSyntaxReferences[0].GetSyntax();
+                l._p.AddField(property);
+                l._p.AddEnsures(KSpec.Of(Eq(new KField { Field = property, Instance = new KVar("this"), OnThis = true, At = at, InstanceAt = at },
+                    value is IParameterSymbol handed ? new KVar(Local(handed)) : l.Constant(value, property.Type)), at));
             }
             foreach (var r in contract.Requires)
             {

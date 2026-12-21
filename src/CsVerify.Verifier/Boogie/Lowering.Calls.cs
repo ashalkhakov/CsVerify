@@ -1049,6 +1049,10 @@ namespace CsVerify.Verifier.Boogie
             {
                 return EntryTerm(call, null, spec: false);
             }
+            if (KernelTypes.Ef != null && NamedValueRead(call, null, spec: false) is KExpr named)
+            {
+                return named;
+            }
             var (tracker, trackerValue) = TrackerCall(call);
             if (tracker)
             {

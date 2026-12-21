@@ -14,7 +14,8 @@ namespace CsVerify.Verifier.Boogie
     /// references they are kept in locals, passed to methods and returned like any other. An entry's State is the
     /// tracker's of its context and entity; a property entry's CurrentValue is the entity's property where the column
     /// is known where it's read (through locals and the program's methods read as their bodies), else a value of its
-    /// type, as a shadow column's and an OriginalValue are.
+    /// type, as a shadow column's and an OriginalValue are. CurrentValues["P"] and OriginalValues["P"] of an entry are read as
+    /// those; SetValues writes the columns, and Reference(...).Load() the navigation.
     /// </summary>
     internal sealed partial class Lowering
     {
@@ -137,8 +138,7 @@ namespace CsVerify.Verifier.Boogie
             var arg = prop.Arguments[0].Value;
             if (arg.ConstantValue is { HasValue: true, Value: string name })
             {
-                var p = EfModel.PropertiesOf(entity.Type).FirstOrDefault(x => x.Name == name && IsField(x));
-                var type = p?.Type ?? (entity.Shadow.TryGetValue(name, out var st) ? st : null);
+                var (p, type) = NamedColumn(entity, name) ?? default;
                 var said = prop.TargetMethod.TypeArguments.FirstOrDefault();
                 return type == null || said != null && !SymbolEqualityComparer.Default.Equals(type, said) ? null : (entity, p, p == null ? name : null, type);
             }
@@ -226,26 +226,421 @@ namespace CsVerify.Verifier.Boogie
                 // (whether the column is to be written: EF compares it with the value read, which isn't known here)
                 case "IsModified" when column && !spec:
                     return Unknown(null, pr.Type, notNull: true);
-                case "CurrentValue" when known is { p: { } p }:
-                    _p.AddField(p.OriginalDefinition);
-                    return new KField
-                    {
-                        Field = p.OriginalDefinition,
-                        Instance = o,
-                        OnThis = false,
-                        NoNull = spec,
-                        At = pr.Syntax,
-                        InstanceAt = pr.Syntax,
-                    };
-                case "CurrentValue" or "OriginalValue" when column && InSubset(pr.Type):
-                {
-                    bool notNull = pr.Type.IsValueType || known is { p: { } np, e: var ne } && ne.NotNullColumn(np);
-                    return spec ? Sel(new KVar(ValueMap(pr.Type)), o) : Unknown(null, pr.Type, notNull);
-                }
+                case "CurrentValue" or "OriginalValue" when column && (known is { p: { } } && pr.Property.Name == "CurrentValue" || InSubset(pr.Type)):
+                    return ColumnValue(pr.Property.Name == "CurrentValue", known?.e, known?.p, o, pr.Type, pr.Syntax, spec);
                 default:
                     throw new NotTranslated("EF's " + pr.Property.Name + " of an entry");
             }
         }
+
+        /// <summary>
+        /// A column's value in an entry: its current one the entity's property, where the class has the column (p); a
+        /// shadow column's, and any original one, a value of its type, not null where the column isn't nullable.
+        /// </summary>
+        private KExpr ColumnValue(bool current, EfModel.Entity e, IPropertySymbol p, KExpr o, ITypeSymbol type, SyntaxNode at, bool spec)
+        {
+            if (current && p != null)
+            {
+                _p.AddField(p.OriginalDefinition);
+                return new KField
+                {
+                    Field = p.OriginalDefinition,
+                    Instance = o,
+                    OnThis = false,
+                    NoNull = spec,
+                    At = at,
+                    InstanceAt = at,
+                };
+            }
+            return spec ? Sel(new KVar(ValueMap(type)), o) : Unknown(null, type, notNull: type.IsValueType || p != null && e.NotNullColumn(p));
+        }
+
+        // ------------------------------------------------------------------ an entry's values by name
+
+        /// <summary>Entry(o).CurrentValues or Entry(o).OriginalValues: the entry, and which; null for anything else.</summary>
+        private static (IOperation entry, bool current)? EntryValues(IOperation op) =>
+            op != null && Unconverted(op) is IPropertyReferenceOperation { Property.Name: "CurrentValues" or "OriginalValues", Instance: { } entry } pr &&
+            IsEntryType(entry.Type) && !IsPropertyEntry(entry.Type) ? (entry, pr.Property.Name == "CurrentValues") : null;
+
+        /// <summary>
+        /// The column one of an entry's values is of, by a constant name: Entry(o).OriginalValues["P"], or
+        /// .GetValue&lt;T&gt;("P"). Null for anything else, and for a name the model hasn't.
+        /// </summary>
+        private static (IOperation entry, bool current, EfModel.Entity e, IPropertySymbol p, ITypeSymbol type)? NamedValue(IOperation op)
+        {
+            var (of, name) = Unconverted(op) switch
+            {
+                IPropertyReferenceOperation { Property.IsIndexer: true, Arguments: [{ Value.ConstantValue: { HasValue: true, Value: string x } }] } i => (i.Instance, x),
+                IInvocationOperation { TargetMethod: { Name: "GetValue", Arity: 1 }, Arguments: [{ Value.ConstantValue: { HasValue: true, Value: string x } }] } g => (g.Instance, x),
+                _ => (null, null),
+            };
+            if (KernelTypes.Ef == null || EntryValues(of) is not var (entry, current) || (entry.Type as INamedTypeSymbol)?.TypeArguments.FirstOrDefault() is not ITypeSymbol et ||
+                KernelTypes.Ef.EntityOf(et) is not EfModel.Entity e || NamedColumn(e, name) is not var (p, type))
+            {
+                return null;
+            }
+            return (entry, current, e, p, type);
+        }
+
+        /// <summary>The column of a name: the class's property, or the model's shadow column (p null); with its type.</summary>
+        private static (IPropertySymbol p, ITypeSymbol type)? NamedColumn(EfModel.Entity e, string name) =>
+            EfModel.PropertiesOf(e.Type).FirstOrDefault(x => x.Name == name && IsField(x)) is IPropertySymbol p ? (p, p.Type) :
+            e.Shadow.TryGetValue(name, out var shadow) ? (null, shadow) : null;
+
+        /// <summary>
+        /// A read of an entry's value by its column's name, as the type the program reads it at: the cast of the
+        /// indexer's object, or GetValue's T. It must be the column's: EF gives the value boxed. Null for another operation.
+        /// </summary>
+        private KExpr NamedValueRead(IOperation op, IParameterSymbol result, bool spec)
+        {
+            var (read, at) = op switch
+            {
+                IConversionOperation { OperatorMethod: null } c when Unconverted(c.Operand) is IPropertyReferenceOperation { Property.IsIndexer: true } i => (i, c.Type),
+                // (a cast to a class, which its reader looked through)
+                IPropertyReferenceOperation { Property.IsIndexer: true, Parent: IConversionOperation { OperatorMethod: null } c } i => (i, c.Type),
+                IInvocationOperation { TargetMethod.Name: "GetValue" } g => ((IOperation)g, g.Type),
+                _ => (null, null),
+            };
+            if (read == null || NamedValue(read) is not var (entry, current, e, p, type))
+            {
+                return null;
+            }
+            if (!SymbolEqualityComparer.Default.Equals(type, at) || !InSubset(type))
+            {
+                throw new NotTranslated($"'{op.Syntax}': the column is of {type}");
+            }
+            var (_, o, _) = EntryParts(entry, result, spec);
+            return ColumnValue(current, e, p, o, type, op.Syntax, spec);
+        }
+
+        /// <summary>Entry(o).CurrentValues["P"] = v: the entity's property written, as Property("P").CurrentValue = v writes it.</summary>
+        private bool NamedValueAssign(ISimpleAssignmentOperation a)
+        {
+            if (a.Target is not IPropertyReferenceOperation { Property.IsIndexer: true } || NamedValue(a.Target) is not var (entry, current, e, p, type))
+            {
+                return false;
+            }
+            var given = a.Value;
+            while (given is IConversionOperation { IsImplicit: true } boxed)
+            {
+                given = boxed.Operand;
+            }
+            if (!current || p == null || !SymbolEqualityComparer.Default.Equals(given.Type, type))
+            {
+                throw new NotTranslated($"'{a.Syntax}': a write of a value that isn't a property's of the class, or of another type than it");
+            }
+            var (by, of, _) = EntryParts(entry, null, spec: false);
+            var c = RefOnce(by);
+            var o = RefOnce(of);
+            WriteColumn(p, c, o, e, Expr(given), a.Target.Syntax);
+            return true;
+        }
+
+        /// <summary>A column's current value set through an entry: the entity's property written, and what tracks it told.</summary>
+        private void WriteColumn(IPropertySymbol column, KExpr c, KExpr o, EfModel.Entity e, KExpr value, SyntaxNode at)
+        {
+            if (IsNullable(column.Type) && NotNullable(column.Type))
+            {
+                Emit(KCheck.Of(NotNull(value), "CSV1014", at, $"'{at}' is set to a value that might be null, and {column.Name} isn't nullable"));
+            }
+            _p.AddField(column.OriginalDefinition);
+            Emit(new KFieldStore
+            {
+                Field = column.OriginalDefinition,
+                Instance = o,
+                Value = value,
+                At = at,
+                InstanceAt = at,
+            });
+            TrackerFieldWrite(column, o, e.Type, at);
+            // (a foreign key set through the entry: EF links by it at once)
+            if (e.ForeignKeys.Values.Any(k => SymbolEqualityComparer.Default.Equals(k.OriginalDefinition, column.OriginalDefinition)))
+            {
+                Relinked(c, o, e, at, Ne(State(c, o), I(EfDetached)));
+            }
+        }
+
+        /// <summary>
+        /// Entry(o).CurrentValues.SetValues(from): each column with the name of a property of from is set to it, from
+        /// an entity or any other object, of a class nothing derives from (EF reads the object's own type). A key
+        /// may not change: EF throws where it would (CSV1033).
+        /// </summary>
+        private void SetValues(IInvocationOperation inv)
+        {
+            var at = inv.Syntax;
+            var from = Unconverted(inv.Arguments[0].Value);
+            if (EntryValues(inv.Instance) is not (var entry, true) || (entry.Type as INamedTypeSymbol)?.TypeArguments.FirstOrDefault() is not ITypeSymbol et ||
+                KernelTypes.Ef.EntityOf(et) is not EfModel.Entity e)
+            {
+                throw new NotTranslated("EF's SetValues of an entry of what isn't an entity");
+            }
+            if (from.Type is not INamedTypeSymbol { TypeKind: TypeKind.Class } source || source.DeclaringSyntaxReferences.Length == 0 ||
+                !source.IsSealed && _model.Compilation.GetSymbolsWithName(_ => true, SymbolFilter.Type).OfType<INamedTypeSymbol>().Any(t => !SymbolEqualityComparer.Default.Equals(t, source) && Inherits(t, source)))
+            {
+                throw new NotTranslated($"EF's SetValues of a {from.Type}: only of a class of the program's that no other derives from");
+            }
+            // (every property, private ones too: EF looks each column's name up in the object's type)
+            var given = new Dictionary<string, IPropertySymbol>();
+            for (var b = source; b != null && b.SpecialType != SpecialType.System_Object; b = b.BaseType)
+            {
+                foreach (var q in b.GetMembers().OfType<IPropertySymbol>().Where(q => !q.IsStatic && !q.IsIndexer && q.GetMethod != null))
+                {
+                    given.TryAdd(q.Name, q);
+                }
+            }
+            var derived = KernelTypes.Ef.Entities.Where(x => !ReferenceEquals(x, e) && Inherits(x.Type, e.Type)).SelectMany(x => x.Shadow.Keys.Concat(EfModel.PropertiesOf(x.Type).Where(q => Mapped(q, x)).Select(q => q.Name)));
+            var own = EfModel.PropertiesOf(e.Type).Where(q => Mapped(q, e)).ToDictionary(q => q.Name);
+            if (e.Shadow.Keys.Concat(derived.Where(n => !own.ContainsKey(n))).FirstOrDefault(given.ContainsKey) is string unread)
+            {
+                throw new NotTranslated($"EF's SetValues of a {source.Name}: its {unread} sets a column {e.Type.Name} doesn't declare");
+            }
+            var columns = own.Values.Where(q => !e.References.Contains(q) && !e.Collections.Contains(q) && given.ContainsKey(q.Name)).ToList();
+            var (ec0, eo0, _) = EntryParts(entry, null, spec: false);
+            var c = RefOnce(ec0);
+            var o = RefOnce(eo0);
+            var x = Once(from);
+            NotNullHere(x, from, at);
+            // (every value is read, then each is set)
+            var values = new List<(IPropertySymbol column, KExpr value)>();
+            foreach (var column in columns)
+            {
+                var q = given[column.Name];
+                if (!IsField(column) || !IsField(q) || !SymbolEqualityComparer.Default.Equals(q.Type, column.Type))
+                {
+                    throw new NotTranslated($"EF's SetValues of {column.Name}, of {column.Type}, from {source.Name}'s {q.Name}, of {q.Type}");
+                }
+                _p.AddField(q.OriginalDefinition);
+                values.Add((column, Once(Column(q, x), q.Type)));
+            }
+            foreach (var (column, value) in values)
+            {
+                if (e.IsKeyProperty(column))
+                {
+                    _p.AddField(column.OriginalDefinition);
+                    TrackerCheck(IsString(column.Type) ? new KOp("streq", Column(column, o), value) : Eq(Column(column, o), value), "CSV1033", at,
+                        $"'{at}' may change {column.Name}, part of a key of {e.Type.Name}, and EF throws: copy from an object with the same key");
+                    continue;
+                }
+                WriteColumn(column, c, o, e, value, at);
+            }
+        }
+
+        // ------------------------------------------------------------------ a reference loaded
+
+        /// <summary>
+        /// Entry(o).Reference(x => x.Nav).Load(), or LoadAsync(): the entry's operation, the navigation and what it leads
+        /// to, where they are written so. Null for anything else.
+        /// </summary>
+        private (IOperation entry, EfModel.Entity e, IPropertySymbol nav, EfModel.Entity principal)? ReferenceLoaded(IInvocationOperation load)
+        {
+            if (load.TargetMethod.Name is not ("Load" or "LoadAsync") || load.Arguments.Any(a => !IsToken(a.Parameter.Type)) ||
+                load.Instance == null || Unconverted(load.Instance) is not IInvocationOperation { TargetMethod.Name: "Reference", Instance: { } entry, Arguments: [var by] } ||
+                !IsEntryType(entry.Type) || (entry.Type as INamedTypeSymbol)?.TypeArguments.FirstOrDefault() is not ITypeSymbol et || KernelTypes.Ef.EntityOf(et) is not EfModel.Entity e)
+            {
+                return null;
+            }
+            var nav = by.Value.ConstantValue is { HasValue: true, Value: string name } ? e.References.FirstOrDefault(r => r.Name == name)
+                : PureLambda(by.Value) is var (body, p, _) && Unconverted(body) is IPropertyReferenceOperation { Instance: IParameterReferenceOperation r, Property: var named } &&
+                  SymbolEqualityComparer.Default.Equals(r.Parameter, p) ? named : null;
+            return nav != null && e.References.Contains(nav) && IsField(nav) && KernelTypes.Ef.EntityOf(nav.Type) is EfModel.Entity principal ? (entry, e, nav, principal) : null;
+        }
+
+        /// <summary>
+        /// Loads a reference: it is as it was, or the row its foreign key names, tracked from here on; null still where
+        /// there is none. EF links what it tracks with the row it read, so the other navigations to and from it may be
+        /// others after. Of an entity not tracked, EF throws before EF Core 8; since, the row isn't tracked either, and is
+        /// read again where the navigation held one (null, then, where the key names none).
+        /// </summary>
+        private void LoadReference((IOperation entry, EfModel.Entity e, IPropertySymbol nav, EfModel.Entity principal) load, SyntaxNode at)
+        {
+            var (entry, e, nav, principal) = load;
+            var (ec0, eo0, _) = EntryParts(entry, null, spec: false);
+            var c = RefOnce(ec0);
+            var o = RefOnce(eo0);
+            UsableContext(c, at);
+            KExpr tracked = Ne(State(c, o), I(EfDetached));
+            if (KernelTypes.Ef.LoadsUntracked)
+            {
+                var kept = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Boolean));
+                Emit(KAssign.Of(kept, tracked));
+                tracked = new KVar(kept);
+            }
+            else
+            {
+                TrackerCheck(tracked, "CSV1001", at,
+                    $"'{at}' may load a reference of an entity the context doesn't track, and EF throws: load one it read with tracking, or attach it first");
+                tracked = KLit.True;
+            }
+            _p.AddField(nav.OriginalDefinition);
+            var was = RefOnce(Column(nav, o));
+            var name = "t$" + _temps++;
+            _p.AddLocal(KLocal.Of(name, "Ref"));
+            Emit(KHavoc.Of(name));
+            var row = new KVar(name);
+            var read = AndAlso(Ne(row, Null), Isa(row, principal));
+            if (e.ForeignKeys.TryGetValue(nav, out var fk) && principal.Key.Count == 1 && KeyMatches(fk, principal.Key[0]))
+            {
+                read = AndAlso(read, ForeignKey(fk, o, principal.Key[0], row));
+            }
+            Emit(KSpecStmt.AssumedFree(OrElse(OrElse(Eq(row, was), AndAlso(Not(tracked), Eq(row, Null))), read), at, argumentAt: at));
+            EntityThere(row, principal);
+            RowValid(row, principal, AndAlso(Ne(row, was), Eq(State(c, row), I(EfDetached))), at);
+            SetStates(c, Store(States(c), row, Ite(AndAlso(AndAlso(tracked, AndAlso(Ne(row, Null), Ne(row, was))), Eq(State(c, row), I(EfDetached))), I(Unchanged), State(c, row))));
+            NavigationsMayLink(c, new[] { principal }, at);
+            Emit(new KFieldStore
+            {
+                Field = nav.OriginalDefinition,
+                Instance = o,
+                Value = row,
+                At = at,
+                InstanceAt = at,
+            });
+            MayThrow();
+        }
+
+        /// <summary>
+        /// The context may have come to track rows of these types (where <paramref name="when"/>, if given): of the entities
+        /// it tracks, the navigations to one of them, and their own, aren't known from here on. EF sets references, and
+        /// adds to collections, whose keys match: a reference that held an entity still holds one, and what was in a
+        /// collection still is.
+        /// </summary>
+        private void NavigationsMayLink(KExpr c, IEnumerable<EfModel.Entity> types, SyntaxNode at, KExpr when = null) =>
+            NavigationsMayChange(types.ToList(), at, (y, _) => AndAlso(when ?? KLit.True, Ne(State(c, y), I(EfDetached))), _ => when ?? KLit.True, c, linksOnly: true);
+
+        /// <summary>
+        /// EF may change the navigations of these entity types, and those that lead to them (types null: any): a reference
+        /// of an entity <paramref name="of"/> holds of, and where <paramref name="lists"/>, the collections of those the
+        /// context tracks (each given the type the navigation leads to). Only linking what matches (linksOnly), or
+        /// taking out too.
+        /// </summary>
+        private void NavigationsMayChange(List<EfModel.Entity> types, SyntaxNode at, System.Func<KExpr, ITypeSymbol, KExpr> of, System.Func<ITypeSymbol, KExpr> lists, KExpr c, bool linksOnly)
+        {
+            if (_failed == null)
+            {
+                return;
+            }
+            bool Related(ITypeSymbol t) => t != null && (types == null || types.Any(e => Inherits(t, e.Type) || Inherits(e.Type, t)));
+            IEnumerable<IPropertySymbol> Each(System.Func<EfModel.Entity, IEnumerable<IPropertySymbol>> navigations) =>
+                KernelTypes.Ef.Entities.SelectMany(navigations).Where(IsField).GroupBy(n => n.OriginalDefinition, SymbolEqualityComparer.Default).Select(g => g.First())
+                    .Where(n => Related(n.ContainingType) || Related(EfModel.NavigationTarget(n.Type, out _) ?? n.Type)).OrderBy(n => n.ToDisplayString(), System.StringComparer.Ordinal);
+            var y = new KVar("y$");
+            foreach (var nav in Each(x => x.References))
+            {
+                _p.AddField(nav.OriginalDefinition);
+                var map = FieldMap(nav.OriginalDefinition);
+                var other = new KVar(ValueMap(nav.Type.WithNullableAnnotation(NullableAnnotation.Annotated)));
+                if (linksOnly)
+                {
+                    Emit(KSpecStmt.AssumedFree(KQuant.ForAll("y$", "Ref", Implies(Ne(Sel(map, y), Null), Ne(Sel(other, y), Null))), at, argumentAt: at));
+                }
+                Emit(KRow.Of(map, null, MapLambda("y$", "Ref", Ite(of(y, nav.Type), Sel(other, y), Sel(map, y)))));
+            }
+            foreach (var nav in Each(x => x.Collections))
+            {
+                var tracked = AndAlso(lists(EfModel.NavigationTarget(nav.Type, out _)), Ne(State(c, y), I(EfDetached)));
+                _p.AddField(nav.OriginalDefinition);
+                var map = FieldMap(nav.OriginalDefinition);
+                // (one that is null, EF makes)
+                var other = new KVar(ValueMap(nav.Type.WithNullableAnnotation(NullableAnnotation.Annotated)));
+                Emit(KRow.Of(map, null, MapLambda("y$", "Ref", Ite(AndAlso(tracked, Eq(Sel(map, y), Null)), Sel(other, y), Sel(map, y)))));
+                if ((MadeAsList(nav) ?? MadeAsSet(nav)) is not INamedTypeSymbol made)
+                {
+                    continue;
+                }
+                var l = new KVar("l$");
+                var mayBe = new KVar(LinqMap("[Ref]bool"));
+                Emit(KSpecStmt.AssumedFree(KQuant.ForAll("l$", "Ref", Implies(Sel(mayBe, l), KQuant.Exists("y$", "Ref", AndAlso(tracked, Eq(Sel(map, y), l))))), at, argumentAt: at));
+                // (a list only the method holds is no entity's)
+                foreach (var own in ListsOfItsOwn(made))
+                {
+                    Emit(KSpecStmt.AssumedFree(Not(Sel(mayBe, new KVar(Local(own)))), at, argumentAt: at));
+                }
+                var size = ModelOf("Size", made);
+                var sizes = "t$" + _temps++;
+                _p.Models[size.Name] = size;
+                _p.AddLocal(KLocal.Of(sizes, size.Type));
+                Emit(KAssign.Of(sizes, new KVar(size.Name)));
+                foreach (var m in ModelsOf(made))
+                {
+                    _p.Models[m.Name] = m;
+                    var changed = new KVar(LinqMap(m.Type));
+                    if (m.Name == size.Name)
+                    {
+                        Emit(KSpecStmt.AssumedFree(KQuant.ForAll("l$", "Ref", Le(linksOnly ? Sel(m.Name, l) : KLit.Zero, Sel(changed, l))), at, argumentAt: at));
+                    }
+                    else if (linksOnly && IsList(made) && m.Name == ModelOf("Items", made).Name)
+                    {
+                        // (EF adds at the end)
+                        var i = new KVar("i$");
+                        Emit(KSpecStmt.AssumedFree(KQuant.ForAll("l$", "Ref", KQuant.ForAll("i$", "int",
+                            Implies(AndAlso(Le(KLit.Zero, i), Lt(i, Sel(sizes, l))), Eq(Sel(changed, l, i), Sel(m.Name, l, i))))), at, argumentAt: at));
+                    }
+                    Emit(KRow.Of(m.Name, null, MapLambda("l$", "Ref", Ite(Sel(mayBe, l), Sel(changed, l), Sel(m.Name, l)))));
+                }
+            }
+        }
+
+        /// <summary>
+        /// EF detects changes, for a save: it links an entity by the foreign key written since, and clears the links to and
+        /// of what is deleted.
+        /// </summary>
+        private void LinksDetected(KExpr c, SyntaxNode at)
+        {
+            var d = new KVar("d$");
+            KExpr Some(ITypeSymbol type, KExpr changed) =>
+                KernelTypes.Ef.EntityOf(type) is EfModel.Entity e ? KQuant.Exists("d$", "Ref", AndAlso(changed, Isa(d, e))) : KLit.True;
+            NavigationsMayChange(null, at,
+                (y, to) => AndAlso(Ne(State(c, y), I(EfDetached)), OrElse(OrElse(Written(y, c), Eq(State(c, y), I(Deleted))), Some(to, Eq(State(c, d), I(Deleted))))),
+                of => Some(of, OrElse(Written(d, c), Eq(State(c, d), I(Deleted)))), c, linksOnly: false);
+        }
+
+        /// <summary>EF links this entity by the foreign key it has now (where <paramref name="when"/>), to a row it tracks.</summary>
+        private void Relinked(KExpr c, KExpr o, EfModel.Entity e, SyntaxNode at, KExpr when = null)
+        {
+            when ??= KLit.True;
+            var before = e.References.Where(IsField).Select(n =>
+            {
+                _p.AddField(n.OriginalDefinition);
+                return (nav: n, was: RefOnce(Column(n, o)));
+            }).ToList();
+            // (an entity's links are its own references, and the collections of what they lead to)
+            NavigationsMayChange(new List<EfModel.Entity> { e }, at, (y, _) => AndAlso(when, Eq(y, o)), of => KernelTypes.Ef.EntityOf(of) is EfModel.Entity to && (Inherits(e.Type, to.Type) || Inherits(to.Type, e.Type)) ? when : KLit.False, c, linksOnly: false);
+            // (each as it was, or cleared, or the row its key names, which the context tracks)
+            foreach (var (nav, was) in before)
+            {
+                if (e.ForeignKeys.TryGetValue(nav, out var fk) && KernelTypes.Ef.EntityOf(nav.Type) is EfModel.Entity p && p.Key.Count == 1 && KeyMatches(fk, p.Key[0]))
+                {
+                    var now = Column(nav, o);
+                    Emit(KSpecStmt.AssumedFree(OrElse(OrElse(Eq(now, was), Eq(now, Null)),
+                        AndAlso(AndAlso(Isa(now, p), Ne(State(c, now), I(EfDetached))), ForeignKey(fk, o, p.Key[0], now))), at, argumentAt: at));
+                }
+            }
+        }
+
+        /// <summary>The method's locals of a list type set once, to a list a query or the method made, which nothing else comes to hold: enumerated, or a receiver only.</summary>
+        private IEnumerable<ILocalSymbol> ListsOfItsOwn(INamedTypeSymbol type)
+        {
+            var uses = _decl.DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.IdentifierNameSyntax>()
+                .Select(x => (x, local: OperationAt(x) is ILocalReferenceOperation r ? r.Local : null)).Where(u => u.local != null && !u.local.IsRef && SymbolEqualityComparer.Default.Equals(u.local.Type, type));
+            return uses.GroupBy(u => u.local, SymbolEqualityComparer.Default).Where(g => g.All(u => u.x.Parent switch
+            {
+                Microsoft.CodeAnalysis.CSharp.Syntax.MemberAccessExpressionSyntax m => m.Expression == u.x &&
+                    (m.Parent is not Microsoft.CodeAnalysis.CSharp.Syntax.InvocationExpressionSyntax call || KeepsNoList(call)),
+                Microsoft.CodeAnalysis.CSharp.Syntax.ElementAccessExpressionSyntax a => a.Expression == u.x,
+                Microsoft.CodeAnalysis.CSharp.Syntax.ForEachStatementSyntax f => f.Expression == u.x,
+                _ => false,
+            }) && (QueryList(OperationAt(g.First().x)) || DeclaredNew((ILocalSymbol)g.Key))).Select(g => (ILocalSymbol)g.Key);
+        }
+
+        /// <summary>A call of one of List's own methods that hands the list itself to nothing.</summary>
+        private bool KeepsNoList(Microsoft.CodeAnalysis.CSharp.Syntax.InvocationExpressionSyntax call) =>
+            OperationAt(call) is IInvocationOperation { TargetMethod: { IsStatic: false, Name: "Add" or "AddRange" or "Insert" or "Remove" or "RemoveAt" or "Clear" or "Contains" or "IndexOf" or "ToArray" } };
+
+        /// <summary>A local its declaration sets to a new object, and nothing else sets (nor takes by reference).</summary>
+        private bool DeclaredNew(ILocalSymbol local) =>
+            local.DeclaringSyntaxReferences.Length == 1 &&
+            local.DeclaringSyntaxReferences[0].GetSyntax() is Microsoft.CodeAnalysis.CSharp.Syntax.VariableDeclaratorSyntax { Initializer: { } init } &&
+            init.Value is Microsoft.CodeAnalysis.CSharp.Syntax.BaseObjectCreationExpressionSyntax;
 
         /// <summary>
         /// Is the operation an entry's part that only reads: Entry(o) on a context, an entry's Property(...), or the
@@ -259,7 +654,7 @@ namespace CsVerify.Verifier.Boogie
             _ => false,
         };
 
-        /// <summary>A lambda that names an entry's column, Property(x => x.P): an expression tree EF reads.</summary>
+        /// <summary>A lambda that names an entry's column or navigation, Property(x => x.P), Reference(x => x.N): an expression tree EF reads.</summary>
         private static bool ColumnLambda(IAnonymousFunctionOperation fn)
         {
             IOperation op = fn;
@@ -267,7 +662,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 op = op.Parent;
             }
-            return op.Parent is IArgumentOperation { Parent: IInvocationOperation { TargetMethod.Name: "Property", Instance: { } en } } && IsEntryType(en.Type);
+            return op.Parent is IArgumentOperation { Parent: IInvocationOperation { TargetMethod.Name: "Property" or "Reference", Instance: { } en } } && IsEntryType(en.Type);
         }
     }
 }

@@ -168,8 +168,43 @@ namespace CsVerify.Verifier.Boogie
                 lines = lines.Concat(_fieldSetLines).ToArray();
                 // (the kinds of generic classes' type arguments the program speaks of: declared after it, no line moved)
                 lines = lines.Concat(_typeArguments.OrderBy(x => x, StringComparer.Ordinal).Select(a => $"function {a}(r: Ref): int;")).ToArray();
+                lines = lines.Concat(_scaled.OrderBy(x => x, StringComparer.Ordinal).SelectMany(ScaledFacts)).ToArray();
                 return Ascii(string.Join("\n", lines));
             }
+        }
+
+        /// <summary>The functions of an int scaled by a constant double the program applies (Lowering.Scaled).</summary>
+        private readonly HashSet<string> _scaled = new HashSet<string>(StringComparer.Ordinal);
+
+        /// <summary>
+        /// An int c divided by a double d, or times it, rounded to the nearest double and truncated, as linear facts. The
+        /// quotient x is a rational. An integer n up to 2^52 is a double, and the double before it is nearer than
+        /// n * 2^-53, and no nearer than n * 2^-54 twice over; so where x rounds to n or more, x &gt;= n(1 - 2^-53), and
+        /// where it rounds below n, x &lt; n(1 - 2^-54). With t the truncated value, x &gt;= 0 rounds to t or more and below
+        /// t + 1; below 0, the same of -c and -t. Between them t is one integer, or (seldom) one of two.
+        /// </summary>
+        private static IEnumerable<string> ScaledFacts(string function)
+        {
+            yield return $"function {function}(c: int): int;";
+            bool quotient = function.StartsWith(Lowering.ScaledQuotient, StringComparison.Ordinal);
+            ulong bits = ulong.Parse(function.Substring(function.LastIndexOf('.') + 1));
+            // (the double, m * 2^e, as a fraction; and x = c * up / down)
+            var m = new System.Numerics.BigInteger(bits & 0xFFFFFFFFFFFFFUL | 1UL << 52);
+            int e = (int)(bits >> 52) - 1075;
+            var (over, under) = e >= 0 ? (m << e, System.Numerics.BigInteger.One) : (m, System.Numerics.BigInteger.One << -e);
+            var (up, down) = quotient ? (under, over) : (over, under);
+            var one = System.Numerics.BigInteger.One;
+            // (up * c * 2^54 < down * (t + 1) * (2^54 - 1), and up * c * 2^53 >= down * t * (2^53 - 1), in lowest terms)
+            string Fact(string c, string t, int power, bool below)
+            {
+                var (a, b) = (up << power, down * ((one << power) - 1));
+                var common = System.Numerics.BigInteger.GreatestCommonDivisor(a, b);
+                return $"{a / common} * {c} {(below ? "<" : ">=")} {b / common} * {t}";
+            }
+            var f = $"{function}(c)";
+            yield return $"axiom (forall c: int :: {{ {f} }} -4294967296 <= c && c <= 4294967296 ==> (if 0 <= c " +
+                $"then 0 <= {f} && {Fact("c", $"({f} + 1)", 54, true)} && {Fact("c", f, 53, false)} " +
+                $"else {f} <= 0 && {Fact("(-c)", $"(1 - {f})", 54, true)} && {Fact("(-c)", $"(-{f})", 53, false)}));";
         }
 
         /// <summary>
@@ -763,11 +798,17 @@ namespace CsVerify.Verifier.Boogie
                     Float($"s{w}of{n}", $"function {{:inline}} $fp.s{w}of{n}({x}): int {{ if $fp.bvslt{w}($fp.sbv{w}of{n}(x), 0bv{w}) then $fp.bvnat{w}($fp.sbv{w}of{n}(x)) - {modulus} else $fp.bvnat{w}($fp.sbv{w}of{n}(x)) }}");
                     Float($"u{w}of{n}", $"function {{:inline}} $fp.u{w}of{n}({x}): int {{ $fp.bvnat{w}($fp.ubv{w}of{n}(x)) }}");
                 }
+                foreach (var w in new[] { 8, 16, 32, 64 })
+                {
+                    Float($"ofs{w}to{n}", FloatBuiltin($"ofs{w}to", $"(_ to_fp {size}) RNE", $"b: bv{w}", t, n));
+                    Float($"ofu{w}to{n}", FloatBuiltin($"ofu{w}to", $"(_ to_fp_unsigned {size}) RNE", $"b: bv{w}", t, n));
+                }
                 Float("ofReal" + n, FloatBuiltin("ofReal", $"(_ to_fp {size}) RNE", "r: real", t, n));
                 Float("bits" + n, FloatBuiltin("bits", $"(_ to_fp {size})", $"b: {bv}", t, n));
             }
             foreach (var w in new[] { 8, 16, 32, 64 })
             {
+                Float("natbv" + w, $"function {{:bvbuiltin \"(_ int2bv {w})\"}} $fp.natbv{w}(i: int): bv{w};");
                 Float("bvnat" + w, $"function {{:bvbuiltin \"bv2int\"}} $fp.bvnat{w}(x: bv{w}): int;");
                 Float("bvslt" + w, $"function {{:bvbuiltin \"bvslt\"}} $fp.bvslt{w}(x: bv{w}, y: bv{w}): bool;");
             }
@@ -1443,6 +1484,10 @@ namespace CsVerify.Verifier.Boogie
                             if (op.Op.StartsWith("$oitem.", StringComparison.Ordinal))
                             {
                                 _named.Add(HeldItems);
+                            }
+                            if (op.Op.StartsWith(Lowering.ScaledQuotient, StringComparison.Ordinal) || op.Op.StartsWith(Lowering.ScaledProduct, StringComparison.Ordinal))
+                            {
+                                _scaled.Add(op.Op);
                             }
                             return Apply(op.Op, a);
                     }

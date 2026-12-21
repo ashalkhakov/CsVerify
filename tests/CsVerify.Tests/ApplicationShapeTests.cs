@@ -32,8 +32,80 @@ public static class P
                 Assert.Empty(r.Errors(m));
             foreach (var m in new[] { "P.False1", "P.False2", "P.False3" })
                 Assert.Equal(new[] { "CSV1004" }, r.Errors(m));
-            // (its == is of its EqualityContract, which a derived record's answers)
-            Assert.Equal(new[] { "CSV1902" }, r.Errors("P.Equal"));
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("P.Equal"));
+        }
+
+        /// <summary>#161: a derived record's base has the values the record hands its constructor.</summary>
+        [Fact]
+        public void ADerivedRecord_HasItsBasesValues()
+        {
+            var r = Verify(@"
+public record Point(int X, int Y);
+public record Mid(int X, string N) : Point(X, 7);
+public sealed record Leaf(int X, int Y, int Z) : Point(X, Y);
+public sealed record Low(int A, string N, int Q) : Mid(A, N);
+public sealed record Sum(int A, int B) : Point(A, B - B);
+public static class P
+{
+    public static void Base() { var a = new Leaf(1, 2, 3); Spec.Assert(a.X == 1 && a.Y == 2 && a.Z == 3); }
+    public static void Deep() { var a = new Low(1, ""n"", 3); Spec.Assert(a.X == 1 && a.Y == 7 && a.N == ""n""); }
+    public static void False_() { var a = new Leaf(1, 2, 3); Spec.Assert(a.X == 2); }
+    public static void Unread() { var a = new Sum(1, 2); Spec.Assert(a.X == 1); Spec.Assert(a.Y == 0); }
+}");
+            Assert.Empty(r.Errors("P.Base"));
+            Assert.Empty(r.Errors("P.Deep"));
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("P.False_"));
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("P.Unread"));
+        }
+
+        /// <summary>#161: == of records others derive from: by the run-time type and the fields, those known here.</summary>
+        [Fact]
+        public void EqualityOfARecordOthersDeriveFrom()
+        {
+            var r = Verify(@"
+public record Point(int X, int Y);
+public sealed record Leaf(int X, int Y, int Z) : Point(X, Y);
+public record Own(int X) { public virtual bool Equals(Own? o) => true; public override int GetHashCode() => 0; }
+public static class P
+{
+    public static void Same() { var a = new Point(1, 2); var b = new Point(1, 2); Spec.Assert(a == b); }
+    public static void Leaves() { var a = new Leaf(1, 2, 3); var b = new Leaf(1, 2, 3); var c = new Leaf(1, 2, 4); Spec.Assert(a == b); Spec.Assert(a != c); }
+    public static void Kinds() { Point a = new Leaf(1, 2, 3); var b = new Point(1, 2); Spec.Assert(a != b); }
+    public static void Implied(Point a, Point b) { if (a == b) { Spec.Assert(a.X == b.X && a.Y == b.Y); } }
+    public static void Null(Point a, Point? b) { if (a == b) { Spec.Assert(b != null); } }
+    public static void Self(Point a) { var b = a; Spec.Assert(a == b); }
+    public static void FalseFields(Point a, Point b) { Spec.Requires(a.X == b.X && a.Y == b.Y); Spec.Assert(a == b); }
+    public static void FalseReference() { var a = new Point(1, 2); var b = new Point(1, 2); Spec.Assert(a != b); }
+    public static void OwnEquals(Own a, Own b) { if (a == b) { Spec.Assert(a.X == b.X); } }
+}");
+            foreach (var m in new[] { "P.Same", "P.Leaves", "P.Kinds", "P.Implied", "P.Null", "P.Self" })
+                Assert.Empty(r.Errors(m));
+            // (two whose known fields are equal may be of derived records that differ; two made alike are equal)
+            foreach (var m in new[] { "P.FalseFields", "P.FalseReference" })
+                Assert.Equal(new[] { "CSV1004" }, r.Errors(m));
+            Assert.NotEmpty(r.Errors("P.OwnEquals"));
+        }
+
+        /// <summary>#145: Max and Min of dates and times, theirs in order.</summary>
+        [Fact]
+        public void MaxAndMin_OfDates()
+        {
+            var r = Verify(@"
+public sealed class Row { public System.DateTime At { get; set; } public System.DateTime? Used { get; set; } }
+public static class P
+{
+    public static void Last(List<Row> rows) { Spec.Requires(rows.Count > 0); var m = rows.Max(r => r.At); Spec.Assert(rows[0].At <= m); }
+    public static void First(List<Row> rows) { Spec.Requires(rows.Count > 0); var m = rows.Min(r => r.At); Spec.Assert(m <= rows[0].At); }
+    public static void Used(List<Row> rows) { var used = rows.Where(r => r.Used != null).ToList(); if (used.Count == 0) return; var m = used.Max(r => r.Used!.Value); Spec.Assert(used[0].Used!.Value <= m); }
+    public static System.DateTime Empty(List<Row> rows) => rows.Max(r => r.At);
+    public static void Null(List<Row> rows) { Spec.Requires(rows.Count > 0); var m = rows.Max(r => r.Used!.Value); }
+    public static void False_(List<Row> rows) { Spec.Requires(rows.Count > 0); var m = rows.Max(r => r.At); Spec.Assert(rows[0].At == m); }
+}");
+            foreach (var m in new[] { "P.Last", "P.First", "P.Used" })
+                Assert.Empty(r.Errors(m));
+            Assert.Equal(new[] { "CSV1001" }, r.Errors("P.Empty"));
+            Assert.Contains(r.Diagnostics, d => d.Id == "CSV1013" && d.Message.Contains("r.Used!.Value"));
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("P.False_"));
         }
 
         [Fact]

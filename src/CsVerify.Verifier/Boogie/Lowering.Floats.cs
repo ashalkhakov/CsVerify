@@ -67,6 +67,24 @@ namespace CsVerify.Verifier.Boogie
         private KExpr FloatOp(string f, string n, params KExpr[] xs) => new KOp("$fp." + f + n, xs);
 
         /// <summary>
+        /// An integer rounded to a float: of the bit-vector of its type's width, as the processor converts it. Of its real
+        /// value the solver works through rationals, and a division of it was undecided. A specification's integer may be
+        /// one its type hasn't (its arithmetic is mathematics): the real's then.
+        /// </summary>
+        private static KExpr FloatOfInteger(KExpr v, (System.Numerics.BigInteger lo, System.Numerics.BigInteger hi) range, string n, bool inSpec)
+        {
+            var (lo, hi) = range;
+            var ofReal = new KOp("$fp.ofReal" + n, new KOp("$toreal", v));
+            int width = (int)((hi - lo + 1).GetBitLength() - 1);
+            if (width is not (8 or 16 or 32 or 64))
+            {
+                return ofReal;
+            }
+            var ofBits = new KOp($"$fp.of{(lo < 0 ? "s" : "u")}{width}to{n}", new KOp("$fp.natbv" + width, v));
+            return inSpec && v is not KLit ? Ite(AndAlso(Le(Number(lo), v), Le(v, Number(hi))), ofBits, ofReal) : ofBits;
+        }
+
+        /// <summary>
         /// A conversion to or from a float type: integer to float and float to float round to nearest; float to an
         /// integer type truncates, and must fit (CSV1010), or its value isn't known.
         /// </summary>
@@ -83,7 +101,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     throw new NotTranslated("a conversion of " + from + " to " + to);
                 }
-                return new KOp("$fp.ofReal" + FloatSize(to), new KOp("$toreal", v));
+                return FloatOfInteger(v, Range(from), FloatSize(to), inSpec);
             }
             if (!IsIntegral(to))
             {
@@ -91,6 +109,10 @@ namespace CsVerify.Verifier.Boogie
             }
             var n = FloatSize(from);
             var (lo, hi) = Range(to);
+            if (Scaled(v) is var (scaled, whole))
+            {
+                return Truncated(c, scaled, AndAlso(whole, Between(Number(lo), scaled, Plus(Number(hi), KLit.One))), to, inSpec);
+            }
             var t = new KOp("$fp.trunc" + n, v);
             var fits = AndAlso(AndAlso(Not(new KOp("$fp.isNaN" + n, v)), Not(new KOp("$fp.isInf" + n, v))),
                 AndAlso(new KOp("$fp.geq" + n, t, new KOp("$fp.ofReal" + n, new KLit(lo + ".0"))), new KOp("$fp.lt" + n, t, new KOp("$fp.ofReal" + n, new KLit((hi + 1) + ".0")))));
@@ -99,6 +121,57 @@ namespace CsVerify.Verifier.Boogie
             var value = width == 8 || width == 16 || width == 32 || width == 64
                 ? new KOp($"$fp.{(lo < 0 ? "s" : "u")}{width}of{n}", v)
                 : new KOp("$toint", new KOp("$fp.real" + n, t));
+            return Truncated(c, value, fits, to, inSpec);
+        }
+
+        /// <summary>
+        /// An int times or divided by a constant double, truncated (32 + (int)(c / 0.5556)): the integer it is, by its
+        /// linear facts (BoogiePrinter.ScaledFacts), and what they are said of (an integer of 32 bits, in a specification).
+        /// Of the doubles' bits the solver takes minutes, whether the cast fits or not. Null for any other double.
+        /// </summary>
+        private static (KExpr value, KExpr whole)? Scaled(KExpr v)
+        {
+            static KExpr Integer(KExpr e, out KExpr whole)
+            {
+                whole = KLit.True;
+                // (a specification's: where its type has it, FloatOfInteger)
+                if (e is KOp { Op: "ite", Args: [var inRange, var bits, _] })
+                {
+                    whole = inRange;
+                    e = bits;
+                }
+                return e is KOp { Op: "$fp.ofs32to64" or "$fp.ofu32to64" or "$fp.ofs16to64" or "$fp.ofu16to64" or "$fp.ofs8to64" or "$fp.ofu8to64", Args: [KOp { Args: [var i] }] } ? i : null;
+            }
+            static ulong? Constant(KExpr e) =>
+                e is KOp { Op: "$fp.bits64", Args: [KLit { Text: var text }] } && text.EndsWith("bv64") ? ulong.Parse(text.Substring(0, text.Length - "bv64".Length)) : null;
+            if (v is not KOp { Op: "$fp.div64" or "$fp.mul64", Args: [var l, var r] } op)
+            {
+                return null;
+            }
+            bool quotient = op.Op == "$fp.div64";
+            if (!quotient && Constant(l) != null)
+            {
+                (l, r) = (r, l);
+            }
+            if (Integer(l, out var whole) is not KExpr i || Constant(r) is not ulong bits || !IsScale(bits))
+            {
+                return null;
+            }
+            bool negative = bits >> 63 != 0;
+            var value = new KOp((quotient ? ScaledQuotient : ScaledProduct) + (bits & ~(1UL << 63)), i);
+            return (negative ? Minus(KLit.Zero, value) : value, whole);
+        }
+
+        /// <summary>The functions of an int (Scaled): its quotient by a double, or its product with it, truncated; the double's bits their name's end.</summary>
+        internal const string ScaledQuotient = "$fp.quotient.", ScaledProduct = "$fp.product.";
+
+        /// <summary>A double whose quotients and products with 32-bit integers are below 2^52 and no subnormals: where ScaledFacts are so.</summary>
+        private static bool IsScale(ulong bits) => System.Math.Abs(System.BitConverter.Int64BitsToDouble((long)bits)) is > 1.0 / (1 << 19) and < 1 << 19;
+
+        /// <summary>The value of a cast to an integer type, that it fits an obligation, or its overflow, by the context's mode.</summary>
+        private KExpr Truncated(IConversionOperation c, KExpr value, KExpr fits, ITypeSymbol to, bool inSpec)
+        {
+            var (lo, hi) = Range(to);
             // (in a specification, a cast that doesn't fit has no value: it must be shown to fit, as a divisor isn't zero)
             // (where it doesn't, a value of the type all the same, which nothing is then concluded from)
             if (inSpec)

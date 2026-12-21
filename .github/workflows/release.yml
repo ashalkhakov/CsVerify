@@ -38,7 +38,10 @@ jobs:
       - name: Version from the tag
         run: echo "VERSION=${TAG#v}" >> "$GITHUB_ENV"
 
+      # (the solver's time limits doubled, as in ci.yml: the runner is as slow here)
       - run: dotnet test tests/CsVerify.Tests -c Release
+        env:
+          CSVERIFY_TIME_SCALE: 2
 
       # CsVerify (the specification library, with the analyzers and the MSBuild targets) and dotnet-csverify (the
       # verifier, a .NET tool)

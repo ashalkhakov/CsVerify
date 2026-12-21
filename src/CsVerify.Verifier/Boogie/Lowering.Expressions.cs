@@ -326,8 +326,24 @@ namespace CsVerify.Verifier.Boogie
 
         // ------------------------------------------------------------------ expressions (run time)
 
+        /// <summary>
+        /// The arithmetic of a value ExecuteUpdate sets, where SQL Server is the program's one provider: the server computes
+        /// it, and fails the statement where it overflows (error 8115), so no wrong value is stored. Others may store one.
+        /// Of the row only: what doesn't read it (c => k + 1), EF computes in C# and sends.
+        /// </summary>
+        private static bool OverflowsInSqlServer(SyntaxNode at)
+        {
+            if (KernelTypes.Ef?.SqlServerOnly != true)
+            {
+                return false;
+            }
+            var lambda = at.Ancestors().OfType<SimpleLambdaExpressionSyntax>()
+                .FirstOrDefault(l => l.Parent?.Parent?.Parent is InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { Name.Identifier.Text: "SetProperty" } });
+            return lambda?.Parent.Parent.Parent is InvocationExpressionSyntax set && at.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>().Any(x => x.Identifier.Text == lambda.Parameter.Identifier.Text) && KernelTypes.Compilation.ModelOf(set.SyntaxTree).GetSymbolInfo(set).Symbol is IMethodSymbol m && IsEfMethod(m);
+        }
+
         private KMode Mode(SyntaxNode at, bool isChecked) =>
-            !isChecked && InUnchecked(at) ? KMode.Unchecked : _p.Ghost ? KMode.Math : isChecked ? KMode.Checked : KMode.Default;
+            !isChecked && InUnchecked(at) || OverflowsInSqlServer(at) ? KMode.Unchecked : _p.Ghost ? KMode.Math : isChecked ? KMode.Checked : KMode.Default;
 
         /// <summary>
         /// Operands, in C#'s order: where a later one is a call (or an allocation), lowered to a statement before the
@@ -508,6 +524,8 @@ namespace CsVerify.Verifier.Boogie
                 case IPropertyReferenceOperation { Property.Name: "Result", Instance: ILocalReferenceOperation resultOf } when _tasks.TryGetValue(resultOf.Local, out var resultTask):
                     return ResultOf(resultTask, e.Syntax);
                 // (EF's entries: an entry's State, a property entry's values)
+                case IPropertyReferenceOperation { Property.IsIndexer: true } when KernelTypes.Ef != null && NamedValueRead(e, null, spec: false) is KExpr ofEntry:
+                    return ofEntry;
                 case IPropertyReferenceOperation entryRead when EntryRead(entryRead, null, spec: false) is KExpr entryValue:
                     return entryValue;
                 // (EF's tracker: Database.CurrentTransaction)
@@ -880,6 +898,9 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                     Emit(KAssume.Of(KLit.False));
                     return Unknown(null, th.Type, false);
                 }
+                // (one of an EF entry's values by its column's name, cast to its type)
+                case IConversionOperation when KernelTypes.Ef != null && NamedValueRead(e, null, spec: false) is KExpr named:
+                    return named;
                 // (a conversion the program declares: a call of its method)
                 case IConversionOperation uc when UserConversion(uc.OperatorMethod):
                     if (uc.OperatorMethod.Parameters[0].Type.IsValueType && !SymbolEqualityComparer.Default.Equals(uc.OperatorMethod.Parameters[0].Type, uc.Operand.Type))

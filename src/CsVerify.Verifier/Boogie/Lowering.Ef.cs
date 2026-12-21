@@ -266,6 +266,11 @@ namespace CsVerify.Verifier.Boogie
                     message: $"'{t.Cycle}' makes an Include path that follows a navigation back by its inverse, which a query without tracking refuses " +
                                            "(EF throws when it runs): track the query, or use AsNoTrackingWithIdentityResolution"));
             }
+            // (its rows tracked from here on, and what its paths load: linked to what the context tracked before)
+            if (!t.NoTracking && (_dbResult == null || Mentions(_dbResult, e.Type)))
+            {
+                NavigationsMayLink(t.Context, t.IncludePaths.SelectMany(x => x).Select(nav => KernelTypes.Ef.EntityOf(EfModel.NavigationTarget(nav.Type, out _))).Where(x => x != null).Append(e).Distinct(), at);
+            }
             var rows = new KVar(LinqMap("[int]Ref"));
             var n = Declare("t$" + _temps++, _model.Compilation.GetSpecialType(SpecialType.System_Int32));
             Emit(KHavoc.Of(n));
@@ -1907,6 +1912,12 @@ namespace CsVerify.Verifier.Boogie
                     return IsEntryType(pr.Instance.Type) && !IsPropertyEntry(pr.Instance.Type);
                 case "IsModified":
                     return IsPropertyEntry(pr.Instance.Type);
+                // (an entry's values: one by a constant name, cast to its type or set; or SetValues)
+                case "CurrentValues" or "OriginalValues" when EntryValues(pr) != null:
+                    return pr.Parent is IPropertyReferenceOperation { Property.IsIndexer: true } by && TrackerProperty(by) ||
+                           pr.Parent is IInvocationOperation call && call.Instance == pr && EfTrackerOp(call) == null;
+                case "this[]" when NamedValue(pr) != null:
+                    return pr.Parent is IConversionOperation || pr.Parent is ISimpleAssignmentOperation set && set.Target == pr;
                 // (a local view, read by LINQ or for its Count)
                 case "Local" when DbSetEntity(pr.Instance.Type) != null:
                 {
@@ -2046,7 +2057,7 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>A context, or what EF's tracker hangs on one: a DbSet, its Database, ChangeTracker, an entry, a transaction, a factory.</summary>
         private static bool TrackerReceiver(ITypeSymbol t) =>
-            t != null && (KernelTypes.Ef.IsContextType(t) || t is INamedTypeSymbol { Name: "DbSet" or "DatabaseFacade" or "ChangeTracker" or "EntityEntry" or "PropertyEntry" or "IDbContextTransaction" or "IDbContextFactory" } ||
+            t != null && (KernelTypes.Ef.IsContextType(t) || t is INamedTypeSymbol { Name: "DbSet" or "DatabaseFacade" or "ChangeTracker" or "PropertyValues" or "ReferenceEntry" or "EntityEntry" or "PropertyEntry" or "IDbContextTransaction" or "IDbContextFactory" } ||
                           t.AllInterfaces.Any(i => i.Name is "IDbContextTransaction" or "IDbContextFactory"));
 
         /// <summary>Why an EF call isn't translated yet, or null: a query's (Lowering.Linq), ctx.Set&lt;T&gt;(), a context's disposal, the model's configuration.</summary>
@@ -2057,6 +2068,12 @@ namespace CsVerify.Verifier.Boogie
             var receiverOp = inv.Instance ?? (m.IsExtensionMethod || m.ReducedFrom != null ? inv.Arguments.OrderBy(a => a.Parameter.Ordinal).FirstOrDefault()?.Value : null);
             var receiver = receiverOp == null ? null : Unconverted(receiverOp).Type;
             int given = inv.Arguments.Count(a => !IsToken(a.Parameter.Type) && a.ArgumentKind == ArgumentKind.Explicit);
+            // (SQL written as text isn't read: rejected, wherever it is called)
+            if (IsEfMethod(m) && (name.StartsWith("FromSql", System.StringComparison.Ordinal) || name.StartsWith("SqlQuery", System.StringComparison.Ordinal) || name.StartsWith("ExecuteSql", System.StringComparison.Ordinal)))
+            {
+                return $"EF's {m.Name}, raw SQL: the verifier doesn't read SQL, so what it gives or changes can't be checked. Write it in LINQ (or ExecuteUpdate, ExecuteDelete), " +
+                       "or call it in a [Trusted] method whose contract says what it does";
+            }
             // (the tracker's, Lowering.EfTracker)
             if (name is "ExecuteUpdate" or "ExecuteDelete" && IsEfMethod(m))
             {
@@ -2110,6 +2127,12 @@ namespace CsVerify.Verifier.Boogie
                 case "Entry" when KernelTypes.Ef.IsContextType(receiver) && given == 1:
                 case "Property" when IsEntryType(receiver) && given == 1:
                 case "Reload" when IsEntryType(receiver) && Discarded(inv):
+                    return null;
+                // (a reference loaded, its task given on too)
+                case "Reference" when inv.Parent is IInvocationOperation load && ReferenceLoaded(load) != null:
+                case "Load" when ReferenceLoaded(inv) != null && (m.Name == "LoadAsync" || Discarded(inv)):
+                case "GetValue" when NamedValue(inv) != null:
+                case "SetValues" when given == 1 && Discarded(inv) && EntryValues(inv.Instance) is (_, true) && m.Parameters[0].Type.SpecialType == SpecialType.System_Object:
                     return null;
                 case "BeginTransaction" when r is IPropertyReferenceOperation { Property.Name: "Database", Instance: { } db } && KernelTypes.Ef.IsContextType(db.Type) && given == 0:
                 case "Clear" when r is IPropertyReferenceOperation { Property.Name: "ChangeTracker", Instance: { } db2 } && KernelTypes.Ef.IsContextType(db2.Type) && given == 0:
