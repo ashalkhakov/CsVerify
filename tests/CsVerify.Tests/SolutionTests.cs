@@ -153,6 +153,53 @@ public static class Uses
         }
 
         [Fact]
+        public void ABuildsErrors_AreAtTheCode_AndSayWhyNothingIsVerified()
+        {
+            var output = Path.GetDirectoryName(typeof(Solutions).Assembly.Location);
+            Write("App/App.csproj", Project($"<ItemGroup><Reference Include=\"{typeof(CsVerify.Spec).Assembly.Location}\" /></ItemGroup>" +
+                $"<Import Project=\"{output}/build/CsVerify.Verifier.targets\" />" +
+                "<Target Name=\"Next\" AfterTargets=\"CsVerify\"><Message Importance=\"high\" Text=\"what follows ran\" /></Target>"));
+            // (a call on two lines: its error on one, from the call's start to its end)
+            Write("App/Uses.cs", @"using CsVerify;
+namespace App;
+public static class Uses
+{
+    static int Half(int n) { Spec.Requires(n > 0); return n / 2; }
+    public static int Use(int m)
+    {
+        return Half(
+            m);
+    }
+}");
+            string Fails(params string[] options)
+            {
+                var (exit, text) = Dotnet(options.Prepend("-nodeReuse:false").Prepend("-tl:off").Prepend("-p:CsVerifyEnabled=true").Prepend("App").Prepend("build").ToArray());
+                Assert.True(exit == 1, text);
+                Assert.DoesNotContain("MSB3073", text);
+                Assert.DoesNotContain("what follows ran", text);
+                return text;
+            }
+            // (and again: a failed run isn't up to date)
+            for (int i = 0; i < 2; i++)
+            {
+                var text = Fails();
+                Assert.Contains(Path.Combine("App", "Uses.cs") + "(8,16,9,15): error CSV1001: 'Half( m)'", text);
+                Assert.Contains("App.csproj : error CSV1000: App is not verified: the verifier's other errors say where in the code", text);
+            }
+            // the verifier doesn't verify: the error is what it says, or what dotnet says of a tool that isn't installed
+            var unknown = Fails("-p:CsVerifyArgs=--nope");
+            Assert.Contains("failed with exit code 2: csverify: unknown option --nope", unknown);
+            var missing = Fails("-p:CsVerifyCommand=dotnet csverify-not-installed");
+            Assert.Contains("error CSV1000: App is not verified: 'dotnet csverify-not-installed' failed with exit code 1 (install the tool: dotnet tool install dotnet-csverify): ", missing);
+            missing = Fails("-p:CsVerifyCommand=dotnet csverify-not-installed", "-p:CsVerifyErase=true");
+            Assert.Contains("error CSV1000: App's proofs are not erased: 'dotnet csverify-not-installed' failed", missing);
+            // from the command line: where it starts, on one line too
+            var (code, printed) = Run("App/Uses.cs");
+            Assert.True(code == 1, printed);
+            Assert.Contains("Uses.cs(8,16): error CSV1001: 'Half( m)'", printed);
+        }
+
+        [Fact]
         public void ASolutionThatDoesNotBuild_IsNotVerified()
         {
             Write("App/Uses.cs", "broken");

@@ -56,7 +56,13 @@ if dotnet build -p:CsVerifyEnabled=true > bug.txt 2>&1; then
     echo "error: the build passed with a planted out-of-bounds read" >&2
     exit 1
 fi
-grep -E "Planted\.cs\(4,[0-9]+\): error CSV1003: index in 'a\[0\]' might be out of range" bug.txt
+# (with its end, as MSBuild reads it: file(line,col,endLine,endCol); and no "exited with code 1" beside it)
+grep -E "Planted\.cs\(4,41,4,45\): error CSV1003: index in 'a\[0\]' might be out of range" bug.txt
+grep -F "error CSV1000: Shop.Core is not verified" bug.txt
+if grep -F "MSB3073" bug.txt; then
+    echo "error: the build reports the verifier's exit code" >&2
+    exit 1
+fi
 rm Shop.Core/Planted.cs
 
 # generated code: the SDK's global usings and a source generator's output reach the verifier and erasure, compiled
@@ -73,7 +79,7 @@ if dotnet build Shop.Core -p:CsVerifyEnabled=true '-p:DefineConstants="TRACE;SHO
     echo "error: the build passed with an out-of-bounds read under #if" >&2
     exit 1
 fi
-grep -E "Symbols\.cs\(9,[0-9]+\): error CSV1003" symbols.txt
+grep -E "Symbols\.cs\(9,[0-9]+,9,[0-9]+\): error CSV1003" symbols.txt
 grep -F "csverify: 6 of 7 methods verified" symbols.txt
 dotnet build Shop.Core -p:CsVerifyErase=true '-p:DefineConstants="TRACE;SHOP"'
 rm Shop.Core/Symbols.cs

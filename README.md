@@ -120,7 +120,7 @@ dotnet tool install dotnet-csverify
 Write specifications (see [Writing specifications](docs/specifications.md)), then verify:
 
 ```sh
-dotnet build -p:CsVerifyEnabled=true     # verifies each project after it builds; failures are build errors
+dotnet build -p:CsVerifyEnabled=true     # verifies each project after it builds; failures are build errors, at the code
 dotnet csverify MySolution.slnx          # or from the command line (a solution, a .csproj, a directory, files)
 ```
 
