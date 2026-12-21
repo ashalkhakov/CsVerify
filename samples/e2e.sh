@@ -146,7 +146,7 @@ grep -F -- "--nullable enable" Layered/Layered.Model/obj/Debug/net10.0/csverify.
 # read from the sources instead, they fail
 cp -R "$repo/samples/EfSqlite" EfSqlite
 dotnet build EfSqlite -p:CsVerifyEnabled=true 2>&1 | tee efsqlite.txt
-grep -F "csverify: 22 of 22 methods verified" efsqlite.txt
+grep -F "csverify: 23 of 23 methods verified" efsqlite.txt
 if grep -F "couldn't be built" efsqlite.txt; then
     echo "error: EF's model of the SQLite sample wasn't built" >&2
     exit 1
@@ -160,7 +160,7 @@ grep -F -- "--native" EfSqlite/obj/Debug/net10.0/csverify.rsp > /dev/null
 # application's with the provider it references
 cp -R "$repo/samples/EfAspNet" EfAspNet
 CSVERIFY_EF_MODEL_TRACE=1 dotnet build EfAspNet/App -p:CsVerifyEnabled=true 2>&1 | tee efaspnet.txt
-grep -F "csverify: 13 of 13 methods verified" efaspnet.txt
+grep -F "csverify: 14 of 14 methods verified" efaspnet.txt
 grep -F "csverify: 4 of 4 methods verified" efaspnet.txt
 if grep -F "couldn't be built" efaspnet.txt; then
     echo "error: EF's model of the ASP.NET sample wasn't built" >&2
@@ -180,7 +180,7 @@ fi
 # same version). Its lookup verifies only by that model (a unique index over a shadow foreign key)
 cp -R "$repo/samples/EfCoreOnly" EfCoreOnly
 CSVERIFY_EF_MODEL_TRACE=1 dotnet build EfCoreOnly -p:CsVerifyEnabled=true 2>&1 | tee efcoreonly.txt
-grep -F "csverify: 2 of 2 methods verified" efcoreonly.txt
+grep -F "csverify: 3 of 3 methods verified" efcoreonly.txt
 if grep -F "couldn't be built" efcoreonly.txt; then
     echo "error: EF's model of the EF-Core-only sample wasn't built" >&2
     exit 1
