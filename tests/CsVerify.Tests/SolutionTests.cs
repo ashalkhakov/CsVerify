@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using CsVerify.Verifier;
 using Xunit;
 
@@ -56,6 +57,102 @@ namespace CsVerify.Tests
         }
 
         [Fact]
+        public void TheProjectsSymbols_AreTheVerifiers_EachProjectsItsOwn()
+        {
+            // (the code under a symbol of DefineConstants, or of the SDK's, is compiled, so it is verified; Lib's
+            // Extra is there by Lib's symbol, and its broken member isn't by App's)
+            Write("Lib/Lib.csproj", Project("<PropertyGroup><DefineConstants>$(DefineConstants);LIB</DefineConstants></PropertyGroup>"));
+            Write("Lib/Rows.cs", @"namespace Lib;
+public static class Rows
+{
+#if LIB
+    public static int Extra() => 1;
+#endif
+#if FOO
+    public static Missing Broken() => null;
+#endif
+}");
+            Write("App/App.csproj", Project("<PropertyGroup><DefineConstants>$(DefineConstants);FOO,BAR</DefineConstants></PropertyGroup>" +
+                                            "<ItemGroup><ProjectReference Include=\"../Lib/Lib.csproj\" /></ItemGroup>"));
+            Write("App/Uses.cs", @"namespace App;
+public static class D
+{
+#if FOO
+    public static int First(int[] a) => a[0];
+#endif
+#if NET10_0_OR_GREATER && BAR
+    public static int Second(int[] a) => a[1];
+#endif
+#if LIB
+    public static int Third(int[] a) => a[2];
+#endif
+    public static int Zero() => 0 * Lib.Rows.Extra();
+}");
+            var (exit, output) = Run("-v", "App/App.csproj");
+            Assert.True(exit == 1, output);
+            Assert.Contains("Uses.cs(5,", output);
+            Assert.Contains("Uses.cs(8,", output);
+            Assert.Contains("FAIL D.First", output);
+            Assert.Contains("FAIL D.Second", output);
+            Assert.Contains("ok   D.Zero", output);
+            Assert.DoesNotContain("Third", output);
+        }
+
+        [Fact]
+        public void ABuild_VerifiesAgain_WhenWhatItVerifiedChanges()
+        {
+            // (the contracts of two versions of a package, both older than the first run)
+            const string stub = "using CsVerify; [ContractsFor(typeof(Lib.Rows))] static class RowsContracts { public static int Last(int[] a) { Spec.Ensures<int>(r => r >= FLOOR); return FLOOR; } }";
+            Write("contracts/1/Rows.cs", stub.Replace("FLOOR", "0"));
+            Write("contracts/2/Rows.cs", stub.Replace("FLOOR", "-1"));
+            foreach (var version in new[] { "1", "2" })
+            {
+                File.SetLastWriteTimeUtc(Path.Combine(_dir, "contracts", version, "Rows.cs"), new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+            }
+            var output = Path.GetDirectoryName(typeof(Solutions).Assembly.Location);
+            Write("App/App.csproj", Project("<PropertyGroup><Contracts Condition=\"'$(Contracts)' == ''\">1</Contracts><DefineConstants>$(DefineConstants);$(More)</DefineConstants></PropertyGroup>" +
+                "<ItemGroup><Compile Include=\"../contracts/$(Contracts)/Rows.cs\" /><ProjectReference Include=\"../Lib/Lib.csproj\" />" +
+                $"<Reference Include=\"{typeof(CsVerify.Spec).Assembly.Location}\" /></ItemGroup><Import Project=\"{output}/build/CsVerify.Verifier.targets\" />"));
+            Write("App/Uses.cs", @"using CsVerify;
+namespace App;
+public static class Uses
+{
+    public static int Last(int[] a) { Spec.Ensures<int>(r => r >= 0); return Lib.Rows.Last(a); }
+#if MORE
+    public static int First(int[] a) => a[0];
+#endif
+}");
+            void Verifies(string summary, params string[] options)
+            {
+                var (exit, text) = Dotnet(options.Prepend("-nodeReuse:false").Prepend("-p:CsVerifyEnabled=true").Prepend("App").Prepend("build").ToArray());
+                Assert.True((exit == 0) == !(summary ?? "").Contains("CSV"), text);
+                if (summary == null)
+                {
+                    Assert.DoesNotContain("csverify:", text);
+                }
+                else
+                {
+                    Assert.Contains(summary, text);
+                }
+            }
+            Verifies("csverify: 1 of 1 methods verified");
+            Verifies(null);
+            // another version of the package, and a failure isn't forgotten
+            Verifies("error CSV1002", "-p:Contracts=2");
+            Verifies("error CSV1002", "-p:Contracts=2");
+            Verifies("csverify: 1 of 1 methods verified");
+            // a symbol, an option
+            Verifies("error CSV1003", "-p:More=MORE");
+            Verifies("checks: null", "-p:CsVerifyArgs=--checks null");
+            Verifies("csverify: 1 of 1 methods verified");
+            Verifies(null);
+            // a file of the same path put back from a copy, older than the run
+            Write("contracts/1/Rows.cs", stub.Replace("FLOOR", "-1"));
+            File.SetLastWriteTimeUtc(Path.Combine(_dir, "contracts", "1", "Rows.cs"), new DateTime(2019, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+            Verifies("error CSV1002");
+        }
+
+        [Fact]
         public void ASolutionThatDoesNotBuild_IsNotVerified()
         {
             Write("App/Uses.cs", "broken");
@@ -86,10 +183,11 @@ namespace CsVerify.Tests
             File.WriteAllText(path, text);
         }
 
-        private (int exit, string output) Run(params string[] args)
+        private (int exit, string output) Run(params string[] args) => Dotnet(args.Prepend(typeof(Solutions).Assembly.Location).ToArray());
+
+        private (int exit, string output) Dotnet(params string[] args)
         {
             var start = new ProcessStartInfo("dotnet") { WorkingDirectory = _dir, RedirectStandardOutput = true, RedirectStandardError = true };
-            start.ArgumentList.Add(typeof(Solutions).Assembly.Location);
             foreach (var a in args)
             {
                 start.ArgumentList.Add(a);

@@ -78,7 +78,8 @@ namespace CsVerify.Verifier
         /// <summary>The kinds of check proved (<see cref="Verifier.Checks"/>); null for all. The rest are assumed.</summary>
         public HashSet<string> CheckKinds;
 
-        public void AddDefine(string define) => Defines.Add(define);
+        /// <summary>Adds preprocessor symbols: one, or a list of them as the compiler takes it.</summary>
+        public void AddDefine(string define) => Defines.AddRange(PreprocessorSymbols.Split(define));
 
         public void AddOnly(string only) => Only.Add(only);
 
@@ -994,9 +995,9 @@ namespace CsVerify.Verifier
         /// <summary>The Entity Framework model the verifier reads of a program, compiled as VerifySources compiles it (for EfConformanceTests).</summary>
         internal static EfModel EfModelOf(IEnumerable<(string path, string text)> sources, VerifierOptions options)
         {
-            var parse = new CSharpParseOptions(LanguageVersion.Latest, preprocessorSymbols: new[] { SpecSymbols.SpecSymbol }.Concat(options.Defines));
+            var parse = PreprocessorSymbols.Parse(options.Defines);
             var trees = sources.Select(s => CSharpSyntaxTree.ParseText(s.text, parse, s.path)).ToList();
-            var compilation = new ProgramCompilations(options, parse).Compile(options.AssemblyName, trees, options.References, options.Nullable, options.Analyzers, options.AnalyzerConfigs, out _);
+            var compilation = new ProgramCompilations(options, parse).Compile(options.AssemblyName, trees, parse, options.References, options.Nullable, options.Analyzers, options.AnalyzerConfigs, out _);
             var userTrees = trees.Where(t => !IsGenerated(t)).ToList();
             var types = userTrees.SelectMany(t => t.GetRoot().DescendantNodes().OfType<BaseTypeDeclarationSyntax>()
                 .Select(d => compilation.ModelOf(t).GetDeclaredSymbol(d)).OfType<INamedTypeSymbol>()).ToList();
@@ -1007,14 +1008,13 @@ namespace CsVerify.Verifier
         {
             var clock = System.Diagnostics.Stopwatch.StartNew();
             var result = new VerificationResult();
-            var parse = new CSharpParseOptions(LanguageVersion.Latest,
-                preprocessorSymbols: new[] { SpecSymbols.SpecSymbol }.Concat(options.Defines));
+            var parse = PreprocessorSymbols.Parse(options.Defines);
             var trees = sources.Select(s => CSharpSyntaxTree.ParseText(s.text, parse, s.path)).ToList();
             // (generated code, a source generator's or the SDK's global usings: compiled with the program, not verified)
             var generatedTrees = trees.Where(IsGenerated).ToList();
             var userTrees = trees.Except(generatedTrees).ToList();
             var program = new ProgramCompilations(options, parse);
-            var compilation = program.Compile(options.AssemblyName, trees, options.References, options.Nullable, options.Analyzers, options.AnalyzerConfigs, out var added);
+            var compilation = program.Compile(options.AssemblyName, trees, parse, options.References, options.Nullable, options.Analyzers, options.AnalyzerConfigs, out var added);
             generatedTrees.AddRange(added);
             foreach (var w in program.Warnings.Concat(program.Retargeted(compilation)))
             {
@@ -2249,7 +2249,6 @@ namespace CsVerify.Verifier
         private sealed class ProgramCompilations
         {
             private readonly VerifierOptions _options;
-            private readonly CSharpParseOptions _parse;
             private readonly Dictionary<string, ProjectReference> _projects;
             private readonly Dictionary<string, CSharpCompilation> _compiled = new Dictionary<string, CSharpCompilation>();
             private readonly ReferenceSet _set;
@@ -2264,7 +2263,6 @@ namespace CsVerify.Verifier
             public ProgramCompilations(VerifierOptions options, CSharpParseOptions parse)
             {
                 _options = options;
-                _parse = parse;
                 _projects = options.ProjectReferences.GroupBy(p => p.AssemblyName).ToDictionary(g => g.Key, g => g.First());
                 // (one file per assembly, as the build resolves them: the program's, else the highest version a project references)
                 var unified = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -2284,7 +2282,7 @@ namespace CsVerify.Verifier
                 _set = ReferenceSet.For(unified.Where(u => !_projects.ContainsKey(u.Key)).Select(u => u.Value), parse, options.Nullable);
             }
 
-            public CSharpCompilation Compile(string assembly, IEnumerable<SyntaxTree> trees, IEnumerable<string> references, NullableContextOptions nullable,
+            public CSharpCompilation Compile(string assembly, IEnumerable<SyntaxTree> trees, CSharpParseOptions parse, IEnumerable<string> references, NullableContextOptions nullable,
                 IReadOnlyList<string> analyzers, IReadOnlyList<string> configs, out List<SyntaxTree> added)
             {
                 // (every compilation of the program binds the same references, the program's: a project bound to others
@@ -2298,7 +2296,7 @@ namespace CsVerify.Verifier
                 added = new List<SyntaxTree>();
                 if (analyzers.Count > 0)
                 {
-                    (compilation, added) = Generators.Run(compilation, _parse, analyzers, configs, Warnings);
+                    (compilation, added) = Generators.Run(compilation, parse, analyzers, configs, Warnings);
                 }
                 return compilation;
             }
@@ -2313,8 +2311,9 @@ namespace CsVerify.Verifier
                 {
                     throw new ArgumentException("project references in a cycle: " + p.AssemblyName);
                 }
-                var trees = p.Sources.Where(System.IO.File.Exists).Select(f => CSharpSyntaxTree.ParseText(System.IO.File.ReadAllText(f), _parse, f)).ToList();
-                var c = Compile(p.AssemblyName, trees, p.References, p.Nullable, p.Analyzers, p.AnalyzerConfigs, out _);
+                var parse = PreprocessorSymbols.Parse(p.Defines);
+                var trees = p.Sources.Where(System.IO.File.Exists).Select(f => CSharpSyntaxTree.ParseText(System.IO.File.ReadAllText(f), parse, f)).ToList();
+                var c = Compile(p.AssemblyName, trees, parse, p.References, p.Nullable, p.Analyzers, p.AnalyzerConfigs, out _);
                 _compiling.Remove(p.AssemblyName);
                 return _compiled[p.AssemblyName] = c;
             }

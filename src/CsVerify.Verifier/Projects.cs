@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 
 namespace CsVerify.Verifier
 {
@@ -16,6 +17,8 @@ namespace CsVerify.Verifier
     {
         public string AssemblyName;
         public NullableContextOptions Nullable = NullableContextOptions.Disable;
+        /// <summary>Its preprocessor symbols: its own, not those of the program that references it.</summary>
+        public readonly List<string> Defines = new List<string>();
         public readonly List<string> Sources = new List<string>();
         public readonly List<string> References = new List<string>();
         public readonly List<string> Analyzers = new List<string>();
@@ -33,6 +36,7 @@ namespace CsVerify.Verifier
                 {
                     case "--assembly-name": p.AssemblyName = args[++i]; break;
                     case "--nullable": p.Nullable = ParseNullable(args[++i]); break;
+                    case "-d": p.Defines.AddRange(PreprocessorSymbols.Split(args[++i])); break;
                     case "-r": p.References.Add(args[++i]); break;
                     case "--native": p.NativeLibraries.Add(args[++i]); break;
                     case "-a": p.Analyzers.Add(args[++i]); break;
@@ -56,6 +60,18 @@ namespace CsVerify.Verifier
         /// <summary>A project's &lt;Nullable&gt;: enable, disable, warnings, annotations (unset is disable).</summary>
         public static NullableContextOptions ParseNullable(string context) =>
             context.Length == 0 ? NullableContextOptions.Disable : (NullableContextOptions)Enum.Parse(typeof(NullableContextOptions), context, ignoreCase: true);
+    }
+
+    /// <summary>Preprocessor symbols as the compiler takes them (its define option, a project's DefineConstants).</summary>
+    public static class PreprocessorSymbols
+    {
+        /// <summary>The symbols of a list, separated by semicolons, commas or spaces; what isn't an identifier is none, as to the compiler (which warns).</summary>
+        public static IEnumerable<string> Split(string symbols) =>
+            symbols.Split(new[] { ';', ',', ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).Where(SyntaxFacts.IsValidIdentifier);
+
+        /// <summary>How sources are parsed to be verified: with these symbols, and the one specifications are compiled under.</summary>
+        public static CSharpParseOptions Parse(IEnumerable<string> symbols) =>
+            new CSharpParseOptions(LanguageVersion.Latest, preprocessorSymbols: symbols.Prepend(CsVerify.Analyzers.SpecSymbols.SpecSymbol));
     }
 
     /// <summary>Response files (@file.rsp): one argument per line; a line "-r path" is an option and its value.</summary>

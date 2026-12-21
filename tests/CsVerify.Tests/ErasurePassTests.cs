@@ -145,6 +145,48 @@ namespace CsVerify.Tests
         }
 
         [Fact]
+        public void CodeUnderTheProjectsSymbols_IsErased_ItsDirectivesKept()
+        {
+            // (a directive is trivia of the token after it: a deleted member has its #if, the next one its #endif)
+            const string source = @"public static class C
+{
+#if FOO
+    [Lemma, System.Diagnostics.Conditional(""CSVERIFY_SPEC"")] static void L(int x)
+    {
+#if BAR
+        Spec.Assert(x == x);
+#else
+        broken
+#endif
+    }
+#endif
+    public static int M(int x)
+    {
+#if FOO
+        Spec.Requires(x > 0); L(x);
+#endif
+        return x;
+    }
+#if FOO
+    static Ghost<int> G;
+#else
+    static int G;
+#endif
+#if FOO
+    [Lemma, System.Diagnostics.Conditional(""CSVERIFY_SPEC"")] static void Last() { }
+#endif
+}";
+            var erased = Erasure.Erase(new[] { ("Test.cs", "using CsVerify;\n" + source) }, Array.Empty<string>(), new[] { "FOO", "BAR" });
+            Assert.True(erased.Success, string.Join("\n", erased.Errors) + erased.Files[0].Text);
+            var text = erased.Files[0].Text;
+            Assert.DoesNotContain("Spec.", text);
+            Assert.DoesNotContain("Lemma", text);
+            Assert.DoesNotContain("Ghost", text);
+            Assert.Equal(System.Text.RegularExpressions.Regex.Matches(source, "#if").Count, System.Text.RegularExpressions.Regex.Matches(text, "#if").Count);
+            Assert.Equal(source.Split('\n').Length + 2, text.Split('\n').Length);
+        }
+
+        [Fact]
         public void ProjectReferencingAnErasedProject_SharesItsRuntime()
         {
             // the library: erased, with the runtime compiled in, and a method taking a Ptr<int>
