@@ -121,7 +121,7 @@ Write specifications (see [Writing specifications](docs/specifications.md)), the
 
 ```sh
 dotnet build -p:CsVerifyEnabled=true     # verifies each project after it builds; failures are build errors
-dotnet csverify src/MyProject            # or from the command line (files, directories, .csproj)
+dotnet csverify MySolution.slnx          # or from the command line (a solution, a .csproj, a directory, files)
 ```
 
 ```

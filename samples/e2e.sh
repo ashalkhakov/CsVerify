@@ -127,6 +127,9 @@ dotnet build Shop.Rows -p:CsVerifyErase=true
 cp -R "$repo/samples/Layered" Layered
 dotnet build Layered/Layered.App -p:CsVerifyEnabled=true 2>&1 | tee layered.txt
 grep -F "csverify: 18 of 18 methods verified" layered.txt
+# (the same from the command line, the solution as an argument: its excluded projects left out)
+dotnet csverify Layered/Layered.slnx 2>&1 | tee layered-solution.txt
+grep -F "csverify: 18 of 18 methods verified" layered-solution.txt
 # (App alone, the others built before: their descriptions as complete, Model's InternalsVisibleTo among them, #116)
 rm Layered/Layered.App/obj/Debug/net10.0/csverify.stamp
 dotnet build Layered/Layered.App --no-restore --no-dependencies -p:CsVerifyEnabled=true -p:CsVerifyCache=false 2>&1 | tee layered-alone.txt

@@ -7,10 +7,12 @@ namespace CsVerify.Verifier
 {
     public static class Program
     {
-        private const string Usage = @"usage: csverify [options] <file.cs | directory | project.csproj | @paths.rsp>...
+        private const string Usage = @"usage: csverify [options] <file.cs | directory | solution.slnx | project.csproj | @paths.rsp>...
 
 Verifies CsVerify specifications (Spec.Requires/Ensures/Invariant/Decreases/Assert, lemmas, views) with Z3.
-Directories are searched recursively for .cs files (bin/ and obj/ are skipped); a .csproj means its directory.
+Directories are searched recursively for .cs files (bin/ and obj/ are skipped). A solution (.slnx, .sln, .slnf) or a
+.csproj is built, and each of its projects verified with its references, but test projects and those that set
+CsVerifyExclude; a project's own CsVerifyArgs apply, then the options given here.
 
 options:
   --no-overflow       treat every integer as mathematical (unsound where code can overflow); by default
@@ -67,118 +69,48 @@ options:
             }
             // @file.rsp: a path, or an option and its value, per line (what the MSBuild target passes)
             args = ResponseFile.Expand(args).ToArray();
-            var options = new VerifierOptions();
-            var inputs = new List<string>();
-            bool verbose = false;
-            bool libraryReport = false;
-            bool each = false;
             try
             {
-                for (int i = 0; i < args.Length; i++)
+                var given = new Arguments();
+                given.Parse(args);
+                if (given.Help)
                 {
-                    switch (args[i])
-                    {
-                        case "--overflow":
-                            options.CheckOverflow = true;
-                            break; // the default // the default
-                        case "--no-overflow":
-                            options.CheckOverflow = false;
-                            break;
-                        case "--nullable":
-                            options.Nullable = (Microsoft.CodeAnalysis.NullableContextOptions)Enum.Parse(typeof(Microsoft.CodeAnalysis.NullableContextOptions), args[++i], ignoreCase: true);
-                            break;
-                        case "--timeout":
-                            options.TimeoutMs = int.Parse(args[++i]);
-                            break;
-                        case "--nonlinear-arithmetic":
-                            options.NonlinearArithmetic = true;
-                            break;
-                        case "--method-budget":
-                            options.MethodBudgetMs = int.Parse(args[++i]);
-                            break;
-                        case "--cores":
-                            options.Cores = int.Parse(args[++i]);
-                            break;
-                        case "--z3":
-                            options.Z3Path = args[++i];
-                            break;
-                        case "--cache":
-                            options.CachePath = args[++i];
-                            break;
-                        case "--boogie-out":
-                            options.BoogieOut = args[++i];
-                            break;
-                        case "--assembly-name":
-                            options.AssemblyName = args[++i];
-                            break;
-                        case "-d":
-                            options.AddDefine(args[++i]);
-                            break;
-                        case "-r":
-                            options.AddReference(args[++i]);
-                            break;
-                        case "--native":
-                            options.NativeLibraries.Add(args[++i]);
-                            break;
-                        case "-a":
-                            options.Analyzers.Add(args[++i]);
-                            break;
-                        case "--project-reference":
-                            options.ProjectReferences.Add(ProjectReference.Read(args[++i]));
-                            break;
-                        case "--analyzer-config":
-                            options.AnalyzerConfigs.Add(args[++i]);
-                            break;
-                        case "--only":
-                            options.AddOnly(args[++i]);
-                            break;
-                        case "-v":
-                            verbose = true;
-                            break;
-                        case "--library-report":
-                            libraryReport = true;
-                            break;
-                        case "--each":
-                            each = true;
-                            break;
-                        case "--ef-static-model":
-                            options.EfStaticModel = true;
-                            break;
-                        case "--checks":
-                            options.CheckKinds = Checks.Parse(args[++i]);
-                            break;
-                        case "-h": case "--help":
-                            Console.WriteLine(Usage);
-                            return 0;
-                        default:
-                            if (args[i].StartsWith("-"))
-                            {
-                                throw new ArgumentException("unknown option " + args[i]);
-                            }
-                            inputs.Add(args[i]);
-                            break;
-                    }
+                    Console.WriteLine(Usage);
+                    return 0;
                 }
-                if (inputs.Count == 0)
+                if (given.Inputs.Count == 0)
                 {
                     Console.Error.WriteLine(Usage);
                     return 2;
                 }
 
-                if (options.Cores == 0)
+                var results = new List<VerificationResult>();
+                foreach (var solution in given.Inputs.Where(Solutions.IsSolutionOrProject))
                 {
-                    options.Cores = Boogie.BoogieRunner.DefaultCores;
+                    foreach (var arguments in Solutions.ProjectArguments(solution))
+                    {
+                        // the project's options, then those given here
+                        var project = new Arguments();
+                        project.Parse(arguments);
+                        var sources = project.Inputs.ToList();
+                        project.Parse(args);
+                        Console.WriteLine("csverify: verifying " + project.Options.AssemblyName);
+                        results.Add(Verify(sources, project.Options));
+                    }
                 }
-                var programs = each
+                var inputs = given.Inputs.Where(i => !Solutions.IsSolutionOrProject(i)).ToList();
+                var programs = given.Each
                     ? inputs.Select(i => i.Split(',', StringSplitOptions.RemoveEmptyEntries)).ToList()
-                    : new List<string[]> { inputs.ToArray() };
-                var result = VerificationResult.Combine(programs.Select(p => Engine.VerifyFiles(p.SelectMany(Expand).Distinct().ToList(), options)).ToList());
+                    : inputs.Count > 0 ? new List<string[]> { inputs.ToArray() } : new List<string[]>();
+                results.AddRange(programs.Select(p => Verify(p, given.Options)));
+                var result = VerificationResult.Combine(results);
+                var options = given.Options;
 
                 foreach (var d in result.Diagnostics)
                 {
                     Console.WriteLine(d);
                 }
-                if (verbose)
+                if (given.Verbose)
                 {
                     foreach (var m in result.Methods)
                     {
@@ -186,7 +118,7 @@ options:
                     }
                 }
                 // the stub contracts the proofs relied on: trusted, not proved
-                if (verbose)
+                if (given.Verbose)
                 {
                     foreach (var a in result.Assumptions)
                     {
@@ -195,27 +127,139 @@ options:
                     Console.WriteLine("  time: " + string.Join(", ", result.Phases.Select(p => $"{p.phase} {p.ms / 1000.0:0.0} s")));
                 }
                 int failed = result.Methods.Count(m => !m.Verified);
-                Console.WriteLine(result.CompilationErrors.Count > 0
+                Console.WriteLine(result.CompilationErrors.Count > 0 && result.Methods.Count == 0
                     ? $"csverify: {result.CompilationErrors.Count} compilation error(s); nothing verified"
                     : $"csverify: {result.Methods.Count - failed} of {result.Methods.Count} methods verified, " +
                       $"{result.Methods.Sum(m => m.Proved)}/{result.Methods.Sum(m => m.Obligations)} obligations proved" +
                       (result.Assumptions.Count > 0 ? $", {result.Assumptions.Count} library contract(s) assumed" : "") +
-                      "" +
+                      (result.CompilationErrors.Count > 0 ? $"; {result.CompilationErrors.Count} compilation error(s), whose programs are not verified" : "") +
                       (options.CheckKinds != null ? $"; checks: {string.Join(",", Checks.All.Where(options.CheckKinds.Contains))}" +
                                                     $", {result.Methods.Sum(m => m.AssumedObligations)} obligation(s) outside them assumed" +
                                                     $", {result.Methods.Sum(m => m.Unmodeled)} construct(s) not modeled" +
                                                     $", {result.Methods.Count(m => m.NotVerified)} method(s) not verified" : ""));
-                if (libraryReport && result.CompilationErrors.Count == 0)
+                if (given.LibraryReport && result.CompilationErrors.Count == 0)
                 {
                     Console.WriteLine();
                     Console.Write(LibraryReport.Render(result));
                 }
                 return result.Success ? 0 : 1;
             }
+            catch (BuildFailedException e)
+            {
+                Console.Error.WriteLine("csverify: " + e.Message);
+                return 1;
+            }
             catch (Exception e) when (e is ArgumentException || e is FileNotFoundException || e is DirectoryNotFoundException || e is FormatException)
             {
                 Console.Error.WriteLine("csverify: " + (Environment.GetEnvironmentVariable("CSVERIFY_TRACE") != null ? e.ToString() : e.Message));
                 return 2;
+            }
+        }
+
+        private static VerificationResult Verify(IEnumerable<string> inputs, VerifierOptions options)
+        {
+            if (options.Cores == 0)
+            {
+                options.Cores = Boogie.BoogieRunner.DefaultCores;
+            }
+            return Engine.VerifyFiles(inputs.SelectMany(Expand).Distinct().ToList(), options);
+        }
+
+        /// <summary>The verifier's arguments: the command line's, or a project's of a solution.</summary>
+        private sealed class Arguments
+        {
+            public readonly VerifierOptions Options = new VerifierOptions();
+            public readonly List<string> Inputs = new List<string>();
+            public bool Verbose, LibraryReport, Each, Help;
+
+            /// <summary>Adds these arguments to those parsed before: a later value of an option replaces an earlier one's.</summary>
+            public void Parse(IReadOnlyList<string> args)
+            {
+                for (int i = 0; i < args.Count; i++)
+                {
+                    switch (args[i])
+                    {
+                        case "--overflow":
+                            Options.CheckOverflow = true;
+                            break; // the default // the default
+                        case "--no-overflow":
+                            Options.CheckOverflow = false;
+                            break;
+                        case "--nullable":
+                            Options.Nullable = (Microsoft.CodeAnalysis.NullableContextOptions)Enum.Parse(typeof(Microsoft.CodeAnalysis.NullableContextOptions), args[++i], ignoreCase: true);
+                            break;
+                        case "--timeout":
+                            Options.TimeoutMs = int.Parse(args[++i]);
+                            break;
+                        case "--nonlinear-arithmetic":
+                            Options.NonlinearArithmetic = true;
+                            break;
+                        case "--method-budget":
+                            Options.MethodBudgetMs = int.Parse(args[++i]);
+                            break;
+                        case "--cores":
+                            Options.Cores = int.Parse(args[++i]);
+                            break;
+                        case "--z3":
+                            Options.Z3Path = args[++i];
+                            break;
+                        case "--cache":
+                            Options.CachePath = args[++i];
+                            break;
+                        case "--boogie-out":
+                            Options.BoogieOut = args[++i];
+                            break;
+                        case "--assembly-name":
+                            Options.AssemblyName = args[++i];
+                            break;
+                        case "-d":
+                            Options.AddDefine(args[++i]);
+                            break;
+                        case "-r":
+                            Options.AddReference(args[++i]);
+                            break;
+                        case "--native":
+                            Options.NativeLibraries.Add(args[++i]);
+                            break;
+                        case "-a":
+                            Options.Analyzers.Add(args[++i]);
+                            break;
+                        case "--project-reference":
+                            Options.ProjectReferences.Add(ProjectReference.Read(args[++i]));
+                            break;
+                        case "--analyzer-config":
+                            Options.AnalyzerConfigs.Add(args[++i]);
+                            break;
+                        case "--only":
+                            Options.AddOnly(args[++i]);
+                            break;
+                        case "-v":
+                            Verbose = true;
+                            break;
+                        case "--library-report":
+                            LibraryReport = true;
+                            break;
+                        case "--each":
+                            Each = true;
+                            break;
+                        case "--ef-static-model":
+                            Options.EfStaticModel = true;
+                            break;
+                        case "--checks":
+                            Options.CheckKinds = Checks.Parse(args[++i]);
+                            break;
+                        case "-h": case "--help":
+                            Help = true;
+                            break;
+                        default:
+                            if (args[i].StartsWith("-"))
+                            {
+                                throw new ArgumentException("unknown option " + args[i]);
+                            }
+                            Inputs.Add(args[i]);
+                            break;
+                    }
+                }
             }
         }
 
@@ -321,6 +365,11 @@ run on the program and on the erased one (what they generate is not written: the
 
         private static IEnumerable<string> Expand(string input)
         {
+            // (csverify erase's, or one inside --each's commas: verified, they are built, Solutions.ProjectArguments)
+            if (Solutions.IsSolution(input))
+            {
+                throw new ArgumentException($"{input}: a solution is not a program's sources; dotnet build {input} -p:CsVerifyErase=true erases the proofs of its projects");
+            }
             if (input.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase))
             {
                 input = Path.GetDirectoryName(Path.GetFullPath(input));
