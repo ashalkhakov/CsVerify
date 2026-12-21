@@ -1670,6 +1670,14 @@ namespace CsVerify.Verifier.Boogie
             }
         }
 
+        /// <summary>
+        /// Is a map one a write of a [Model] function's values changes: its own, or, of a collection's (Size, Items),
+        /// any the collections have, whose names are of their elements' kinds?
+        /// </summary>
+        private static bool IsModelOf(string map, IMethodSymbol model) =>
+            map == UserModel(model).Name ||
+            CollectionKind(model.Parameters[0].Type) != null && IsModelMap(map) && map != HiddenMap && !map.StartsWith(UserModelPrefix, StringComparison.Ordinal);
+
         private Dictionary<IMethodSymbol, HashSet<string>> Closed(Func<HProcedure, HashSet<string>> own, bool selfWrites = false, bool atExisting = false)
         {
             var sets = _pending.ToDictionary(p => p.Source.Method, p => new HashSet<string>(own(p)), (IEqualityComparer<IMethodSymbol>)SymbolEqualityComparer.Default);
@@ -1727,7 +1735,14 @@ namespace CsVerify.Verifier.Boogie
                     var self = selfWrites && p.Source.Method.MethodKind == MethodKind.Constructor ? KernelTypes.SelfWritesOf?.Invoke(p.Source.Method) : null;
                     foreach (var f in written.Concat(self ?? Enumerable.Empty<ISymbol>()))
                     {
-                        kept.Remove(FieldMap(f));
+                        if (f is IMethodSymbol model)
+                        {
+                            kept.RemoveWhere(x => IsModelOf(x, model));
+                        }
+                        else
+                        {
+                            kept.Remove(FieldMap(f));
+                        }
                     }
                 }
                 sets[p.Source.Method].UnionWith(_allMaps.Where(x => !kept.Contains(x)));

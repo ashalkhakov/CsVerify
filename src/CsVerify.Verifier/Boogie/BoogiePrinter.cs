@@ -2701,7 +2701,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 return (false, null, false);
             }
-            if (IsElementMap(map) && (!p.Source.Abstract || p.Source.Opaque) && p.Frame == null && KernelTypes.MayWriteHeap != null && !KernelTypes.MayWriteHeap(p.Source.Method))
+            if (IsElementMap(map) && WritesNoArray(p))
             {
                 return (true, null, false);
             }
@@ -2716,6 +2716,15 @@ namespace CsVerify.Verifier.Boogie
             }
             return p.Frame != null && IsObjectState(map) ? (true, p.Frame, false) : (false, null, false);
         }
+
+        /// <summary>
+        /// A method that writes only arrays it makes, as CsVerify's effects analysis finds: every other is as it was. One
+        /// with a frame says so by its frame; a library member's stub, whose frame names no array, by both (its frame
+        /// alone wouldn't tell a library's object from an array).
+        /// </summary>
+        private static bool WritesNoArray(HProcedure p) =>
+            (!p.Source.Abstract || p.Source.Opaque) && (p.Frame == null || p.Source.Abstract && p.Source.Method.DeclaringSyntaxReferences.Length == 0) &&
+            KernelTypes.MayWriteHeap != null && !KernelTypes.MayWriteHeap(p.Source.Method);
 
         /// <summary>The procedure being printed speaks of delegates (HeldOfMemory is said in it).</summary>
         private bool _ofDelegates;
@@ -2965,7 +2974,7 @@ namespace CsVerify.Verifier.Boogie
                 Line($"  free ensures {HeapTrees}($Heap, $Alloc, $root);");
             }
             // (a method that writes only arrays it makes (the Engine's MayWriteHeap): every other array as it was)
-            if ((!p.Source.Abstract || p.Source.Opaque) && p.Frame == null && KernelTypes.MayWriteHeap != null && !KernelTypes.MayWriteHeap(p.Source.Method))
+            if (WritesNoArray(p))
             {
                 foreach (var map in modifies.Where(IsElementMap).OrderBy(x => x, System.StringComparer.Ordinal))
                 {

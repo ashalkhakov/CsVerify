@@ -97,9 +97,12 @@ public static class ListContracts<T>
   members its proofs used: the summary line ends with `, N library contract(s) assumed`, and `-v` lists them
   (`assumed System.Collections.Generic.List<T>.Add(T)`).
 - **Frames.** A stub's `Spec.Modifies` says which objects' model state the member may change, as for source methods:
-  only the model functions of its own type (a list's for `List<T>`'s stub). Without one, the member changes no model
-  state, except that a constructor sets up the new object's. A caller with `Spec.Modifies` must cover what the stubbed
-  callee changes (CSV1017).
+  the model functions of the types of the objects it names (a list's for `Spec.Modifies(ObjSet.Of(list))`). Without
+  one, the member changes no model state, except that a constructor sets up the new object's. A caller with
+  `Spec.Modifies` must cover what the stubbed callee changes (CSV1017).
+- **Classes with state.** A class of a third-party library is specified as `List<T>` is: a `[Model]` for each part of
+  its state, `[Pure]` getters equal to them, a constructor's stub that says what a new object's are, and a frame on
+  each method and setter that changes them ([an example](#a-class-with-state)).
 - **Arrays.** A stubbed member that may write arrays (one it is handed) writes only the arrays its `Spec.Modifies`
   names: `Array.Fill(a, 0)` leaves every other array as it was. A library method without a stub, handed an array, may
   still write any array.
@@ -155,6 +158,53 @@ it has (trusted). Model functions are ghost: calls to them are specification onl
 
 Without model functions, a library property was a new unknown value at each read in code, and could not appear in a
 specification (CSV1900, CSV1901). With a `[Pure]` stub defined by a model, `l.Count` is a function of the list's state.
+
+### A class with state
+
+A package's `Counter`, whose sources the verifier doesn't have, and its contracts, in yours:
+
+```csharp
+[ContractsFor(typeof(Counter))]
+public static class CounterContracts
+{
+    [Model] public static int Total(this Counter counter) => throw null!;
+
+    public static Counter @new(int start)
+    {
+        Spec.Requires(start >= 0);
+        Spec.Ensures<Counter>(r => r.Total() == start);
+        throw null!;
+    }
+
+    [Pure]
+    public static int get_Value(Counter @this)
+    {
+        Spec.Ensures<int>(r => r == @this.Total());
+        throw null!;
+    }
+
+    public static void Add(Counter @this, int n)
+    {
+        Spec.Requires(n >= 0);
+        Spec.Modifies(ObjSet.Of(@this));
+        Spec.Ensures(@this.Total() == Spec.Old(@this.Total()) + n);
+        throw null!;
+    }
+}
+
+public static void Use(Counter other)
+{
+    Spec.Requires(other.Value == 7);
+    var c = new Counter(3);         // new Counter(-1): CSV1001
+    c.Add(2);
+    Spec.Assert(c.Value == 5);
+    Spec.Assert(other.Value == 7);  // another object's state is as it was
+}
+```
+
+The new object is distinct from every object there was. A constructor without a stub (or whose stub only marks its
+parameters) makes an object of which nothing is known. A stub the verifier can't use is reported at its calls
+(CSV1902), never passed over: [Limitations](limitations.md) says which.
 
 ## Library models of EF contexts: `[ModelOf]`
 

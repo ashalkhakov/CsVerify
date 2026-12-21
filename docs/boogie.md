@@ -1975,10 +1975,13 @@ local it writes is forgotten after the call, as after any call that may run it. 
 the flow graph captured before an argument after it branches (`Add(ref x, c ? 2 : 3)`, `Add(ref x, (x = 10) > 5 ?
 ...)`) is the variable itself, as it is at the call; an assignment as an expression is written, then its value.
 
-**Library members with stubs.** A library member (not a collection's) whose stub contract the library gives, that
-writes nothing and runs none of the program's code (no `Spec.Modifies`, nothing CsVerify's effects analysis says it
-may write), not generic, of the subset's types (static, or a string's: `s.Trim()`, `s.ToUpperInvariant()`), is a
-procedure of its contract, which its calls call: its preconditions checked, its postconditions assumed. A `[Pure]`
+**Library members with stubs.** A library member (not a collection's) whose stub contract the library gives, not
+generic, of the subset's types (a static one, a string's, `s.Trim()`, or a library object's method or accessor), is a
+procedure of its contract, which its calls call: its preconditions checked, its postconditions assumed. It modifies
+what CsVerify's effects analysis says it may: the models of the types its `Spec.Modifies` names, the arrays it is
+handed, everything where it may run the program's code; with a frame, at that frame's objects only. A library object's
+constructor whose stub says something is a procedure that gives a new object, as a collection's is: it modifies
+`$Alloc` and the models its contract names, at no object allocated before, but for its `Spec.Modifies`. A `[Pure]`
 one is a function (as before), and so is any static one of the library's with a `[Pure]` stub (`Math.Clamp`,
 `Math.Sign`): its precondition checked where it's called. A call in a body's assertion of what isn't `[Pure]` is
 unknown there, with a warning (CSV1900), and so is a computed property's that isn't `[Pure]`. Each

@@ -622,10 +622,11 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>
         /// A library member called as a procedure: a plain one (not a [Pure] stub's, which is a function), of a stub's
         /// contract or none (its result unknown), where the effects analysis says what it may write, of the subset's
-        /// types, static or of a string, a library object or interface or a token.
+        /// types, static or of a string, a library object or interface or a token. (What a stub's Spec.Modifies names is
+        /// its frame, as a method's of the program is; a constructor or a setter is one only by a stub.)
         /// </summary>
         private bool LibraryStub(IMethodSymbol m) =>
-            PlainLibraryMember(m) && _contractOf?.Invoke(m) is Contract c && (c.IsStub && c.Stub != null && (c.Modifies == null || c.Stub.IsAsync) || !c.IsStub && !c.HasSource) && !c.IsTrusted &&
+            PlainLibraryMember(m) && _contractOf?.Invoke(m) is Contract c && (c.IsStub && c.Stub != null || !c.IsStub && !c.HasSource && !(m.MethodKind is MethodKind.Constructor or MethodKind.PropertySet)) && !c.IsTrusted &&
             KernelTypes.MayWriteHeap != null && KernelTypes.RunsUserCode != null &&
             m.Parameters.All(x => (x.RefKind == RefKind.None || x.RefKind == RefKind.Out && c.IsStub) && InSubset(x.Type)) && (m.ReturnsVoid || InSubset(m.ReturnType)) &&
             (m.IsStatic || IsString(m.ContainingType) || IsLibraryObject(m.ContainingType) || IsLibraryInterface(m.ContainingType) || IsToken(m.ContainingType));
@@ -634,11 +635,11 @@ namespace CsVerify.Verifier.Boogie
         private static bool UnmodeledCollection(ITypeSymbol t) =>
             t != null && IsLibraryObject(t) && t.AllInterfaces.Any(i => i.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_IEnumerable_T);
 
-        /// <summary>A library's method or getter, not a collection's, not a [Pure] stub's, not generic, not async.</summary>
+        /// <summary>A library's method, accessor or library object's constructor, not a collection's, not a [Pure] stub's, not generic, not async.</summary>
         private bool PlainLibraryMember(IMethodSymbol m) =>
             m.DeclaringSyntaxReferences.Length == 0 && !IsCollection(m.ContainingType) && !IsStub(m) && !m.IsGenericMethod &&
             (m.ContainingType is INamedTypeSymbol { IsGenericType: false } || IsLibraryInterface(m.ContainingType)) &&
-            m.MethodKind is MethodKind.Ordinary or MethodKind.PropertyGet && !m.IsAsync;
+            (m.MethodKind is MethodKind.Ordinary or MethodKind.PropertyGet or MethodKind.PropertySet || MakesLibraryObject(m)) && !m.IsAsync;
 
         /// <summary>
         /// A library member without a stub: it may write the arrays it is handed (or the
@@ -1677,7 +1678,8 @@ namespace CsVerify.Verifier.Boogie
                 var own = of.OriginalDefinition.Construct(typeArguments.Select((a, k) => IsBoxElement(a) ? of.OriginalDefinition.TypeParameters[k] : a).ToArray());
                 callee = own.GetMembers(callee.Name).OfType<IMethodSymbol>().First(m => SymbolEqualityComparer.Default.Equals(m.OriginalDefinition, callee.OriginalDefinition));
             }
-            bool listCtor = list && callee.MethodKind == MethodKind.Constructor || callee.MethodKind == MethodKind.Constructor && IsStruct(callee.ContainingType);
+            bool listCtor = list && callee.MethodKind == MethodKind.Constructor || callee.MethodKind == MethodKind.Constructor && IsStruct(callee.ContainingType) ||
+                           instance == null && MakesLibraryObject(callee);
             if (list)
             {
                 if (!(_contractOf?.Invoke(callee) is Contract lc && lc.IsStub))
@@ -1716,8 +1718,8 @@ namespace CsVerify.Verifier.Boogie
             {
                 callee = callee.OriginalDefinition;
             }
-            // (a library member with a stub contract that writes nothing: a procedure of its contract)
-            bool lib = !list && LibraryStub(callee);
+            // (a library member with a stub contract: a procedure of it. Not a base's constructor, run on this)
+            bool lib = !list && LibraryStub(callee) && !(instance != null && MakesLibraryObject(callee));
             if (lib)
             {
                 _p.AddLibCall(callee);
@@ -1896,7 +1898,17 @@ namespace CsVerify.Verifier.Boogie
             }
             if (lib)
             {
-                HandedToLibrary(callee, ordered, args);
+                if (MakesLibraryObject(callee))
+                {
+                    foreach (var kept in ordered.Where(a => IsFunc(a.Parameter.Type)))
+                    {
+                        StoredInLibrary(callee, kept, args[kept.Parameter.Ordinal]);
+                    }
+                }
+                else
+                {
+                    HandedToLibrary(callee, ordered, args);
+                }
             }
             var argsAt = ordered.Select(a => a.Value.Syntax).Concat(value == null ? new SyntaxNode[0] : new[] { at }).ToArray();
             if (localCaptures != null && localCaptures.Count > 0)

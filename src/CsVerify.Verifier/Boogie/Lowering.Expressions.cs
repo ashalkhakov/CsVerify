@@ -2000,8 +2000,23 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             return new KVar(t);
         }
 
+        /// <summary>
+        /// Does a library constructor's stub say something of a call of it? One that only marks a parameter
+        /// ([TakesOwnership]) doesn't, nor what it needs of a delegate (Spec.Pre, Spec.Total), which StoredInLibrary proves.
+        /// </summary>
+        private bool ConstructorSays(IMethodSymbol ctor) =>
+            _contractOf?.Invoke(ctor.OriginalDefinition) is Contract { IsStub: true } c &&
+            (c.Ensures.Count > 0 || c.ThrowEnsures.Count > 0 || c.Modifies != null ||
+             c.Requires.Any(r => !(Unconverted(r) is IInvocationOperation i && SpecSymbols.IsSpecClass(i.TargetMethod.ContainingType) && i.TargetMethod.Name is "Pre" or "Total")));
+
         private KExpr NewLibraryObject(IObjectCreationOperation lob)
         {
+            // (by its stub's contract, as a collection's: a constructor outside what the kernel takes a stub of is not
+            // translated, and never passed over)
+            if (ConstructorSays(lob.Constructor))
+            {
+                return Invoke(lob.Constructor, null, lob.Arguments, lob.Syntax, null);
+            }
             foreach (var x in lob.Arguments.OrderBy(x => x.Parameter.Ordinal))
             {
                 var xv = Expr(x.Value);
