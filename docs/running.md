@@ -34,7 +34,19 @@ samples/Buggy/Bugs.cs(71,21): error CSV1001: precondition 'view.Addr == p.Addr' 
 
 When proofs used library contracts, the summary line says how many (`csverify: 6 of 6 methods verified, 151/151 obligations proved, 13 library contract(s) assumed`). They are assumptions, not proofs (see [Contracts for code without sources](library-contracts.md)).
 
-Arguments are `.cs` files, directories (searched recursively, skipping `bin/` and `obj/`), `.csproj` files (meaning their directory), or `@file.rsp`. The exit code is 0 when everything is proved, 1 on verification errors, 2 on usage errors.
+Arguments are solutions (`.slnx`, `.sln`, `.slnf`), `.csproj` files, directories (searched recursively, skipping `bin/` and `obj/`), `.cs` files, or `@file.rsp`. The exit code is 0 when everything is proved, 1 on verification errors (or when a solution doesn't build), 2 on usage errors.
+
+**A solution or a `.csproj`** is built first (its Debug configuration), and then each project of it, and each it references, is verified as the compiler sees it: with its packages, project references, generators and nullable context.
+
+```bash
+dotnet csverify -v MySolution.slnx
+```
+
+- The projects need not reference the `CsVerify` package. Test projects, and those that set `CsVerifyExclude`, are left out.
+- A project that fails doesn't keep the others from being verified. (With `dotnet build -p:CsVerifyEnabled=true` a failure is a build error, so the projects that depend on it aren't built, nor verified.)
+- A project's own `CsVerifyArgs` apply to it, then the options given on the command line. Its cache in `obj/` is the one the build uses.
+
+**A directory or `.cs` files** are compiled as they are, together, with no packages or project references but those given by `-r`: for a program of its own.
 
 | option | meaning |
 |---|---|

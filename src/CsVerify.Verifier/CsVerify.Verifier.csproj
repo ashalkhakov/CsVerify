@@ -34,6 +34,8 @@
     <!-- and ASP.NET Core Identity's model (CsVerify.EfIdentity), only for programs that reference its EF Core stores -->
     <EmbeddedResource Include="..\CsVerify.Spec\Ef\Identity\*.cs" LogicalName="CsVerify.EfIdentity.%(Filename)%(Extension)" />
     <None Include="build\CsVerify.Verifier.targets" CopyToOutputDirectory="PreserveNewest" />
+    <!-- what csverify gives the build of a solution or project named on its command line (Solutions.cs) -->
+    <None Include="build\CsVerify.Solution.targets" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <!-- (the EF tests compare the model the verifier reads with the one EF builds: EfModelOf) -->

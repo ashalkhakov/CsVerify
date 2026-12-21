@@ -1,0 +1,30 @@
+<Project>
+  <!--
+    What csverify gives the build of a solution or a project named on its command line (dotnet csverify My.slnx,
+    Solutions.cs), as CustomAfterMicrosoftCommonTargets: every C# project built writes the verifier's arguments for it
+    to a file in CsVerifyCollect, and csverify verifies them after the build. A project has no need of the CsVerify
+    package for it; test projects and those that set CsVerifyExclude are left out, as in CsVerify.Verifier.targets.
+  -->
+  <Import Project="$(MSBuildThisFileDirectory)CsVerify.Verifier.targets" />
+
+  <Target Name="CsVerifyCollectProject" AfterTargets="Build" DependsOnTargets="_CsVerifyProjectArgs;_CsVerifyReferencedProjects"
+          Condition="'$(CsVerifyCollect)' != '' and '$(Language)' == 'C#' and '$(IsTestProject)' != 'true' and '$(CsVerifyExclude)' != 'true'">
+    <ItemGroup>
+      <_CsVerifyCollected Include="@(_CsVerifyProjectArg)" />
+      <_CsVerifyCollected Include="--nullable $(_CsVerifyNullable)" />
+      <_CsVerifyCollectedProjectFile Include="@(_CsVerifyReferencedProject)" Condition="'%(CsVerifyKind)' == 'project'" />
+      <_CsVerifyCollected Include="@(_CsVerifyCollectedProjectFile->Distinct()->'--project-reference %(Identity)')" />
+    </ItemGroup>
+    <PropertyGroup>
+      <CsVerifyCacheFile Condition="'$(CsVerifyCacheFile)' == ''">$(ProjectDir)$(IntermediateOutputPath)csverify.cache</CsVerifyCacheFile>
+      <!-- (one file a project and target framework, however many times the build builds it) -->
+      <_CsVerifyCollectedFile>$(CsVerifyCollect)/$(MSBuildProjectName).$(TargetFramework).$([MSBuild]::StableStringHash('$(MSBuildProjectFullPath)'))</_CsVerifyCollectedFile>
+    </PropertyGroup>
+    <ItemGroup Condition="'$(CsVerifyCache)' == 'true'">
+      <_CsVerifyCollected Include="--cache $(CsVerifyCacheFile)" />
+    </ItemGroup>
+    <WriteLinesToFile File="$(_CsVerifyCollectedFile).rsp" Lines="@(_CsVerifyCollected)" Overwrite="true" />
+    <!-- the project's own options: a command line's text, not a response file's lines -->
+    <WriteLinesToFile File="$(_CsVerifyCollectedFile).args" Lines="$(CsVerifyArgs)" Overwrite="true" Condition="'$(CsVerifyArgs)' != ''" />
+  </Target>
+</Project>
