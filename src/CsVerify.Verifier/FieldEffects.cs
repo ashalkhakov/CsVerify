@@ -708,14 +708,57 @@ namespace CsVerify.Verifier
             {
                 d.AddWrites(MutableModels());
             }
-            if (c.IsStub && (c.Modifies != null || m.MethodKind == MethodKind.Constructor))
+            // (a constructor's new object's; and those of the objects its frame names)
+            if (c.IsStub && m.MethodKind == MethodKind.Constructor)
             {
                 d.AddWrites(ModelsOf(m.ContainingType));
+            }
+            if (c.IsStub && c.Modifies != null)
+            {
+                d.AddWrites(FramedModels(c.Modifies));
             }
             if (c.IsStub)
             {
                 AddModelReads(d, c);
             }
+        }
+
+        /// <summary>
+        /// The [Model] functions of the objects a stub's Spec.Modifies names, by their types (a List it is handed and
+        /// may fill); any, of one whose type doesn't say what it is.
+        /// </summary>
+        private IEnumerable<ISymbol> FramedModels(IOperation frame)
+        {
+            var named = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+            foreach (var o in frame == null ? Enumerable.Empty<IOperation>() : frame.DescendantsAndSelf().Where(o => !(o is IConversionOperation { IsImplicit: true })))
+            {
+                // (a set of objects a function gives, @this.Parts(): of any type; one ObjSet's own members make is of the
+                // objects given them, which are here too)
+                if (SpecSymbols.IsObjSet(o.Type))
+                {
+                    var member = o is IInvocationOperation i ? i.TargetMethod : o is IMemberReferenceOperation r ? r.Member : null;
+                    if (member != null && !SpecSymbols.IsObjSet(member.ContainingType))
+                    {
+                        return MutableModels();
+                    }
+                    continue;
+                }
+                // (a value names no object; an array's cells are MayWriteHeap's)
+                if (o.Type == null || o.Type.IsValueType || o.Type.SpecialType == SpecialType.System_String || o.Type is IArrayTypeSymbol)
+                {
+                    continue;
+                }
+                if (o.Type.SpecialType == SpecialType.System_Object || o.Type.TypeKind == TypeKind.Interface || !(o.Type is INamedTypeSymbol type))
+                {
+                    return MutableModels();
+                }
+                named.UnionWith(ModelsOf(type));
+                // (and the models of an interface it has, or of any object)
+                named.UnionWith(MutableModels().Cast<IMethodSymbol>().Where(x => x.Parameters[0].Type is { } of && x.ContainingNamespace?.ToDisplayString().StartsWith("CsVerify") != true &&
+                    (of.SpecialType == SpecialType.System_Object || of is ITypeParameterSymbol ||
+                     of.TypeKind == TypeKind.Interface && (!type.IsSealed || type.AllInterfaces.Any(i => SymbolEqualityComparer.Default.Equals(i.OriginalDefinition, of.OriginalDefinition))))));
+            }
+            return named;
         }
 
         /// <summary>The [Model] functions a stub's contract reads: a [Pure] stubbed member's value depends on them.</summary>

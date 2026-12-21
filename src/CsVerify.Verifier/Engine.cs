@@ -378,6 +378,11 @@ namespace CsVerify.Verifier
             {
                 return _writesHeap[key] = false;
             }
+            // (a stub whose frame names an array it isn't handed, @this.Buffer(): that one too)
+            if (c.IsStub && c.Modifies != null && c.Modifies.DescendantsAndSelf().Any(o => StaticChecks.IsWritableSequence(o.Type)))
+            {
+                return _writesHeap[key] = true;
+            }
             // which override runs is not known: any of them may write arrays (a stubbed library member's own
             // overrides in the library are trusted to keep its contract; the sources' are looked at)
             if (IsOverridable(key) && c.IsStub)

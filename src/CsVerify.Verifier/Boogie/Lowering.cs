@@ -59,11 +59,11 @@ namespace CsVerify.Verifier.Boogie
                 Name = Name(m),
                 Params = m.Parameters.ToList(),
                 Ghost = SpecSymbols.IsGhostFunction(m) || contract.IsLemma,
-                HasThis = !StaticContext(m) && !(IsCollection(m.ContainingType) && m.MethodKind == MethodKind.Constructor) && !(IsStruct(m.ContainingType) && m.MethodKind == MethodKind.Constructor),
-                IsCtor = m.MethodKind == MethodKind.Constructor && !IsCollection(m.ContainingType) && !IsStruct(m.ContainingType),
+                HasThis = !StaticContext(m) && !(IsCollection(m.ContainingType) && m.MethodKind == MethodKind.Constructor) && !MakesLibraryObject(m) && !(IsStruct(m.ContainingType) && m.MethodKind == MethodKind.Constructor),
+                IsCtor = m.MethodKind == MethodKind.Constructor && !IsCollection(m.ContainingType) && !MakesLibraryObject(m) && !IsStruct(m.ContainingType),
                 StructThis = m.MethodKind == MethodKind.Constructor && !m.IsStatic && IsStruct(m.ContainingType) || WritesStructThis(m),
                 StructRefThis = WritesStructThis(m),
-                ListCtor = m.MethodKind == MethodKind.Constructor && IsCollection(m.ContainingType),
+                ListCtor = m.MethodKind == MethodKind.Constructor && IsCollection(m.ContainingType) || MakesLibraryObject(m),
                 ThisIsView = !m.IsStatic && SpecSymbols.IsOwned(m.ContainingType) && (m.MethodKind == MethodKind.Constructor || !contract.IsPure),
             };
             // (nor names a method of its object without calling it: a delegate of it keeps this)
@@ -248,6 +248,8 @@ namespace CsVerify.Verifier.Boogie
             if (_m.IsAbstract || _m.MethodKind == MethodKind.DelegateInvoke)
             {
                 _p.Abstract = true;
+                // (a library's, whose stub has a frame, Stream.Read's: it writes what the effects analysis says, within it)
+                _p.Opaque = _contract.Modifies != null && LibraryStub(_m);
                 return _p;
             }
             // (a body that doesn't translate: its contract alone, which its callers call)
@@ -286,7 +288,21 @@ namespace CsVerify.Verifier.Boogie
                 }
                 return _p;
             }
-            // (a library member's stub, that writes nothing: its contract alone)
+            // (a library object's constructor, by its stub: its contract alone. What it says of models is of the new object,
+            // or of one there already, which it changes only where its Spec.Modifies says so)
+            if (_p.ListCtor && LibraryStub(_m))
+            {
+                _p.Abstract = true;
+                _p.Opaque = _contract.Modifies != null;
+                foreach (var model in _p.Models.Values.Where(x => x.Kind == MapKind.Model && x.Name != HiddenMap).ToList())
+                {
+                    _p.AddModifies(model.Name);
+                }
+                _p.AddModifies("$Alloc");
+                _p.AddAnyWrite("$Alloc");
+                return _p;
+            }
+            // (a library member's stub: its contract alone)
             // (what it may change is what CsVerify's effects analysis says: the arrays it's handed, anything where it runs the
             // program's code, its delegates; as a body not translated is framed, Opaque)
             if (_decl == null && LibraryStub(_m))

@@ -1012,6 +1012,13 @@ namespace CsVerify.Verifier.Boogie
             n.ContainingNamespace?.ToDisplayString() is string ns && ns != SpecSymbols.Namespace && !ns.StartsWith("CsVerify") && !ModeledOtherwise(n);
 
         /// <summary>
+        /// The constructor of a library object, called for the object it makes by its stub's contract: a procedure that
+        /// gives a new object, as a collection's constructor is (and not one run on an object made before it).
+        /// </summary>
+        public static bool MakesLibraryObject(IMethodSymbol m) =>
+            m.MethodKind == MethodKind.Constructor && !m.IsStatic && m.DeclaringSyntaxReferences.Length == 0 && IsLibraryObject(m.ContainingType);
+
+        /// <summary>
         /// A library's interface, not generic, the kernel has no model of (IServiceProvider, an interface of a referenced
         /// project): a reference, whose members are library calls that may run the program's code (its implementations).
         /// </summary>
@@ -1464,6 +1471,9 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         public const string HiddenMap = "$F.$M.Hidden";
 
+        /// <summary>The names of the models stubs declare ([Model] functions of a library object that is no collection, UserModel).</summary>
+        public const string UserModelPrefix = "$F.$M.User.";
+
         /// <summary>A value whose state the kernel has no model of: a library object, a library's interface.</summary>
         public static bool HasHiddenState(ITypeSymbol t) =>
             t != null && (IsLibraryObject(t) || t.TypeKind == TypeKind.Interface && t.DeclaringSyntaxReferences.Length == 0);
@@ -1563,7 +1573,7 @@ namespace CsVerify.Verifier.Boogie
             var kind = Scalar(m.ReturnType) ? NameOf(Sp(m.ReturnType)) : null;
             return Declared(new HeapMap
             {
-                Name = "$F.$M.User." + Ident(m.ContainingType.ToDisplayString() + "." + m.Name),
+                Name = UserModelPrefix + Ident(m.ContainingType.ToDisplayString() + "." + m.Name),
                 Kind = MapKind.Model,
                 Keys = keys,
                 Value = TypeOf(m.ReturnType),

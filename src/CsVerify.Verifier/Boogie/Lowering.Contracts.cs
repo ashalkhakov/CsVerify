@@ -381,7 +381,9 @@ namespace CsVerify.Verifier.Boogie
         /// object, or its own. (An [Owned] class's objects are framed by their views.)
         /// </summary>
         private static KExpr FrameOf(FrameDefault frame, IMethodSymbol m) =>
-            m.ContainingType != null && SpecSymbols.IsOwned(m.ContainingType) ? null : frame switch
+            m.ContainingType != null && SpecSymbols.IsOwned(m.ContainingType) ? null
+            // (a library object's constructor, whose stub names no object it changes: the new one's state alone)
+            : MakesLibraryObject(m) ? KLit.NoObjects : frame switch
             {
                 FrameDefault.Nothing => KLit.NoObjects,
                 FrameDefault.Self => new KOp("set.of", new KVar("this")),

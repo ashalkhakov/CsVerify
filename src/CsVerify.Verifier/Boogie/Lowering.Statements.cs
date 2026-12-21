@@ -1324,6 +1324,10 @@ namespace CsVerify.Verifier.Boogie
                 case IPropertyReferenceOperation ls when IsCollection(ls.Instance?.Type) && ls.Property.SetMethod != null:
                     Invoke(ls.Property.SetMethod, ls.Instance, ls.Arguments, ls.Syntax, value);
                     return;
+                // (a library object's property with a stub for its setter: a call of it)
+                case IPropertyReferenceOperation sls when sls.Property.DeclaringSyntaxReferences.Length == 0 && sls.Property.SetMethod != null && sls.Instance != null && LibraryStub(sls.Property.SetMethod.OriginalDefinition):
+                    Invoke(sls.Property.SetMethod, sls.Instance, sls.Arguments, sls.Syntax, value);
+                    return;
                 // (a library object's indexer or property set, ConcurrentDictionary's d[k] = v: its receiver not null; what it
                 // changes isn't the program's, so nothing known changes; reading it back is a library's read, not known)
                 case IPropertyReferenceOperation lps when lps.Property.DeclaringSyntaxReferences.Length == 0 && lps.Property.SetMethod != null && lps.Instance != null &&

@@ -227,6 +227,232 @@ public sealed class C
             Assert.Contains("System.Uri.IsBaseOf(System.Uri)", r.Assumptions);
         }
 
+        // (what a call changes must be what its procedure says it changes: else its postcondition contradicts it, and
+        // anything is provable after it. So of each kind of member: false is not provable, and what it says is)
+        [Fact]
+        public void ModifiesStubs_OfOtherMembers()
+        {
+            var r = VerifyStateful(@"
+[ContractsFor(typeof(Lib.IGauge))] public static class GaugeContracts
+{
+    [Model] public static int Level(object gauge) => throw null!;
+    public static void Up(Lib.IGauge @this) { Spec.Modifies(ObjSet.Of(@this)); Spec.Ensures(Level(@this) == Spec.Old(Level(@this)) + 1); throw null!; }
+}
+[ContractsFor(typeof(Lib.Meter))] public static class MeterContracts
+{
+    public static void Up(Lib.Meter @this) { Spec.Modifies(ObjSet.Of(@this)); Spec.Ensures(GaugeContracts.Level(@this) == Spec.Old(GaugeContracts.Level(@this)) + 1); throw null!; }
+}
+[ContractsFor(typeof(Lib.Watch))] public static class WatchContracts
+{
+    public static Lib.Watch @new(bool on) { Spec.Ensures<Lib.Watch>(r => r.Running == on); throw null!; }
+    [Pure] public static bool get_Running(Lib.Watch @this) => throw null!;
+    public static void Start(Lib.Watch @this) { Spec.Requires(!@this.Running); Spec.Modifies(ObjSet.Of(@this)); Spec.Ensures(@this.Running); throw null!; }
+}
+[ContractsFor(typeof(Lib.Picky))] public static class PickyContracts
+{
+    public static Lib.Picky @new(int n) { Spec.Ensures<Lib.Picky>(r => n >= 0); Spec.EnsuresOnThrow<InvalidOperationException>(n < 0); throw null!; }
+}
+public static class C
+{
+    static void Interface(Lib.IGauge g) { Spec.Requires(GaugeContracts.Level(g) == 1); g.Up(); Spec.Assert(GaugeContracts.Level(g) == 2); }
+    static void InterfaceFalse(Lib.IGauge g) { g.Up(); Spec.Assert(false); }
+    static void Abstract(Lib.Meter m) { Spec.Requires(GaugeContracts.Level(m) == 1); m.Up(); Spec.Assert(GaugeContracts.Level(m) == 2); }
+    static void AbstractFalse(Lib.Meter m) { m.Up(); Spec.Assert(false); }
+    // (a state its [Pure] member reads, with no model)
+    static void Hidden() { var w = new Lib.Watch(false); w.Start(); Spec.Assert(w.Running); }
+    static void HiddenFalse() { var v = new Lib.Watch(true); var w = new Lib.Watch(false); w.Start(); Spec.Assert(false); }
+    static void HiddenTwice() { var w = new Lib.Watch(false); w.Start(); w.Start(); }
+    static void Caught(int n) { try { new Lib.Picky(n); Spec.Assert(n >= 0); } catch (InvalidOperationException) { Spec.Assert(n < 0); } }
+    static void CaughtFalse(int n) { try { new Lib.Picky(n); } catch (InvalidOperationException) { Spec.Assert(false); } }
+    // (CsVerify's own stub of an abstract member: the buffer changes, another array doesn't)
+    static int Read(System.IO.Stream s, byte[] b, byte[] o) { Spec.Requires(b != o && b.Length >= 4 && o.Length > 0 && o[0] == 7); var n = s.Read(b, 0, 4); Spec.Assert(n <= 4 && o[0] == 7); return n; }
+    static void ReadInto(System.IO.Stream s, byte[] b) { Spec.Requires(b.Length >= 4 && b[0] == 7); s.Read(b, 0, 4); Spec.Assert(b[0] == 7); }
+    static void ReadPast(System.IO.Stream s, byte[] b) { s.Read(b, 0, 4); }
+}");
+            foreach (var good in new[] { "C.Interface", "C.Abstract", "C.Hidden", "C.Caught", "C.Read" })
+                Assert.True(r[good].Verified, r.Explain(good));
+            foreach (var wrong in new[] { "C.InterfaceFalse", "C.AbstractFalse", "C.HiddenFalse", "C.CaughtFalse", "C.ReadInto" })
+                Assert.True(r.Errors(wrong).SequenceEqual(new[] { "CSV1004" }), r.Explain(wrong));
+            foreach (var broken in new[] { "C.HiddenTwice", "C.ReadPast" })
+                Assert.Equal(new[] { "CSV1001" }, r.Errors(broken));
+        }
+
+        // (a library's classes with state, in a DLL; their contracts in the sources that use them)
+        private const string StatefulLibrary = @"
+namespace Lib
+{
+    public sealed class Interval
+    {
+        public Interval(int low, int high) { if (low > high) throw new System.ArgumentException(); Low = low; High = high; }
+        public Interval(int at) { Low = High = at; }
+        public int Low { get; }
+        public int High { get; }
+    }
+    public sealed class Counter
+    {
+        public int Value { get; private set; }
+        public int Step { get; set; } = 1;
+        public void Add(int n) { Value += n; }
+        public int Next() => Value += Step;
+        public void CopyTo(System.Collections.Generic.List<int> into) { into.Add(Value); }
+        public void Reset() { Value = 0; }
+    }
+    public interface IGauge { void Up(); }
+    public abstract class Meter { public abstract void Up(); }
+    public sealed class Watch { public Watch(bool on) { Running = on; } public bool Running { get; private set; } public void Start() { Running = true; } }
+    public sealed class Picky { public Picky(int n) { if (n < 0) throw new System.InvalidOperationException(); } }
+    public sealed class Box<T> { public Box(T value) { Value = value; } public T Value { get; } }
+    public sealed class Filler { public Filler(int[] cells) { cells[0] = 1; } }
+}";
+
+        private const string StatefulStubs = @"
+[ContractsFor(typeof(Lib.Interval))]
+public static class IntervalContracts
+{
+    [Model] public static int LowOf(this Lib.Interval i) => throw null!;
+    [Model] public static int HighOf(this Lib.Interval i) => throw null!;
+    public static Lib.Interval @new(int low, int high)
+    {
+        Spec.Requires(low <= high);
+        Spec.Ensures<Lib.Interval>(r => r.LowOf() == low && r.HighOf() == high);
+        throw null!;
+    }
+    [Pure] public static int get_Low(Lib.Interval @this) { Spec.Ensures<int>(r => r == @this.LowOf()); throw null!; }
+    [Pure] public static int get_High(Lib.Interval @this) { Spec.Ensures<int>(r => r == @this.HighOf()); throw null!; }
+}
+[ContractsFor(typeof(Lib.Counter))]
+public static class CounterContracts
+{
+    [Model] public static int Total(this Lib.Counter c) => throw null!;
+    [Model] public static int StepOf(this Lib.Counter c) => throw null!;
+    public static Lib.Counter @new() { Spec.Ensures<Lib.Counter>(r => r.Total() == 0 && r.StepOf() == 1); throw null!; }
+    [Pure] public static int get_Value(Lib.Counter @this) { Spec.Ensures<int>(r => r == @this.Total()); throw null!; }
+    [Pure] public static int get_Step(Lib.Counter @this) { Spec.Ensures<int>(r => r == @this.StepOf()); throw null!; }
+    public static void set_Step(Lib.Counter @this, int value)
+    {
+        Spec.Requires(value > 0);
+        Spec.Modifies(ObjSet.Of(@this));
+        Spec.Ensures(@this.StepOf() == value && @this.Total() == Spec.Old(@this.Total()));
+        throw null!;
+    }
+    public static void Add(Lib.Counter @this, int n)
+    {
+        Spec.Requires(n >= 0);
+        Spec.Modifies(ObjSet.Of(@this));
+        Spec.Ensures(@this.Total() == Spec.Old(@this.Total()) + n && @this.StepOf() == Spec.Old(@this.StepOf()));
+        throw null!;
+    }
+    public static int Next(Lib.Counter @this)
+    {
+        Spec.Modifies(ObjSet.Of(@this));
+        Spec.Ensures<int>(r => r == @this.Total() && r == Spec.Old(@this.Total()) + Spec.Old(@this.StepOf()));
+        throw null!;
+    }
+    public static void CopyTo(Lib.Counter @this, List<int> into) { Spec.Modifies(ObjSet.Of(into)); throw null!; }
+}
+";
+
+        private static VerificationResult VerifyStateful(string source) => Harness.VerifyWithLibrary(StatefulLibrary, Usings + StatefulStubs + source);
+
+        [Fact]
+        public void ConstructorStubs_OfLibraryClasses()
+        {
+            var r = VerifyStateful(@"
+[ContractsFor(typeof(Lib.Box<>))] public static class BoxContracts<T> { public static Lib.Box<T> @new(T value) { Spec.Requires(value != null); throw null!; } }
+[ContractsFor(typeof(Lib.Filler))] public static class FillerContracts
+{
+    public static Lib.Filler @new(int[] cells) { Spec.Requires(cells.Length > 0); Spec.Modifies(ObjSet.Of(cells)); Spec.Ensures(cells[0] == 1); throw null!; }
+}
+public static class C
+{
+    static void Broken() { var i = new Lib.Interval(5, 3); }
+    static void BrokenAlone() { new Lib.Interval(5, 3); }
+    static Lib.Interval MayBreak(int a, int b) => new Lib.Interval(a, b);
+    static Lib.Interval Ordered(int a, int b) { Spec.Requires(a < b); Spec.Ensures<Lib.Interval>(r => r.Low == a && r.High == b); return new Lib.Interval(a, b); }
+    static void Known() { var i = new Lib.Interval(3, 5); Spec.Assert(i.Low == 3 && i.High == 5); }
+    static void Wrong() { var i = new Lib.Interval(3, 5); Spec.Assert(i.Low == 4); }
+    static void Two() { var i = new Lib.Interval(3, 5); var j = new Lib.Interval(1, 2); Spec.Assert(i != j && i.Low == 3 && j.Low == 1); }
+    static void NotFalse() { var i = new Lib.Interval(3, 5); var j = new Lib.Interval(1, 2); Spec.Assert(false); }
+    // (a new object is no object there was, and none there was changes)
+    static void Others(Lib.Interval old) { Spec.Requires(old.Low == 7); Spec.Modifies(ObjSet.Empty); var i = new Lib.Interval(3, 5); Spec.Assert(old != i && old.Low == 7); }
+    // (called by its caller: what it makes changes nothing of the caller's)
+    static void Calls(Lib.Interval old) { Spec.Requires(old.Low == 7); Known(); Spec.Assert(old.Low == 7); }
+    // (a constructor without a stub says nothing)
+    static void Unstubbed() { var i = new Lib.Interval(4); Spec.Assert(i.Low == 4); }
+    static void Loop(int n) { Spec.Requires(n >= 0); for (int k = 0; k < n; k++) { Spec.Invariant(0 <= k && k <= n); var i = new Lib.Interval(k, n); Spec.Assert(i.Low == k); } }
+    static void LoopBroken(int n) { Spec.Requires(n >= 0); for (int k = 0; k < n; k++) { Spec.Invariant(0 <= k && k <= n); var i = new Lib.Interval(n, k); } }
+    static void Writes(int[] a, int[] b) { Spec.Requires(a != b && a.Length > 0 && b.Length > 0 && b[0] == 9); var f = new Lib.Filler(a); Spec.Assert(a[0] == 1 && b[0] == 9); }
+    static void WritesOnly(int[] a) { Spec.Requires(a.Length > 0 && a[0] == 9); var f = new Lib.Filler(a); Spec.Assert(a[0] == 9); }
+    static void OutsideFrame(int[] a) { Spec.Requires(a.Length > 0); Spec.Modifies(ObjSet.Empty); var f = new Lib.Filler(a); }
+    // (a generic class's: not taken, and said so)
+    static void Generic() { var b = new Lib.Box<string>(null!); }
+}");
+            foreach (var good in new[] { "C.Ordered", "C.Known", "C.Two", "C.Others", "C.Calls", "C.Loop", "C.Writes" })
+                Assert.True(r[good].Verified, r.Explain(good));
+            foreach (var broken in new[] { "C.Broken", "C.BrokenAlone", "C.MayBreak", "C.LoopBroken" })
+                Assert.Equal(new[] { "CSV1001" }, r.Errors(broken));
+            foreach (var wrong in new[] { "C.Wrong", "C.NotFalse", "C.Unstubbed", "C.WritesOnly" })
+                Assert.Equal(new[] { "CSV1004" }, r.Errors(wrong));
+            Assert.Equal(new[] { "CSV1017" }, r.Errors("C.OutsideFrame"));
+            Assert.False(r["C.Generic"].Verified);
+            Assert.Contains(r["C.Generic"].Diagnostics, d => d.Id == "CSV1902");
+            Assert.Contains("Lib.Interval.Interval(int, int)", r.Assumptions);
+        }
+
+        [Fact]
+        public void ModifiesStubs_OfLibraryClasses()
+        {
+            var r = VerifyStateful(@"
+public static class C
+{
+    static void Adds(Lib.Counter c) { Spec.Modifies(ObjSet.Of(c)); Spec.Ensures(c.Value == Spec.Old(c.Value) + 5); c.Add(2); c.Add(3); }
+    static void Wrong(Lib.Counter c) { Spec.Modifies(ObjSet.Of(c)); Spec.Requires(c.Value == 1); c.Add(2); Spec.Assert(c.Value == 1); }
+    static void NotFalse(Lib.Counter c) { c.Add(2); Spec.Assert(false); }
+    static void Broken(Lib.Counter c) { c.Add(-1); }
+    static int Results(Lib.Counter c) { Spec.Requires(c.Value == 4 && c.Step == 3); Spec.Ensures<int>(r => r == 7); return c.Next(); }
+    static void Made() { var c = new Lib.Counter(); c.Add(4); c.Next(); Spec.Assert(c.Value == 5); }
+    // (it changes the object its frame names, and no other)
+    static void Other(Lib.Counter c, Lib.Counter d, int[] a, List<int> l)
+    {
+        Spec.Requires(c != d && d.Value == 1 && a.Length > 0 && a[0] == 2 && l.Count == 3);
+        c.Add(2);
+        Spec.Assert(d.Value == 1 && a[0] == 2 && l.Count == 3);
+    }
+    static void MaySame(Lib.Counter c, Lib.Counter d) { Spec.Requires(d.Value == 1); c.Add(2); Spec.Assert(d.Value == 1); }
+    static void OutsideFrame(Lib.Counter c, Lib.Counter d) { Spec.Modifies(ObjSet.Of(d)); c.Add(2); }
+    // (seen by the callers of what calls it)
+    static void Calls(Lib.Counter c) { Spec.Requires(c.Value == 1); Broadly(c); Spec.Assert(c.Value == 1); }
+    static void Broadly(Lib.Counter c) { c.Add(2); }
+    static void Framed(Lib.Counter c, Lib.Counter d) { Spec.Requires(c != d && d.Value == 1); Adds(c); Spec.Assert(d.Value == 1); }
+    static void Loop(Lib.Counter c, int n)
+    {
+        Spec.Requires(n >= 0 && c.Value == 0); Spec.Modifies(ObjSet.Of(c)); Spec.Ensures(c.Value == 2 * n);
+        for (int k = 0; k < n; k++) { Spec.Invariant(0 <= k && k <= n && c.Value == 2 * k); c.Add(2); }
+    }
+    // (another object its frame names: that one, and not the receiver)
+    static void Into(Lib.Counter c, List<int> l) { Spec.Requires(c.Value == 1 && l.Count == 0); c.CopyTo(l); Spec.Assert(c.Value == 1); }
+    static void IntoChanged(Lib.Counter c, List<int> l) { Spec.Requires(l.Count == 0); c.CopyTo(l); Spec.Assert(l.Count == 0); }
+    static void IntoCalled(Lib.Counter c, List<int> l) { Spec.Requires(l.Count == 0); Copies(c, l); Spec.Assert(l.Count == 0); }
+    static void Copies(Lib.Counter c, List<int> l) { c.CopyTo(l); }
+    // (a setter's)
+    static void Sets(Lib.Counter c) { Spec.Requires(c.Value == 1); c.Step = 4; Spec.Assert(c.Step == 4 && c.Value == 1); c.Next(); Spec.Assert(c.Value == 5); }
+    static void SetsBroken(Lib.Counter c) { c.Step = 0; }
+    static void SetsWrong(Lib.Counter c) { Spec.Requires(c.Step == 1); c.Step = 4; Spec.Assert(c.Step == 1); }
+    static void MaybeNull(Lib.Counter? c) { c.Add(1); }
+    // (a member without a stub, on the object: its models may change)
+    static void Unstubbed(Lib.Counter c) { Spec.Requires(c.Value == 1); c.Reset(); Spec.Assert(c.Value == 1); }
+}");
+            foreach (var good in new[] { "C.Adds", "C.Results", "C.Made", "C.Other", "C.Broadly", "C.Framed", "C.Loop", "C.Into", "C.Copies", "C.Sets" })
+                Assert.True(r[good].Verified, r.Explain(good));
+            foreach (var wrong in new[] { "C.Wrong", "C.NotFalse", "C.MaySame", "C.Calls", "C.IntoChanged", "C.IntoCalled", "C.SetsWrong", "C.Unstubbed" })
+                Assert.True(r.Errors(wrong).SequenceEqual(new[] { "CSV1004" }), r.Explain(wrong));
+            foreach (var broken in new[] { "C.Broken", "C.SetsBroken" })
+                Assert.Equal(new[] { "CSV1001" }, r.Errors(broken));
+            Assert.Equal(new[] { "CSV1017" }, r.Errors("C.OutsideFrame"));
+            Assert.Equal(new[] { "CSV1013" }, r.Errors("C.MaybeNull"));
+            Assert.Contains("Lib.Counter.Add(int)", r.Assumptions);
+        }
+
         [Fact]
         public void StubContracts_AreTrusted_AndCounted()
         {
