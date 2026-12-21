@@ -321,6 +321,12 @@ run on the program and on the erased one (what they generate is not written: the
 
         private static IEnumerable<string> Expand(string input)
         {
+            // (a solution isn't sources: its projects are verified where they are built, each with its references)
+            if (Path.GetExtension(input).ToLowerInvariant() is ".sln" or ".slnx" or ".slnf")
+            {
+                throw new ArgumentException($"{input} is a solution, which csverify doesn't read (it takes source files, folders and .csproj files). " +
+                                            $"Its projects are verified by their build: dotnet build {input} -p:CsVerifyEnabled=true");
+            }
             if (input.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase))
             {
                 input = Path.GetDirectoryName(Path.GetFullPath(input));

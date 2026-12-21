@@ -1973,17 +1973,7 @@ namespace CsVerify.Verifier.Boogie
                     Emit(KCheck.Of(NotNull(v), "CSV1013", a.Value.Syntax, $"'{a.Value.Syntax}' might be null in '{call.Syntax}'"));
                 }
             }
-            var items = new KVar(LinqMap("[int]" + TypeOf(elem)));
-            var n = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Int32));
-            Emit(KHavoc.Of(n));
-            ShapeFact(Le(KLit.Zero, new KVar(n)), call.Syntax);
-            var i = Atom();
-            return new LSeq
-            {
-                Length = new KVar(n),
-                Elem = KAbs.Of(i, Sel(items, i)),
-                Type = elem,
-            };
+            return SomeOf(elem, call.Syntax);
         }
 
         /// <summary>A context, or what EF's tracker hangs on one: a DbSet, its Database, ChangeTracker, an entry, a transaction, a factory.</summary>

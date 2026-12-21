@@ -2035,6 +2035,11 @@ namespace CsVerify.Verifier.Boogie
             p.ContainingSymbol is IMethodSymbol { MethodKind: MethodKind.AnonymousFunction } fn && fn.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is AnonymousFunctionExpressionSyntax syntax && Compilation != null &&
             Compilation.ModelOf(syntax.SyntaxTree).GetOperation(syntax) is IAnonymousFunctionOperation op && Lowering.ConvertsForEf(op);
 
+        /// <summary>A lambda's parameter the program gives no type (a query clause's too): C# infers it from what the lambda is given.</summary>
+        public static bool IsInferredParameter(IParameterSymbol p) =>
+            p.ContainingSymbol is IMethodSymbol { MethodKind: MethodKind.AnonymousFunction } &&
+            !(p.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is ParameterSyntax { Type: not null });
+
         public static bool IsQueryParameter(IParameterSymbol p) =>
             p.ContainingSymbol is IMethodSymbol { MethodKind: MethodKind.AnonymousFunction } fn && !(fn.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is AnonymousFunctionExpressionSyntax) &&
             (p.Type.IsAnonymousType || p.Type.OriginalDefinition.ToDisplayString() == "System.Linq.IGrouping<TKey, TElement>");

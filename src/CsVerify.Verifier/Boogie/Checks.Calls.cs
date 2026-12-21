@@ -46,7 +46,7 @@ namespace CsVerify.Verifier.Boogie
                 Callee = c.Callee,
                 Receiver = CallReceiver(c),
             };
-            call.Args = Arguments(call.Callee, c.Args, c.ArgsAt);
+            call.Args = Arguments(call.Callee, c.Args, c.ArgsAt, c.Applies);
             Termination(c, call.Receiver, call.Args, decreases);
             HandOverViews(call);
             GivenToTrustedCode(call);
@@ -486,14 +486,14 @@ namespace CsVerify.Verifier.Boogie
         private static MExpr[] ArgsBefore(MFnApp f, MCallFrame frame) => f.Args.Select(a => Before(a, frame)).ToArray();
 
         /// <summary>A call's arguments, each checked, then not null where its parameter may not be (CSV1014).</summary>
-        private MExpr[] Arguments(IMethodSymbol callee, KExpr[] given, SyntaxNode[] at)
+        private MExpr[] Arguments(IMethodSymbol callee, KExpr[] given, SyntaxNode[] at, bool applies = false)
         {
             var args = new MExpr[given.Length];
             for (int k = 0; k < args.Length; k++)
             {
                 args[k] = Code(given[k]);
                 var param = callee != null && k < callee.Parameters.Length ? callee.Parameters[k] : null;
-                if (param != null && param.RefKind != RefKind.Out && IsNullable(param.Type) && NotNullParameter(param))
+                if (param != null && param.RefKind != RefKind.Out && IsNullable(param.Type) && NotNullParameter(param) && !(applies && IsInferredParameter(param)))
                 {
                     Assert(NotNull(args[k]), At("CSV1014", at[k], $"'{at[k]}' might be null, but parameter '{param.Name}' of '{callee.Name}' is not nullable"));
                 }

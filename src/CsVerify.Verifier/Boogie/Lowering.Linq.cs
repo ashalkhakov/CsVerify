@@ -672,11 +672,18 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>
         /// A quiet library call's value in a selector applied to the element at an index: a value of that index, of a
-        /// map made for this reading; its receiver and arguments are still read (they must be well-defined).
+        /// map made for this reading, of the call's type; its receiver and arguments are still read (they must be well-defined).
         /// </summary>
         private KExpr QuietValue(IInvocationOperation inv, IParameterSymbol result)
         {
-            KExpr value = Sel(LinqMapTerm(TypeOf(inv.Type), "int"), _applyIndex);
+            var values = LinqMapTerm(TypeOf(inv.Type), "int");
+            // (values of the call's type: not null where the member's result isn't, as a call's is where a statement makes it)
+            if (IsNullable(inv.Type) && NotNullResult(inv.TargetMethod))
+            {
+                var each = "q$c" + _linq++;
+                ShapeFact(KQuant.ForAll(each, NotNull(Sel(values, new KVar(each)))), inv.Syntax);
+            }
+            KExpr value = Sel(values, _applyIndex);
             foreach (var read in new[] { inv.Instance }.Concat(inv.Arguments.Select(a => a.Value)).Where(x => x != null))
             {
                 value = KLet.Of("q$u" + _temps++, Spec(read, result), value);
@@ -1444,12 +1451,12 @@ namespace CsVerify.Verifier.Boogie
                 var j = Atom();
                 ShapeFact(Over(KLit.Zero, n, i3, Over(KLit.Zero, i3, j, Ne(Sel(order, j), Sel(order, i3)))), src.Syntax);
                 var i = Atom();
-                return new LSeq
+                return OfElementType(new LSeq
                 {
                     Length = n,
                     Elem = KAbs.Of(i, Sel(order, i)),
                     Type = elem,
-                };
+                }, src.Syntax);
             }
             // (a sequence that is some value, not a query read here: one this method is given, one another method
             // returned, a field's, one of two as the flow graph keeps it. Some elements, not known)
@@ -1472,41 +1479,26 @@ namespace CsVerify.Verifier.Boogie
                         Emit(KCheck.Of(NotNull(given), "CSV1013", src.Syntax, $"'{src.Syntax}' might be null: LINQ would throw ArgumentNullException"));
                     }
                 }
-                var items = LinqMapTerm(TypeOf(elem), "int");
-                var n = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Int32));
-                Emit(KHavoc.Of(n));
-                ShapeFact(Le(KLit.Zero, new KVar(n)), src.Syntax);
+                var some = SomeOf(elem, src.Syntax);
                 // (one a comprehension was made a value for, where a lambda was given it: that one's length and elements)
                 if (given != null && IsSequence(type))
                 {
-                    ShapeFact(Implies(SequenceMade(given), Eq(new KVar(n), SequenceLength(given))), src.Syntax);
+                    ShapeFact(Implies(SequenceMade(given), Eq(some.Length, SequenceLength(given))), src.Syntax);
                     var k = Atom();
-                    ShapeFact(Implies(SequenceMade(given), Over(KLit.Zero, new KVar(n), k, Eq(Sel(items, k), SequenceElement(given, k, elem)))), src.Syntax);
+                    ShapeFact(Implies(SequenceMade(given), Over(KLit.Zero, some.Length, k, Eq(some.Elem.At(k), SequenceElement(given, k, elem)))), src.Syntax);
                 }
                 // (a group has one at least)
                 if (IsLinqGroup(type))
                 {
-                    ShapeFact(Lt(KLit.Zero, new KVar(n)), src.Syntax);
+                    ShapeFact(Lt(KLit.Zero, some.Length), src.Syntax);
                 }
                 // (a query this method is given: one row at most, where its ghost input says so, Lowering.HelperFacts)
                 if (IsQueryHandle(type) && src is IParameterReferenceOperation one && _m != null && SummarizedResult(_m) != null &&
                     SymbolEqualityComparer.Default.Equals(one.Parameter.ContainingSymbol, _m) && !_assigned.ContainsKey(one.Parameter))
                 {
-                    ShapeFact(Implies(new KVar(OneRow(one.Parameter)), Le(new KVar(n), KLit.One)), src.Syntax);
+                    ShapeFact(Implies(new KVar(OneRow(one.Parameter)), Le(some.Length, KLit.One)), src.Syntax);
                 }
-                // (a query's rows of a non-nullable type aren't null, as C#'s nullable analysis has it, as a list's elements)
-                if (IsQueryHandle(type) && elem.IsReferenceType && NotNullable(elem))
-                {
-                    var j = Atom();
-                    ShapeFact(Over(KLit.Zero, new KVar(n), j, NotNull(Sel(items, j))), src.Syntax);
-                }
-                var i = Atom();
-                return new LSeq
-                {
-                    Length = new KVar(n),
-                    Elem = KAbs.Of(i, Sel(items, i)),
-                    Type = elem,
-                };
+                return some;
             }
             // (a string: its chars)
             if (IsString(type))
@@ -1547,12 +1539,12 @@ namespace CsVerify.Verifier.Boogie
                     _p.Models[m.Name] = m;
                 }
                 var i = Atom();
-                return new LSeq
+                return OfElementType(new LSeq
                 {
                     Length = Sel(SizeMap, x),
                     Elem = KAbs.Of(i, FromItem(Sel(ModelOf("Items", (INamedTypeSymbol)type).Name, x, i), elem)),
                     Type = elem,
-                };
+                }, src.Syntax);
             }
             var list = (INamedTypeSymbol)KernelTypes.Compilation.GetTypeByMetadataName("System.Collections.Generic.List`1").Construct(elem);
             foreach (var m in ModelsOf(list))
@@ -1561,12 +1553,38 @@ namespace CsVerify.Verifier.Boogie
             }
             _p.UsesState = true;
             var i4 = Atom();
-            return new LSeq
+            return OfElementType(new LSeq
             {
                 Length = IfcRead(x, null, elem),
                 Elem = KAbs.Of(i4, IfcRead(x, i4, elem)),
                 Type = elem,
-            };
+            }, src.Syntax);
+        }
+
+        /// <summary>
+        /// A collection's elements, or a sequence's, are values of its element type: of a reference type that has no
+        /// null, not null (soundness.md, A10). Said where it is read as a sequence, of all of them, so that what a
+        /// query makes of them (the first, a lambda's argument, a member of an object made of one) has it.
+        /// </summary>
+        /// <summary>Some elements, of which only their type is known (OfElementType): as many as a number not negative, each a map's made here.</summary>
+        private LSeq SomeOf(ITypeSymbol element, SyntaxNode at)
+        {
+            var items = LinqMapTerm(TypeOf(element), "int");
+            var n = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Int32));
+            Emit(KHavoc.Of(n));
+            ShapeFact(Le(KLit.Zero, new KVar(n)), at);
+            var i = Atom();
+            return OfElementType(new LSeq { Length = new KVar(n), Elem = KAbs.Of(i, Sel(items, i)), Type = element }, at);
+        }
+
+        private LSeq OfElementType(LSeq s, SyntaxNode at)
+        {
+            if (IsNullable(s.Type) && NotNullable(s.Type))
+            {
+                var i = Atom();
+                ShapeFact(Over(KLit.Zero, s.Length, i, NotNull(s.Elem.At(i))), at);
+            }
+            return s;
         }
 
         /// <summary>
@@ -1650,17 +1668,7 @@ namespace CsVerify.Verifier.Boogie
                     {
                         throw new NotTranslated("a database query's result of " + q.Type);
                     }
-                    var items = LinqMapTerm(TypeOf(elem), "int");
-                    var n = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Int32));
-                    Emit(KHavoc.Of(n));
-                    ShapeFact(Le(KLit.Zero, new KVar(n)), q.Syntax);
-                    var i = Atom();
-                    return new LSeq
-                    {
-                        Length = new KVar(n),
-                        Elem = KAbs.Of(i, Sel(items, i)),
-                        Type = elem,
-                    };
+                    return SomeOf(elem, q.Syntax);
                 }
                 return QueryCore(q);
             }
@@ -1686,17 +1694,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     throw new NotTranslated("a database query's result of " + q.Type);
                 }
-                var items = LinqMapTerm(TypeOf(resultElem), "int");
-                var n = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Int32));
-                Emit(KHavoc.Of(n));
-                ShapeFact(Le(KLit.Zero, new KVar(n)), q.Syntax);
-                var i = Atom();
-                return new LSeq
-                {
-                    Length = new KVar(n),
-                    Elem = KAbs.Of(i, Sel(items, i)),
-                    Type = resultElem,
-                };
+                return SomeOf(resultElem, q.Syntax);
             }
             // (a member whose definition is read, Lowering.Queries: what its definition gives)
             if (ReadByDefinition(q, sequence: true) is LSeq defined)
@@ -1735,25 +1733,16 @@ namespace CsVerify.Verifier.Boogie
                     Emit(new KHavocAll { Unless = new KOp("$nochange", d) });
                 }
                 ForgetCaptured();
-                var items = LinqMapTerm(TypeOf(resultElem), "int");
-                var n = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Int32));
-                Emit(KHavoc.Of(n));
-                ShapeFact(Le(KLit.Zero, new KVar(n)), q.Syntax);
+                var some = SomeOf(resultElem, q.Syntax);
                 if (m.Name is "Where" or "TakeWhile" or "SkipWhile")
                 {
-                    ShapeFact(Le(new KVar(n), src.Length), q.Syntax);
+                    ShapeFact(Le(some.Length, src.Length), q.Syntax);
                 }
                 if (m.Name is "Select" or "OrderBy" or "OrderByDescending")
                 {
-                    ShapeFact(Eq(new KVar(n), src.Length), q.Syntax);
+                    ShapeFact(Eq(some.Length, src.Length), q.Syntax);
                 }
-                var i = Atom();
-                return new LSeq
-                {
-                    Length = new KVar(n),
-                    Elem = KAbs.Of(i, Sel(items, i)),
-                    Type = resultElem,
-                };
+                return some;
             }
             switch (m.Name)
             {
@@ -2383,12 +2372,12 @@ namespace CsVerify.Verifier.Boogie
                     _p.Models[m.Name] = m;
                 }
                 var i = Atom();
-                return new LSeq
+                return OfElementType(new LSeq
                 {
                     Length = Sel(SizeMap, value),
                     Elem = KAbs.Of(i, FromItem(Sel(ModelOf("Items", (INamedTypeSymbol)type).Name, value, i), elem)),
                     Type = elem,
-                };
+                }, _defining.Count > 0 ? _defining.Peek().At : null);
             }
             throw new NotTranslated("an inner sequence of " + type);
         }

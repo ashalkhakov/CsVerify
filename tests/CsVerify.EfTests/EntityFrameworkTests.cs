@@ -329,10 +329,11 @@ public static class Store
             "public static class C { public static async Task M(Shop db) { var r = await db.Orders.Where(o => o.Total > 5).Select(o => o.Total).Distinct().ToListAsync(); " +
             "Spec.Assert(Spec.Forall(0, r.Count, i => r[i] > 5)); } }"));
 
+        // (no two the same by the collation, which isn't known: not, as LINQ's, no two the same as C# compares them)
         [Fact]
         public void Distinct_OnStrings_ComparesByCollation() => Assert.NotEmpty(Errors("M",
             "public static class C { public static async Task M(Shop db) { var r = await db.Customers.Where(c => c.Id > 5).Select(c => c.Name).Distinct().ToListAsync(); " +
-            "Spec.Assert(Spec.Forall(0, r.Count, i => r[i] != null)); } }"));
+            "Spec.Assert(r.Count < 2 || r[0] != r[1]); } }"));
 
         [Fact]
         public void GroupBy_OnKeys_GivesGroupsOfThatKey() => Assert.Empty(Errors("M",

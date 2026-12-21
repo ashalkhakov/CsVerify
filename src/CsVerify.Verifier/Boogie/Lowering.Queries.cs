@@ -1252,6 +1252,26 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>A lambda is applied by a definition (not by a case of Lowering.Linq, whose lambdas are verified on their own).</summary>
         private int _fromDefinition;
 
+        /// <summary>
+        /// What the term being read has decided where it is: the condition of each c ? a : b around it (negated in
+        /// b), and the left of each &amp;&amp; (and of each ||, negated). C# evaluates what is there only where these
+        /// hold, so a lambda applied there is checked where they do (Applied).
+        /// </summary>
+        private readonly Stack<KExpr> _decided = new Stack<KExpr>();
+
+        private KExpr Under(KExpr decided, Func<KExpr> term)
+        {
+            _decided.Push(decided);
+            try
+            {
+                return term();
+            }
+            finally
+            {
+                _decided.Pop();
+            }
+        }
+
         /// <summary>A lambda a definition was given, applied to these values: checked of them (Applied), and its value.</summary>
         private KExpr ApplyGiven((IOperation body, IParameterSymbol p1, IParameterSymbol p2) lambda, List<KExpr> values)
         {
@@ -1572,12 +1592,17 @@ namespace CsVerify.Verifier.Boogie
                 _p.UncheckedLambdas.Add(lambda.OriginalDefinition);
                 return;
             }
-            bool own = _checking == 0;
+            // (on a path of its own, where what the term has decided around it holds)
+            bool own = _checking == 0 || _decided.Count > 0;
+            var at = lambda.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() ?? _defining.Peek().At;
             if (own)
             {
                 SideBegins();
+                foreach (var decided in _decided.Reverse())
+                {
+                    Emit(KSpecStmt.AssumedFree(decided, at));
+                }
             }
-            var at = lambda.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() ?? _defining.Peek().At;
             var given = new List<KExpr>();
             for (int k = 0; k < values.Count; k++)
             {
@@ -1585,11 +1610,6 @@ namespace CsVerify.Verifier.Boogie
                 var x = Declare("t$" + _temps++, lambda.Parameters[k].Type);
                 Emit(KHavoc.Of(x));
                 ShapeFact(Eq(new KVar(x), values[k]), at);
-                // (a value of the parameter's type: not null where that has no null, as the lambda takes it)
-                if (IsNullable(lambda.Parameters[k].Type) && NotNullable(lambda.Parameters[k].Type))
-                {
-                    Emit(KAssume.Of(NotNull(new KVar(x))));
-                }
                 given.Add(new KVar(x));
             }
             bool onThis = !StaticContext(lambda);
@@ -1602,6 +1622,7 @@ namespace CsVerify.Verifier.Boogie
                 ReceiverIsThis = onThis,
                 Args = given.Concat(captured).ToArray(),
                 ArgsAt = Enumerable.Repeat(at, given.Count + captured.Count).ToArray(),
+                Applies = true,
                 Result = lambda.ReturnsVoid ? null : Declare("t$" + _temps++, lambda.ReturnType),
                 At = at,
             });
@@ -1704,33 +1725,36 @@ namespace CsVerify.Verifier.Boogie
         private int _side;
         private readonly List<Qry> _sideCompiled = new List<Qry>();
 
+        /// <summary>For each side path open, the innermost last: how much had been compiled where it began.</summary>
+        private readonly Stack<(int compiled, int groups, int values)> _sideFrom = new Stack<(int, int, int)>();
+
         private void SideBegins()
         {
             Emit(new KSide());
             _side++;
+            _sideFrom.Push((_sideCompiled.Count, _sideGroups.Count, _sideValues.Count));
         }
 
         private void SideEnds()
         {
             Emit(new KSide { End = true });
-            if (--_side == 0)
+            _side--;
+            var (compiled, groups, values) = _sideFrom.Pop();
+            foreach (var q in _sideCompiled.Skip(compiled))
             {
-                foreach (var q in _sideCompiled)
-                {
-                    q.Compiled = null;
-                }
-                _sideCompiled.Clear();
-                foreach (var g in _sideGroups)
-                {
-                    g.Value = null;
-                }
-                _sideGroups.Clear();
-                foreach (var q in _sideValues)
-                {
-                    q.Value = null;
-                }
-                _sideValues.Clear();
+                q.Compiled = null;
             }
+            _sideCompiled.RemoveRange(compiled, _sideCompiled.Count - compiled);
+            foreach (var g in _sideGroups.Skip(groups))
+            {
+                g.Value = null;
+            }
+            _sideGroups.RemoveRange(groups, _sideGroups.Count - groups);
+            foreach (var q in _sideValues.Skip(values))
+            {
+                q.Value = null;
+            }
+            _sideValues.RemoveRange(values, _sideValues.Count - values);
         }
 
         /// <summary>A comprehension's sequence (once for each comprehension).</summary>

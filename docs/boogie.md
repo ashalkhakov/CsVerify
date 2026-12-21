@@ -610,7 +610,16 @@ comparison in code does (of one length and different, they differ somewhere).
 
 **LINQ.** LINQ to Objects is read member by member as its definitions (`Bcl/Linq.cs`) say
 (Lowering.Linq): a source the verifier indexes (an array, a List, a list interface, a string's chars) is a sequence
-of a length and elements, read where the call is (not null, CSV1013). A static method group (`char.IsAsciiLetter`) is
+of a length and elements, read where the call is (not null, CSV1013). Where it is read, the elements of a collection or
+a sequence of a type that has no null are not null, all of them (`OfElementType`, [A10](soundness.md)); an array's are
+what the heap holds. So are the elements of a sequence of which only the type is known (`SomeOf`: what a lambda that
+is called gives, where its own procedure shows it returns none; a query's rows), and what a library's call gives in a
+lambda (`QuietValue`), by its result's type. That is where a lambda's argument gets it from: a parameter the lambda gives no type (a query
+clause's range variable too, which C# types without its nullability) takes what it is given, and the lambda's body
+is checked with that, so `rows.Where(r => r.Id > 0)` and `from r in rows where r.Id > 0 ...` are one thing, proved
+over a `List<Row>` and reported over a `List<Row?>` or an array that may hold null (CSV1013, at `r.Id`). A lambda a
+definition applies inside `c ? a : b`, or to the right of `&&` or `||`, is checked where C# would evaluate it
+(`Under`). A static method group (`char.IsAsciiLetter`) is
 the lambda it stands for. `Select` maps it (with an index too), `Where` (with an index
 too) and `Distinct` filter it (a running count `c` of the matches and each match's index `ix`, increasing), `Take` and
 `Skip` keep the first `n` or the rest (`n` clamped to the length), `TakeLast` and `SkipLast` the last `n` or all

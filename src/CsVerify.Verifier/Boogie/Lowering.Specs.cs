@@ -497,7 +497,10 @@ namespace CsVerify.Verifier.Boogie
             switch (e)
             {
                 case IConditionalOperation c when c.WhenFalse != null:
-                    return Ite(Spec(c.Condition, result), Spec(c.WhenTrue, result), Spec(c.WhenFalse, result));
+                {
+                    var condition = Spec(c.Condition, result);
+                    return Ite(condition, Under(condition, () => Spec(c.WhenTrue, result)), Under(Not(condition), () => Spec(c.WhenFalse, result)));
+                }
                 default: return SpecOther(e, result);
             }
         }
@@ -1210,7 +1213,9 @@ namespace CsVerify.Verifier.Boogie
         private KExpr SpecBinary(IBinaryOperation b, IParameterSymbol result)
         {
             var l = Spec(b.LeftOperand, result);
-            var r = Spec(b.RightOperand, result);
+            var r = b.OperatorKind == BinaryOperatorKind.ConditionalAnd ? Under(l, () => Spec(b.RightOperand, result))
+                : b.OperatorKind == BinaryOperatorKind.ConditionalOr ? Under(Not(l), () => Spec(b.RightOperand, result))
+                : Spec(b.RightOperand, result);
             if (IsBitwise(b.OperatorKind) && IsIntegral(b.Type))
             {
                 return Bitwise(b.OperatorKind, l, r, b.Type, inSpec: true);

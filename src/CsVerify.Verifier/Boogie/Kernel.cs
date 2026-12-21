@@ -727,6 +727,12 @@ namespace CsVerify.Verifier.Boogie
         public SyntaxNode At;
         /// <summary>Where each argument is (for a non-null one's check).</summary>
         public SyntaxNode[] ArgsAt;
+        /// <summary>
+        /// A query applies a lambda to what its source gives: a parameter the lambda gives no type has the type C#
+        /// inferred of the source's elements, which asks nothing of them, so it takes what it is given, null or not,
+        /// and the lambda's body is checked with that.
+        /// </summary>
+        public bool Applies;
         public Check Check;
         /// <summary>Where an exception it throws goes, where exceptions are seen (a try's handlers, or the method's exit).</summary>
         public string ThrowsTo;

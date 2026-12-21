@@ -124,6 +124,10 @@ dotnet build -p:CsVerifyEnabled=true     # verifies each project after it builds
 dotnet csverify src/MyProject            # or from the command line (files, directories, .csproj)
 ```
 
+A solution (`.sln`, `.slnx`) is verified by the build (`dotnet build My.slnx -p:CsVerifyEnabled=true`, with
+`-p:CsVerifyArgs=-v` for the verifier's options): the command line reads sources, not a solution's projects and
+their references.
+
 ```
 src/MyProject/Orders.cs(12,24): error CSV1003: index in 'a[i]' might be out of range
 csverify: 4 of 5 methods verified, 42/43 obligations proved

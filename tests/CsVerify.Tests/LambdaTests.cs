@@ -529,5 +529,83 @@ public static class P
             Assert.Equal(7, r.Methods.Count);
             Assert.All(r.Methods, m => Assert.True(!m.NotVerified && !m.Diagnostics.Any(d => d.IsError), m.Name + ": " + string.Join("; ", m.Diagnostics.Select(d => d.Id + " " + d.Message))));
         }
+
+        private const string Rows = @"
+#nullable enable
+using System.Collections.Generic;
+using System.Linq;
+using CsVerify;
+public sealed class Row { public long Id; public string? Tag; }
+public sealed class Held { public long Row; public Held(long row) { Row = row; } }
+";
+
+        /// <summary>
+        /// A list's elements, of a type that has no null, are not null where a query reads them (soundness.md, A10): a
+        /// query clause's range variable, whose type C# leaves without its nullability, is one of them, as a lambda's
+        /// parameter is; so are the first of them, and a member of an object a clause makes of them. What a lambda's
+        /// call gives is a value of the call's type, so the next lambda is given one that isn't null.
+        /// </summary>
+        [Fact]
+        public void ElementsOfAListOfANonNullableType_AreNotNull_InQuerySyntaxAndInMethodSyntax()
+        {
+            var r = Harness.Verify(Rows + @"
+public static class P
+{
+    public static List<long> Clauses(List<Row> rows) => (from p in rows where p.Id > 0 select p.Id).ToList();
+    public static List<long> Calls(List<Row> rows) => rows.Where(p => p.Id > 0).Select(p => p.Id).ToList();
+    public static List<long> TwoSources(List<Row> rows, List<Row> more) => (from p in rows from q in more where p.Id > q.Id select q.Id).ToList();
+    public static List<long> Joined(List<Row> rows, List<Row> more) => (from p in rows join q in more on p.Id equals q.Id select q.Id).ToList();
+    public static List<long> Ordered(List<Row> rows) => (from p in rows let t = p.Id orderby t select p.Id).ToList();
+    public static List<string> Grouped(List<Row> rows) => (from p in rows group p by p.Id into g select g.First().Tag ?? """").ToList();
+    public static List<long> Made(List<Row> rows, List<Row> more) => rows.SelectMany(p => more, (p, q) => new { p, q }).Where(t => t.p.Id > t.q.Id).Select(t => t.q.Id).ToList();
+    public static long First(List<Row> rows) { Spec.Requires(rows.Count > 0); var r = rows.First(); return r.Id; }
+    private static Held Make(Row r) => new Held(r.Id);
+    public static List<long> OfACall(List<Row> rows) => rows.Select(c => Make(c)).Select(h => h.Row).ToList();
+    public static List<int> OfALibrarysCall(List<Row> rows) => rows.Select(c => c.Id.ToString()).Select(s => s.Length).ToList();
+    public static long OfASequence(IEnumerable<Row> rows, IReadOnlyList<Row> listed, HashSet<Row> set) =>
+        (from p in rows where p.Id > 0 select p.Id).Count() + (from p in listed select p.Id).Count() + (from p in set select p.Id).Count();
+    public static long InALoop(List<Row> rows)
+    {
+        long n = 0;
+        for (int k = 0; k < 2; k++)
+        {
+            n += (from p in rows where p.Id > k select p.Id).Count();
+            rows.Add(new Row());
+        }
+        return n;
+    }
+}", overflow: false);
+            Assert.All(r.Methods, m => Assert.True(!m.NotVerified && !m.Diagnostics.Any(d => d.IsError), m.Name + ": " + string.Join("; ", m.Diagnostics.Select(d => d.Id + " " + d.Message))));
+        }
+
+        /// <summary>
+        /// Where the elements may be null, a range variable and a lambda's parameter may be: a list of a nullable type
+        /// (C# gives no warning in a query clause), and an array, whose elements are what the heap holds whatever its
+        /// type says (new Row[3] is three nulls, which a lambda of a Row was taken never to be given).
+        /// </summary>
+        [Fact]
+        public void ElementsThatMayBeNull_AreReported_InQuerySyntaxAndInMethodSyntax()
+        {
+            var r = Harness.Verify(Rows + @"
+public static class P
+{
+    public static List<long> Clauses(List<Row?> rows) => (from p in rows select p.Id).ToList();
+    public static List<long> Filtered(List<Row?> rows) => (from p in rows where p != null select p.Id).ToList();
+    public static long NewArray() { var a = new Row[3]; return a.Select(p => p.Id).First(); }
+    public static long NewArrayClauses() { var a = new Row[3]; return (from p in a select p.Id).First(); }
+    public static int AnArray(Row[] rows) { Spec.Requires(Spec.Forall(0, rows.Length, i => rows[i] != null)); return rows.Where(p => p.Id > 0).Count(); }
+    public static long Made(List<Row?> rows) { Spec.Requires(rows.Count > 0); return rows.Select(p => new { p, n = 1 }).First().p.Id; }
+    private static Held? Maybe(Row r) => r.Id > 0 ? new Held(r.Id) : null;
+    public static List<long> OfACall(List<Row> rows) => rows.Select(c => Maybe(c)).Select(h => h.Row).ToList();
+}", overflow: false);
+            string[] Ids(string method) => r.Methods.Where(m => m.Name == method || m.Name.StartsWith(method + ".")).SelectMany(m => m.Diagnostics).Where(d => d.IsError).Select(d => d.Id).Distinct().ToArray();
+            Assert.Equal(new[] { "CSV1013" }, Ids("P.Clauses"));
+            Assert.Empty(Ids("P.Filtered"));
+            Assert.Equal(new[] { "CSV1013" }, Ids("P.NewArray"));
+            Assert.Equal(new[] { "CSV1013" }, Ids("P.NewArrayClauses"));
+            Assert.Empty(Ids("P.AnArray"));
+            Assert.Equal(new[] { "CSV1013" }, Ids("P.Made"));
+            Assert.Equal(new[] { "CSV1013" }, Ids("P.OfACall"));
+        }
     }
 }
