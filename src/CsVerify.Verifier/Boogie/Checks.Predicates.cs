@@ -99,6 +99,28 @@ namespace CsVerify.Verifier.Boogie
                     }
                     return MLit.True;
                 }
+                // (a collection's element, of its model, xs[i] in a quantifier that code evaluates: the collection not
+                // null, the index within it or the key in it, as its indexer needs; an element of a non-nullable
+                // reference type isn't null, as where code reads one)
+                case KElem { Model: string model } le:
+                {
+                    var a = CWalk(le.Array, guard);
+                    var i = CWalk(le.Index, guard);
+                    return Guarded(guard, () =>
+                    {
+                        var within = le.Domain != null ? Sel(le.Domain, a, i) : AndAlso(Le(MLit.Zero, i), Lt(i, Sel(KernelTypes.SizeMap, a)));
+                        Assert(NotNull(a), NullAt(le.At, le.ArrayAt, $"'{le.ArrayAt}' might be null in '{le.At}'"));
+                        Assert(within,
+                            le.Domain != null ? At("CSV1001", le.At, $"'{le.At}' might throw: its key might not be in '{le.ArrayAt}'") : At("CSV1003", le.At, $"index in '{le.At}' might be out of range"));
+                        var item = Sel(model, a, i);
+                        if (le.ItemType != null && KernelTypes.IsNullable(le.ItemType) && KernelTypes.NotNullable(le.ItemType))
+                        {
+                            // (of the element itself, whatever the conditions it is read under: a fact of each index)
+                            Emit(MAssume.Of(Implies(AndAlso(NotNull(a), within), NotNull(item)), always: true));
+                        }
+                        return item;
+                    });
+                }
                 case KElem el:
                 {
                     var a = CWalk(el.Array, guard);

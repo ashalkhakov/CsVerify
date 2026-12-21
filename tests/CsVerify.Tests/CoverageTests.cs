@@ -54,6 +54,158 @@ public static class P
         }
 
         [Fact]
+        public void NullableBool_LogicalOperators_AreThreeValued()
+        {
+            var r = Harness.Verify(@"
+public static class P
+{
+    public static bool? And(bool? a, bool? b)
+    {
+        Spec.Ensures<bool?>(r => (a == false || b == false) ? r == false : (a == null || b == null) ? r == null : r == true);
+        return a & b;
+    }
+    public static bool? Or(bool? a, bool? b)
+    {
+        Spec.Ensures<bool?>(r => (a == true || b == true) ? r == true : (a == null || b == null) ? r == null : r == false);
+        return a | b;
+    }
+    public static bool? Xor(bool? a, bool? b)
+    {
+        Spec.Ensures<bool?>(r => (a == null || b == null) ? r == null : r == (a != b));
+        return a ^ b;
+    }
+    public static bool? NullWins(bool? a, bool? b)
+    {
+        Spec.Ensures<bool?>(r => (a == null || b == null) ? r == null : true);
+        return a | b;
+    }
+}");
+            Assert.Empty(r.Errors("And"));
+            Assert.Empty(r.Errors("Or"));
+            Assert.Empty(r.Errors("Xor"));
+            // (true | null is true)
+            Assert.Equal(new[] { "CSV1002" }, r.Errors("NullWins"));
+        }
+
+        // --------------------------------------------------------------------------------- compound assignment
+
+        /// <summary>#148: x op= y assigns x op y, whatever the operator: the binary expression's lowering, not a table of its own.</summary>
+        [Fact]
+        public void CompoundAssignment_AssignsWhatTheBinaryOperatorGives()
+        {
+            var r = Harness.Verify(@"
+using System;
+public readonly record struct Length(long Mm)
+{
+    public static Length operator +(Length a, Length b)
+    {
+        Spec.Requires(0 <= a.Mm && a.Mm < 1000000 && 0 <= b.Mm && b.Mm < 1000000);
+        Spec.Ensures<Length>(r => r.Mm == a.Mm + b.Mm);
+        return new Length(a.Mm + b.Mm);
+    }
+}
+public sealed class Meter
+{
+    public int Ticks { get; private set; }
+    private bool Tick(bool when)
+    {
+        Spec.Requires(Ticks < 1000);
+        Spec.Ensures<bool>(r => r == when && Ticks == Spec.Old(Ticks) + (when ? 1 : 0));
+        if (when) { Ticks++; return true; }
+        return false;
+    }
+    // (| is not ||: the second Tick runs whatever the first gave)
+    public bool TickBoth(bool a, bool b)
+    {
+        Spec.Requires(Ticks < 999);
+        Spec.Ensures<bool>(r => r == (a || b) && Ticks == Spec.Old(Ticks) + (a ? 1 : 0) + (b ? 1 : 0));
+        var any = false;
+        any |= Tick(a);
+        any |= Tick(b);
+        return any;
+    }
+    public bool TickBothShortCircuits(bool a, bool b)
+    {
+        Spec.Requires(Ticks < 999);
+        Spec.Ensures<bool>(r => Ticks == Spec.Old(Ticks) + (a ? 1 : 0));
+        var any = false;
+        any |= Tick(a);
+        any |= Tick(b);
+        return any;
+    }
+}
+public sealed class Tally
+{
+    public int Reads;
+    public override string ToString() { if (Reads < 1000) { Reads++; } return ""tally""; }
+}
+public sealed class Report
+{
+    private readonly Tally _tally = new Tally();
+    // (a string made of an object runs its ToString, which writes)
+    public string Headed(string head) { var before = _tally.Reads; var s = head; s += _tally; Spec.Assert(_tally.Reads == before); return s; }
+}
+public static class P
+{
+    public static bool And(bool a, bool b) { Spec.Ensures<bool>(r => r == (a && b)); var x = a; x &= b; return x; }
+    public static bool Xor(bool a, bool b) { Spec.Ensures<bool>(r => r == (a != b)); var x = a; x ^= b; return x; }
+    public static bool OrIsNotAnd(bool a, bool b) { Spec.Ensures<bool>(r => r == (a && b)); var x = a; x |= b; return x; }
+    public static bool? Or3(bool? a, bool? b)
+    {
+        Spec.Ensures<bool?>(r => (a == true || b == true) ? r == true : (a == null || b == null) ? r == null : r == false);
+        var x = a; x |= b; return x;
+    }
+    public static string Text(string a, string b) { Spec.Ensures<string>(r => r == a + b); var x = a; x += b; return x; }
+    public static string Line(string a, int n) { Spec.Ensures<string>(r => r != null); var x = a; x += n; return x; }
+    public static int? Lifted(int? a)
+    {
+        Spec.Requires(a == null || a < 100);
+        Spec.Ensures<int?>(r => a == null ? r == null : r == a + 2);
+        int? x = a; x += 2; return x;
+    }
+    public static int? LiftedOverflows(int? a) { int? x = a; x += 1; return x; }
+    public static Length Sum(Length a, Length b)
+    {
+        Spec.Requires(0 <= a.Mm && a.Mm < 1000 && 0 <= b.Mm && b.Mm < 1000);
+        Spec.Ensures<Length>(r => r.Mm == a.Mm + b.Mm);
+        var x = a; x += b; return x;
+    }
+    public static Length SumOfAny(Length a, Length b) { var x = a; x += b; return x; }
+    public static TimeSpan Longer(TimeSpan a, TimeSpan b)
+    {
+        Spec.Requires(0 <= a.Ticks && a.Ticks < 1000 && 0 <= b.Ticks && b.Ticks < 1000);
+        Spec.Ensures<TimeSpan>(r => r >= a);
+        var x = a; x += b; return x;
+    }
+    public static DateTime Later(DateTime at, TimeSpan by) { var x = at; x += by; return x; }
+    public static double Scaled(double a, double b) { var x = a; x *= b; return x; }
+    public static byte Narrow(byte a) { Spec.Requires(a < 100); Spec.Ensures<byte>(r => r == a + 1); var x = a; x += 1; return x; }
+    // (as a value: assigned, then read)
+    public static int Value(int[] xs, int i)
+    {
+        Spec.Requires(0 <= i && i < xs.Length && 0 <= xs[i] && xs[i] < 100);
+        Spec.Ensures<int>(r => r == Spec.Old(xs[i]) + 5 && xs[i] == r);
+        return xs[i] += 5;
+    }
+    public static bool Flag(bool seen, int n)
+    {
+        Spec.Ensures<bool>(r => r == (seen || n > 3));
+        if (seen |= n > 3) { return true; }
+        return seen;
+    }
+}");
+            foreach (var m in new[] { "TickBoth", "And", "Xor", "Or3", "Text", "Line", "Lifted", "Sum", "Longer", "Later", "Scaled", "Narrow", "Value", "Flag" })
+            {
+                Assert.Empty(r.Errors(m));
+            }
+            Assert.Equal(new[] { "CSV1002" }, r.Errors("TickBothShortCircuits"));
+            Assert.Equal(new[] { "CSV1002" }, r.Errors("OrIsNotAnd"));
+            Assert.Equal(new[] { "CSV1010" }, r.Errors("LiftedOverflows"));
+            Assert.Equal(new[] { "CSV1001" }, r.Errors("SumOfAny"));
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("Headed"));
+        }
+
+        [Fact]
         public void Nullable_ValueOfNull_IsAnError_AndIsNullIsNotFalse()
         {
             var r = Harness.Verify(@"

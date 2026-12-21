@@ -566,7 +566,7 @@ namespace CsVerify.Verifier.Boogie
                         _nestedReads++;
                         break;
                     case IAssignmentOperation _: case IIncrementOrDecrementOperation _: case IObjectCreationOperation _: case IArrayCreationOperation _:
-                    case IAnonymousFunctionOperation _: case IAwaitOperation _:
+                    case ICollectionExpressionOperation _: case IAnonymousFunctionOperation _: case IAwaitOperation _:
                         return false;
                     case IInvocationOperation defined when _nestedReads > 0 && DefinitionOf(defined.TargetMethod) is IMethodSymbol definition && Readable(definition):
                         _nestedReads++;
@@ -591,6 +591,8 @@ namespace CsVerify.Verifier.Boogie
                                                         IsStub(inv.TargetMethod.OriginalDefinition) || StringEquals(inv) != null || DatabaseFunction(inv) || EfProperty(inv) != null ||
                                                         // (a collection's [Pure] member: a set's Contains, a dictionary's ContainsKey, a stack's Peek)
                                                         inv.Instance != null && _inDatabase == 0 && CollectionFunction(inv.TargetMethod) != null ||
+                                                        // (a state function: a set's Contains through its interface)
+                                                        inv.Instance != null && _inDatabase == 0 && IsStateFunction(inv.TargetMethod) ||
                                                         inv.Instance != null && CollectionKind(CollectionOf(inv.Instance.Type)) == "List" && inv.TargetMethod.Name == "Contains" && inv.Arguments.Length == 1):
                         return false;
                 }
@@ -670,11 +672,18 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>
         /// A quiet library call's value in a selector applied to the element at an index: a value of that index, of a
-        /// map made for this reading; its receiver and arguments are still read (they must be well-defined).
+        /// map made for this reading, of the call's type; its receiver and arguments are still read (they must be well-defined).
         /// </summary>
         private KExpr QuietValue(IInvocationOperation inv, IParameterSymbol result)
         {
-            KExpr value = Sel(LinqMapTerm(TypeOf(inv.Type), "int"), _applyIndex);
+            var values = LinqMapTerm(TypeOf(inv.Type), "int");
+            // (values of the call's type: not null where the member's result isn't, as a call's is where a statement makes it)
+            if (IsNullable(inv.Type) && NotNullResult(inv.TargetMethod))
+            {
+                var each = "q$c" + _linq++;
+                ShapeFact(KQuant.ForAll(each, NotNull(Sel(values, new KVar(each)))), inv.Syntax);
+            }
+            KExpr value = Sel(values, _applyIndex);
             foreach (var read in new[] { inv.Instance }.Concat(inv.Arguments.Select(a => a.Value)).Where(x => x != null))
             {
                 value = KLet.Of("q$u" + _temps++, Spec(read, result), value);
@@ -851,12 +860,12 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>
         /// A selector that makes an object of a class: a positional record's constructor of values, or a constructor
-        /// that runs nothing with an initializer setting auto-properties to values; each value pure, of the lambda's
-        /// parameter. Written in the lambda, or in a method of the program the lambda (or a method group) calls and
-        /// does nothing else, read as its body (InlinedBody). The creation, the parameter, each property with its
-        /// value, and that call; else null.
+        /// that runs only its class's initializers (InitializersRun) with an initializer setting auto-properties to
+        /// values; each value pure, the object initializer's of the lambda's parameter. Written in the lambda, or in a
+        /// method of the program the lambda (or a method group) calls and does nothing else, read as its body
+        /// (InlinedBody). The creation, the parameter, each member with its value, and that call; else null.
         /// </summary>
-        private (IObjectCreationOperation made, IParameterSymbol p, List<(IPropertySymbol member, IOperation value)> members, IInvocationOperation through)? MadeSelector(IOperation arg) =>
+        private (IObjectCreationOperation made, IParameterSymbol p, List<(ISymbol member, IOperation value)> members, IInvocationOperation through)? MadeSelector(IOperation arg) =>
             GivenLambda(arg) is { Symbol.Parameters: [var p] } fn && MadeBy(fn) is var (made, members, through) ? (made, p, members, through) : null;
 
         /// <summary>The lambda an argument is: written there, held by a variable, a query clause's, or a method group's.</summary>
@@ -865,8 +874,11 @@ namespace CsVerify.Verifier.Boogie
             : Unconverted(arg) is IAnonymousFunctionOperation quoted ? quoted
             : Unconverted(arg) is IFlowAnonymousFunctionOperation fq ? LambdaBySymbol(fq) : null;
 
-        /// <summary>The object a lambda makes (MadeSelector's, of any parameters): the creation, each property with its value, and the call it is made through.</summary>
-        private (IObjectCreationOperation made, List<(IPropertySymbol member, IOperation value)> members, IInvocationOperation through)? MadeBy(IAnonymousFunctionOperation fn)
+        /// <summary>
+        /// The object a lambda makes (MadeSelector's, of any parameters): the creation, each member with its value (what
+        /// the object's initializer sets it to; else what its own initializer does), and the call it is made through.
+        /// </summary>
+        private (IObjectCreationOperation made, List<(ISymbol member, IOperation value)> members, IInvocationOperation through)? MadeBy(IAnonymousFunctionOperation fn)
         {
             if (fn == null || fn.Body.Operations.Length != 1 || fn.Body.Operations[0] is not IReturnOperation { ReturnedValue: { } body })
             {
@@ -880,38 +892,13 @@ namespace CsVerify.Verifier.Boogie
                 locals = ls;
                 body = value;
             }
-            if (Unconverted(body) is not IObjectCreationOperation { Constructor: { } ctor } oc || !IsClass(oc.Type) || IsCollection(oc.Type))
+            if (Unconverted(body) is not IObjectCreationOperation oc || MembersMade(oc, out var unkept) is not { } members)
             {
                 return null;
             }
-            var members = new List<(IPropertySymbol, IOperation)>();
-            if (oc.Initializer == null && PositionalRecord(ctor))
-            {
-                // (a property the kernel keeps, its value; one it doesn't, a value of the record's own, nothing said of it)
-                foreach (var a in oc.Arguments)
-                {
-                    if (oc.Type.GetMembers(a.Parameter.Name).OfType<IPropertySymbol>().FirstOrDefault() is IPropertySymbol rp && IsField(rp))
-                    {
-                        members.Add((rp, a.Value));
-                    }
-                }
-            }
-            else if (ctor.Parameters.Length == 0 && (ctor.IsImplicitlyDeclared ||
-                     ctor.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is Microsoft.CodeAnalysis.CSharp.Syntax.ConstructorDeclarationSyntax { Body.Statements.Count: 0, Initializer: null }) &&
-                     !oc.Type.GetMembers().Any(m => m.DeclaringSyntaxReferences.Any(r => r.GetSyntax() is Microsoft.CodeAnalysis.CSharp.Syntax.PropertyDeclarationSyntax { Initializer: not null } or
-                                                                                           Microsoft.CodeAnalysis.CSharp.Syntax.VariableDeclaratorSyntax { Initializer: not null })))
-            {
-                // (with an initializer, or none: new Cell())
-                foreach (var init in oc.Initializer?.Initializers ?? System.Collections.Immutable.ImmutableArray<IOperation>.Empty)
-                {
-                    if (init is not ISimpleAssignmentOperation { Target: IPropertyReferenceOperation { Property: var ip, Instance: IInstanceReferenceOperation }, Value: var v } || !IsField(ip))
-                    {
-                        return null;
-                    }
-                    members.Add((ip, v));
-                }
-            }
-            else
+            // (a value that makes an object in turn, MakesOnly: where the reader makes the objects, MadeOfEach)
+            bool nested = _inDatabase == 0;
+            if (!unkept.All(v => InItsFile(v, () => Pure(v, null, 0)) || nested && MakesOnly(v)))
             {
                 return null;
             }
@@ -920,8 +907,8 @@ namespace CsVerify.Verifier.Boogie
             _quietCalls += _inDatabase == 0 ? 1 : 0;
             try
             {
-                var read = members.Select(m => m.Item2).Concat(locals.Select(x => x.value)).Concat(through?.Arguments.Select(a => a.Value) ?? Enumerable.Empty<IOperation>());
-                if (!read.All(v => Pure(v, null, 0)))
+                var read = locals.Select(x => x.value).Concat(through?.Arguments.Select(a => a.Value) ?? Enumerable.Empty<IOperation>());
+                if (!read.All(v => Pure(v, null, 0)) || !members.All(m => InItsFile(m.value, () => Pure(m.value, null, 0)) || nested && MakesOnly(m.value)))
                 {
                     return null;
                 }
@@ -933,28 +920,164 @@ namespace CsVerify.Verifier.Boogie
             return (oc, members, through);
         }
 
-        /// <summary>Do the constructors of a class and of its bases, each without parameters, run nothing: no body, no initializer of a member?</summary>
-        private static bool RunsNothing(INamedTypeSymbol t)
+        /// <summary>
+        /// What an object creation gives the new object's members, where it runs nothing else: a positional record's
+        /// constructor, each property its argument; or a constructor that runs only its class's initializers
+        /// (InitializersRun) with an initializer of auto-properties, each what that sets it to, else what its own
+        /// initializer does. unkept: the initializers' values of members the kernel doesn't keep. Null for any other.
+        /// </summary>
+        private List<(ISymbol member, IOperation value)> MembersMade(IObjectCreationOperation oc, out List<IOperation> unkept)
         {
-            for (; t != null && t.SpecialType != SpecialType.System_Object; t = t.BaseType)
+            unkept = new List<IOperation>();
+            if (oc.Constructor is not { } ctor || !IsClass(oc.Type) || IsCollection(oc.Type))
             {
-                var ctor = t.InstanceConstructors.FirstOrDefault(c => c.Parameters.Length == 0);
-                if (ctor == null || t.DeclaringSyntaxReferences.Length == 0 ||
-                    !(ctor.IsImplicitlyDeclared || ctor.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is Microsoft.CodeAnalysis.CSharp.Syntax.ConstructorDeclarationSyntax { Body.Statements.Count: 0, Initializer: null }) ||
-                    t.GetMembers().Any(m => m.DeclaringSyntaxReferences.Any(r => r.GetSyntax() is Microsoft.CodeAnalysis.CSharp.Syntax.PropertyDeclarationSyntax { Initializer: not null } or
-                                                                                 Microsoft.CodeAnalysis.CSharp.Syntax.VariableDeclaratorSyntax { Initializer: not null })))
+                return null;
+            }
+            var members = new List<(ISymbol member, IOperation value)>();
+            if (oc.Initializer == null && PositionalRecord(ctor))
+            {
+                // (a property the kernel keeps, its value; one it doesn't, a value of the record's own, nothing said of it)
+                foreach (var a in oc.Arguments)
                 {
-                    return false;
+                    if (oc.Type.GetMembers(a.Parameter.Name).OfType<IPropertySymbol>().FirstOrDefault() is IPropertySymbol rp && IsField(rp))
+                    {
+                        members.Add((rp, a.Value));
+                    }
                 }
             }
-            return true;
+            else if (ctor.Parameters.Length == 0 && InitializersRun((INamedTypeSymbol)oc.Type) is { } run)
+            {
+                // (with an initializer, or none: new Cell())
+                foreach (var init in oc.Initializer?.Initializers ?? System.Collections.Immutable.ImmutableArray<IOperation>.Empty)
+                {
+                    if (init is not ISimpleAssignmentOperation { Target: IPropertyReferenceOperation { Property: var ip, Instance: IInstanceReferenceOperation }, Value: var v } || !IsField(ip))
+                    {
+                        return null;
+                    }
+                    members.Add((ip, v));
+                }
+                // (a member's own initializer runs first: its value, where the object's initializer sets nothing else;
+                // of a member the kernel doesn't keep, or one set again, only that it runs nothing more)
+                foreach (var (member, own) in run)
+                {
+                    if (IsField(member) && !members.Any(m => SymbolEqualityComparer.Default.Equals(m.member.OriginalDefinition, member.OriginalDefinition)))
+                    {
+                        members.Add((member, own));
+                    }
+                    else
+                    {
+                        unkept.Add(own);
+                    }
+                }
+            }
+            else
+            {
+                return null;
+            }
+            return members;
         }
+
+        /// <summary>
+        /// Does a value make an object and nothing else? A class of the program's by a creation that runs nothing else
+        /// (MembersMade), each member's value a function or such a value in turn; or a library's collection by a
+        /// constructor that has a contract, of arguments that are functions (CollectionMade).
+        /// </summary>
+        private bool MakesOnly(IOperation value, int depth = 0)
+        {
+            // (a class whose initializer makes one of its own never finishes)
+            if (depth > 4)
+            {
+                return false;
+            }
+            // (nothing here may throw unseen: a library's call of scalars is a function only where a selector's value is read)
+            int quiet = _quietCalls;
+            _quietCalls = 0;
+            try
+            {
+                bool Function(IOperation v) => InItsFile(v, () => Pure(v, null, 0));
+                if (CollectionMade(value) is var (_, arguments))
+                {
+                    return arguments.All(Function);
+                }
+                return Unconverted(value) is IObjectCreationOperation oc && MembersMade(oc, out var unkept) is { } members &&
+                       members.Select(m => m.value).Concat(unkept).All(v => Function(v) || MakesOnly(v, depth + 1));
+            }
+            finally
+            {
+                _quietCalls = quiet;
+            }
+        }
+
+        /// <summary>
+        /// A library's collection made by a constructor that has a contract, new List&lt;T&gt;(), or by [] where C# makes
+        /// it with one: the constructor and its arguments. Null for any other value.
+        /// </summary>
+        private (IMethodSymbol constructor, List<IOperation> arguments)? CollectionMade(IOperation value)
+        {
+            bool ByContract(IMethodSymbol c) => _contractOf?.Invoke(c.OriginalDefinition) is Contract { IsStub: true };
+            switch (Unconverted(value))
+            {
+                case IObjectCreationOperation { Initializer: null, Constructor: { } c } oc when IsCollection(oc.Type) && ByContract(c) && oc.Arguments.All(a => a.Parameter.RefKind == RefKind.None):
+                    return (c, oc.Arguments.OrderBy(a => a.Parameter.Ordinal).Select(a => a.Value).ToList());
+                case ICollectionExpressionOperation { Elements.Length: 0, ConstructMethod: { MethodKind: MethodKind.Constructor, Parameters.Length: 0 } c } ce when IsCollection(ce.Type) && ByContract(c):
+                    return (c, new List<IOperation>());
+                default:
+                    return null;
+            }
+        }
+
+        /// <summary>
+        /// What a class's constructor without parameters runs, where it and its bases' run only their classes'
+        /// initializers (each one nobody wrote, or empty; a library's base runs nothing of the program's): each member
+        /// that has an initializer, with its value. Null where one of them runs more.
+        /// </summary>
+        private List<(ISymbol member, IOperation value)> InitializersRun(INamedTypeSymbol type)
+        {
+            var run = new List<(ISymbol, IOperation)>();
+            for (var t = type.OriginalDefinition; t != null && t.SpecialType != SpecialType.System_Object && t.DeclaringSyntaxReferences.Length > 0; t = t.BaseType?.OriginalDefinition)
+            {
+                var ctor = t.InstanceConstructors.FirstOrDefault(c => c.Parameters.Length == 0);
+                if (ctor == null || !(ctor.IsImplicitlyDeclared ||
+                    ctor.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is Microsoft.CodeAnalysis.CSharp.Syntax.ConstructorDeclarationSyntax { Body.Statements.Count: 0, Initializer: null }))
+                {
+                    return null;
+                }
+                foreach (var (member, init) in FieldEffects.Initializers(t).Where(x => !IsLockObject(x.member)))
+                {
+                    var tree = init.SyntaxTree == _model.SyntaxTree ? _model : KernelTypes.TreeModel?.Invoke(init.SyntaxTree) ?? _model.Compilation.GetSemanticModel(init.SyntaxTree);
+                    if (tree.GetOperation(init) is not ISymbolInitializerOperation { Value: { } value })
+                    {
+                        return null;
+                    }
+                    run.Add((member.OriginalDefinition, value));
+                }
+            }
+            return run;
+        }
+
+        /// <summary>An operation read with its own file's model: an initializer's value, of a class declared in another file.</summary>
+        private T InItsFile<T>(IOperation op, Func<T> read)
+        {
+            var model = _model;
+            try
+            {
+                _model = op.Syntax.SyntaxTree == model.SyntaxTree ? model : KernelTypes.TreeModel?.Invoke(op.Syntax.SyntaxTree) ?? model.Compilation.GetSemanticModel(op.Syntax.SyntaxTree);
+                return read();
+            }
+            finally
+            {
+                _model = model;
+            }
+        }
+
+        /// <summary>A member of an object: its field.</summary>
+        private KExpr Member(ISymbol member, KExpr o) => new KField { Field = member.OriginalDefinition, Instance = o, OnThis = false, At = _decl, InstanceAt = _decl };
 
         /// <summary>
         /// Select's new objects (MadeSelector): one of each element, different, none allocated before and each allocated
         /// now, its properties the values of its element.
         /// </summary>
-        private LSeq MadeSequence(LSeq src, IObjectCreationOperation made, IParameterSymbol p, List<(IPropertySymbol member, IOperation value)> members, IInvocationOperation through, SyntaxNode at)
+        private LSeq MadeSequence(LSeq src, IObjectCreationOperation made, IParameterSymbol p, List<(ISymbol member, IOperation value)> members, IInvocationOperation through, SyntaxNode at)
         {
             // (a library's call of scalars in a value: it may throw where the elements are made)
             if (_inDatabase == 0 && (members.Any(m => HasQuietCalls(m.value, 0)) || through != null && HasQuietCalls(through, 0)))
@@ -975,10 +1098,10 @@ namespace CsVerify.Verifier.Boogie
             {
                 _p.AddField(m.OriginalDefinition);
                 var j = Atom();
-                ShapeFact(Over(KLit.Zero, n, j, Eq(Column(m, Sel(objs, j)), Apply((v, p, null), src.Elem.At(j), j, through))), at);
+                ShapeFact(Over(KLit.Zero, n, j, Eq(Member(m, Sel(objs, j)), InItsFile(v, () => Apply((v, p, null), src.Elem.At(j), j, through)))), at);
             }
-            // (a constructor that runs nothing: each field the initializer doesn't set is its type's default)
-            if (!(made.Initializer == null && PositionalRecord(made.Constructor)) && RunsNothing(made.Type.BaseType))
+            // (a constructor that runs only initializers: each field that has none, and the object's sets nothing, is its type's default)
+            if (!(made.Initializer == null && PositionalRecord(made.Constructor)))
             {
                 foreach (var f in InstanceFields(made.Type).Where(f => !IsTypeParameter(FieldType(f)) && !members.Any(m => SymbolEqualityComparer.Default.Equals(m.member.OriginalDefinition, f))))
                 {
@@ -1227,7 +1350,8 @@ namespace CsVerify.Verifier.Boogie
             {
                 return compiled;
             }
-            if (src is IInvocationOperation q && (IsEnumerableCall(q.TargetMethod) || IsQueryableMethod(q.TargetMethod)))
+            // (one that gives a collection, ToList's: no query but a value, made here and read below as any list is)
+            if (src is IInvocationOperation q && (IsEnumerableCall(q.TargetMethod) || IsQueryableMethod(q.TargetMethod)) && !(IsArray(src.Type) || IsCollection(src.Type)))
             {
                 return Query(q);
             }
@@ -1327,12 +1451,12 @@ namespace CsVerify.Verifier.Boogie
                 var j = Atom();
                 ShapeFact(Over(KLit.Zero, n, i3, Over(KLit.Zero, i3, j, Ne(Sel(order, j), Sel(order, i3)))), src.Syntax);
                 var i = Atom();
-                return new LSeq
+                return OfElementType(new LSeq
                 {
                     Length = n,
                     Elem = KAbs.Of(i, Sel(order, i)),
                     Type = elem,
-                };
+                }, src.Syntax);
             }
             // (a sequence that is some value, not a query read here: one this method is given, one another method
             // returned, a field's, one of two as the flow graph keeps it. Some elements, not known)
@@ -1355,41 +1479,26 @@ namespace CsVerify.Verifier.Boogie
                         Emit(KCheck.Of(NotNull(given), "CSV1013", src.Syntax, $"'{src.Syntax}' might be null: LINQ would throw ArgumentNullException"));
                     }
                 }
-                var items = LinqMapTerm(TypeOf(elem), "int");
-                var n = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Int32));
-                Emit(KHavoc.Of(n));
-                ShapeFact(Le(KLit.Zero, new KVar(n)), src.Syntax);
+                var some = SomeOf(elem, src.Syntax);
                 // (one a comprehension was made a value for, where a lambda was given it: that one's length and elements)
                 if (given != null && IsSequence(type))
                 {
-                    ShapeFact(Implies(SequenceMade(given), Eq(new KVar(n), SequenceLength(given))), src.Syntax);
+                    ShapeFact(Implies(SequenceMade(given), Eq(some.Length, SequenceLength(given))), src.Syntax);
                     var k = Atom();
-                    ShapeFact(Implies(SequenceMade(given), Over(KLit.Zero, new KVar(n), k, Eq(Sel(items, k), SequenceElement(given, k, elem)))), src.Syntax);
+                    ShapeFact(Implies(SequenceMade(given), Over(KLit.Zero, some.Length, k, Eq(some.Elem.At(k), SequenceElement(given, k, elem)))), src.Syntax);
                 }
                 // (a group has one at least)
                 if (IsLinqGroup(type))
                 {
-                    ShapeFact(Lt(KLit.Zero, new KVar(n)), src.Syntax);
+                    ShapeFact(Lt(KLit.Zero, some.Length), src.Syntax);
                 }
                 // (a query this method is given: one row at most, where its ghost input says so, Lowering.HelperFacts)
                 if (IsQueryHandle(type) && src is IParameterReferenceOperation one && _m != null && SummarizedResult(_m) != null &&
                     SymbolEqualityComparer.Default.Equals(one.Parameter.ContainingSymbol, _m) && !_assigned.ContainsKey(one.Parameter))
                 {
-                    ShapeFact(Implies(new KVar(OneRow(one.Parameter)), Le(new KVar(n), KLit.One)), src.Syntax);
+                    ShapeFact(Implies(new KVar(OneRow(one.Parameter)), Le(some.Length, KLit.One)), src.Syntax);
                 }
-                // (a query's rows of a non-nullable type aren't null, as C#'s nullable analysis has it, as a list's elements)
-                if (IsQueryHandle(type) && elem.IsReferenceType && NotNullable(elem))
-                {
-                    var j = Atom();
-                    ShapeFact(Over(KLit.Zero, new KVar(n), j, NotNull(Sel(items, j))), src.Syntax);
-                }
-                var i = Atom();
-                return new LSeq
-                {
-                    Length = new KVar(n),
-                    Elem = KAbs.Of(i, Sel(items, i)),
-                    Type = elem,
-                };
+                return some;
             }
             // (a string: its chars)
             if (IsString(type))
@@ -1430,12 +1539,12 @@ namespace CsVerify.Verifier.Boogie
                     _p.Models[m.Name] = m;
                 }
                 var i = Atom();
-                return new LSeq
+                return OfElementType(new LSeq
                 {
                     Length = Sel(SizeMap, x),
                     Elem = KAbs.Of(i, FromItem(Sel(ModelOf("Items", (INamedTypeSymbol)type).Name, x, i), elem)),
                     Type = elem,
-                };
+                }, src.Syntax);
             }
             var list = (INamedTypeSymbol)KernelTypes.Compilation.GetTypeByMetadataName("System.Collections.Generic.List`1").Construct(elem);
             foreach (var m in ModelsOf(list))
@@ -1444,12 +1553,38 @@ namespace CsVerify.Verifier.Boogie
             }
             _p.UsesState = true;
             var i4 = Atom();
-            return new LSeq
+            return OfElementType(new LSeq
             {
                 Length = IfcRead(x, null, elem),
                 Elem = KAbs.Of(i4, IfcRead(x, i4, elem)),
                 Type = elem,
-            };
+            }, src.Syntax);
+        }
+
+        /// <summary>
+        /// A collection's elements, or a sequence's, are values of its element type: of a reference type that has no
+        /// null, not null (soundness.md, A10). Said where it is read as a sequence, of all of them, so that what a
+        /// query makes of them (the first, a lambda's argument, a member of an object made of one) has it.
+        /// </summary>
+        /// <summary>Some elements, of which only their type is known (OfElementType): as many as a number not negative, each a map's made here.</summary>
+        private LSeq SomeOf(ITypeSymbol element, SyntaxNode at)
+        {
+            var items = LinqMapTerm(TypeOf(element), "int");
+            var n = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Int32));
+            Emit(KHavoc.Of(n));
+            ShapeFact(Le(KLit.Zero, new KVar(n)), at);
+            var i = Atom();
+            return OfElementType(new LSeq { Length = new KVar(n), Elem = KAbs.Of(i, Sel(items, i)), Type = element }, at);
+        }
+
+        private LSeq OfElementType(LSeq s, SyntaxNode at)
+        {
+            if (IsNullable(s.Type) && NotNullable(s.Type))
+            {
+                var i = Atom();
+                ShapeFact(Over(KLit.Zero, s.Length, i, NotNull(s.Elem.At(i))), at);
+            }
+            return s;
         }
 
         /// <summary>
@@ -1533,17 +1668,7 @@ namespace CsVerify.Verifier.Boogie
                     {
                         throw new NotTranslated("a database query's result of " + q.Type);
                     }
-                    var items = LinqMapTerm(TypeOf(elem), "int");
-                    var n = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Int32));
-                    Emit(KHavoc.Of(n));
-                    ShapeFact(Le(KLit.Zero, new KVar(n)), q.Syntax);
-                    var i = Atom();
-                    return new LSeq
-                    {
-                        Length = new KVar(n),
-                        Elem = KAbs.Of(i, Sel(items, i)),
-                        Type = elem,
-                    };
+                    return SomeOf(elem, q.Syntax);
                 }
                 return QueryCore(q);
             }
@@ -1569,17 +1694,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     throw new NotTranslated("a database query's result of " + q.Type);
                 }
-                var items = LinqMapTerm(TypeOf(resultElem), "int");
-                var n = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Int32));
-                Emit(KHavoc.Of(n));
-                ShapeFact(Le(KLit.Zero, new KVar(n)), q.Syntax);
-                var i = Atom();
-                return new LSeq
-                {
-                    Length = new KVar(n),
-                    Elem = KAbs.Of(i, Sel(items, i)),
-                    Type = resultElem,
-                };
+                return SomeOf(resultElem, q.Syntax);
             }
             // (a member whose definition is read, Lowering.Queries: what its definition gives)
             if (ReadByDefinition(q, sequence: true) is LSeq defined)
@@ -1618,25 +1733,16 @@ namespace CsVerify.Verifier.Boogie
                     Emit(new KHavocAll { Unless = new KOp("$nochange", d) });
                 }
                 ForgetCaptured();
-                var items = LinqMapTerm(TypeOf(resultElem), "int");
-                var n = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Int32));
-                Emit(KHavoc.Of(n));
-                ShapeFact(Le(KLit.Zero, new KVar(n)), q.Syntax);
+                var some = SomeOf(resultElem, q.Syntax);
                 if (m.Name is "Where" or "TakeWhile" or "SkipWhile")
                 {
-                    ShapeFact(Le(new KVar(n), src.Length), q.Syntax);
+                    ShapeFact(Le(some.Length, src.Length), q.Syntax);
                 }
                 if (m.Name is "Select" or "OrderBy" or "OrderByDescending")
                 {
-                    ShapeFact(Eq(new KVar(n), src.Length), q.Syntax);
+                    ShapeFact(Eq(some.Length, src.Length), q.Syntax);
                 }
-                var i = Atom();
-                return new LSeq
-                {
-                    Length = new KVar(n),
-                    Elem = KAbs.Of(i, Sel(items, i)),
-                    Type = resultElem,
-                };
+                return some;
             }
             switch (m.Name)
             {
@@ -2266,12 +2372,12 @@ namespace CsVerify.Verifier.Boogie
                     _p.Models[m.Name] = m;
                 }
                 var i = Atom();
-                return new LSeq
+                return OfElementType(new LSeq
                 {
                     Length = Sel(SizeMap, value),
                     Elem = KAbs.Of(i, FromItem(Sel(ModelOf("Items", (INamedTypeSymbol)type).Name, value, i), elem)),
                     Type = elem,
-                };
+                }, _defining.Count > 0 ? _defining.Peek().At : null);
             }
             throw new NotTranslated("an inner sequence of " + type);
         }
@@ -2398,11 +2504,13 @@ namespace CsVerify.Verifier.Boogie
             var seen = LinqMapTerm("int", "int");
             var j2 = Atom();
             var k = Atom();
-            LinqFact(Over(KLit.Zero, n, j2, Implies(Sel(first, j2), Over(KLit.Zero, j2, k, Not(same.At(k, j2))))), at);
+            // (both are of first, and used where first[j] is a term: left to the solver, the trigger is an element of
+            // the source, so the element the second names, seen[j], is one both are used of again, without end)
+            LinqFact(Over(KLit.Zero, n, j2, Implies(Sel(first, j2), Over(KLit.Zero, j2, k, Not(same.At(k, j2)))), trigger: new KExpr[] { Sel(first, j2) }), at);
             var j3 = Atom();
             // (each use of this names an element the solver hadn't, seen[j], of which every fact of the source's elements
             // is then an instance, this one too: used of the elements the program names and of few made from them, Late)
-            LinqFact(Over(KLit.Zero, n, j3, Implies(Not(Sel(first, j3)), AndAlso(Between(KLit.Zero, Sel(seen, j3), j3), same.At(Sel(seen, j3), j3))), weight: Late), at);
+            LinqFact(Over(KLit.Zero, n, j3, Implies(Not(Sel(first, j3)), AndAlso(Between(KLit.Zero, Sel(seen, j3), j3), same.At(Sel(seen, j3), j3))), trigger: new KExpr[] { Sel(first, j3) }, weight: Late), at);
             // (at a literal index of a sequence of literal length it is used at once: the one it names is before it, so
             // over a sequence written out the first occurrences are computed, as far as its length; the length named,
             // for the trigger)

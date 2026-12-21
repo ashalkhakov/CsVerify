@@ -25,6 +25,33 @@ namespace CsVerify.Verifier.Boogie
             return test;
         }
 
+        /// <summary>
+        /// o is T, of a reference: of a class, not null and an instance of it; of a data type, a case of it. Of a static
+        /// type that is T or below it: not null. No other type is tested (a value type's: its boxes).
+        /// </summary>
+        private KExpr InstanceOf(KExpr o, ITypeSymbol of, ITypeSymbol tested)
+        {
+            if (of != null && of.IsReferenceType && Microsoft.CodeAnalysis.CSharp.CSharpExtensions.ClassifyConversion(_model.Compilation, of, tested) is { } up &&
+                (up.IsIdentity || up.IsImplicit && up.IsReference))
+            {
+                return NotNull(o);
+            }
+            if (IsModeledClass(tested))
+            {
+                return ClassTest(o, tested);
+            }
+            if (IsData(tested))
+            {
+                Data(tested);
+                return AndAlso(NotNull(o), IsCase(o, tested));
+            }
+            throw new NotTranslated("a type test for " + tested.ToDisplayString() + (tested.IsValueType ? " (a value type: its boxes aren't tested)" : ""));
+        }
+
+        /// <summary>(T)o, of a reference: o, which must be null or a T.</summary>
+        private KExpr CastTo(KExpr o, ITypeSymbol of, ITypeSymbol target, SyntaxNode at) =>
+            new KCast { Value = o, Test = OrElse(IsNull(o), InstanceOf(o, of, target)), At = at };
+
         /// <summary>A type test in a specification: nothing emitted for it.</summary>
         private bool _inSpecTest;
 

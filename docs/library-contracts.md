@@ -97,6 +97,17 @@ public static class ListContracts<T>
   If one has a postcondition `r == E`, or `Ghost.Of(r) == E`, its value is E itself. So `l[i]` is the model's element,
   and a quantified fact about `l[j]` carries across a change to another element. A `[Pure]` stub has no effects
   (trusted).
+- **`[Pure]` stubs of objects without a model.** A `[Pure]` stub of an instance member of a library class the
+  verifier has no model of (`Uri.IsBaseOf`, `Stopwatch.IsRunning`), or of a library interface
+  (`IReadOnlySet<T>.Contains`, `IFormatProvider.GetFormat`), is a function of its receiver, its arguments and the
+  state, as a Dafny function without a body is a function of the heap. A call changes nothing, two calls in the same
+  state give the same value, it may be used in specifications, and its postconditions are axioms of the function.
+  Nothing says what such an object reads, so its value is known only until the state changes: a write to a field, an
+  array or a collection, or a call that may write. A library call without a contract that is handed the object (or
+  any other object without a model) may change it too, whatever the caller's `Spec.Modifies` says: a frame is of
+  model state. If a class of yours overrides the member without `[Pure]`,
+  the member is no function, and a call of it may change anything
+  (`StubTests.PureStubs_OfLibraryObjects_AreFunctionsOfTheState`).
 - **Bodies** are never run or verified. Write `throw null!`, assigning `out` parameters first if a postcondition names
   them (C#'s definite assignment applies under `CSVERIFY_SPEC`).
 - **Precedence.** A stub in your sources wins over CsVerify's for the same member.
@@ -205,6 +216,21 @@ list of its own) runs over `Count` and the indexer, like a foreach over an array
 by itself, and its enumerator's `Dispose` is taken to do nothing. Library collections are trusted to enumerate as they
 index.
 
+**Sets and dictionaries through their interfaces.** The queries of `IReadOnlySet<T>` and `ISet<T>` (`Contains`,
+`IsSubsetOf`, `IsSupersetOf`, `IsProperSubsetOf`, `IsProperSupersetOf`, `Overlaps`, `SetEquals`) and of
+`IReadOnlyDictionary<K, V>` (`ContainsKey`, the indexer, `TryGetValue`, `Count`) are `[Pure]` stubs of that kind:
+functions of the state. So `if (Seen.Contains(id)) return;` changes nothing, and `Seen = new HashSet<int>(Seen) { id }`
+changes only the new set. Where the object is known to be a `HashSet<T>` or a `Dictionary<K, V>` (it was made in the
+method, or is a field of that type returned as the interface), a query's value is that collection's own:
+after `IReadOnlySet<int> s = h;`, `s.Contains(1)` is `h.Contains(1)`. The indexer requires `ContainsKey(key)`
+(CSV1001), and `TryGetValue` gives the indexer's value where it returns true. A set's `Count` is read as a list
+interface's. `ISet<T>`'s writes (`Add`, `Remove`, `UnionWith`) are calls without a contract, which may change
+anything. What a copy of a set behind an interface holds (`new HashSet<int>(Seen)`) is not said, since the comparer of
+what is behind it is unknown; a copy of a `HashSet<T>` holds what that one holds
+(`InterfaceTests.SetsAndDictionaries_AreRead_ThroughTheirInterfaces`). A `[Pure]` member of yours that reads one
+(`[Pure] bool Has(int x) => Seen.Contains(x)`) is a function of the state as well, defined by its body, and may state a
+contract that reads it. A lemma's call changes nothing, so what a query answered before it, it answers after.
+
 **LINQ's definitions.** LINQ is not specified with contracts but defined: each `System.Linq.Enumerable` member
 (and `List`'s predicate methods) has a definition in `CsVerify.Bcl` (`src/CsVerify.Spec/Bcl/Linq.cs`), a method of a
 `[ContractsFor(typeof(Enumerable)), Comprehensions]` class written with `CsVerify.Q`'s comprehensions:
@@ -222,7 +248,8 @@ public static T First<T>(IEnumerable<T> source, Func<T, bool> predicate)
 
 `Q.For(s, x => body)` is the body's elements for each x of s, one after another, `Q.If(c, q)` is q where c holds and
 nothing otherwise, and `Q.Yield(v)` is v alone; `Q.Count`, `Q.At`, `Q.Range`, `Q.Fold`, `Q.Scan`, `Q.Sort`/`Q.ThenSort`
-(stable) and `Q.Group(key, k => elements)` (a group: its key and its elements, one at least) are the rest. What a
+(stable), `Q.Group(key, k => elements)` (a group: its key and its elements, one at least) and `Q.Objects(s)` (a
+sequence that doesn't say its elements' type, `System.Collections.IEnumerable`, as one of objects) are the rest. What a
 body yields may itself be a comprehension or a group, one for each x (`GroupBy`'s groups, `GroupJoin`'s matches). A definition's Spec.Requires is where the member throws (proved at each call), and
 its Spec.Ensures are facts of its result (Min and Max are no larger, and no smaller, than every element: induction the
 solver would not do). The verifier reads a definition at what the call is given (Lowering.Linq): it puts the comprehension
@@ -232,6 +259,21 @@ used, so LINQ to Objects' order is kept), and compiles that into its encodings: 
 one after another for each nested For. The definitions are code that runs (`Q` is written without System.Linq), and
 `QueryConformanceTests` runs each against the member it defines on random inputs: the same elements in the same order,
 a throw exactly where its precondition fails, its Ensures holding. Adding a member is adding its definition there.
+
+`OfType` and `Cast` take a sequence that doesn't say its elements' type, so their definitions test and cast:
+
+```csharp
+public static IEnumerable<R> OfType<R>(System.Collections.IEnumerable source) =>
+    Q.For(Q.For(Q.Objects(source), x => Q.If(x is R, Q.Yield(x))), x => Q.Yield((R)x!));
+```
+
+which is `Where(x => x is R).Select(x => (R)x)`, as Dafny's `seq` of the `x as Dog` of the elements that are one.
+The reader has the elements at the type the call's source has them (`animals.OfType<Dog>()`: an `Animal` each), and
+`x is R` and `(R)x` at the type the call has for `R`: an instance of the class, or a case of the data type. A test
+for a type the source's elements already are is whether the element is null (`dogs.OfType<Animal>()`,
+`dogs.Cast<Animal>()`); `Cast`'s precondition is that every element is one or null (CSV1001 at the call, where the
+member would throw as it is enumerated). The elements must be references: a value as an object is a box of it, so
+`ints.OfType<int>()` and a test for a value type are not translated.
 
 A lambda a definition applies is checked where it is applied: on the element the comprehension binds, under the
 conditions before it. So `rows.Where(r => r.N != null).Select(r => r.N!.Value)` needs no precondition (what the
@@ -276,10 +318,13 @@ calling only `[Pure]` members: `x => x > k`, `s => s.Length == 3`) is inlined as
 sequence with no match, `ElementAt` past the end) is reported (CSV1001). The lambda's own obligations are checked where
 the member's definition applies it, of the element it is given there: in `xs.Where(t => t.Owner != null)
 .Select(t => t.Owner!.Value)`, the selector's `t` passed the filter. A lambda that makes an object
-(`x => new Dto { V = x }`, a constructor that runs nothing and an initializer of auto-properties) makes a new object
+(`x => new Dto { V = x }`, a constructor that runs only its class's initializers, each a function, and an initializer
+of auto-properties) makes a new object
 of each element it is applied to, in any member read so: `Select`, a `Zip`'s or a `Join`'s result selector, a
 `Select` inside a `SelectMany`'s lambda. The objects are different, none is one there was before, and each has the
-values the lambda gave it. With another lambda, or another source, the call is a library call as before.
+values the lambda gave it; a member it doesn't set has its own initializer's value (`public int Kind { get; set; } = 3;`),
+or its default. A value that makes an object makes a new one of each: `public List<int> Items { get; } = new();` is
+an empty list of each object's own, by `List<T>`'s constructor's contract. With another lambda, or another source, the call is a library call as before.
 
 A lambda may ask a collection (`x => known.Contains(x)`, `x => names.ContainsKey(x)`: a function of the collection
 and the value) and may state a precondition (`x => { Spec.Requires(x > 0); return 10 / x; }`), which is checked
@@ -355,6 +400,8 @@ These make views too, read the same way:
   twice, in the order its enumerator gives, of which nothing else is known.
 - `Concat`, `Reverse`, `Append`, `Prepend`, `DefaultIfEmpty`, `TakeLast`, `SkipLast`, `TakeWhile`, `SkipWhile`,
   `Where` and `SelectMany` with an index, `Index`, and `Zip(other)` into tuples `(First, Second)`.
+- `OfType<T>()`: the elements that are a `T`, in order, each as one; `Cast<T>()`: each element as a `T`, which each
+  must be, or null (CSV1001). Of objects of the program's classes and data records.
 - `DistinctBy`, and the set operations `Union`, `Intersect`, `Except` (and their `By` forms): each value (key) once,
   in the order it first appears, by `EqualityComparer<T>.Default`.
 
@@ -421,11 +468,13 @@ The model functions get their run-time meanings: `Items()` is the list's element
 its keys. Where a model means nothing (`Items()` past `Size()`, `Entries()` at a missing key) its value is
 undetermined, and matches anything.
 
-A `[Pure]` stub's member must not throw where its preconditions hold, because the verifier assumes it returns. Any
+A `[Pure]` stub's member must not throw where its preconditions hold, because the verifier assumes it returns, and a
+second call must give the same value, because the verifier takes it for a function. Any
 other member may throw, since every call may in CsVerify's model; then its `EnsuresOnThrow` and its frame are checked.
-Type parameters are `int`, and `string` for a dictionary's keys. `WrongStubs_AreCaught` checks that the checkers
-catch wrong stubs: a wrong count, a write outside the frame, a `[Pure]` member that throws, a wrong `Spec.Old` under a
-quantifier. A stub added to `CsVerify.Bcl` is tested the same way, with no test to write, as long as its parameter
+Type parameters are `int`, and `string` for a dictionary's keys. An interface's stub is run on more than one class
+behind it (a `HashSet` and a `SortedSet`, a `Dictionary` and a `SortedDictionary`). `WrongStubs_AreCaught` checks that
+the checkers catch wrong stubs: a wrong count, a write outside the frame, a `[Pure]` member that throws, one that
+answers differently the second time, a wrong `Spec.Old` under a quantifier. A stub added to `CsVerify.Bcl` is tested the same way, with no test to write, as long as its parameter
 types have random inputs in the test.
 
 Where the contracts are weaker than the library, or trusted for more than they say, see

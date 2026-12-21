@@ -781,8 +781,18 @@ namespace CsVerify.Verifier
                 bases = bases.Append(ContractOf(made));
             }
             c.Inherit(spec != null ? Contract.Read(spec, _compilation) : null, bases.ToList());
+            // (Dafny's default: a member of the program's whose body a call doesn't choose, with no Spec.Modifies,
+            // changes nothing; each body that may answer the call inherits that, and is held to it)
+            if (c.Modifies == null && c.Default == FrameDefault.Inferred && key.DeclaringSyntaxReferences.Length > 0 && IsOverridable(key) &&
+                !c.IsPure && !c.IsTrusted && !c.IsStub && !SpecSymbols.IsOwned(key.ContainingType) && c.Bases.All(SeenWhole))
+            {
+                c.Default = key.MethodKind is MethodKind.PropertySet or MethodKind.EventAdd or MethodKind.EventRemove ? FrameDefault.Self : FrameDefault.Nothing;
+            }
             return c;
         }
+
+        /// <summary>Is the member, and each it overrides, the program's own? A library's member has the contract its stub gives it.</summary>
+        private static bool SeenWhole(Contract c) => c.Method.DeclaringSyntaxReferences.Length > 0 && c.Bases.All(SeenWhole);
 
         /// <summary>The Invoke of a delegate type's [ContractClassFor] class.</summary>
         private IMethodSymbol DelegateContractMethod(IMethodSymbol invoke) =>
@@ -1023,6 +1033,7 @@ namespace CsVerify.Verifier
             Boogie.KernelTypes.NestedGraphs = new Dictionary<IMethodSymbol, ControlFlowGraph>(SymbolEqualityComparer.Default);
             Boogie.KernelTypes.WritesFieldsAt = engine.Fields.WritesFieldsAt;
             Boogie.KernelTypes.RunsUserCode = engine.Fields.RunsUserCode;
+            Boogie.KernelTypes.OverridesOf = engine.Fields.Overrides;
             Boogie.KernelTypes.Ef = engine.Ef;
             Boogie.KernelTypes.FieldWrites = m => engine.Fields.WritesOf(m).fields;
             Boogie.KernelTypes.FieldReads = engine.Fields.ReadsOf;
@@ -1033,6 +1044,11 @@ namespace CsVerify.Verifier
             Boogie.KernelTypes.FieldEffectsOf = m =>
             {
                 var (f, all) = engine.Fields.WritesOf(m);
+                return (f, all);
+            };
+            Boogie.KernelTypes.FieldEffectsBut = (m, modelled) =>
+            {
+                var (f, all) = engine.Fields.WritesOf(m, modelled);
                 return (f, all);
             };
             Boogie.KernelTypes.MayTouchArrays = engine.MayTouchArrays;
@@ -1569,7 +1585,7 @@ namespace CsVerify.Verifier
                 // (a method whose translation Boogie doesn't type check: left out, as one that doesn't translate is, and
                 // the rest translated again, its callers left out too. An error outside every method's: all fail, below)
                 var typing = System.Diagnostics.Stopwatch.StartNew();
-                var errors = Boogie.BoogieRunner.TypeErrors(translator.Text)
+                var errors = Boogie.BoogieRunner.TypeErrors(translator.Text).Concat(translator.HeapErrors)
                     .Select(e => (e.message, result: translator.Spans.FirstOrDefault(s => s.from <= e.line && e.line <= s.to).result)).ToList();
                 typeCheck += typing.ElapsedMilliseconds;
                 // (CSVERIFY_TRACE_BPL: the program as it was where it didn't type check, to debug a translation)

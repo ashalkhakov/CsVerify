@@ -315,4 +315,45 @@ namespace CsVerify.Bcl
             throw null!;
         }
     }
+
+    /// <summary>
+    /// A dictionary read through its interface: its queries are functions of the state, which change nothing, whichever
+    /// dictionary is behind it. (Where that is a Dictionary, a query's value is the Dictionary's own.)
+    /// </summary>
+    [ContractsFor(typeof(IReadOnlyDictionary<,>))]
+    public static class ReadOnlyDictionaryContracts<K, V> where K : notnull
+    {
+        [Pure] public static bool ContainsKey(IReadOnlyDictionary<K, V> @this, K key) => throw null!;
+
+        [Pure]
+        public static V get_Item(IReadOnlyDictionary<K, V> @this, K key)
+        {
+            Spec.Requires(@this.ContainsKey(key)); // (else KeyNotFoundException)
+            throw null!;
+        }
+
+        [Pure]
+        public static bool TryGetValue(IReadOnlyDictionary<K, V> @this, K key, out V value)
+        {
+            value = default!;
+            Spec.Ensures(Spec.Result<bool>() == @this.ContainsKey(key));
+            Spec.Ensures(!Spec.Result<bool>() || Spec.Equal(Ghost.Of(value), Ghost.Of(@this[key])));
+            throw null!;
+        }
+    }
+
+    /// <summary>
+    /// A collection's Count through IReadOnlyCollection, where its elements have no model (a dictionary's pairs): a
+    /// function of the state. (A list's, a set's and an array's are read by the kernel's own model of them.)
+    /// </summary>
+    [ContractsFor(typeof(IReadOnlyCollection<>))]
+    public static class ReadOnlyCollectionContracts<T>
+    {
+        [Pure]
+        public static int get_Count(IReadOnlyCollection<T> @this)
+        {
+            Spec.Ensures<int>(r => r >= 0);
+            throw null!;
+        }
+    }
 }

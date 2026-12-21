@@ -31,7 +31,7 @@ namespace CsVerify.Tests
                 {
                     all[key] = new SortedDictionary<string, string[]>(actual, StringComparer.Ordinal);
                     Directory.CreateDirectory(Path.GetDirectoryName(File));
-                    System.IO.File.WriteAllText(File, JsonSerializer.Serialize(all, new JsonSerializerOptions { WriteIndented = true }) + "\n");
+                    System.IO.File.WriteAllText(File, JsonSerializer.Serialize(all, new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }) + "\n");
                     return;
                 }
                 Assert.True(all.TryGetValue(key, out var expected), key + ": no snapshot (run with CSVERIFY_RECORD=1 to take one)");

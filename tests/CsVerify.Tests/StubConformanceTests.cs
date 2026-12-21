@@ -25,7 +25,7 @@ namespace CsVerify.Tests
     /// and Seq/Map/Ghost/ObjSet get run-time meanings here (<see cref="Shim"/>): Items() is the list's elements, Size()
     /// its Count, and so on. A model's value where it means nothing (a list's Items() past its Size()) is undetermined,
     /// and matches anything. A [Pure] stub's member must not throw where its preconditions hold (the verifier assumes it
-    /// returns); any other member may (calls may throw in CsVerify's model), and then its EnsuresOnThrow and frame are
+    /// returns) and must answer the same when asked again (the verifier takes it for a function); any other member may (calls may throw in CsVerify's model), and then its EnsuresOnThrow and frame are
     /// checked. Type parameters are instantiated with int (T, V) and string (K).
     /// </summary>
     public class StubConformanceTests
@@ -101,10 +101,16 @@ namespace Wrong
             throw null!;
         }
     }
+
+    [ContractsFor(typeof(System.Random))]
+    public static class WrongRandomContracts
+    {
+        [Pure] public static int Next(System.Random @this) => throw null!;
+    }
 }";
             var compilation = SpecCompilation(wrong);
             var pairs = ContractStubs.For(compilation).Pairs.Where(p => p.stub.ContainingNamespace.Name == "Wrong").ToList();
-            Assert.Equal(6, pairs.Count);
+            Assert.Equal(7, pairs.Count);
             var failures = string.Join("\n", Run(compilation, pairs));
             Assert.Contains("List<T>.Add(T): postcondition does not hold: @this.Size() == Spec.Old(@this.Size()) + 2", failures);
             Assert.Contains("List<T>.Clear(): changed List`1, outside its Spec.Modifies", failures);
@@ -112,6 +118,7 @@ namespace Wrong
             Assert.Contains("List<T>.Reverse(): postcondition does not hold: Spec.Forall", failures);
             Assert.Contains("string.Substring(int): postcondition does not hold: r => r.Length == startIndex", failures);
             Assert.Contains("List<T>.Insert(int, T): postcondition does not hold: @this.Version() == Spec.Old(@this.Version())", failures);
+            Assert.Contains("System.Random.Next(): [Pure], but a second call gave another value", failures);
         }
 
         /// <summary>Runs each stub's checker on random inputs: what fails, one line each.</summary>
@@ -309,6 +316,9 @@ namespace Wrong
             sb.AppendLine("            if (__changed != null) return \"changed \" + __changed + \", outside its Spec.Modifies\";");
             foreach (var (code, text) in post)
                 sb.AppendLine($"            if (!({code})) return \"postcondition does not hold: {Escape(text)}\";");
+            // a [Pure] member is a function: asked again in the same state, it answers the same
+            if (SpecSymbols.IsPure(stub) && returns && !stub.IsAsync && (resultType.IsValueType || resultType.SpecialType == SpecialType.System_String || resultType.TypeKind == TypeKind.TypeParameter))
+                sb.AppendLine($"            if (!global::System.Object.Equals(__r, {call})) return \"[Pure], but a second call gave another value\";");
             sb.AppendLine("            return null;");
             sb.AppendLine("        }");
             sb.AppendLine("    }");
@@ -615,6 +625,18 @@ namespace CsVerify.Conformance
             else if (t == typeof(StringBuilder)) made = new StringBuilder(Strings[r.Next(Strings.Length)]);
             else if (t == typeof(Random)) made = new Random(r.Next());
             else if (t == typeof(HashSet<int>)) made = new HashSet<int>(Enumerable.Range(0, r.Next(6)).Select(_ => SmallInt(r)));
+            else if (t == typeof(IReadOnlyCollection<int>)) made = r.Next(2) == 0 ? Enumerable.Range(0, r.Next(6)).Select(_ => SmallInt(r)).ToList() : (object)new int[r.Next(6)];
+            else if (t == typeof(IReadOnlySet<int>) || t == typeof(ISet<int>))
+            {
+                var items = Enumerable.Range(0, r.Next(6)).Select(_ => SmallInt(r));
+                made = r.Next(2) == 0 ? new HashSet<int>(items) : (object)new SortedSet<int>(items);
+            }
+            else if (t == typeof(IReadOnlyDictionary<string, int>))
+            {
+                var d = r.Next(2) == 0 ? new Dictionary<string, int>() : (IDictionary<string, int>)new SortedDictionary<string, int>();
+                foreach (var k in Keys) if (r.Next(2) == 0) d[k] = SmallInt(r);
+                made = d;
+            }
             else if (t == typeof(Stack<int>)) made = new Stack<int>(Enumerable.Range(0, r.Next(6)).Select(_ => SmallInt(r)));
             else if (t == typeof(Queue<int>)) made = new Queue<int>(Enumerable.Range(0, r.Next(6)).Select(_ => SmallInt(r)));
             else if (t == typeof(TextWriter)) made = new StringWriter();

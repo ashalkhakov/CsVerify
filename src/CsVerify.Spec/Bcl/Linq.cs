@@ -26,6 +26,18 @@ namespace CsVerify.Bcl
         public static IEnumerable<T> Where<T>(IEnumerable<T> source, Func<T, bool> predicate) =>
             Q.For(source, x => Q.If(predicate(x), Q.Yield(x)));
 
+        // the elements that are an R (null is none), in order, each as one: Where(x => x is R).Select(x => (R)x)
+        public static IEnumerable<R> OfType<R>(System.Collections.IEnumerable source) =>
+            Q.For(Q.For(Q.Objects(source), x => Q.If(x is R, Q.Yield(x))), x => Q.Yield((R)x!));
+
+        // each element as an R: InvalidCastException where one isn't (thrown where it is enumerated; a null where R
+        // has none, NullReferenceException)
+        public static IEnumerable<R> Cast<R>(System.Collections.IEnumerable source)
+        {
+            Spec.Requires(Spec.Forall(0, Q.Count(Q.Objects(source)), i => Q.At(Q.Objects(source), i) is R || Q.At(Q.Objects(source), i) == null && default(R) == null));
+            return Q.For(Q.Objects(source), x => Q.Yield((R)x!));
+        }
+
         public static IEnumerable<T> Take<T>(IEnumerable<T> source, int count) =>
             Q.For(Q.Range(0, Math.Min(Math.Max(count, 0), Q.Count(source))), i => Q.Yield(Q.At(source, i)));
 

@@ -125,8 +125,23 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>Which elements of a comprehension are the first of their value (Q.Unseen), once for each comprehension.</summary>
         private readonly Dictionary<Qry, KAbs> _unseen = new Dictionary<Qry, KAbs>();
 
+        /// <summary>
+        /// The type the call has for a value a definition reads as an object: an element of a sequence that doesn't say
+        /// its elements' type (Q.Objects), which is of the type of the elements of the sequence the call gave.
+        /// </summary>
+        private readonly Dictionary<KExpr, ITypeSymbol> _elementTypes = new Dictionary<KExpr, ITypeSymbol>(ReferenceEqualityComparer.Instance);
+
+        private KExpr ElementOfType(KExpr element, ITypeSymbol declared, ITypeSymbol given)
+        {
+            if (declared?.SpecialType == SpecialType.System_Object && given != null && given.SpecialType != SpecialType.System_Object)
+            {
+                _elementTypes[element] = given;
+            }
+            return element;
+        }
+
         /// <summary>Q's constructs this reads: the comprehension's, a group, and a sequence's count and elements.</summary>
-        private static readonly HashSet<string> Constructs = new HashSet<string> { "For", "If", "Yield", "Empty", "Range", "Count", "At", "Sort", "ThenSort", "Fold", "Scan", "Unseen", "Group" };
+        private static readonly HashSet<string> Constructs = new HashSet<string> { "For", "If", "Yield", "Empty", "Range", "Count", "At", "Sort", "ThenSort", "Fold", "Scan", "Unseen", "Group", "Objects" };
 
         [ThreadStatic] private static Dictionary<IMethodSymbol, bool> _readable;
 
@@ -449,7 +464,8 @@ namespace CsVerify.Verifier.Boogie
                     _lambdaTerms[name] = lambda;
                     values.Add(new KVar(name));
                 }
-                else if (type is IArrayTypeSymbol || type is INamedTypeSymbol { Arity: 1 } && type.SpecialType != SpecialType.System_Nullable_T && !Scalar(type))
+                else if (type is IArrayTypeSymbol || type is INamedTypeSymbol { Arity: 1 } && type.SpecialType != SpecialType.System_Nullable_T && !Scalar(type) ||
+                         type.SpecialType == SpecialType.System_Collections_IEnumerable)
                 {
                     // (a call that is read by its definition too: its comprehension; any other source, its sequence)
                     var source = Unconverted(arg);
@@ -1022,13 +1038,14 @@ namespace CsVerify.Verifier.Boogie
                     var env = Captured();
                     var x = fn.Symbol.Parameters[0];
                     bool inTerm = TermOnly;
+                    var source = S(0);
                     return QueryTerm(new QFor
                     {
-                        Source = S(0),
+                        Source = source,
                         ElementType = element,
                         Body = e => InDefinition(env, () =>
                         {
-                            _boundParams[x] = e;
+                            _boundParams[x] = ElementOfType(e, x.Type, source.ElementType);
                             _termOnly += inTerm ? 1 : 0;
                             try
                             {
@@ -1204,7 +1221,21 @@ namespace CsVerify.Verifier.Boogie
                 case "Count":
                     return Compile(S(0), _defining.Peek().At).Length;
                 case "At":
-                    return Compile(S(0), _defining.Peek().At).Elem.At(A(1));
+                {
+                    var source = S(0);
+                    return ElementOfType(Compile(source, _defining.Peek().At).Elem.At(A(1)), m.ReturnType, source.ElementType);
+                }
+                // (a sequence as one of objects: the same one, where its elements are references; a value as an object is
+                // a box of it, a new object)
+                case "Objects":
+                {
+                    var objects = A(0);
+                    if (QryOf(objects)?.ElementType is not { } of || TypeOf(of) != "Ref")
+                    {
+                        throw new NotTranslated($"LINQ: a sequence of {QryOf(objects)?.ElementType?.ToDisplayString() ?? "values of a type not known"} read as objects");
+                    }
+                    return objects;
+                }
             }
             throw new NotTranslated("Q." + m.Name);
         }
@@ -1220,6 +1251,26 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>A lambda is applied by a definition (not by a case of Lowering.Linq, whose lambdas are verified on their own).</summary>
         private int _fromDefinition;
+
+        /// <summary>
+        /// What the term being read has decided where it is: the condition of each c ? a : b around it (negated in
+        /// b), and the left of each &amp;&amp; (and of each ||, negated). C# evaluates what is there only where these
+        /// hold, so a lambda applied there is checked where they do (Applied).
+        /// </summary>
+        private readonly Stack<KExpr> _decided = new Stack<KExpr>();
+
+        private KExpr Under(KExpr decided, Func<KExpr> term)
+        {
+            _decided.Push(decided);
+            try
+            {
+                return term();
+            }
+            finally
+            {
+                _decided.Pop();
+            }
+        }
 
         /// <summary>A lambda a definition was given, applied to these values: checked of them (Applied), and its value.</summary>
         private KExpr ApplyGiven((IOperation body, IParameterSymbol p1, IParameterSymbol p2) lambda, List<KExpr> values)
@@ -1244,8 +1295,8 @@ namespace CsVerify.Verifier.Boogie
         }
 
         /// <summary>The lambdas that make an object (MadeBy), by their bodies: what each makes.</summary>
-        private readonly Dictionary<IOperation, (IObjectCreationOperation made, List<(IPropertySymbol member, IOperation value)> members, IInvocationOperation through)> _makers =
-            new Dictionary<IOperation, (IObjectCreationOperation, List<(IPropertySymbol, IOperation)>, IInvocationOperation)>();
+        private readonly Dictionary<IOperation, (IObjectCreationOperation made, List<(ISymbol member, IOperation value)> members, IInvocationOperation through)> _makers =
+            new Dictionary<IOperation, (IObjectCreationOperation, List<(ISymbol, IOperation)>, IInvocationOperation)>();
 
         /// <summary>What is allocated once the objects made in the comprehension being read are (MadeOfEach); null where none was made.</summary>
         private KExpr _madeAllocated;
@@ -1258,10 +1309,11 @@ namespace CsVerify.Verifier.Boogie
         /// lambda's applications are being checked, at an arbitrary element on a path of its own, the lambda's own
         /// procedure makes the object: here it is some object.
         /// </summary>
-        private KExpr MadeOfEach(IObjectCreationOperation made, List<(IPropertySymbol member, IOperation value)> members, IInvocationOperation through)
+        private KExpr MadeOfEach(IObjectCreationOperation made, List<(ISymbol member, IOperation value)> members, IInvocationOperation through)
         {
             var at = made.Syntax;
-            KExpr Value(IOperation v) => through != null ? WithInlined(through, null, _ => Spec(v, null)) : Spec(v, null);
+            KExpr Value(IOperation v) => InItsFile(v, () => _inDatabase == 0 && MakesOnly(v) ? MadeIn(v, through)
+                : through != null ? WithInlined(through, null, _ => Spec(v, null)) : Spec(v, null));
             if (_checking > 0 || _side > 0)
             {
                 var some = Declare("t$" + _temps++, made.Type);
@@ -1269,6 +1321,35 @@ namespace CsVerify.Verifier.Boogie
                 Emit(KAssume.Of(NotNull(new KVar(some))));
                 return new KVar(some);
             }
+            var one = NewOfEach(at);
+            if (KernelTypes.Ef?.EntityOf(made.Type) is EfModel.Entity entity)
+            {
+                ShapeFact(Isa(one, entity), at);
+            }
+            foreach (var (member, value) in members)
+            {
+                _p.AddField(member.OriginalDefinition);
+                ShapeFact(Eq(Member(member, one), Value(value)), at);
+            }
+            // (a constructor that runs only initializers: each field that has none, and the object's sets nothing, is its type's default)
+            if (!(made.Initializer == null && PositionalRecord(made.Constructor)))
+            {
+                foreach (var f in InstanceFields(made.Type).Where(f => !IsTypeParameter(FieldType(f)) && !members.Any(m => SymbolEqualityComparer.Default.Equals(m.member.OriginalDefinition, f))))
+                {
+                    _p.AddField(f);
+                    ShapeFact(Eq(new KField { Field = f, Instance = one, OnThis = false, At = _decl, InstanceAt = _decl }, Default(FieldType(f))), at);
+                }
+            }
+            return one;
+        }
+
+        /// <summary>
+        /// A new object of each index a lambda is applied under: a map of them, different at different indices, none
+        /// null, none allocated before (nor made before it in this comprehension). What is allocated after is what
+        /// was and these, each the object of its indices (MadeAreAllocated writes it).
+        /// </summary>
+        private KExpr NewOfEach(SyntaxNode at)
+        {
             if (_lift.Count == 0)
             {
                 throw new NotTranslated("LINQ: an object made by a lambda that is applied to no element of a comprehension");
@@ -1284,24 +1365,6 @@ namespace CsVerify.Verifier.Boogie
                 fresh = AndAlso(fresh, Eq(Sel(index[k], one), lift[k].atom));
             }
             ShapeFact(fresh, at);
-            if (KernelTypes.Ef?.EntityOf(made.Type) is EfModel.Entity entity)
-            {
-                ShapeFact(Isa(one, entity), at);
-            }
-            foreach (var (member, value) in members)
-            {
-                _p.AddField(member.OriginalDefinition);
-                ShapeFact(Eq(Column(member, one), Value(value)), at);
-            }
-            // (a constructor that runs nothing: each field the initializer doesn't set is its type's default)
-            if (!(made.Initializer == null && PositionalRecord(made.Constructor)) && RunsNothing(made.Type.BaseType))
-            {
-                foreach (var f in InstanceFields(made.Type).Where(f => !IsTypeParameter(FieldType(f)) && !members.Any(m => SymbolEqualityComparer.Default.Equals(m.member.OriginalDefinition, f))))
-                {
-                    _p.AddField(f);
-                    ShapeFact(Eq(new KField { Field = f, Instance = one, OnThis = false, At = _decl, InstanceAt = _decl }, Default(FieldType(f))), at);
-                }
-            }
             // (allocated after: what was, and these, each the object of its index)
             var r = new KVar("r$");
             var of = lift.Select((b, k) => (index: b.atom, value: (KExpr)Sel(index[k], r))).ToList();
@@ -1322,6 +1385,45 @@ namespace CsVerify.Verifier.Boogie
                 _lift = lift;
             }
             _madeAllocated = after;
+            return one;
+        }
+
+        /// <summary>
+        /// The object a member's value makes (MakesOnly), of each object a lambda makes: a class of the program's, made
+        /// as the lambda's own is; a library's collection, a new one of which its constructor's contract holds.
+        /// </summary>
+        private KExpr MadeIn(IOperation value, IInvocationOperation through)
+        {
+            if (CollectionMade(value) is not var (constructor, arguments))
+            {
+                var inner = (IObjectCreationOperation)Unconverted(value);
+                return MadeOfEach(inner, MembersMade(inner, out _), through);
+            }
+            var at = value.Syntax;
+            var type = (INamedTypeSymbol)constructor.ContainingType;
+            foreach (var m in ModelsOf(type))
+            {
+                _p.Models[m.Name] = m;
+            }
+            // (the contract as the constructor's own procedure has it, of this collection's type arguments: Signature)
+            var signature = Signature(constructor, _contractOf(constructor.OriginalDefinition), _isFunction, _literal, _contractOf);
+            var given = new Dictionary<string, KExpr>();
+            for (int k = 0; k < arguments.Count && k < constructor.Parameters.Length; k++)
+            {
+                given[Local(constructor.Parameters[k])] = Spec(arguments[k], null);
+            }
+            var one = NewOfEach(at);
+            given["result"] = one;
+            ShapeFact(AndAlso(new KOp("$coll", one), Not(new KOp("$arr", one))), at);
+            KExpr Here(KExpr clause) => clause.Rewrite(x => x is KVar v && given.TryGetValue(v.Name, out var held) ? held : null);
+            foreach (var requires in signature.Requires)
+            {
+                CheckPrecondition(Here(requires.Expr), requires.At.ToString(), at, type.Name);
+            }
+            foreach (var ensures in signature.Ensures)
+            {
+                ShapeFact(Here(ensures.Expr), at);
+            }
             return one;
         }
 
@@ -1490,12 +1592,17 @@ namespace CsVerify.Verifier.Boogie
                 _p.UncheckedLambdas.Add(lambda.OriginalDefinition);
                 return;
             }
-            bool own = _checking == 0;
+            // (on a path of its own, where what the term has decided around it holds)
+            bool own = _checking == 0 || _decided.Count > 0;
+            var at = lambda.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() ?? _defining.Peek().At;
             if (own)
             {
                 SideBegins();
+                foreach (var decided in _decided.Reverse())
+                {
+                    Emit(KSpecStmt.AssumedFree(decided, at));
+                }
             }
-            var at = lambda.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() ?? _defining.Peek().At;
             var given = new List<KExpr>();
             for (int k = 0; k < values.Count; k++)
             {
@@ -1503,11 +1610,6 @@ namespace CsVerify.Verifier.Boogie
                 var x = Declare("t$" + _temps++, lambda.Parameters[k].Type);
                 Emit(KHavoc.Of(x));
                 ShapeFact(Eq(new KVar(x), values[k]), at);
-                // (a value of the parameter's type: not null where that has no null, as the lambda takes it)
-                if (IsNullable(lambda.Parameters[k].Type) && NotNullable(lambda.Parameters[k].Type))
-                {
-                    Emit(KAssume.Of(NotNull(new KVar(x))));
-                }
                 given.Add(new KVar(x));
             }
             bool onThis = !StaticContext(lambda);
@@ -1520,6 +1622,7 @@ namespace CsVerify.Verifier.Boogie
                 ReceiverIsThis = onThis,
                 Args = given.Concat(captured).ToArray(),
                 ArgsAt = Enumerable.Repeat(at, given.Count + captured.Count).ToArray(),
+                Applies = true,
                 Result = lambda.ReturnsVoid ? null : Declare("t$" + _temps++, lambda.ReturnType),
                 At = at,
             });
@@ -1622,33 +1725,36 @@ namespace CsVerify.Verifier.Boogie
         private int _side;
         private readonly List<Qry> _sideCompiled = new List<Qry>();
 
+        /// <summary>For each side path open, the innermost last: how much had been compiled where it began.</summary>
+        private readonly Stack<(int compiled, int groups, int values)> _sideFrom = new Stack<(int, int, int)>();
+
         private void SideBegins()
         {
             Emit(new KSide());
             _side++;
+            _sideFrom.Push((_sideCompiled.Count, _sideGroups.Count, _sideValues.Count));
         }
 
         private void SideEnds()
         {
             Emit(new KSide { End = true });
-            if (--_side == 0)
+            _side--;
+            var (compiled, groups, values) = _sideFrom.Pop();
+            foreach (var q in _sideCompiled.Skip(compiled))
             {
-                foreach (var q in _sideCompiled)
-                {
-                    q.Compiled = null;
-                }
-                _sideCompiled.Clear();
-                foreach (var g in _sideGroups)
-                {
-                    g.Value = null;
-                }
-                _sideGroups.Clear();
-                foreach (var q in _sideValues)
-                {
-                    q.Value = null;
-                }
-                _sideValues.Clear();
+                q.Compiled = null;
             }
+            _sideCompiled.RemoveRange(compiled, _sideCompiled.Count - compiled);
+            foreach (var g in _sideGroups.Skip(groups))
+            {
+                g.Value = null;
+            }
+            _sideGroups.RemoveRange(groups, _sideGroups.Count - groups);
+            foreach (var q in _sideValues.Skip(values))
+            {
+                q.Value = null;
+            }
+            _sideValues.RemoveRange(values, _sideValues.Count - values);
         }
 
         /// <summary>A comprehension's sequence (once for each comprehension).</summary>

@@ -50,6 +50,18 @@ namespace CsVerify
             return r;
         }
 
+        /// <summary>
+        /// A sequence that doesn't say its elements' type (System.Collections.IEnumerable), as one of objects: the same
+        /// elements, in order.
+        /// </summary>
+        [Pure]
+        public static IEnumerable<object?> Objects(System.Collections.IEnumerable source)
+        {
+            var r = new List<object?>();
+            foreach (var x in source) r.Add(x);
+            return r;
+        }
+
         /// <summary>How many elements the sequence has.</summary>
         [Pure]
         public static int Count<T>(IEnumerable<T> source)

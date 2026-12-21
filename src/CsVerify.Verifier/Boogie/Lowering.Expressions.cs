@@ -195,7 +195,7 @@ namespace CsVerify.Verifier.Boogie
                 ? n.OriginalDefinition.Construct(args) : t;
 
         private ITypeSymbol Actual(ITypeSymbol t) =>
-            t is ITypeParameterSymbol tp && _contract.IsStub && IsCollection(_m.ContainingType) && tp.Ordinal < ((INamedTypeSymbol)_m.ContainingType).TypeArguments.Length
+            t is ITypeParameterSymbol tp && _contract.IsStub && (IsCollection(_m.ContainingType) || ReadsState(_m)) && tp.Ordinal < ((INamedTypeSymbol)_m.ContainingType).TypeArguments.Length
                 ? ((INamedTypeSymbol)_m.ContainingType).TypeArguments[tp.Ordinal] : t;
 
         /// <summary>A collection interface's Count over a type parameter (an IReadOnlyList&lt;T&gt;'s): its elements aren't read, its Count is.</summary>
@@ -439,7 +439,8 @@ namespace CsVerify.Verifier.Boogie
                 case IParenthesizedOperation: return ExprOfParenthesized(e);
                 case ISimpleAssignmentOperation: return ExprOfSimpleAssignment(e);
                 case IUnaryOperation: return ExprOfUnary(e);
-                case IBinaryOperation: return ExprOfBinary(e);
+                case IBinaryOperation: return ExprOfBinary(Operator.Of(e));
+                case ICompoundAssignmentOperation: return ExprOfCompoundAssignment(e);
                 case IArrayElementReferenceOperation: return ExprOfArrayElementReference(e);
                 case IIncrementOrDecrementOperation: return ExprOfIncrementOrDecrement(e);
                 case IArrayCreationOperation: return ExprOfArrayCreation(e);
@@ -502,6 +503,10 @@ namespace CsVerify.Verifier.Boogie
                     }
                     return new KVar(v);
                 }
+                // (a [Pure] getter of a library object or interface, by its stub: a function of the state)
+                case IPropertyReferenceOperation sp when sp.Instance != null && sp.Property.GetMethod is IMethodSymbol sg && IsStateFunction(sg):
+                    Assumed(sg.OriginalDefinition);
+                    return StateFunctionCall(sg, sp.Instance, sp.Arguments.OrderBy(a => a.Parameter.Ordinal).Select(a => a.Value), sp.Syntax, LowerMode.Code);
                 // (a computed property: its getter, called)
                 case IPropertyReferenceOperation cp when IsComputed(cp.Property) && cp.Property.GetMethod != null:
                     return Invoke(cp.Property.GetMethod, cp.Instance, cp.Arguments, cp.Syntax, null);
@@ -516,8 +521,7 @@ namespace CsVerify.Verifier.Boogie
                 case IPropertyReferenceOperation pf when !(pf.Property.Name == "Length" && IsArray(ActualArray(pf.Instance?.Type))) && !IsString(pf.Instance?.Type) && CollectionOf(pf.Instance?.Type) == null && !IsPair(pf.Instance?.Type) && !SpecSymbols.IsCsVerifyType(pf.Instance?.Type, "Seq`1") &&
                                                       !SpecSymbols.IsCsVerifyType(pf.Instance?.Type, "Ghost`1") && !SpecSymbols.IsCsVerifyType(pf.Instance?.Type, "Map`2") && !IsCollectionInterface(pf.Property.ContainingType) && !GenericCount(pf) && !IsMemValue(pf.Instance?.Type) && !IsGivenTask(pf.Instance?.Type):
                     return FieldRead(e);
-                case IPropertyReferenceOperation ir when ir.Instance != null && (IsCollectionInterface(ir.Property.ContainingType) &&
-                                                         (ir.Property.Name == "Count" && ir.Arguments.Length == 0 || ir.Property.IsIndexer && ir.Arguments.Length == 1) || GenericCount(ir)):
+                case IPropertyReferenceOperation ir when ir.Instance != null && (IfcReads(ir.Property) || GenericCount(ir)):
                     return Ifc(ir, ir.Property.IsIndexer ? Expr(ir.Arguments[0].Value) : null, Expr(ir.Instance), inSpec: false);
                 case IPropertyReferenceOperation { Property.Name: "Result", Instance: ILocalReferenceOperation rl } when _tasks.TryGetValue(rl.Local, out var rt):
                     return ResultOf(rt, e.Syntax);
@@ -614,14 +618,30 @@ namespace CsVerify.Verifier.Boogie
 AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new KVar(t))))));
                 return new KVar(t);
             }
-            return Unbox(new KField
+            return Read(Unbox(new KField
             {
                 Field = field,
                 Instance = instance,
                 OnThis = onThis,
                 At = e.Syntax,
                 InstanceAt = instanceAt,
-            }, FieldType(field), e.Type);
+            }, FieldType(field), e.Type), e.Type);
+        }
+
+        /// <summary>
+        /// What code reads from a field or an array's element of a class's type is an instance of it, or null (Dafny's
+        /// $Is of a field and of an element): said of the value read, where it is read.
+        /// </summary>
+        private KExpr Read(KExpr value, ITypeSymbol type)
+        {
+            if (!HasInstances(type) || _cfgBlock == null || _inSpecTest)
+            {
+                return value;
+            }
+            var t = Declare("t$" + _temps++, type);
+            Emit(KAssign.Of(t, value));
+            StaticType(new KVar(t), type.WithNullableAnnotation(NullableAnnotation.None), inSpec: false);
+            return new KVar(t);
         }
 
         /// <summary>Expr of a default value: its forms, in order; any other as ExprOther.</summary>
@@ -756,7 +776,20 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                 case IConversionOperation ci when ci.IsImplicit && IsCollectionInterface(ci.Type) && (IsArray(ci.Operand.Type) || IsCollection(ci.Operand.Type)):
                     return AsCollectionInterface(ci);
                 case IConversionOperation conv when Upcast(conv):
-                    return conv.Operand.ConstantValue.HasValue ? KLit.Null : Expr(conv.Operand);
+                {
+                    if (conv.Operand.ConstantValue.HasValue)
+                    {
+                        return KLit.Null;
+                    }
+                    var up = Expr(conv.Operand);
+                    // (the static type it gives up: its value is an instance of it, which says what answers a member an
+                    // override may answer, read of it from here on)
+                    if (conv.Conversion.IsReference && IsModeledClass(conv.Type))
+                    {
+                        StaticType(up, conv.Operand.Type, inSpec: false);
+                    }
+                    return up;
+                }
                 // (a target-typed conditional, Sh s = c ? new S1() : new S2(): each branch already converted)
                 case IConversionOperation tt when tt.IsImplicit && tt.OperatorMethod == null && SymbolEqualityComparer.Default.Equals(tt.Type, tt.Operand.Type):
                     return Expr(tt.Operand);
@@ -833,9 +866,41 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             {
                 // (this, captured: this, read where it is used (handed over there, in its constructor))
                 case IFlowCaptureReferenceOperation self when CapturedThis(self) is IOperation instance: return Expr(instance);
-                case IFlowCaptureReferenceOperation r: return new KVar(Capture(r.Id, r.Type));
+                case IFlowCaptureReferenceOperation r:
+                    Initialized(r);
+                    return new KVar(Capture(r.Id, r.Type));
                 default: return ExprOther(e);
             }
+        }
+
+        /// <summary>
+        /// The objects an initializer is setting members of (an object's, or a with's), by the capture each is kept in,
+        /// with its class, which has an invariant, and the expression that builds it.
+        /// </summary>
+        private readonly Dictionary<CaptureId, (ITypeSymbol type, SyntaxNode at)> _initializing = new Dictionary<CaptureId, (ITypeSymbol, SyntaxNode)>();
+
+        /// <summary>An object made whose initializer is yet to run: its invariant is proved once it has (Initialized).</summary>
+        private void Initializing(IOperation made, ITypeSymbol type)
+        {
+            if (!(made.Parent is IFlowCaptureOperation capture))
+            {
+                throw new NotTranslated($"'{made.Syntax}', an initializer of {type.Name}, which has an invariant, in this place");
+            }
+            _initializing[capture.Id] = (type, made.Syntax);
+        }
+
+        /// <summary>
+        /// An object read whose initializer was setting its members (it isn't the one a member is being set of): the
+        /// initializer has run, the object is built, and its invariant is proved.
+        /// </summary>
+        private void Initialized(IFlowCaptureReferenceOperation r)
+        {
+            if (!_initializing.TryGetValue(r.Id, out var made) || r.Parent is IMemberReferenceOperation member && member.Parent is IAssignmentOperation set && set.Target == member)
+            {
+                return;
+            }
+            _initializing.Remove(r.Id);
+            Emit(new KConstructed { Var = Capture(r.Id, r.Type), Type = made.type, Prove = true, At = made.at });
         }
 
         /// <summary>
@@ -959,27 +1024,30 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
         }
 
         /// <summary>Expr of a binary: its forms, in order; any other as ExprOther.</summary>
-        private KExpr ExprOfBinary(IOperation e)
+        private KExpr ExprOfBinary(Operator x)
         {
-            switch (e)
+            switch (x)
             {
-                case IBinaryOperation bo when UserOperator(bo.OperatorMethod) && !bo.IsLifted:
+                case { } bo when UserOperator(bo.OperatorMethod) && !bo.IsLifted:
                     return OperatorCall(bo.OperatorMethod, bo.Syntax, bo.LeftOperand, bo.RightOperand);
-                case IBinaryOperation b when b.OperatorMethod == null && !(IsString(b.Type) && b.OperatorKind == BinaryOperatorKind.Add) && (InSubset(b.LeftOperand.Type) && InSubset(b.RightOperand.Type) ||
+                case { } b when b.OperatorMethod == null && !(IsString(b.Type) && b.OperatorKind == BinaryOperatorKind.Add) && (InSubset(b.LeftOperand.Type) && InSubset(b.RightOperand.Type) ||
                                              b.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals && (RefOperand(b.LeftOperand) || RefOperand(b.RightOperand))):
                     return Binary(b);
                 // (a string + something else, "line " + n: the other's text, ToString's, is a string not known)
-                case IBinaryOperation so when so.OperatorKind == BinaryOperatorKind.Add && IsString(so.Type) &&
+                case { } so when so.OperatorKind == BinaryOperatorKind.Add && IsString(so.Type) &&
                                               IsString(Unconverted(so.LeftOperand).Type) != IsString(Unconverted(so.RightOperand).Type):
                     return StringConcatenation(so);
-                case IBinaryOperation sb when IsString(sb.LeftOperand.Type) && IsString(sb.RightOperand.Type) &&
+                case { } sb when IsString(sb.LeftOperand.Type) && IsString(sb.RightOperand.Type) &&
                                              (sb.OperatorMethod == null || IsString(sb.OperatorMethod.ContainingType)) &&
                                              sb.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals or BinaryOperatorKind.Add:
                     return StringOperator(sb);
                 // (anonymous objects compared as objects: their references, not known (the kernel's values are one per contents))
-                case IBinaryOperation ac when ac.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals && AnonymousAsObject(ac.LeftOperand) && AnonymousAsObject(ac.RightOperand):
+                case { } ac when ac.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals && AnonymousAsObject(ac.LeftOperand) && AnonymousAsObject(ac.RightOperand):
                     return AnonymousObjectsCompared(ac);
-                default: return ExprOther(e);
+                // (a library's own operator of values, which the kernel has no model of: TimeSpan * double)
+                case { IsLifted: false, OperatorMethod: { } library } lb when LibraryOperatorOfValues(library, lb.LeftOperand, lb.RightOperand):
+                    return LibraryOperator(library, lb.LeftOperand, lb.RightOperand);
+                default: return ExprOther(x.Operation);
             }
         }
 
@@ -998,6 +1066,18 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             {
                 case IArrayElementReferenceOperation el when IsArray(el.ArrayReference.Type) && el.Indices.Length == 1:
                     return ArrayElement(el);
+                default: return ExprOther(e);
+            }
+        }
+
+        /// <summary>Expr of a compound assignment: its forms, in order; any other as ExprOther.</summary>
+        private KExpr ExprOfCompoundAssignment(IOperation e)
+        {
+            switch (e)
+            {
+                // (x += y as a value: assigned, as a statement assigns it, then its value)
+                case ICompoundAssignmentOperation ca when InSubset(ca.Type) && ca.Target is ILocalReferenceOperation or IParameterReferenceOperation or IFieldReferenceOperation or IArrayElementReferenceOperation:
+                    return AssignmentValue(ca);
                 default: return ExprOther(e);
             }
         }
@@ -1100,11 +1180,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                 Emit(KAssume.Of(NotNull(new KVar(q))));
                 return new KVar(q);
             }
-            // (a library's own operator of values, which the kernel has no model of: TimeSpan * double)
-            if (e is IBinaryOperation { IsLifted: false, OperatorMethod: { } binary } lb && LibraryOperatorOfValues(binary, lb.LeftOperand, lb.RightOperand))
-            {
-                return LibraryOperator(binary, lb.LeftOperand, lb.RightOperand);
-            }
+            // (a library's own operator of a value, which the kernel has no model of: -TimeSpan)
             if (e is IUnaryOperation { IsLifted: false, OperatorMethod: { } unary } lu && LibraryOperatorOfValues(unary, lu.Operand))
             {
                 return LibraryOperator(unary, lu.Operand);
@@ -1218,6 +1294,17 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             Emit(KAssign.Of(value, Expr(bx.Operand)));
             var boxed = Declare("t$" + _temps++, bx.Type);
             Emit(KHavoc.Of(boxed));
+            // (a nullable value's box: null where it has no value, else the box of its value)
+            if (IsNullableValue(bx.Operand.Type))
+            {
+                var some = NotNull(new KVar(value));
+                Emit(KAssume.Of(Eq(NotNull(new KVar(boxed)), some)));
+                if (Unboxed(new KVar(boxed), Underlying(bx.Operand.Type)) is var (isValueBox, valueHeld))
+                {
+                    Emit(KAssume.Of(Implies(some, AndAlso(isValueBox, Eq(valueHeld, NullableValue(new KVar(value), bx.Operand.Type))))));
+                }
+                return new KVar(boxed);
+            }
             Emit(KAssume.Of(NotNull(new KVar(boxed))));
             // (a box of its type, holding the value: what a pattern that unboxes it reads, Unboxed)
             if (Unboxed(new KVar(boxed), bx.Operand.Type) is var (isBox, held))
@@ -1238,7 +1325,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             return new KVar(made);
         }
 
-        private KExpr AnonymousObjectsCompared(IBinaryOperation ac)
+        private KExpr AnonymousObjectsCompared(Operator ac)
         {
             Expr(Unconverted(ac.LeftOperand));
             Expr(Unconverted(ac.RightOperand));
@@ -1354,7 +1441,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             }
         }
 
-        private KExpr StringOperator(IBinaryOperation sb)
+        private KExpr StringOperator(Operator sb)
         {
             var v = Operands(sb.LeftOperand, sb.RightOperand);
             return RelationalStrings(sb, StringBinary(sb.OperatorKind, v[0], v[1]), v[0], v[1]);
@@ -1371,7 +1458,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             }
         }
 
-        private KExpr StringConcatenation(IBinaryOperation so)
+        private KExpr StringConcatenation(Operator so)
         {
             var stringLeft = IsString(Unconverted(so.LeftOperand).Type);
             var str = Expr(stringLeft ? so.LeftOperand : so.RightOperand);
@@ -1425,7 +1512,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
         {
             var v = Operands(el.ArrayReference, el.Indices[0]);
             HeldCell(v[0], el.Syntax, write: false);
-            return new KElem
+            return Read(new KElem
             {
                 Array = v[0],
                 Index = v[1],
@@ -1433,7 +1520,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                 At = el.Syntax,
                 ArrayAt = el.ArrayReference.Syntax,
                 Alongside = InSpec(el.Syntax) ? null : Concurrent ? KLit.True : Running(),
-            };
+            }, el.Type);
         }
 
         private KExpr AsCollectionInterface(IConversionOperation ci)
@@ -1450,6 +1537,55 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             var t = Declare("t$" + _temps++, dobj.Type);
             Emit(KHavoc.Of(t));
             Emit(KAssume.Of(NotNull(new KVar(t))));
+            return new KVar(t);
+        }
+
+        /// <summary>
+        /// A binary operator applied to two operands: x op y, or the x op y that x op= y assigns (C# 12.21.4), at the
+        /// assignment's type.
+        /// </summary>
+        private sealed class Operator
+        {
+            public BinaryOperatorKind OperatorKind;
+            public IMethodSymbol OperatorMethod;
+            public bool IsLifted, IsChecked;
+            public IOperation LeftOperand, RightOperand, Operation;
+            public ITypeSymbol Type;
+            public SyntaxNode Syntax;
+
+            public static Operator Of(IOperation e) => e switch
+            {
+                IBinaryOperation b => new Operator
+                {
+                    OperatorKind = b.OperatorKind, OperatorMethod = b.OperatorMethod, IsLifted = b.IsLifted, IsChecked = b.IsChecked,
+                    LeftOperand = b.LeftOperand, RightOperand = b.RightOperand, Operation = b, Type = b.Type, Syntax = b.Syntax,
+                },
+                ICompoundAssignmentOperation c => new Operator
+                {
+                    OperatorKind = c.OperatorKind, OperatorMethod = c.OperatorMethod, IsLifted = c.IsLifted, IsChecked = c.IsChecked,
+                    LeftOperand = c.Target, RightOperand = c.Value, Operation = c, Type = c.Type, Syntax = c.Syntax,
+                },
+                _ => null,
+            };
+        }
+
+        /// <summary>What x op= y assigns: x op y, lowered as that binary expression is.</summary>
+        private KExpr Application(ICompoundAssignmentOperation ca)
+        {
+            // (through a conversion of the program's, x = (T)((U)x op y): the conversions are calls no operand stands for)
+            if (ca.InConversion.IsUserDefined || ca.OutConversion.IsUserDefined)
+            {
+                throw new NotTranslated("a compound assignment through a user-defined conversion");
+            }
+            var x = Operator.Of(ca);
+            return DataExprOfBinary(x) ?? ExprOfBinary(x);
+        }
+
+        private KExpr AssignmentValue(ICompoundAssignmentOperation ca)
+        {
+            var t = Declare("t$" + _temps++, ca.Type);
+            Emit(KAssign.Of(t, Application(ca)));
+            Assign(ca.Target, new KVar(t));
             return new KVar(t);
         }
 
@@ -1495,6 +1631,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             }
             // (a constructor nobody wrote: what it does is done here, as it has no contract to be called by)
             bool inline = isImplicit && ctor.ContainingType.DeclaringSyntaxReferences.Length > 0 && ctor.ContainingType.TypeKind == TypeKind.Class;
+            bool initialized = HasObjectInvariant(oc.Type) && (oc.Syntax is BaseObjectCreationExpressionSyntax { Initializer: not null } || BuiltByInitializer(ctor));
             Emit(new KNewObj
             {
                 Var = t,
@@ -1504,11 +1641,21 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                 ArgsAt = ordered.Select(a => a.Value.Syntax).ToArray(),
                 At = oc.Syntax,
                 Given = inline ? new HashSet<ISymbol>(InstanceFields(oc.Type), SymbolEqualityComparer.Default) : null,
+                Initialized = initialized,
             });
             if (inline)
             {
                 ImplicitConstructor(new KVar(t), ctor.ContainingType, oc.Syntax, made: true);
-                Emit(new KConstructed { Var = t, Type = oc.Type });
+            }
+            // (its invariant: the constructor's to prove, where one is written; here, of one nobody wrote; and where an
+            // initializer sets members after either, once that has run)
+            if (initialized)
+            {
+                Initializing(oc, oc.Type);
+            }
+            else if (inline)
+            {
+                Emit(new KConstructed { Var = t, Type = oc.Type, Prove = true, At = oc.Syntax });
             }
             // (exactly a C)
             if (IsModeledClass(oc.Type))
@@ -1629,7 +1776,15 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                     InstanceAt = copy.Syntax,
                 });
             }
-            Emit(new KConstructed { Var = t, Type = type });
+            // (what the expression sets is stored after: the copy's invariant is proved then)
+            if (HasObjectInvariant(type) && copy.Parent is IFlowCaptureOperation)
+            {
+                Initializing(copy, type);
+            }
+            else
+            {
+                Emit(new KConstructed { Var = t, Type = type });
+            }
             if (IsModeledClass(type))
             {
                 _p.AddClassType(type.OriginalDefinition);
@@ -1854,7 +2009,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             return KLit.Of(n, written: true);
         }
 
-        private KExpr Binary(IBinaryOperation b)
+        private KExpr Binary(Operator b)
         {
             var v = Operands(b.LeftOperand, b.RightOperand);
             var (l, r) = (v[0], v[1]);

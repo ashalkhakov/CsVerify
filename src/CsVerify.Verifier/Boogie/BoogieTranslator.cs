@@ -86,6 +86,9 @@ namespace CsVerify.Verifier.Boogie
 
         public string Text => _printer.Text;
 
+        /// <summary>What the heap, one variable, leaves unchecked by Boogie: a write a header doesn't name, a read a function isn't of.</summary>
+        public List<(int line, string message)> HeapErrors => _printer.HeapErrors;
+
         // ------------------------------------------------------------------ the subset
 
         /// <summary>Could this method be a procedure (before its body is looked at)?</summary>
@@ -316,7 +319,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 _procedures.Add(p.method.OriginalDefinition);
             }
-            KernelTypes.WholeStateFunction = ReadsWholeState;
+            KernelTypes.WholeStateFunction = TakesState;
             // (the lambdas of this run: each a procedure a comprehension that applies it calls, Lowering.Queries)
             var lambdas = new HashSet<IMethodSymbol>(list.Where(x => x.method.MethodKind == MethodKind.AnonymousFunction).Select(x => x.method.OriginalDefinition), SymbolEqualityComparer.Default);
             KernelTypes.LambdaOfRun = lambdas.Contains;
@@ -335,6 +338,13 @@ namespace CsVerify.Verifier.Boogie
                 if (named.Select(TypeNamed).Any(t => t != null && (IsCollectionInterface(t) || IsSequence(t) || IsReadOnlyDictionary(t))))
                 {
                     _wholeState.Add(m.OriginalDefinition);
+                }
+                // (one that names a state function, a library object's [Pure] member: of the whole state too, and of what
+                // the kernel has no model of)
+                if (named.Concat(decl.DescendantNodes().OfType<ElementAccessExpressionSyntax>().Select(n => model.GetSymbolInfo(n).Symbol)).Any(StateFunctionNamed))
+                {
+                    _wholeState.Add(m.OriginalDefinition);
+                    _readsHidden = true;
                 }
                 // (the collections it names, by their types: their models are memory a function of it reads, as fields are)
                 _modelsRead[m.OriginalDefinition] = named.Select(TypeNamed).Concat(m.Parameters.Select(x => x.Type)).Append(m.ContainingType)
@@ -373,11 +383,7 @@ namespace CsVerify.Verifier.Boogie
                         bool defined;
                         try
                         {
-                            var body = Lowering.Signature(m, c, IsFunction, Literal, ContractOf).FunctionBody;
-                            var reads = new FunctionsCalled();
-                            reads.Visit(body);
-                            // (nor one that reads a collection through an interface: a value of the whole state)
-                            defined = body != null && !reads.WholeState;
+                            defined = Lowering.Signature(m, c, IsFunction, Literal, ContractOf).FunctionBody != null;
                         }
                         catch (NotTranslated)
                         {
@@ -414,25 +420,84 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>The procedures whose declarations read a collection behind an interface: a function of one is of the whole state.</summary>
         private readonly HashSet<IMethodSymbol> _wholeState = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
 
-        /// <summary>
-        /// Does a function read the whole state: it, or a function it calls, is of its contract alone (no definition says
-        /// what it reads) and names a collection behind an interface?
-        /// </summary>
-        public bool ReadsWholeState(IMethodSymbol m) =>
-            new[] { m.OriginalDefinition }.Concat(_reaches.TryGetValue(m.OriginalDefinition, out var r) ? r : Enumerable.Empty<IMethodSymbol>())
-                .Any(x => _wholeState.Contains(x) && IsFunction(x) && OfContractAlone(x));
+        /// <summary>Some procedure's declaration names a state function: a function of the whole state takes what the kernel has no model of.</summary>
+        private bool _readsHidden;
 
-        private bool OfContractAlone(IMethodSymbol m)
+        /// <summary>A state function, named: a [Pure] member, by its stub, of an object the kernel has no model of (or the property it gets).</summary>
+        private bool StateFunctionNamed(ISymbol s) =>
+            (s is IPropertySymbol p ? p.GetMethod : s as IMethodSymbol) is IMethodSymbol g && ReadsState(g) && ContractOf?.Invoke(g) is Contract { IsStub: true, IsPure: true };
+
+        /// <summary>
+        /// Is a function one of the state, taking every map of it, as Dafny's function that reads the heap takes the
+        /// heap? One whose definition or contract reads the state (a collection behind an interface, a state function);
+        /// one with no definition, to say what it reads, whose declaration names such a collection or function; one an
+        /// override may answer, which reads what any of them might; and one that calls such a function.
+        /// </summary>
+        public bool TakesState(IMethodSymbol m)
         {
-            try
+            if (_takesState == null)
             {
-                return ((IProgramFacts)this).Signature(m).FunctionBody == null;
+                // (asked while they are found, by a signature's lowering: no)
+                if (_findingState)
+                {
+                    return false;
+                }
+                _findingState = true;
+                try
+                {
+                    _takesState = StateFunctions();
+                }
+                finally
+                {
+                    _findingState = false;
+                }
             }
-            catch (NotTranslated)
-            {
-                return true;
-            }
+            return _takesState.Contains(m.OriginalDefinition);
         }
+
+        private HashSet<IMethodSymbol> _takesState;
+        private bool _findingState;
+
+        private HashSet<IMethodSymbol> StateFunctions()
+        {
+            var takes = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+            var calls = new Dictionary<IMethodSymbol, List<IMethodSymbol>>(SymbolEqualityComparer.Default);
+            foreach (var m in _procedures.Where(IsFunction).ToList())
+            {
+                var called = new FunctionsCalled();
+                bool defined = false;
+                try
+                {
+                    var sig = ((IProgramFacts)this).Signature(m);
+                    defined = sig.FunctionBody != null;
+                    foreach (var e in new[] { sig.FunctionBody, sig.ReadsFrame }.Concat(sig.Requires.Select(r => r.Expr)).Concat(sig.Ensures.Select(x => x.Expr)).Where(e => e != null))
+                    {
+                        called.Visit(e);
+                    }
+                }
+                catch (NotTranslated)
+                {
+                }
+                if (Engine.IsOverridable(m) || called.WholeState || !defined && _wholeState.Contains(m))
+                {
+                    takes.Add(m);
+                }
+                // (what a definition calls, it says; without one, what its declaration calls)
+                calls[m] = called.Found.Concat(!defined && _reaches.TryGetValue(m, out var r) ? r : Enumerable.Empty<IMethodSymbol>()).ToList();
+            }
+            for (bool grew = true; grew;)
+            {
+                grew = false;
+                foreach (var (m, callees) in calls)
+                {
+                    grew |= !takes.Contains(m) && callees.Any(takes.Contains) && takes.Add(m);
+                }
+            }
+            return takes;
+        }
+
+        /// <summary>The state's maps a function of it takes, the arrays' aside: every field's and model's (once they are declared).</summary>
+        private List<string> _stateFields;
 
         /// <summary>The fields each procedure's declaration names.</summary>
         private readonly Dictionary<IMethodSymbol, HashSet<ISymbol>> _fieldsRead = new Dictionary<IMethodSymbol, HashSet<ISymbol>>(SymbolEqualityComparer.Default);
@@ -463,7 +528,7 @@ namespace CsVerify.Verifier.Boogie
         private IEnumerable<string> ModelsRead(IMethodSymbol m)
         {
             m = m.OriginalDefinition;
-            var of = Engine.IsOverridable(m) || ReadsWholeState(m) ? _modelsRead.Values.SelectMany(x => x)
+            var of = TakesState(m) ? _modelsRead.Values.SelectMany(x => x).Concat(_readsHidden ? new[] { MapOf(HiddenMap) } : new HeapMap[0])
                 : new[] { m }.Concat(_reaches.TryGetValue(m, out var r) ? r : Enumerable.Empty<IMethodSymbol>()).SelectMany(x => _modelsRead.TryGetValue(x, out var ms) ? ms : Enumerable.Empty<HeapMap>());
             foreach (var model in of.Where(x => x != null))
             {
@@ -477,9 +542,8 @@ namespace CsVerify.Verifier.Boogie
         {
             m = m.OriginalDefinition;
             var all = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
-            // (one an override may answer reads what any of them might: every field the program names; so does one that
-            // reads a collection behind an interface)
-            if (Engine.IsOverridable(m) || ReadsWholeState(m))
+            // (one of the state: every field the program names, until the state's maps are declared)
+            if (TakesState(m))
             {
                 foreach (var f in _fieldsRead.Values)
                 {
@@ -499,6 +563,10 @@ namespace CsVerify.Verifier.Boogie
 
         public List<string> FunctionFields(IMethodSymbol m)
         {
+            if (_stateFields != null && TakesState(m))
+            {
+                return _stateFields;
+            }
             if (_memory == null)
             {
                 Memory();
@@ -524,7 +592,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     Found.Add(callee.OriginalDefinition);
                 }
-                WholeState |= e is KIfc || e is KOp { Op: "$state" };
+                WholeState |= Lowering.WholeStateRead(e);
                 BoxCells |= e is KElem { String: false, Model: null, ArrayType: IArrayTypeSymbol read } && Elements(read) == BoxItems ||
                             e is KMultiset { ArrayType: IArrayTypeSymbol bag } && Elements(bag) == BoxItems;
                 return base.Rebuild(e);
@@ -706,7 +774,8 @@ namespace CsVerify.Verifier.Boogie
 
         KProcedure IProgramFacts.Signature(IMethodSymbol m)
         {
-            if (!IsCollection(m.ContainingType))
+            // (a collection's member, and a state function, as its type is constructed: its contract of that type's values)
+            if (!PerConstruction(m))
             {
                 m = m.OriginalDefinition;
             }
@@ -837,6 +906,7 @@ namespace CsVerify.Verifier.Boogie
             var models = _pending.SelectMany(p => p.Source.Models.Values).Concat(_signatures.Values.SelectMany(s => s.Models.Values)).Concat(_functionModels.Values).Concat(boxes)
                 .GroupBy(m => m.Name).Select(g => g.First()).OrderBy(m => m.Name, StringComparer.Ordinal).ToList();
             _printer.Models(models, _pending.SelectMany(p => p.Source.Pairs).Concat(_signatures.Values.SelectMany(s => s.Pairs)).Distinct().ToList());
+            _stateFields = _printer.StateFields;
             _printer.Declarations(_pending.SelectMany(p => p.Source.Functions).Concat(_signatures.Values.SelectMany(s => s.Functions)).Distinct().OrderBy(x => x, StringComparer.Ordinal),
                 _pending.SelectMany(p => p.Source.Applied).Concat(_signatures.Values.SelectMany(s => s.Applied)));
             _printer.OwnedMaps = fields.Where(IsOwnedField).Select(FieldMap).ToHashSet();
@@ -930,9 +1000,9 @@ namespace CsVerify.Verifier.Boogie
                     {
                         p.Source.AddLocal(KLocal.Of($"s{frame.Id}$root", "[Ref]Ref"));
                     }
-                    foreach (var map in frame.Maps)
+                    if (frame.Maps.Count > 0)
                     {
-                        p.Source.AddLocal(KLocal.Of($"s{frame.Id}{map}", $"[Ref]{TypeOf(FieldType(fields.First(f => FieldMap(f) == map)))}"));
+                        frame.AddOldGlobal(HeapVar);
                     }
                     foreach (var map in frame.Maps)
                     {
@@ -953,15 +1023,21 @@ namespace CsVerify.Verifier.Boogie
                             p.Source.AddLocal(KLocal.Of($"s{frame.Id}{map}", "[Ref][int]" + ElementValue(map)));
                         }
                     }
-                    // (and the globals its postconditions read as they were)
-                    foreach (var g in frame.OldGlobals.Where(g => !p.Source.Locals.Any(l => l.Name == $"s{frame.Id}{g}")).ToList())
+                    // (and the globals its postconditions read as they were: the state's, where they read a function of it)
+                    if (frame.OldState)
                     {
-                        // (an element map, the boxes' where arrays are kept so, a field's)
-                        var raw = IsElementMap(g) || g == BoxItems ? MapOf(g).Type
-                                : fields.FirstOrDefault(f => FieldMap(f) == g) is ISymbol fs ? $"[Ref]{TypeOf(FieldType(fs))}" : null;
-                        if (raw != null)
+                        foreach (var map in ElementTypes.Select(ElementMap).Concat(_stateFields))
                         {
-                            p.Source.AddLocal(KLocal.Of($"s{frame.Id}{g}", raw));
+                            frame.AddOldGlobal(map);
+                        }
+                    }
+                    // (an element map, the boxes' where arrays are kept so, a model's; of the fields, the heap)
+                    foreach (var (name, raw) in frame.OldGlobals.Where(g => IsElementMap(g) || g == BoxItems || g == HeapVar || InHeap(g) || models.Any(x => x.Name == g))
+                                 .Select(g => Kept($"s{frame.Id}", g)).Distinct().ToList())
+                    {
+                        if (!p.Source.Locals.Any(l => l.Name == name))
+                        {
+                            p.Source.AddLocal(KLocal.Of(name, raw));
                         }
                     }
                 }
@@ -970,7 +1046,8 @@ namespace CsVerify.Verifier.Boogie
             foreach (var a in _pending.SelectMany(p => p.Blocks).SelectMany(b => b.Stmts).OfType<MAssert>().Where(a => a.UnlessWritesArrays != null))
             {
                 var cw = writes.TryGetValue(a.UnlessWritesArrays, out var w) || writes.TryGetValue(a.UnlessWritesArrays.OriginalDefinition, out w) ? w : new HashSet<string>();
-                bool arrays = cw.Any(x => IsElementMap(x) || x == BoxItems), writesFields = cw.Any(x => IsObjectMap(x) && !_printer.OwnedMaps.Contains(x));
+                // (what the kernel has no model of is no object's field: no frame is of it, as none is of what a library call changes)
+                bool arrays = cw.Any(x => IsElementMap(x) || x == BoxItems), writesFields = cw.Any(x => IsObjectMap(x) && x != HiddenMap && !_printer.OwnedMaps.Contains(x));
                 // (a callee of the program's that writes only arrays it makes, as the Engine's MayWriteHeap infers it: none of ours)
                 var uw = a.UnlessWritesArrays;
                 if (arrays && uw.DeclaringSyntaxReferences.Length > 0 && KernelTypes.MayWriteHeap != null && !KernelTypes.MayWriteHeap(uw))
@@ -1016,7 +1093,7 @@ namespace CsVerify.Verifier.Boogie
                 foreach (var frame in p.Blocks.SelectMany(b => b.Stmts).OfType<HLoopFrame>())
                 {
                     frame.Allocates |= frame.Calls.Any(c => !(writes.TryGetValue(c.callee, out var cw) || writes.TryGetValue(c.callee.OriginalDefinition, out cw)) || cw.Contains("$Alloc"));
-                    foreach (var (map, type) in _printer.StateMaps.Select(m => (m.Name, m.Type)))
+                    foreach (var (map, type) in _printer.StateMaps.Where(m => m.Kind != MapKind.Heap).Select(m => (m.Name, m.Type)))
                     {
                         if (LoopKeeps(frame, map, procedures, writes, any) is HLoopFrame.Kept kept)
                         {
@@ -1024,6 +1101,28 @@ namespace CsVerify.Verifier.Boogie
                             p.Source.AddLocal(KLocal.Of($"s${frame.Head}{map}", type));
                         }
                     }
+                    // (and of each field in the heap, read in the heap kept on the loop's entry; and of the heap, an
+                    // object's fields all together, Dafny's object granularity: every object but those that some
+                    // field's frame leaves out, where each field the loop writes has a frame)
+                    var whole = new HLoopFrame.Kept { Map = HeapVar, Exact = false };
+                    foreach (var field in _printer.HeapFields)
+                    {
+                        if (LoopKeeps(frame, field, procedures, writes, any) is HLoopFrame.Kept kept)
+                        {
+                            frame.Keeps.Add(kept);
+                            whole?.Objects.AddRange(kept.Objects);
+                            whole?.Sets.AddRange(kept.Sets);
+                            whole?.Delegates.AddRange(kept.Delegates.Where(d => !whole.Delegates.Any(w => w.key == d.key && ((MVar)w.called).Name == ((MVar)d.called).Name)));
+                        } else if (LoopWrites(frame, field, writes))
+                        {
+                            whole = null;
+                        }
+                    }
+                    if (whole != null)
+                    {
+                        frame.Keeps.Add(whole);
+                    }
+                    p.Source.AddLocal(KLocal.Of($"s${frame.Head}$Heap", HeapType));
                     p.Source.AddLocal(KLocal.Of($"s${frame.Head}$Alloc", "[Ref]bool"));
                 }
             }
@@ -1038,10 +1137,6 @@ namespace CsVerify.Verifier.Boogie
                 {
                     classes.Add(p.Source.Method.ContainingType.OriginalDefinition);
                 }
-            }
-            if (_compilationException != null && (exceptions.Count > 0 || throws) || classes.Count > 0)
-            {
-                _printer.ExceptionTypes(exceptions, _compilationException != null && (exceptions.Count > 0 || throws) ? _compilationException : null, classes);
             }
             foreach (var p in _pending)
             {
@@ -1101,6 +1196,12 @@ namespace CsVerify.Verifier.Boogie
             _printer.ClearStarted();
             _printer.Tuples();
             _printer.StaticReadonlyFacts();
+            // (the type table last: with the classes the declarations above said values are instances of)
+            classes.UnionWith(_printer.StaticTypes);
+            if (_compilationException != null && (exceptions.Count > 0 || throws) || classes.Count > 0)
+            {
+                _printer.ExceptionTypes(exceptions, _compilationException != null && (exceptions.Count > 0 || throws) ? _compilationException : null, classes);
+            }
             foreach (var p in _pending.Where(p => p.Source.Result != null && p.Source.Warnings.Count > 0))
             {
                 (_warnings.TryGetValue(p.Source.Result, out var w) ? w : _warnings[p.Source.Result] = new List<VerificationDiagnostic>()).AddRange(p.Source.Warnings);
@@ -1311,7 +1412,7 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         private void OwnArrays()
         {
-            var functions = _pending.Where(p => (p.FunctionBody != null || IsFunction(p.Source.Method) && ReadsNothing(p.Source.Method)) && !p.Source.IsPredicate && OverPredicate(p.Source.Method) == null).ToDictionary(p => p.Source.Method, p => p, (IEqualityComparer<IMethodSymbol>)SymbolEqualityComparer.Default);
+            var functions = _pending.Where(p => (p.FunctionBody != null || IsFunction(p.Source.Method) && ReadsNothing(p.Source.Method)) && !p.Source.IsPredicate && OverPredicate(p.Source.Method) == null && !TakesState(p.Source.Method)).ToDictionary(p => p.Source.Method, p => p, (IEqualityComparer<IMethodSymbol>)SymbolEqualityComparer.Default);
             var own = functions.Keys.ToHashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
             for (bool shrank = true; shrank;)
             {
@@ -1453,6 +1554,11 @@ namespace CsVerify.Verifier.Boogie
         /// frame, said of what the loop doesn't change (so the same at every iteration). Null: the map isn't written
         /// in the loop, or a statement's frame isn't known, or isn't the same at every iteration.
         /// </summary>
+        /// <summary>May a loop's statements write this map: a store to it, a call of what writes it or isn't known, a delegate's call.</summary>
+        private static bool LoopWrites(HLoopFrame frame, string map, Dictionary<IMethodSymbol, HashSet<string>> writes) =>
+            frame.Stores.Any(s => s.map == map) || frame.Invokes.Count > 0 ||
+            frame.Calls.Any(c => !(writes.TryGetValue(c.callee, out var w) || writes.TryGetValue(c.callee.OriginalDefinition, out w)) || w.Contains(map));
+
         private HLoopFrame.Kept LoopKeeps(HLoopFrame frame, string map, Dictionary<IMethodSymbol, HProcedure> procedures,
             Dictionary<IMethodSymbol, HashSet<string>> writes, Dictionary<IMethodSymbol, HashSet<string>> any)
         {
@@ -1583,17 +1689,20 @@ namespace CsVerify.Verifier.Boogie
                         sets[p.Source.Method].UnionWith(_allMaps);
                     }
                 }
-                // (a call that may run an override changes what the member's Spec.Modifies
-                // allows, and without one, anything)
+                // (a call that may run an override not seen changes any map: of its objects' state, what the
+                // member's frame allows, written or default)
                 // (a library member's stub: what it says, unless it may run the program's code)
+                // (a [Pure] stub says it changes nothing, whichever of the library's runs: trusted, like all it says)
                 bool library = p.Source.Method.DeclaringSyntaxReferences.Length == 0 && ContractOf(p.Source.Method) is Contract pc && pc.IsStub;
-                if (Engine.IsOverridable(p.Source.Method) && p.Frame == null && !(library && KernelTypes.RunsUserCode != null && !KernelTypes.RunsUserCode(p.Source.Method)))
+                if (Engine.IsOverridable(p.Source.Method) &&
+                    !(library && (ContractOf(p.Source.Method).IsPure || KernelTypes.RunsUserCode != null && !KernelTypes.RunsUserCode(p.Source.Method))))
                 {
                     sets[p.Source.Method].UnionWith(_allMaps);
                 }
             }
             // (a body not translated: what CsVerify's effects analysis says it writes, which is anything but the fields it doesn't)
-            foreach (var p in _pending.Where(p => p.Source.Opaque))
+            // (a lemma's or a ghost method's call runs nothing: the state after it is the state before it)
+            foreach (var p in _pending.Where(p => p.Source.Opaque && !SpecSymbols.IsGhostMethod(p.Source.Method)))
             {
                 var (written, all) = KernelTypes.FieldEffectsOf?.Invoke(p.Source.Method) ?? (null, true);
                 // (a [Pure] one is a function of the state: it writes no array and makes no object a caller sees, so two
@@ -1604,7 +1713,8 @@ namespace CsVerify.Verifier.Boogie
                     continue;
                 }
                 // (the boxes' map holds arrays' cells too: kept only where the body writes no array a caller had)
-                var kept = all ? new HashSet<string>() : new HashSet<string>(_allMaps.Where(x => IsObjectMap(x) &&
+                // (nor what the kernel has no model of: a library's member, or a body that calls one, may change it)
+                var kept = all ? new HashSet<string>() : new HashSet<string>(_allMaps.Where(x => IsObjectMap(x) && x != HiddenMap &&
                     (x != BoxItems || KernelTypes.MayWriteHeap != null && !KernelTypes.MayWriteHeap(p.Source.Method))));
                 if (!all)
                 {

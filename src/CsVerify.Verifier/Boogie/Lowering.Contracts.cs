@@ -77,6 +77,11 @@ namespace CsVerify.Verifier.Boogie
                 l._p.Frame = l.Spec(contract.Modifies, null);
                 l.LentRoots(contract.Modifies);
             }
+            else
+            {
+                l._p.Frame = FrameOf(contract.Default, m);
+                l._p.FrameIsDefault = l._p.Frame != null;
+            }
             if ((SpecSymbols.IsPredicate(m) || isFunction(m) && !Engine.IsOverridable(m)) && contract.PureBody != null)
             {
                 // (a function whose expression is no specification's is of its contract alone, as its callers see it: its
@@ -108,6 +113,28 @@ namespace CsVerify.Verifier.Boogie
                 _p.Partial = true;
                 _p.AddEnsures(KSpec.Of(new KOp("$domain", body), _contract.Declaration ?? _decl));
             }
+        }
+
+        /// <summary>A read of the whole state: of a collection behind an interface, of a state function.</summary>
+        internal static bool WholeStateRead(KExpr e) => e is KIfc || e is KOp { Op: "$state" } || e is KFnCall { Stub: true, Callee: { } read } && ReadsState(read);
+
+        private sealed class WholeStateReads : KRewriter
+        {
+            public bool Found;
+
+            protected override KExpr Rebuild(KExpr e)
+            {
+                Found |= WholeStateRead(e);
+                return base.Rebuild(e);
+            }
+        }
+
+        /// <summary>Does an expression read the whole state?</summary>
+        internal static bool OfWholeState(KExpr e)
+        {
+            var reads = new WholeStateReads();
+            reads.Visit(e);
+            return reads.Found;
         }
 
         /// <summary>
@@ -212,6 +239,22 @@ namespace CsVerify.Verifier.Boogie
                 }
                 l._p.AddEnsures(KSpec.Of(post, e.Syntax));
             }
+            // (a state function that a modeled collection implements, a set's Contains: where the object is one, its
+            // value is the collection's own member's; as an override's is its base's, in Dafny)
+            if (l.IsStateFunction(l._m) && l.Implemented(l._m) is IMethodSymbol own)
+            {
+                var at = contract.Stub.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax();
+                l._p.AddEnsures(KSpec.Of(
+                    at: at,
+                    expr: Implies(new KOp("$coll", new KVar("this")), Eq(new KVar("result"), new KFnCall
+                    {
+                        Callee = own,
+                        Receiver = new KVar("this"),
+                        Args = l._m.Parameters.Select((x, k) => Compared(new KVar(Local(x)), own.Parameters[k])).ToArray(),
+                        At = at,
+                        Stub = true,
+                    }))));
+            }
             // (a function over a predicate, with its body: its procedure gives its value, of the instance's snapshot, as
             // the body says where it unfolds it; so a call of it in code tells what a specification's use of it reads)
             if (l._m.IsStatic && l._isFunction(l._m) && contract.PureBody != null && contract.Requires.Any(HasAtoms) && l._m.DeclaringSyntaxReferences.Length > 0 &&
@@ -273,7 +316,23 @@ namespace CsVerify.Verifier.Boogie
             {
                 l._p.AddBaseFrame((b.Method, l.Spec(frame, null)));
             }
+            foreach (var (b, frame) in contract.BaseDefaults.Where(x => contract.Modifies != null || x.Frame != contract.Default))
+            {
+                l._p.AddBaseFrame((b.Method, FrameOf(frame, l._m)));
+            }
         }
+
+        /// <summary>
+        /// The frame of a member that gives no Spec.Modifies, where it isn't the one its code is found to have: no
+        /// object, or its own. (An [Owned] class's objects are framed by their views.)
+        /// </summary>
+        private static KExpr FrameOf(FrameDefault frame, IMethodSymbol m) =>
+            m.ContainingType != null && SpecSymbols.IsOwned(m.ContainingType) ? null : frame switch
+            {
+                FrameDefault.Nothing => KLit.NoObjects,
+                FrameDefault.Self => new KOp("set.of", new KVar("this")),
+                _ => null,
+            };
 
         /// <summary>
         /// A virtual member called on this: where this class (or a base of it) overrides it and nothing below may again

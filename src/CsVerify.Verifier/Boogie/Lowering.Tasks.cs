@@ -117,8 +117,10 @@ namespace CsVerify.Verifier.Boogie
             ILocalReferenceOperation tl when _tasks.TryGetValue(tl.Local, out var task) => AwaitedTask(task),
             IInvocationOperation call => AwaitedCall(call, aw),
             IPropertyReferenceOperation { Property.Name: "CompletedTask" } done when done.Property.ContainingType?.ToDisplayString() == "System.Threading.Tasks.Task" => Nothing,
-            // (a task one is given: other code runs meanwhile; what it gives isn't known)
-            IParameterReferenceOperation or ILocalReferenceOperation when IsGivenTask(op.Type) && !(op is ILocalReferenceOperation gl && _tasks.ContainsKey(gl.Local)) =>
+            // (a task one is given, or one of several made on the paths here, await (c ? a : b): other code runs
+            // meanwhile; what it gives isn't known)
+            IParameterReferenceOperation or ILocalReferenceOperation or IFlowCaptureReferenceOperation when IsGivenTask(op.Type) &&
+                !(op is ILocalReferenceOperation gl && _tasks.ContainsKey(gl.Local)) && !(op is IFlowCaptureReferenceOperation gc && _startedCaptures.ContainsKey(gc.Id)) =>
                 new Awaited { Value = Unknown(op, op.Type is INamedTypeSymbol { Arity: 1 } gt ? gt.TypeArguments[0] : null, notNull: false) },
             _ => throw new NotTranslated("an await of " + op.Syntax),
         };
@@ -239,6 +241,7 @@ namespace CsVerify.Verifier.Boogie
                                                     eft.TargetMethod.Name == "DisposeAsync" && eft.Instance != null && IsTransactionType(TrackerReceiverOf(eft.Instance)?.Type) ||
                                                     eft.TargetMethod.Name == "CreateDbContextAsync" && eft.Instance != null && IsEfFactory(Unconverted(eft.Instance).Type)) &&
                                                    (EfAsyncTwin(eft.TargetMethod) == null || eft.TargetMethod.Name.StartsWith("Execute")):
+                    SavedBeforeTheAwait(eft);
                     return new Awaited
                     {
                         ThrowsAlready = true,

@@ -80,9 +80,7 @@ namespace CsVerify.Verifier.Boogie
         private (bool, KExpr) IfcCall(IInvocationOperation call)
         {
             var m = call.TargetMethod;
-            // (a set's Contains through its interface: a HashSet's where it is one)
-            bool set = IsSetInterface(m.ContainingType) && m.Name == "Contains" && m.Parameters.Length == 1;
-            if (call.Instance == null || !(set || IsListInterface(m.ContainingType) && m.Name is "Add" or "Insert" or "Remove" or "RemoveAt" or "Clear"))
+            if (call.Instance == null || !(IsListInterface(m.ContainingType) && m.Name is "Add" or "Insert" or "Remove" or "RemoveAt" or "Clear"))
             {
                 return (false, null);
             }
@@ -93,11 +91,11 @@ namespace CsVerify.Verifier.Boogie
                 return (false, null);
             }
             // (the program's own implementations: a call through the interface runs its code)
-            if ((set ? new[] { "ISet", "IReadOnlySet" } : new[] { "IList", "ICollection" }).Any(n => KernelTypes.Compilation.GetTypeByMetadataName($"System.Collections.Generic.{n}`1") is INamedTypeSymbol d && ImplementedHere(d)))
+            if (new[] { "IList", "ICollection" }.Any(n => KernelTypes.Compilation.GetTypeByMetadataName($"System.Collections.Generic.{n}`1") is INamedTypeSymbol d && ImplementedHere(d)))
             {
                 return (false, null);
             }
-            var list = KernelTypes.Compilation.GetTypeByMetadataName(set ? "System.Collections.Generic.HashSet`1" : "System.Collections.Generic.List`1").Construct(element);
+            var list = KernelTypes.Compilation.GetTypeByMetadataName("System.Collections.Generic.List`1").Construct(element);
             if (!IsCollection(list))
             {
                 return (false, null);
@@ -112,8 +110,8 @@ namespace CsVerify.Verifier.Boogie
             Emit(KCheck.Of(NotNull(receiver), "CSV1013", call.Instance.Syntax, $"'{call.Instance.Syntax}' might be null in '{call.Syntax}'"));
             KExpr value = null;
             string result = m.ReturnsVoid ? null : Declare("t$" + _temps++, m.ReturnType);
-            // (an array: its size is fixed; no array is a set)
-            var isArray = If(set ? KLit.False : new KOp("$arr", receiver));
+            // (an array: its size is fixed)
+            var isArray = If(new KOp("$arr", receiver));
             FixedSize();
             Else(isArray);
             // (a List: its own member)

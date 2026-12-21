@@ -79,7 +79,8 @@ namespace CsVerify.Verifier
 
         /// <summary>
         /// Is the task awaited where it is made (through ConfigureAwait and parentheses), or returned by a method that
-        /// isn't async (whose caller then has it)?
+        /// isn't async (whose caller then has it)? An arm of a conditional or of a switch expression is the value of
+        /// the whole, of which only one arm runs: awaited or returned as that is.
         /// </summary>
         private bool AwaitedAtOnce(ExpressionSyntax call)
         {
@@ -87,9 +88,15 @@ namespace CsVerify.Verifier
             while (true)
             {
                 var p = n.Parent;
-                if (p is ParenthesizedExpressionSyntax)
+                if (p is ParenthesizedExpressionSyntax || p is PostfixUnaryExpressionSyntax bang && bang.IsKind(SyntaxKind.SuppressNullableWarningExpression) ||
+                    p is ConditionalExpressionSyntax either && (either.WhenTrue == n || either.WhenFalse == n))
                 {
                     n = p;
+                    continue;
+                }
+                if (p is SwitchExpressionArmSyntax arm && arm.Expression == n && arm.Parent is SwitchExpressionSyntax)
+                {
+                    n = arm.Parent;
                     continue;
                 }
                 if (p is MemberAccessExpressionSyntax ma && ma.Name.Identifier.Text == "ConfigureAwait" && ma.Parent is InvocationExpressionSyntax ca)

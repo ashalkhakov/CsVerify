@@ -60,29 +60,21 @@ namespace CsVerify.Verifier.Boogie
         }
 
         /// <summary>
-        /// a ± b of a DateTime's or a TimeSpan's own operator, or of the method the operator is (d.Add(t), d.Subtract(t),
-        /// d.AddTicks(n): SpecSymbols.IsTickArithmetic); null where e is none.
+        /// The method a DateTime's or a TimeSpan's own + or - is (d.Add(t), d.Subtract(t), d.AddTicks(n):
+        /// SpecSymbols.IsTickArithmetic), as the operator; null where e is none.
         /// </summary>
-        private KExpr TimeArith(IOperation e, LowerMode mode)
+        private KExpr TimeArith(IOperation e, LowerMode mode) =>
+            e is IInvocationOperation { Instance: { } receiver } call && SpecSymbols.IsTickArithmetic(call.TargetMethod)
+                ? TimeArith(receiver, call.Arguments[0].Value, call.TargetMethod.Name != "Subtract", e.Type, mode) : null;
+
+        /// <summary>left ± right, of the type given: the ticks', in their range.</summary>
+        private KExpr TimeArith(IOperation left, IOperation right, bool add, ITypeSymbol type, LowerMode mode)
         {
-            IOperation left, right;
-            bool add;
-            switch (e)
-            {
-                case IBinaryOperation { OperatorMethod: { } m } b when OpaqueOperator(m) && IsOpaqueTicks(b.Type) && b.OperatorKind is BinaryOperatorKind.Add or BinaryOperatorKind.Subtract:
-                    (left, right, add) = (b.LeftOperand, b.RightOperand, b.OperatorKind == BinaryOperatorKind.Add);
-                    break;
-                case IInvocationOperation { Instance: { } receiver } call when SpecSymbols.IsTickArithmetic(call.TargetMethod):
-                    (left, right, add) = (receiver, call.Arguments[0].Value, call.TargetMethod.Name != "Subtract");
-                    break;
-                default:
-                    return null;
-            }
             var (l, r) = mode.InSpec ? (Lower(left, mode), Lower(right, mode)) : Operands(left, right) is var v ? (v[0], v[1]) : default;
             var ticks = new KOp(add ? "+" : "-", l, r);
             if (!mode.InSpec && _cfgBlock != null)
             {
-                var dateTime = e.Type.ToDisplayString() == "System.DateTime";
+                var dateTime = type.ToDisplayString() == "System.DateTime";
                 var (lo, hi) = dateTime ? (BigInteger.Zero, MaxTicks) : (new BigInteger(long.MinValue), new BigInteger(long.MaxValue));
                 var fits = AndAlso(Le(Number(lo), ticks), Le(ticks, Number(hi)));
                 if (ThrowTarget(_cfgBlock.EnclosingRegion) is string to)

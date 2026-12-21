@@ -371,6 +371,8 @@ namespace CsVerify.Verifier.Boogie
         public bool Fields;
         /// <summary>The globals the callee's postconditions read as they were (old): snapshotted before the call.</summary>
         public HashSet<string> OldGlobals = new HashSet<string>();
+        /// <summary>They read a function of the state as it was: every map of the state is one of those.</summary>
+        public bool OldState;
 
         /// <summary>This frame after its call returns (of callee, the method that ran): what it kept, given back.</summary>
         public MCallFrame AfterCall(IMethodSymbol callee) => new MCallFrame

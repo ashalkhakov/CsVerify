@@ -63,7 +63,9 @@ is assumed, never in what is reported.
 - **A10. Nullable element types.** Where C#'s nullable analysis says a value isn't null but doesn't check it, it is
   assumed: a struct's field of a non-nullable reference type (not so in `default(S)`), and an element of a collection
   or sequence (a list interface, `IEnumerable<T>`, `List<T>`) of a non-nullable reference type. An array's elements
-  are what the heap says, nulls included (`new string[n]` is all nulls): only a precondition says otherwise.
+  are what the heap says, nulls included (`new string[n]` is all nulls): only a precondition says otherwise. A query
+  assumes it of its source's elements, not of what a lambda is given: a lambda over an array is checked with elements
+  that may be null.
 - **A11. Sequences from code that isn't verified.** A method reads a sequence it is handed (an `IEnumerable<T>`, a
   list interface) as a value: enumerating it writes nothing. For every sequence the verified program makes this is
   checked where it is made (CSV1037: a query whose lambda writes, an iterator that writes and an object whose

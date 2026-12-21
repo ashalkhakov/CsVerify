@@ -6,6 +6,7 @@ Run-time integers are C#'s, and specifications are mathematics, as with ACSL's `
 - **Default context.** C# silently wraps, which is almost always a bug, so overflow is a proof obligation (CSV1010) for `+ - *`, `++`, compound assignment, unary minus and explicit narrowing casts.
 - **`unchecked(...)` or an `unchecked { }` block.** The wrap-around is modelled exactly, as modular arithmetic: `unchecked(int.MaxValue + 1) == int.MinValue` is provable. Use it for code that means it, such as hashing.
 - **`checked(...)`, `checked { }`, or a project with `CheckForOverflowUnderflow`.** Overflow throws, so ordinary code goes on only if it didn't, and may assume so. That's partial correctness: `checked(sum + a[i])` is the honest "throws if the sum leaves `int`". `Math.Abs(MinValue)` and `MinValue / -1` throw in .NET even when unchecked, and are treated the same way.
+- **Compound assignment.** `x op= y` assigns `x op y`, whatever the operator is (C# 12.21.4): `changed |= Step()` on `bool` always runs `Step()`, as `|` does and `||` doesn't; `s += n` is the string's `+`; `total += price` is your own operator, called under its contract; `b += 1` on a `byte` is `b = (byte)(b + 1)`. As an expression it is the value assigned.
 - **Proofs.** A `[Pure]` function or lemma may not throw, so there `checked` is no excuse and the bound must be proved.
 - **Specifications and ghost code are mathematical:** `Spec.*` arguments, `Ghost.Of(...)` arguments, and lemma and `[GhostFunction]` bodies. So the usual pattern is ACSL's:
   - definitions used only in specifications are `[GhostFunction]` (`Fact`, `Sum`, `Accumulate`, `Length`, `Bh`), mathematical and unbounded;
@@ -430,8 +431,9 @@ C#'s nullable reference types are only warnings, and deliberately unsound ones: 
   (`int?  x = 3`) and unwrap it. An explicit unwrap, `(int)x` or `x.Value`, of one with no value is reported (CSV1013),
   since it throws. `HasValue`, `GetValueOrDefault`, `x == null`, `x ?? d`, and patterns (`x is int v`, `x is > 0`)
   read it. Lifted operators work as C# defines them: `x + y` has no value if either has none, `x < y` is false then, and
-  `x == y` is true when neither has a value. `bool?` `&`/`|` and floating-point comparisons are unknown values, with a
-  warning.
+  `x == y` is true when neither has a value. `bool?`'s `&`, `|` and `^` are C#'s three-valued ones: `false & null` is
+  `false`, `true | null` is `true`, and otherwise the result has no value if either operand has none. A nullable
+  `float` or `double` is outside the subset.
 
 **Why it might be null.** A failed null check says where the value came from, as far as the verifier knows:
 

@@ -29,6 +29,27 @@ namespace CsVerify.Verifier.Boogie
             return (bits[3] < 0 ? -m : m) * BigInteger.Pow(10, 28 - scale);
         }
 
+        /// <summary>A binary operator of two decimals, in code or in a specification.</summary>
+        private KExpr DecimalBinary(Operator b, LowerMode mode)
+        {
+            var (l, r) = mode.InSpec ? (Lower(b.LeftOperand, mode), Lower(b.RightOperand, mode)) : (Operands(b.LeftOperand, b.RightOperand) is var v ? (v[0], v[1]) : default);
+            return b.OperatorKind switch
+            {
+                BinaryOperatorKind.Add => DecimalArith("+", l, r, b.Type, b.Syntax, mode.InSpec),
+                BinaryOperatorKind.Subtract => DecimalArith("-", l, r, b.Type, b.Syntax, mode.InSpec),
+                BinaryOperatorKind.Multiply => DecimalArith("*", l, r, b.Type, b.Syntax, mode.InSpec),
+                BinaryOperatorKind.Divide => DecimalArith("/", l, r, b.Type, b.Syntax, mode.InSpec),
+                BinaryOperatorKind.Remainder => DecimalArith("%", l, r, b.Type, b.Syntax, mode.InSpec),
+                BinaryOperatorKind.Equals => Eq(l, r),
+                BinaryOperatorKind.NotEquals => Ne(l, r),
+                BinaryOperatorKind.LessThan => Lt(l, r),
+                BinaryOperatorKind.LessThanOrEqual => Le(l, r),
+                BinaryOperatorKind.GreaterThan => Gt(l, r),
+                BinaryOperatorKind.GreaterThanOrEqual => Ge(l, r),
+                _ => throw new NotTranslated("decimal " + b.OperatorKind),
+            };
+        }
+
         /// <summary>A decimal operation, in code or in a specification; null where e is none.</summary>
         private KExpr DecimalExpr(IOperation e, LowerMode mode)
         {
@@ -41,25 +62,6 @@ namespace CsVerify.Verifier.Boogie
                 // (an integer as a decimal: exact)
                 case IConversionOperation c when IsDecimal(c.Type) && IsIntegral(c.Operand.Type):
                     return new KOp("*", Lower(c.Operand, mode), Number(DecimalOne));
-                case IBinaryOperation b when IsDecimal(b.LeftOperand.Type) && IsDecimal(b.RightOperand.Type):
-                {
-                    var (l, r) = mode.InSpec ? (Lower(b.LeftOperand, mode), Lower(b.RightOperand, mode)) : (Operands(b.LeftOperand, b.RightOperand) is var v ? (v[0], v[1]) : default);
-                    return b.OperatorKind switch
-                    {
-                        BinaryOperatorKind.Add => DecimalArith("+", l, r, b.Type, b.Syntax, mode.InSpec),
-                        BinaryOperatorKind.Subtract => DecimalArith("-", l, r, b.Type, b.Syntax, mode.InSpec),
-                        BinaryOperatorKind.Multiply => DecimalArith("*", l, r, b.Type, b.Syntax, mode.InSpec),
-                        BinaryOperatorKind.Divide => DecimalArith("/", l, r, b.Type, b.Syntax, mode.InSpec),
-                        BinaryOperatorKind.Remainder => DecimalArith("%", l, r, b.Type, b.Syntax, mode.InSpec),
-                        BinaryOperatorKind.Equals => Eq(l, r),
-                        BinaryOperatorKind.NotEquals => Ne(l, r),
-                        BinaryOperatorKind.LessThan => Lt(l, r),
-                        BinaryOperatorKind.LessThanOrEqual => Le(l, r),
-                        BinaryOperatorKind.GreaterThan => Gt(l, r),
-                        BinaryOperatorKind.GreaterThanOrEqual => Ge(l, r),
-                        _ => throw new NotTranslated("decimal " + b.OperatorKind),
-                    };
-                }
                 case IUnaryOperation u when IsDecimal(u.Type) && u.OperatorKind == UnaryOperatorKind.Minus:
                     return Minus(KLit.Zero, Lower(u.Operand, mode));
                 case IUnaryOperation u when IsDecimal(u.Type) && u.OperatorKind == UnaryOperatorKind.Plus:

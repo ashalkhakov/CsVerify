@@ -22,7 +22,7 @@ An **object invariant** is a `[Pure]` parameterless `bool` method marked `[Invar
 
 **Heap fields.** An instance field or auto-property of a class in the sources is a map from object to value, and so is a mutable static field (a field of one statics object, which no reference aliases):
 - **Reads, writes and aliasing.** `o.F` reads the map and `o.F = v` updates it, so two references to the same object see each other's writes, and different objects don't.
-- **Calls.** A call forgets only the fields its callee, or anything it reaches, may write: an inferred frame condition per field. A virtual or interface call forgets only what its declared member's `Spec.Modifies` allows, which every override is checked against. Without one, any field may have changed, as after a library call that can run user code (see [Calls are modular](how-it-works.md#layer-2-the-verifier-z3-separate-process)). Building a data value writes nothing.
+- **Calls.** A call forgets only the fields its callee, or anything it reaches, may write: an inferred frame condition per field. A virtual or interface call forgets only what its declared member's `Spec.Modifies` allows, which every override is checked against. Without one it changes nothing, as Dafny's method with no `modifies` clause (see Frames, under [Object-oriented code](#object-oriented-code)). Building a data value writes nothing.
 - **Loops** forget only the fields they write.
 - **`[Pure]` functions** take the field maps they read as arguments, so their value is never stale after a write. The same goes for arrays: a function that reads array elements only through its own array parameters depends on those arrays' contents, so writing another array leaves it as it was. A function that reaches arrays any other way (through a field, say) depends on the whole array heap.
 - **Constructors.**
@@ -136,6 +136,24 @@ Verification is modular, with behavioural subtyping (Liskov), as in Dafny, Spec#
   - **Preconditions:** it may require less, not more (CSV1018). If it weakens the precondition, the inherited postconditions are promised only where the base's precondition held.
   - **Postconditions:** it may promise more.
   - **Frames:** its `Spec.Modifies` must lie within the base's (CSV1018).
+  - **No `Spec.Modifies` is "changes nothing"**, for a member of the program's whose body a call doesn't choose: an interface's, an abstract one, a virtual one or an override that may be overridden again. This is Dafny's default. A call of it keeps everything the caller knew of its objects, and each body that may answer the call inherits the empty frame and is held to it (CSV1017 where it writes a field of an object it didn't make, or calls what may). A member that changes its object says so, in the contract class for an interface's or an abstract one:
+
+    ```csharp
+    public interface ICounter { void Bump(); }
+
+    [ContractClassFor(typeof(ICounter))]
+    internal abstract class CounterContract : ICounter
+    {
+        public void Bump() { Spec.Modifies(ObjSet.Of(this)); }
+    }
+    ```
+
+    - A setter (and an event's `add` and `remove`) stands for a field's write: without `Spec.Modifies` its frame is its own object, so an auto-property implements an interface's `{ get; set; }` as it is.
+    - A method that isn't virtual and implements no member of the program's keeps the frame its code is found to have.
+    - A member of a library's (`IDisposable.Dispose`, an override of `ToString`) has the contract its stub gives it; an implementation of one is framed by its code, as before.
+    - `[Pure]` and `[Trusted]` members, and `[Owned]` classes (framed by their views), are as before.
+    - What an operation of Entity Framework's writes isn't in this frame: what a context tracks, and the columns the database gives a row it saves (generated keys, row versions). A member behind an interface may save or track, for all its caller knows ([Entity Framework](entity-framework.md)).
+    - Types tell references apart where C# says they can't be one object: two unrelated classes, and a sealed class and an interface it doesn't implement. After `s.Step()` with `Spec.Modifies(ObjSet.Of(this))`, a `Cell k` of a sealed class that isn't an `IStep` is as it was. An open class (a subclass may implement the interface) or one that implements it needs `(object)s != k`.
 - **Contracts of delegates.** A delegate type of the program gets one the same way, from a contract class whose `Invoke` has the delegate's parameters:
 
   ```csharp
@@ -158,20 +176,53 @@ Verification is modular, with behavioural subtyping (Liskov), as in Dafny, Spec#
   - **Overrides are queries too.** An override of a `[Pure]` member is `[Pure]` itself, and the analyzer checks its body.
   - **Postconditions.** An override's extra postconditions hold for instances of its class.
   - **Bodies.** Its body defines the query only where it is the one that runs, a `sealed` override, for instances of its class. So after `Shape s = new Square(3)`, `s.Area() == 9` is provable.
+  - **In code.** A call of a query through its object has the query's value: after `var v = rule.Allows(x);`, `v == rule.Allows(x)` holds in a specification until something the query reads is written. `base.Area()` runs the base's body, and is known by its contract.
+  - **What it reads.** A query an override may answer is a function of the whole state, since an override may read anything, a collection behind an interface included (`InterfaceTests.AVirtualPureMember_IsOneFunctionOfTheState_WhateverItsOverridesRead`).
 - **Dynamic types.**
-  - **What is known.** A value of a static type is an instance of it and its supertypes, and an object made by `new C()` is exactly a `C`.
-  - **Disjointness.** Unrelated classes share no instances (single inheritance), and neither do a sealed class and anything not above it.
+  - **What is known.** A value of a static type is an instance of it and its supertypes, and an object made by `new C()` is exactly a `C`. It is known of `this`, every parameter, local and result, and of a field and an array's element where code reads them (as Dafny knows the type of each), and at a test, a cast, and a conversion to a base type (`Rule r = positive;`), so a query read through `r` is the sealed class's. Not of a string, nor of what a collection holds, nor of a field read only in a specification.
+  - **Disjointness.** Unrelated classes share no instances (single inheritance), and neither do a sealed class and anything not above it: an object of a sealed class is none of an interface the class doesn't implement.
   - **Tests and casts.** `is`, `as`, patterns and casts use this. A downcast is assumed in ordinary code (a failed cast throws) and must be proved in proofs (CSV1011).
   - **Generics.** Generic types are not modelled.
 - **Constructors.** `base(...)` and `this(...)` are checked calls on the object being built: preconditions checked, postconditions assumed. Field initializers run before `base(...)`, and not with `this(...)`.
 - **Tuples and anonymous objects.** Their members of a non-nullable reference type aren't null where one is a parameter (a lambda's over a `List<(long Row, MemberId Id)>` too); a call given a tuple that might hold null there is CSV1014.
 - **Readonly arrays.** A `readonly` instance field of a class that only its initializer sets, to an array whose length it says (`new T[n]`, an array initializer, a collection expression of elements, a string literal's `ToCharArray()`), is that long in every built object: `digits.Length == 10` after `readonly char[] digits = "0123456789".ToCharArray()`.
 - **Properties with code** are methods. A getter or setter with a body is verified and called with its contract, and so is an abstract, virtual or interface accessor. A `[Pure]` property is a function usable in specifications.
-- **Invariants of immutable classes.** In a class whose instance fields are all `readonly`, an `[Invariant]`:
-  - is proved where each constructor returns, and assumed wherever fields are read;
+- **Invariants of immutable classes.** In a class whose instance fields, its own and its bases', are all `readonly` or auto-properties without a setter (a sealed record that is no data type too), an `[Invariant]`:
+  - is proved where the object has been built (CSV1015), and assumed wherever fields are read. A constructor proves it where it returns. A constructor nobody wrote has no body to prove it, so each `new C()` does. Where an initializer sets `init` members after the constructor (`new C { X = 1 }`, `c with { X = 1 }`), it is proved once the initializer has run, and a class with a `required` member, which only an initializer sets, is proved only there;
   - may not be relied on early: `this` may not escape a constructor before the invariant holds, nor may the constructor write a field after it has (CSV1015).
 
-An `[Invariant]` on a mutable class gets a warning and is not used. Use the immutable, `[Owned]` or Dafny `Valid()` style for those.
+An `[Invariant]` on a mutable class is the contract of **trusted code** about that class, the code whose body the verifier doesn't check:
+
+- **out of trusted code** it is assumed: of what a `[Trusted]` method returns (its result, its `ref` and `out` arguments, the object a `[Trusted]` constructor built), and of a row an Entity Framework query reads from the database ([An entity's invariant](entity-framework.md#an-entitys-invariant));
+- **into trusted code** it is proved (CSV1015): of the object a `[Trusted]` method is called on or given, and of every entity a `SaveChanges` writes;
+- **in the program's own code** nothing is assumed of it, and nothing proved. A method that needs it says so, `Spec.Requires(Valid())`, and one that keeps it says `Spec.Ensures(Valid())`: Dafny's `Valid()`.
+
+So a class gets "assumed where it is loaded, proved where it is saved" by marking its loader and its saver `[Trusted]` (the methods, or their class):
+
+```csharp
+public sealed class Ticket
+{
+    public string? Holder { get; private set; }
+    public int Seat { get; private set; }
+
+    [Invariant, Pure] public bool Valid() => (Holder == null) == (Seat == 0);
+
+    public void Free() { Spec.Requires(Valid()); Spec.Ensures(Valid()); Holder = null; Seat = 0; }
+}
+
+[Trusted]
+public sealed class Booth
+{
+    public Ticket Load(int id) => ...;      // what it gives is valid
+    public void Save(Ticket t) => ...;      // what it is given is proved valid
+}
+
+var t = booth.Load(id);
+t.Free();           // its precondition, from the load
+booth.Save(t);      // CSV1015 if t might not be valid here
+```
+
+What a `[Trusted]` method hands back is taken to be valid whatever it is, an object the program gave it earlier too: that is its author's promise, as any contract of a `[Trusted]` method is. A library's collection is not trusted code in this sense (a list gives back the object it was given, as it is now). The invariant is a `[Pure]` `bool` method of the object with no parameters; an `[Invariant]` that isn't one gets a warning and is not used. Across an `await`, what is known of an object other code may reach is forgotten, a valid object's validity with it.
 
 **Dafny-style objects (dynamic frames).** For ordinary mutable classes, Dafny's `Valid()`/`Repr` idiom is available:
 - **The pieces.** An object keeps a ghost set of the objects it is made of, `Ghost<ObjSet> Repr`, which is erased like every ghost. `ObjSet` has `Empty`, `Of`, `Add`, `Union`, `Contains`, `IsSubsetOf` and `IsDisjointFrom`. A ghost `[GhostFunction] bool Valid()` states the object's invariant over `Repr`.

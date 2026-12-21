@@ -185,6 +185,7 @@ namespace Wrong
                 string make = type switch
                 {
                     "System.Collections.Generic.IEnumerable<int>" => "In.Ints(r)",
+                    "System.Collections.IEnumerable" => "In.Objects(r)",
                     "System.Collections.Generic.IEnumerable<long>" => "In.Longs(r)",
                     "System.Collections.Generic.IEnumerable<double>" => "In.Doubles(r)",
                     "System.Collections.Generic.IEnumerable<decimal>" => "In.Decimals(r)",
@@ -350,6 +351,14 @@ namespace CsVerify.Conformance
             for (int i = 0; i < a.Length; i++)
                 a[i] = r.Next(12) == 0 ? new[] { int.MaxValue, int.MinValue, int.MaxValue - 1 }[r.Next(3)] : Small(r);
             return r.Next(2) == 0 ? (IEnumerable<int>)a : a.ToList();
+        }
+
+        // a sequence that doesn't say its elements' type: ints, and (one time in two) other things among them
+        public static System.Collections.IEnumerable Objects(Random r)
+        {
+            bool mixed = r.Next(2) == 0;
+            var a = Ints(r).Select(x => !mixed ? x : r.Next(4) switch { 0 => (object)null, 1 => ""s"" + x, 2 => (long)x, _ => x }).ToList();
+            return r.Next(2) == 0 ? a : (System.Collections.IEnumerable)a.ToArray();
         }
 
         public static IEnumerable<long> Longs(Random r) => Ints(r).Select(x => r.Next(10) == 0 ? long.MaxValue : (long)x).ToList();

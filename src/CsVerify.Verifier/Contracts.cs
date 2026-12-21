@@ -29,6 +29,13 @@ namespace CsVerify.Verifier
         };
     }
 
+    /// <summary>
+    /// The frame of a member that gives no Spec.Modifies. Inferred: what the effects analysis finds its code writes.
+    /// Of a member whose body a call doesn't choose (an interface's, an abstract or a virtual one), as Dafny's of a
+    /// method with no modifies clause: Nothing; a setter's, which stands for a field's write, Self (its object).
+    /// </summary>
+    public enum FrameDefault { Inferred, Nothing, Self }
+
     /// <summary>A method's contract, read from the Spec.* statements at the top level of its body.</summary>
     public sealed class Contract
     {
@@ -49,6 +56,9 @@ namespace CsVerify.Verifier
         public readonly List<Contract> Bases = new List<Contract>();
         /// <summary>The frames (Spec.Modifies) of the members it overrides: its own frame must lie within each.</summary>
         public readonly List<(Contract Base, IOperation Frame)> BaseModifies = new List<(Contract, IOperation)>();
+        /// <summary>Its frame where it gives no Spec.Modifies and inherits none; and the default frames of the members it overrides.</summary>
+        public FrameDefault Default;
+        public readonly List<(Contract Base, FrameDefault Frame)> BaseDefaults = new List<(Contract, FrameDefault)>();
         /// <summary>Methods whose parameters stand for this one's in the specifications (a contract class's method, bases).</summary>
         public readonly List<IMethodSymbol> Aliases = new List<IMethodSymbol>();
         /// <summary>The preconditions that code evaluated before (a filter a LINQ lambda comes after): where one held, it was defined.</summary>
@@ -358,8 +368,17 @@ namespace CsVerify.Verifier
                 {
                     BaseModifies.Add((b, b.Modifies));
                 }
+                else if (b.Default != FrameDefault.Inferred)
+                {
+                    BaseDefaults.Add((b, b.Default));
+                }
                 Modifies ??= b.Modifies;
                 Reads ??= b.Reads;
+            }
+            // (with no frame said, here or above: the least of the bases' defaults, which is within each)
+            if (Modifies == null && BaseDefaults.Count > 0)
+            {
+                Default = BaseDefaults.Min(x => x.Frame);
             }
         }
 

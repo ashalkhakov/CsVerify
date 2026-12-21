@@ -556,6 +556,58 @@ public static class Codes
         }
 
         [Fact]
+        public void ANullableValueBoxed_IsNullOrItsValuesBox()
+        {
+            // (#152: a nullable enum as an exception's object argument; boxed, it is null where it has no value)
+            var r = Harness.Verify(@"public enum Standing { Open, Closed }
+public static class Boxing
+{
+    public static int Rank(Standing? standing) => standing switch
+    {
+        null => 0,
+        Standing.Open => 1,
+        Standing.Closed => 2,
+        _ => throw new ArgumentOutOfRangeException(nameof(standing), standing, ""Not a standing.""),
+    };
+    public static void OfNone() { int? n = null; object? o = n; Spec.Assert(o == null); }
+    public static void OfSome() { int? n = 7; object? o = n; Spec.Assert(o != null); var same = o is 7; Spec.Assert(same); }
+    public static void Unknown(int? n) { object? o = n; Spec.Assert(o != null); }
+}");
+            Verifies(r, "Rank", "OfNone", "OfSome");
+            Fails(r, "CSV1004", "Unknown");
+        }
+
+        [Fact]
+        public void AListsElement_InAQuantifierCodeEvaluates()
+        {
+            // (#152: a predicate over an object's list, as a ghost function's body: each xs[i] within the list)
+            var r = Harness.Verify(@"using System.Collections.Generic; using System.Linq;
+public sealed class Jar { public bool Sealed { get; set; } }
+public sealed class Shelf
+{
+    public List<int> Weights { get; } = new List<int>();
+    public List<Jar> Jars { get; } = new List<Jar>();
+    [GhostFunction] public bool OneSealed() => Spec.Forall(0, Jars.Count, i => Spec.Forall(0, Jars.Count, j => i == j || !Jars[i].Sealed || !Jars[j].Sealed));
+    public Jar? TheSealed()
+    {
+        Spec.Requires(OneSealed());
+        return Jars.SingleOrDefault(x => x.Sealed);
+    }
+    [GhostFunction] public bool AllLight() => Spec.Forall(0, Weights.Count, i => Weights[i] < 10);
+    [GhostFunction] public bool NoTwoAlike() => Spec.Forall(0, Weights.Count, i => Spec.Forall(0, Weights.Count, j => i == j || Weights[i] != Weights[j]));
+    [GhostFunction] public bool OneTooMany() => Spec.Forall(0, Weights.Count + 1, i => Weights[i] < 10);
+    public int Heaviest()
+    {
+        Spec.Requires(AllLight() && Weights.Count > 0);
+        Spec.Ensures(Spec.Result<int>() < 10);
+        return Weights[0];
+    }
+}");
+            Verifies(r, "AllLight", "NoTwoAlike", "Heaviest", "OneSealed", "TheSealed");
+            Fails(r, "CSV1003", "OneTooMany");
+        }
+
+        [Fact]
         public void AReadOnlyDictionarysValues_AreASequenceNotKnown()
         {
             // (#143 D2: IReadOnlyDictionary's Keys and Values as a LINQ source)

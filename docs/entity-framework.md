@@ -63,8 +63,11 @@ A filter that a column isn't a value (`[State] <> 'Done'`, `[Code] <> ''`, `[Mad
 leaves the index a key among the rows that don't hold that value there. It counts for a query whose rows are all of
 those: one that says `x.State != JobState.Done`, or that fixes the column to a value that isn't it, which is proved
 where the query is (`x.State == state` under `state != JobState.Done`; `x.Made == made` after `made.Value` was checked
-not empty). The value is read from EF's model as a value of the property's type: what the property's converter reads
-the filter's literal as (an enum's member, a number, the empty string, a value type's default, null), and no value
+not empty). A filter that a column is a value (`[IsCurrent] = 1`, `[Phase] = 'Signed'`) leaves it a key among the
+rows that hold that value there: it counts for a query that fixes the column to it (`x.IsCurrent`, `x.IsCurrent ==
+true`, `x.Phase == Phase.Signed`, `x.Phase == phase` under `phase == Phase.Signed`), not for one that only says what
+the column isn't. The value is read from EF's model as a value of the property's type: what the property's converter reads
+the filter's literal as (an enum's member, a number, a `bool`, the empty string, a value type's default, null), and no value
 where the converter throws on it, as one that validates does on `''`. A converter's two directions are taken to be
 each other's inverse, as EF takes them where it compares a column to a value. A literal the converter reads as some
 other value leaves the index out.
@@ -182,7 +185,7 @@ query keeps, isn't said.
   empty where its initializer is an empty list (`= new List<Order>()`), null where there is none;
 - an included reference is the row its foreign key names, and not null when the key can't be null; an included
   `List` (or `IList`, or another collection interface whose initializer makes a `List`) or `HashSet` holds only rows
-  whose foreign key is this row's key. Each passes its type's query filters, unless the query ignores them. So does each level an
+  whose foreign key is this row's key, no two of them alike by a key of their type (below). Each passes its type's query filters, unless the query ignores them. So does each level an
   `Include` path loads (`Include(o => o.Lines).ThenInclude(l => l.Product)`). Foreign keys are read as EF finds them:
   `HasOne(...).WithMany(...).HasForeignKey(...)` (or from `HasMany`), `[ForeignKey]`, or EF's convention (`CustomerId`
   for a navigation `Customer` to a key `Id`; the principal's name and its key's, for a collection with no navigation
@@ -192,6 +195,36 @@ query keeps, isn't said.
   another (the order an included collection holds has its `Customer`);
 - an `Include` by name, or a filtered one (`Include(c => c.Orders.Where(...))`), says nothing of navigations, nor does
   `AsNoTrackingWithIdentityResolution()`, whose navigations EF fixes up from the other rows it loads.
+
+**An included collection's keys.** The rows an `Include` loads into a collection are rows of one table, read at
+once, so they meet its keys: no two hold the same key, the same alternate key, or the same columns of a unique index
+(where those aren't null), a filtered one's among the rows its filter keeps. They share the foreign key, so an index
+of it and other columns says they differ in the others, and an index of it alone, filtered, that one row at most
+meets the filter:
+
+```csharp
+// b.Entity<Lease>().HasIndex(l => l.UnitId).IsUnique().HasFilter("[IsCurrent] = 1");
+var u = await db.Units.AsNoTracking().Include(x => x.Leases).SingleAsync(x => x.Id == id);
+var current = u.Leases.SingleOrDefault(l => l.IsCurrent);   // one at most: the index
+```
+
+This is a fact of the objects as loaded, as the rest of what a query gives is: a later write to one of them is the
+program's. An entity whose own method needs it states it as a precondition, a predicate over its collection (as
+Dafny's `Valid()`), which the code that loads the entity proves from the `Include`, and code that changes the
+collection keeps:
+
+```csharp
+[GhostFunction] public bool OneCurrent() =>
+    Spec.Forall(0, Leases.Count, i => Spec.Forall(0, Leases.Count, j => i == j || !Leases[i].IsCurrent || !Leases[j].IsCurrent));
+
+public Lease? Current() { Spec.Requires(OneCurrent()); return Leases.SingleOrDefault(l => l.IsCurrent); }
+```
+
+(An `[Invariant]` can't say it: it is the row's, and reads only the row's own columns. Nor does a `[Pure]` method that
+counts, `Leases.Count(l => l.IsCurrent) <= 1`, serve as that predicate: a count in one method isn't known to be the
+count in another.) Not claimed: a key with a
+column that is no auto-property of the class (a shadow column other than the shared foreign key, a property with
+code), and a filter on a nullable column.
 
 A column that no code writes once its object is made (no setter, an `init` one, or a private one its type assigns only
 in its constructors) is as it was after an `await`, whatever the method lets out: only EF writes it after, when a
@@ -258,8 +291,8 @@ A `virtual` property of an entity class that nothing overrides is as one that is
 column), unless the program references EF's proxies, whose lazy loading would load it where it's read. In a query's
 lambda, `Contains` of a list it captures through an interface (`IReadOnlyList<long>`) is SQL's `IN`, a value of the
 row not known. A selector that makes an object (an initializer of auto-properties, after a constructor that runs
-nothing) makes a new object of each row, its properties the row's values; one that makes a record's data value, that
-value. A tracked query's `Include` of a reference by a shadow foreign key loads null or one of the type's rows.
+only its class's initializers) makes a new object of each row, its properties the row's values; one that makes a
+record's data value, that value. A tracked query's `Include` of a reference by a shadow foreign key loads null or one of the type's rows.
 `EF.Property<T>(x, "Name")` is the column of that name: the class's property, or a shadow column's value, not known.
 A query filter the verifier doesn't read (of a type it doesn't have, say) says nothing of the rows, as one left
 out; the query is read all the same. The lambdas the model's builders take (`HasQueryFilter(x => ...)`,
@@ -324,7 +357,10 @@ where they are called, before other code runs, so what the caller says of an ent
 (`Spec.Requires(s.Id == 0)`) is still so. `AddRange` of a sequence is `Add` of each
 element: every one added, none null, and none of a key or alternate key value the context tracks or another element
 has (CSV1033), which keys still to be generated never are (`Spec.Forall(0, xs.Count, i => xs[i] != null && xs[i].Id == 0)`; elements a
-`Select` makes there, `xs.Select(x => new T { ... })`, are new, and what the initializer doesn't set is its default).
+`Select` makes there, `xs.Select(x => new T { ... })`, are new, and what the initializer doesn't set is what the class's
+own initializer gives it, `public string Text { get; set; } = "";`, or its default: a collection navigation's
+`= new List<T>()` is a new empty list of each, so nothing comes along; a list made of them where it is given,
+`AddRange(xs.Select(...).ToList())`, is read as one a local holds).
 
 **Generated keys.** Which properties EF generates is its model's to say: a property of the key or of an alternate key
 with `ValueGenerated.OnAdd` that is no foreign key's (an integer or `Guid` key by convention, one with
@@ -442,6 +478,132 @@ project's sources, as [the build passes them](running.md).
     EF would check the row against the new value. Mark it first, then change it.
   - a write of a row version, which the database sets (and does, at each `SaveChanges` that writes the entity).
 
+## An entity's invariant
+
+An entity is a mutable class, so its `[Invariant]` is [the contract of trusted code](objects.md) about it, and the
+database is trusted code: what it gives holds the invariant, and what it is given is proved to.
+
+```csharp
+public sealed class Parcel
+{
+    public int Id { get; set; }
+    public string? SentBy { get; private set; }
+    public int SentAt { get; private set; }
+
+    [Invariant, Pure] public bool Valid() => (SentBy == null) == (SentAt == 0);
+
+    public void Recall() { Spec.Requires(Valid()); Spec.Modifies(ObjSet.Of(this)); Spec.Ensures(Valid()); SentBy = null; SentAt = 0; }
+}
+
+var p = await db.Parcels.FirstOrDefaultAsync(x => x.Id == id);
+if (p == null) return;
+p.Recall();                     // its precondition, from the query
+await db.SaveChangesAsync();    // CSV1015 if p might not be valid here
+```
+
+**A row read holds it.** Each row a query without tracking gives, and each it loads by an `Include`; of a tracked
+query, each row the context didn't track before (one it tracked is the instance the program left, of which the query
+says nothing), and what its `Include`s load where the context tracked none of their types; what `Find` reads where
+the context didn't track it; an entity after `Entry(e).Reload()`. A context made in the method tracks nothing,
+so every row of its queries is the database's; one disposed (`using`, `await using`) tracks nothing from there on,
+and writes nothing. A context passed in may track anything: its caller says what it
+doesn't, `Spec.Requires(!db.Tracks<Parcel>(x => true))`, or, where nothing is awaited before the row is used, that it
+tracks none that is broken, `Spec.Requires(!db.Tracks<Parcel>(x => !x.Valid()))`. (Across an await other code may
+have changed an instance the context tracked.)
+
+**A save proves it** (CSV1015), of every entity the context has added or modified that this method changed: one it
+wrote a column of, added, attached, or set the state of, and one a call it made changed. That is the
+method's own record, as its other records of a context are ([Across calls](#across-calls)): an entity its caller
+changed is the caller's, which proves the same of its own where it calls a method that may save (CSV1015 at the
+call): one whose code saves, or one called through an interface or a virtual method, whose code isn't seen. So each
+change is answered for by the method that made it, at the first save that could write it. An awaited
+`SaveChangesAsync` is proved where it is called: EF detects the changes there, before any other code runs. What a
+save proved is answered for: the record goes on without the entities that held their invariants there.
+
+- A change is recorded as of the entity types it could be of, so a save in a method that changed only entities of
+  other types has nothing to prove of an invariant's type:
+  - a column written through an expression of type `T`: the entity `T` is (a derived one is one too); through a base
+    class that is no entity, the entities that inherit the column;
+  - `Add`, `Attach`, `Update` and a state set of a `T`: `T` and the entity types its navigations reach;
+  - `Remove` of a `T`: those, and the dependents its foreign keys reach, which EF may delete or orphan with it (of
+    the model EF builds at run time; any type, where the verifier reads the model from the code alone);
+  - a call: for a column it wrote, the entities that have the column.
+- A call's changes are told by what it wrote: an entity whose columns (those an invariant reads) differ after the
+  call. `Spec.Modifies` is what keeps the others out of it: a method without one may have written any entity, and
+  then every entity the context writes must be shown valid. Where the callee may run an operation of EF's (or its
+  code isn't seen), only an entity a context held before the call is the caller's, at a save of that context: one a
+  context came to hold in the call is the callee's (below). What an operation of EF's writes is what its model
+  says, so a helper that only saves changes no entity; and what other code changed while an `async` callee awaited
+  is not the callee's change, where its own code writes none of the columns.
+- A method that runs no operation of EF's changes what contexts track only by writing columns: an unchanged entity
+  it writes is modified, and nothing else of the tracker changes. (Until this, such a method's frame said that a
+  context outside it tracked what it did before, so an entity changed by a call stayed unchanged in the caller's
+  eyes.)
+- After a loop that changes entities, what it changed is what its invariant says. That nothing the context tracks is
+  broken, `Spec.Invariant(!db.Tracks<Parcel>(x => !x.Valid()))`, is what the save needs; that each row of a list
+  is valid, `Spec.Forall(0, ps.Count, k => ps[k].Valid())`, is what a call in the loop needs.
+
+**A method that hands an entity to a context answers for it where it returns** (CSV1015 at the return): one it
+added, attached, updated or set the state of, that the context still tracks then, other than as deleted. The caller
+can't: nothing tells it that the call put the entity there, so its own save proves nothing of an entity whose
+columns the call left alone. A method that can't establish the invariant requires it, and its callers prove that:
+
+```csharp
+public void Put(Parcel p)
+{
+    Spec.Requires(p.Valid());   // without it: CSV1015 where Put returns
+    _db.Parcels.Add(p);
+}
+```
+
+- What a save in the method wrote is answered for there, and what it removed or detached isn't written: neither
+  is proved again at the return.
+- It holds on every way out by a return, and after a loop that hands entities, which keeps it (an inferred
+  invariant).
+- An interface's method requires it in its contract class, as any precondition of one.
+- As before a save, nothing may be awaited between the handing and the return: after an `await` other code has run,
+  and the entity is no longer known to be valid. So `Add`, not `await AddAsync`, in a method that doesn't save.
+- A way out by an exception isn't checked: a caller that catches it and saves answers for nothing the method
+  handed over.
+
+**A method answers, where it returns, for what a context came to hold in it** (CSV1015 at the return): an entity
+the context didn't hold when the method began and would write now (one read, made or handed over there, by the
+method or by a call of its) that the method changed. Its caller can't: it never saw the entity. So a method that
+reads a row, leaves it broken and returns without saving is reported, where its caller's save used to be:
+
+```csharp
+public void Hold(int id)
+{
+    var p = _db.Parcels.FirstOrDefault(x => x.Id == id);
+    if (p == null) return;
+    p.Tear();                   // CSV1015 where Hold returns: nobody else will prove the row valid
+}
+```
+
+- Its caller assumes it: after a call, each entity a context didn't hold before it and would write holds its
+  invariant. A save after a call that reads and changes rows, or adds new ones, has nothing to prove of them, a call
+  through an interface included.
+- Nothing is proved of an entity the method didn't change, of one a save of its own proved, of one the context is
+  to delete or no longer tracks, nor of a context made and disposed in the method.
+- Of a row a call read, the method knows what the call ensures, and no more: to change it and return, it
+  establishes the invariant (a method that ensures it), or the callee ensures it of what it returns.
+- As before a save, nothing may be awaited between the change and the return, but a save: the method's own
+  `await db.SaveChangesAsync()`, or an awaited helper whose code saves and writes none of the invariant's columns.
+  After any other `await` other code has run, and the entity is no longer known to be valid.
+- A call through an interface changes an entity only where its contract says it may (`Spec.Modifies`): with none
+  it changes no object ([Object-oriented code](objects.md#object-oriented-code)), so saving through a unit of work
+  behind an interface leaves what was proved before the call as it was. What it does to the context isn't known:
+  it may save, and it may track.
+
+**It is the row's.** The invariant is assumed of a row and proved of a row, so it may read only the entity's own
+columns (CSV1015 on the invariant otherwise): not another entity's through a navigation, which may not be loaded and
+is saved on its own, nor a member EF doesn't map. And `ExecuteUpdate`, which writes rows no save proves, may set no
+column an invariant reads (CSV1015); `ExecuteDelete` may delete what it likes.
+
+What the proof rests on: every row is written by a save of this program, or by what keeps the invariant too. Rows
+another program writes, raw SQL, and rows that were there before the invariant was, are trusted to hold it, as the
+database's own check constraint would have them.
+
 ## Transactions
 
 - **CSV1035:**
@@ -457,7 +619,9 @@ A context isn't thread safe, and EF throws when two of its operations overlap.
 - **CSV1036:**
   - an asynchronous operation on a context (a query, `SaveChangesAsync`, `BeginTransactionAsync`...) not awaited where
     it starts: `Task.WhenAll` of two queries on one context is reported. One returned by a method that isn't async is
-    not: it is the caller's to await.
+    not: it is the caller's to await. Of a conditional's arms, or a switch expression's, one runs: each is awaited
+    or returned as the whole is (`return id is null ? q.FirstOrDefaultAsync() : q.FirstOrDefaultAsync(x => x.Id == id)`
+    is one operation). What an await of such a choice gives is only its type's.
   - a context from outside used in code that runs alongside (`Task.Run`, `Task.Factory.StartNew`, `Parallel`,
     `ThreadPool`, a `Thread`). Each such task makes its own (`IDbContextFactory`).
 
@@ -470,15 +634,22 @@ caller whose argument's relational type says one row at most (`Where(a => a.Exte
 the result. Where the body doesn't keep it (it adds a row twice, returns a list a field holds), the fact isn't
 inferred, and the caller's `SingleOrDefault` is reported.
 
-A failed save, a rollback, entities read and the tokens read, a bulk update's stale rows and saves outside a
-transaction are each method's own record, none at its start: what a caller did to a context passed in isn't seen. A
+A failed save, a rollback, entities read and the tokens read, a bulk update's stale rows, saves outside a
+transaction and the entities changed ([An entity's invariant](#an-entitys-invariant)) are each method's own record, none at its start: what a caller did to a context passed in isn't seen. A
 call of the program's adds what the callee's code (and its callees') may do to a context:
 - break it: it rolls back, or catches a failed save or commit without throwing again;
 - save outside the transaction the caller has open;
-- change rows the caller tracks, with `ExecuteUpdate` or `ExecuteDelete`.
+- change rows the caller tracks, with `ExecuteUpdate` or `ExecuteDelete`;
+- change an entity a context held before the call: that one is the caller's to answer for at its next save;
+- make a context hold an entity (read it, add it, attach it): that one is the callee's own to answer for, where it
+  returns, and the caller assumes it valid if the context would write it.
 
 So a helper that saves and lets a failure out leaves the context usable, one that swallows the failure doesn't, and
 the caller's own save after a helper's is a second one outside a transaction.
+
+A method that isn't async and returns a query's task (`Task<Order?> ByName(string n) => db.Orders.FirstOrDefaultAsync(...)`)
+reads the database where the query is made, and writes nothing: a caller's entities are as they were after it. What
+the caller's `await` of it gives is only its type's.
 
 ## Limits
 

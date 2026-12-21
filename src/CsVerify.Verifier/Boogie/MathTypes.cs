@@ -122,6 +122,15 @@ namespace CsVerify.Verifier.Boogie
             : t?.ToDisplayString() == "System.DateTime" ? AndAlso(Le(MLit.Zero, v), Le(v, Number(Lowering.MaxTicks)))
             : t?.ToDisplayString() == "System.TimeSpan" ? AndAlso(Le(Number(long.MinValue), v), Le(v, Number(long.MaxValue))) : null;
 
+        /// <summary>
+        /// A reference of a static type is null or an instance of it (Dafny's $Is of a class or a trait, which every
+        /// variable and result has): of a type that has instances (KernelTypes.HasInstances). Null of any other type.
+        /// </summary>
+        public static MExpr OfClass(MExpr v, ITypeSymbol t) =>
+            HasInstances(t)
+                ? OrElse(IsNull(v), new MOp("sub", new MOp("dtype", v), new MLit(TypeConst(t.WithNullableAnnotation(NullableAnnotation.None)))))
+                : null;
+
         /// <summary>v is within its type's range: an integer's, a decimal's, a DateTime's or a TimeSpan's ticks'; null where t has none.</summary>
         public static MExpr Within(MExpr v, ITypeSymbol t) => IsGhost(t) || IsData(t) ? null : OfType(v, t);
 

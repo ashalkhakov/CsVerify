@@ -46,9 +46,10 @@ namespace CsVerify.Verifier.Boogie
                 Callee = c.Callee,
                 Receiver = CallReceiver(c),
             };
-            call.Args = Arguments(call.Callee, c.Args, c.ArgsAt);
+            call.Args = Arguments(call.Callee, c.Args, c.ArgsAt, c.Applies);
             Termination(c, call.Receiver, call.Args, decreases);
             HandOverViews(call);
+            GivenToTrustedCode(call);
             // the permissions its preconditions ask for are given to it; what the caller keeps, the call can't change
             call.Sig = _program.Signature(call.Callee);
             call.Given = Given(call.Callee, call.Receiver, call.Args);
@@ -144,6 +145,60 @@ namespace CsVerify.Verifier.Boogie
                 ProveInvariant(ViewOf(param.Type), x, c.ArgsAt[param.Ordinal], $"when its view is handed to '{callee.Name}'");
                 Assert(Whole(x), At("CSV1016", c.ArgsAt[param.Ordinal], $"'{c.ArgsAt[param.Ordinal]}' might not be whole: join its read shares back (Own.Unshare) and get back any fields given away before handing the view over"));
                 Emit(MMapUpdate.Of("perm", x, MLit.False));
+            }
+        }
+
+        /// <summary>
+        /// Trusted code deals in valid objects: an object of a mutable class with invariants that a [Trusted] method is
+        /// called on, or given, holds them (CSV1015). (A constructor's object is yet to be built.)
+        /// </summary>
+        private void GivenToTrustedCode(CallAt call)
+        {
+            var (c, callee) = (call.C, call.Callee);
+            if (!IsTrustedCode(callee))
+            {
+                return;
+            }
+            if (call.Receiver != null && callee.MethodKind != MethodKind.Constructor && HasTrustedInvariant(callee.ContainingType) &&
+                Invariant(callee.ContainingType, call.Receiver) is MExpr mine)
+            {
+                Assert(mine, At("CSV1015", c.At, $"invariant of {callee.ContainingType.Name} might not hold when '{callee.Name}', which is trusted, is called on it"));
+            }
+            foreach (var param in callee.Parameters.Where(x => x.RefKind != RefKind.Out && HasTrustedInvariant(x.Type)))
+            {
+                if (Invariant(param.Type, call.Args[param.Ordinal]) is MExpr inv)
+                {
+                    Assert(OrElse(IsNull(call.Args[param.Ordinal]), inv),
+                        At("CSV1015", c.ArgsAt[param.Ordinal], $"invariant of {param.Type.Name} might not hold when '{c.ArgsAt[param.Ordinal]}' is given to '{callee.Name}', which is trusted"));
+                }
+            }
+        }
+
+        /// <summary>And what it gives is valid: its result, its ref and out arguments, the object its constructor built.</summary>
+        private void GivenByTrustedCode(KCall c, IMethodSymbol callee, MExpr receiver)
+        {
+            if (!IsTrustedCode(callee))
+            {
+                return;
+            }
+            void Valid(MExpr o, ITypeSymbol type)
+            {
+                if (type != null && HasTrustedInvariant(type) && Invariant(type, o) is MExpr inv)
+                {
+                    Assume(OrElse(IsNull(o), inv));
+                }
+            }
+            if (c.Result != null)
+            {
+                Valid(new MVar(c.Result), Returns(callee));
+            }
+            foreach (var (ordinal, var) in c.RefOuts)
+            {
+                Valid(new MVar(var), callee.Parameters[ordinal].Type);
+            }
+            if (callee.MethodKind == MethodKind.Constructor && receiver != null)
+            {
+                Valid(receiver, callee.ContainingType);
             }
         }
 
@@ -296,6 +351,7 @@ namespace CsVerify.Verifier.Boogie
         private void AfterCall(KCall c, IMethodSymbol callee, MExpr receiver, Dictionary<string, MExpr> given, MCallFrame frame, KProcedure sig, bool pure, bool ownedReceiver)
         {
             GivenBack(c, callee, receiver, ownedReceiver);
+            GivenByTrustedCode(c, callee, receiver);
             if (frame != null)
             {
                 PostconditionsGiveBack(c, callee, given, frame, sig, pure);
@@ -409,7 +465,7 @@ namespace CsVerify.Verifier.Boogie
                 case MVar v when v.Name == "psnap": return new MVar($"s{frame.Id}$psnap");
                 case MVar v when IsHeapMap(v.Name):
                     frame.AddOldGlobal(v.Name);
-                    return new MVar($"s{frame.Id}{v.Name}");
+                    return new MVar(Copy($"s{frame.Id}", v.Name));
                 // (a function over a predicate: of the snapshot as it was, at no layer and of no maps)
                 case MFnApp f when f.Snap != null:
                     return f.AtSnapshot(ArgsBefore(f, frame), Before(f.Snap, frame));
@@ -419,6 +475,7 @@ namespace CsVerify.Verifier.Boogie
                     {
                         frame.AddOldGlobal(map);
                     }
+                    frame.OldState |= f.Callee != null && KernelTypes.WholeStateFunction?.Invoke(f.Callee) == true;
                     return f.ReadingMapsAt($"s{frame.Id}", ArgsBefore(f, frame));
                 case MFnApp f:
                     return f.AsPlain(ArgsBefore(f, frame));
@@ -429,14 +486,14 @@ namespace CsVerify.Verifier.Boogie
         private static MExpr[] ArgsBefore(MFnApp f, MCallFrame frame) => f.Args.Select(a => Before(a, frame)).ToArray();
 
         /// <summary>A call's arguments, each checked, then not null where its parameter may not be (CSV1014).</summary>
-        private MExpr[] Arguments(IMethodSymbol callee, KExpr[] given, SyntaxNode[] at)
+        private MExpr[] Arguments(IMethodSymbol callee, KExpr[] given, SyntaxNode[] at, bool applies = false)
         {
             var args = new MExpr[given.Length];
             for (int k = 0; k < args.Length; k++)
             {
                 args[k] = Code(given[k]);
                 var param = callee != null && k < callee.Parameters.Length ? callee.Parameters[k] : null;
-                if (param != null && param.RefKind != RefKind.Out && IsNullable(param.Type) && NotNullParameter(param))
+                if (param != null && param.RefKind != RefKind.Out && IsNullable(param.Type) && NotNullParameter(param) && !(applies && IsInferredParameter(param)))
                 {
                     Assert(NotNull(args[k]), At("CSV1014", at[k], $"'{at[k]}' might be null, but parameter '{param.Name}' of '{callee.Name}' is not nullable"));
                 }

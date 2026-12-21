@@ -90,6 +90,106 @@ namespace Samples.Good
                 (Pad(t) == 2 ? V(t[t.Length - 3]) % 16 == 0
                 : V(t[t.Length - 2]) >= 0 && (Pad(t) == 1 ? V(t[t.Length - 2]) % 4 == 0 : V(t[t.Length - 1]) >= 0)));
 
+        // Each block and each padded end is written by a method of its own, which says what it wrote and that the rest
+        // is as it was: the proof of the whole is then of blocks, and no proof is of both the bits and the blocks.
+
+        /// <summary>Block k of data as its four characters. Six bits at a time: each quotient is the next one's dividend.</summary>
+        private static void EncodeBlock(byte[] data, char[] text, int k)
+        {
+            Spec.Requires(0 <= k && k < data.Length / 3 && k < text.Length / 4);
+            Spec.Modifies(ObjSet.Of(text));
+            Spec.Ensures(Block(text[4 * k], text[4 * k + 1], text[4 * k + 2], text[4 * k + 3], data[3 * k], data[3 * k + 1], data[3 * k + 2]));
+            Spec.Ensures(Spec.Forall(0, text.Length, i => 4 * k <= i && i < 4 * k + 4 || text[i] == Spec.Old(text[i])));
+            int n = Pack(data[3 * k], data[3 * k + 1], data[3 * k + 2]);
+            int mid = n >> 6, top = mid >> 6;
+            text[4 * k] = Symbol(top >> 6);
+            text[4 * k + 1] = Symbol(top & 63);
+            text[4 * k + 2] = Symbol(mid & 63);
+            text[4 * k + 3] = Symbol(n & 63);
+        }
+
+        /// <summary>The last byte of data, alone in its block, as two characters and two of padding.</summary>
+        private static void EncodeTail1(byte[] data, char[] text)
+        {
+            Spec.Requires(data.Length >= 1 && text.Length >= 4);
+            Spec.Modifies(ObjSet.Of(text));
+            Spec.Ensures(Tail1(text[text.Length - 4], text[text.Length - 3], text[text.Length - 2], text[text.Length - 1], data[data.Length - 1]));
+            Spec.Ensures(Spec.Forall(0, text.Length - 4, i => text[i] == Spec.Old(text[i])));
+            int b0 = data[data.Length - 1];
+            text[text.Length - 4] = Symbol(b0 >> 2);
+            text[text.Length - 3] = Symbol((b0 & 3) << 4);
+            text[text.Length - 2] = '=';
+            text[text.Length - 1] = '=';
+        }
+
+        /// <summary>The last two bytes of data as three characters and one of padding.</summary>
+        private static void EncodeTail2(byte[] data, char[] text)
+        {
+            Spec.Requires(data.Length >= 2 && text.Length >= 4);
+            Spec.Modifies(ObjSet.Of(text));
+            Spec.Ensures(Tail2(text[text.Length - 4], text[text.Length - 3], text[text.Length - 2], text[text.Length - 1], data[data.Length - 2], data[data.Length - 1]));
+            Spec.Ensures(Spec.Forall(0, text.Length - 4, i => text[i] == Spec.Old(text[i])));
+            int b0 = data[data.Length - 2], b1 = data[data.Length - 1];
+            text[text.Length - 4] = Symbol(b0 >> 2);
+            text[text.Length - 3] = Symbol(((b0 & 3) << 4) | (b1 >> 4));
+            text[text.Length - 2] = Symbol((b1 & 15) << 2);
+            text[text.Length - 1] = '=';
+        }
+
+        /// <summary>
+        /// Block k of text as its three bytes, where its four characters have values. A byte at a time: each quotient
+        /// is the next one's dividend.
+        /// </summary>
+        private static bool DecodeBlock(char[] text, byte[] data, int k)
+        {
+            Spec.Requires(0 <= k && k < text.Length / 4 && k < data.Length / 3);
+            Spec.Modifies(ObjSet.Of(data));
+            Spec.Ensures<bool>(r => r == (V(text[4 * k]) >= 0 && V(text[4 * k + 1]) >= 0 && V(text[4 * k + 2]) >= 0 && V(text[4 * k + 3]) >= 0));
+            Spec.Ensures<bool>(r => !r || Block(text[4 * k], text[4 * k + 1], text[4 * k + 2], text[4 * k + 3], data[3 * k], data[3 * k + 1], data[3 * k + 2]));
+            Spec.Ensures(Spec.Forall(0, data.Length, i => 3 * k <= i && i < 3 * k + 3 || data[i] == Spec.Old(data[i])));
+            int i0 = Value(text[4 * k]), i1 = Value(text[4 * k + 1]), i2 = Value(text[4 * k + 2]), i3 = Value(text[4 * k + 3]);
+            if (i0 < 0 || i1 < 0 || i2 < 0 || i3 < 0) return false;
+            int n = Join(i0, i1, i2, i3);
+            int hi = n >> 8;
+            data[3 * k] = (byte)(hi >> 8);
+            data[3 * k + 1] = (byte)(hi & 255);
+            data[3 * k + 2] = (byte)(n & 255);
+            return true;
+        }
+
+        /// <summary>The last byte, of two characters before two of padding, where they are canonical.</summary>
+        private static bool DecodeTail1(char[] text, byte[] data)
+        {
+            Spec.Requires(text.Length >= 4 && data.Length >= 1 && text[text.Length - 2] == '=' && text[text.Length - 1] == '=');
+            Spec.Modifies(ObjSet.Of(data));
+            Spec.Ensures<bool>(r => r == (V(text[text.Length - 4]) >= 0 && V(text[text.Length - 3]) >= 0 && V(text[text.Length - 3]) % 16 == 0));
+            Spec.Ensures<bool>(r => !r || Tail1(text[text.Length - 4], text[text.Length - 3], text[text.Length - 2], text[text.Length - 1], data[data.Length - 1]));
+            Spec.Ensures(Spec.Forall(0, data.Length - 1, i => data[i] == Spec.Old(data[i])));
+            int a = Value(text[text.Length - 4]), b = Value(text[text.Length - 3]);
+            if (a < 0 || b < 0 || (b & 15) != 0) return false;
+            data[data.Length - 1] = (byte)((a << 2) | (b >> 4));
+            return true;
+        }
+
+        /// <summary>The last two bytes, of three characters before one of padding, where they are canonical.</summary>
+        private static bool DecodeTail2(char[] text, byte[] data)
+        {
+            Spec.Requires(text.Length >= 4 && data.Length >= 2 && text[text.Length - 1] == '=');
+            Spec.Modifies(ObjSet.Of(data));
+            Spec.Ensures<bool>(r => r == (V(text[text.Length - 4]) >= 0 && V(text[text.Length - 3]) >= 0 && V(text[text.Length - 2]) >= 0 && V(text[text.Length - 2]) % 4 == 0));
+            Spec.Ensures<bool>(r => !r || Tail2(text[text.Length - 4], text[text.Length - 3], text[text.Length - 2], text[text.Length - 1], data[data.Length - 2], data[data.Length - 1]));
+            Spec.Ensures(Spec.Forall(0, data.Length - 2, i => data[i] == Spec.Old(data[i])));
+            int a = Value(text[text.Length - 4]), b = Value(text[text.Length - 3]), c = Value(text[text.Length - 2]);
+            if (a < 0 || b < 0 || c < 0 || (c & 3) != 0) return false;
+            int hi = (a << 2) | (b >> 4), lo = ((b & 15) << 4) | (c >> 2);
+            // (the bits don't overlap, so each | is a sum; then the sum is plain arithmetic)
+            Spec.Assert(hi == a * 4 + b / 16 && lo == b % 16 * 16 + c / 4);
+            Spec.Assert(hi * 256 + lo == a * 1024 + b * 16 + c / 4);
+            data[data.Length - 2] = (byte)hi;
+            data[data.Length - 1] = (byte)lo;
+            return true;
+        }
+
         /// <summary>The text for data: its whole blocks, and what is left, padded.</summary>
         public static char[] Encode(byte[] data)
         {
@@ -104,42 +204,18 @@ namespace Samples.Good
             Spec.Ensures<char[]>(r => data.Length % 3 != 2 || Tail2(r[r.Length - 4], r[r.Length - 3], r[r.Length - 2], r[r.Length - 1], data[data.Length - 2], data[data.Length - 1]));
             int blocks = data.Length / 3, left = data.Length % 3;
             var text = new char[(data.Length + 2) / 3 * 4];
+            // (the length in blocks: what follows is then of blocks, not of the division)
+            Spec.Assert(data.Length == 3 * blocks + left && text.Length == (left == 0 ? 4 * blocks : 4 * blocks + 4));
             for (int k = 0; k < blocks; k++)
             {
                 Spec.Invariant(0 <= k && k <= blocks);
                 Spec.Invariant(Spec.Forall(0, 4 * k, i => V(text[i]) >= 0));
                 Spec.Invariant(Spec.Forall(0, k, j =>
                     Block(text[4 * j], text[4 * j + 1], text[4 * j + 2], text[4 * j + 3], data[3 * j], data[3 * j + 1], data[3 * j + 2])));
-                int n = Pack(data[3 * k], data[3 * k + 1], data[3 * k + 2]);
-                int i0 = (n >> 18) & 63, i1 = (n >> 12) & 63, i2 = (n >> 6) & 63, i3 = n & 63;
-                Spec.Assert(n == (n >> 6) * 64 + i3);
-                Spec.Assert((n >> 6) == (n >> 12) * 64 + i2);
-                Spec.Assert((n >> 12) == (n >> 18) * 64 + i1);
-                Spec.Assert((n >> 18) == i0);
-                text[4 * k] = Symbol(i0);
-                text[4 * k + 1] = Symbol(i1);
-                text[4 * k + 2] = Symbol(i2);
-                text[4 * k + 3] = Symbol(i3);
-                Spec.Assert(Block(text[4 * k], text[4 * k + 1], text[4 * k + 2], text[4 * k + 3], data[3 * k], data[3 * k + 1], data[3 * k + 2]));
+                EncodeBlock(data, text, k);
             }
-            if (left == 1)
-            {
-                int b0 = data[data.Length - 1];
-                text[text.Length - 4] = Symbol(b0 >> 2);
-                text[text.Length - 3] = Symbol((b0 & 3) << 4);
-                text[text.Length - 2] = '=';
-                text[text.Length - 1] = '=';
-                Spec.Assert(Tail1(text[text.Length - 4], text[text.Length - 3], text[text.Length - 2], text[text.Length - 1], data[data.Length - 1]));
-            }
-            else if (left == 2)
-            {
-                int b0 = data[data.Length - 2], b1 = data[data.Length - 1];
-                text[text.Length - 4] = Symbol(b0 >> 2);
-                text[text.Length - 3] = Symbol(((b0 & 3) << 4) | (b1 >> 4));
-                text[text.Length - 2] = Symbol((b1 & 15) << 2);
-                text[text.Length - 1] = '=';
-                Spec.Assert(Tail2(text[text.Length - 4], text[text.Length - 3], text[text.Length - 2], text[text.Length - 1], data[data.Length - 2], data[data.Length - 1]));
-            }
+            if (left == 1) EncodeTail1(data, text);
+            else if (left == 2) EncodeTail2(data, text);
             Spec.Assert(Spec.Forall(0, 4 * blocks, i => V(text[i]) >= 0));
             PaddingHasNoValue();
             Spec.Assert(Pad(text) == (3 - left) % 3);
@@ -171,13 +247,7 @@ namespace Samples.Good
                 Spec.Invariant(Spec.Forall(0, 4 * k, i => V(text[i]) >= 0));
                 Spec.Invariant(Spec.Forall(0, k, j =>
                     Block(text[4 * j], text[4 * j + 1], text[4 * j + 2], text[4 * j + 3], data[3 * j], data[3 * j + 1], data[3 * j + 2])));
-                int i0 = Value(text[4 * k]), i1 = Value(text[4 * k + 1]), i2 = Value(text[4 * k + 2]), i3 = Value(text[4 * k + 3]);
-                if (i0 < 0 || i1 < 0 || i2 < 0 || i3 < 0) return null;
-                int n = Join(i0, i1, i2, i3);
-                data[3 * k] = (byte)(n >> 16);
-                data[3 * k + 1] = (byte)((n >> 8) & 255);
-                data[3 * k + 2] = (byte)(n & 255);
-                Spec.Assert(Block(text[4 * k], text[4 * k + 1], text[4 * k + 2], text[4 * k + 3], data[3 * k], data[3 * k + 1], data[3 * k + 2]));
+                if (!DecodeBlock(text, data, k)) return null;
             }
             if (pad == 0)
             {
@@ -185,26 +255,7 @@ namespace Samples.Good
                 Spec.Assert(WellFormed(text));
                 return data;
             }
-            int a = Value(text[text.Length - 4]), b = Value(text[text.Length - 3]);
-            if (a < 0 || b < 0) return null;
-            if (pad == 2)
-            {
-                if ((b & 15) != 0) return null;
-                data[data.Length - 1] = (byte)((a << 2) | (b >> 4));
-                Spec.Assert(Tail1(text[text.Length - 4], text[text.Length - 3], text[text.Length - 2], text[text.Length - 1], data[data.Length - 1]));
-            }
-            else
-            {
-                int c = Value(text[text.Length - 2]);
-                if (c < 0 || (c & 3) != 0) return null;
-                int hi = (a << 2) | (b >> 4), lo = ((b & 15) << 4) | (c >> 2);
-                // (the bits don't overlap, so each | is a sum; then the sum is plain arithmetic)
-                Spec.Assert(hi == a * 4 + b / 16 && lo == b % 16 * 16 + c / 4);
-                Spec.Assert(hi * 256 + lo == a * 1024 + b * 16 + c / 4);
-                data[data.Length - 2] = (byte)hi;
-                data[data.Length - 1] = (byte)lo;
-                Spec.Assert(Tail2(text[text.Length - 4], text[text.Length - 3], text[text.Length - 2], text[text.Length - 1], data[data.Length - 2], data[data.Length - 1]));
-            }
+            if (pad == 2 ? !DecodeTail1(text, data) : !DecodeTail2(text, data)) return null;
             Spec.Assert(WellFormed(text));
             return data;
         }

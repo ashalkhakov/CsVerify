@@ -239,7 +239,7 @@ public class Hole : Shape
 public class Account
 {
     public int Balance;
-    public virtual void Deposit(int amount) { Spec.Requires(0 <= amount && amount <= 1000 && 0 <= Balance && Balance <= 1000000); Spec.Ensures(Balance == Spec.Old(Balance) + amount); Balance += amount; }
+    public virtual void Deposit(int amount) { Spec.Requires(0 <= amount && amount <= 1000 && 0 <= Balance && Balance <= 1000000); Spec.Modifies(ObjSet.Of(this)); Spec.Ensures(Balance == Spec.Old(Balance) + amount); Balance += amount; }
     public virtual int Fee() { Spec.Ensures<int>(r => r >= 0); return 0; }
 }
 public class Savings : Account
@@ -1082,7 +1082,7 @@ public static class Iv
 
         // interfaces as parameters, generic classes, constrained type parameters, a function's call resolved by its object's class
         private const string Polymorphism = @"
-public interface ICounter { int Get(); void Bump(); }
+public interface ICounter { int Get(); void Bump(); } [ContractClassFor(typeof(ICounter))] internal abstract class CtContract : ICounter { public int Get() { return default; } public void Bump() { Spec.Modifies(ObjSet.Of(this)); } }
 public sealed class Ct : ICounter
 {
     public int N;
@@ -1191,9 +1191,10 @@ public static class Dv
             var b = Run(o => Engine.VerifySources(new[] { ("Test.cs", Harness.Usings + Polymorphism) }, o));
             Agree(b);
             var names = string.Join(", ", b.Methods.Select(m => m.Name + (m.Verified ? "" : "!")));
-            foreach (var bug in new[] { "If.Twice", "If.Keep", "If.Mine", "Cell.Bad", "Holder.Peek", "Gn.Keyed", "Gn.Use", "Gn.Ints", "Dv.Ten", "Dv.Four" })
+            foreach (var bug in new[] { "If.Twice", "Cell.Bad", "Holder.Peek", "Gn.Keyed", "Gn.Use", "Gn.Ints", "Dv.Ten", "Dv.Four" })
                 Assert.True(b.Methods.Any(m => m.Name == bug && !m.Verified), bug + ": " + names);
-            foreach (var good in new[] { "Cell.Take", "Holder.Safe", "Gn.KeyedSafe", "Gn.Counts", "Dv.Nine", "Dv.Again", "Dv.Seven" })
+            // (IPos.Next gives no Spec.Modifies: it changes no object, so If.Keep and If.Mine keep what they knew)
+            foreach (var good in new[] { "If.Keep", "If.Mine", "Cell.Take", "Holder.Safe", "Gn.KeyedSafe", "Gn.Counts", "Dv.Nine", "Dv.Again", "Dv.Seven" })
                 Assert.True(b.Methods.Any(m => m.Name == good && m.Verified), good + ": " + names);
         }
 

@@ -94,7 +94,11 @@ namespace CsVerify.Verifier.Boogie
             var t = new KOp("$fp.trunc" + n, v);
             var fits = AndAlso(AndAlso(Not(new KOp("$fp.isNaN" + n, v)), Not(new KOp("$fp.isInf" + n, v))),
                 AndAlso(new KOp("$fp.geq" + n, t, new KOp("$fp.ofReal" + n, new KLit(lo + ".0"))), new KOp("$fp.lt" + n, t, new KOp("$fp.ofReal" + n, new KLit((hi + 1) + ".0")))));
-            var value = new KOp("$toint", new KOp("$fp.real" + n, t));
+            // (its value: the float as a bit-vector of the type's width, truncated, as a number)
+            int width = (int)((hi - lo + 1).GetBitLength() - 1);
+            var value = width == 8 || width == 16 || width == 32 || width == 64
+                ? new KOp($"$fp.{(lo < 0 ? "s" : "u")}{width}of{n}", v)
+                : new KOp("$toint", new KOp("$fp.real" + n, t));
             // (in a specification, a cast that doesn't fit has no value: it must be shown to fit, as a divisor isn't zero)
             // (where it doesn't, a value of the type all the same, which nothing is then concluded from)
             if (inSpec)

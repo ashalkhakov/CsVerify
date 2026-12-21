@@ -77,6 +77,21 @@ namespace CsVerify.Verifier.Boogie
             }
         }
 
+        /// <summary>DataExpr of a binary operator applied, in code.</summary>
+        private KExpr DataExprOfBinary(Operator x)
+        {
+            var wasSpec = _inSpecTest;
+            _inSpecTest = false;
+            try
+            {
+                return DataExprCoreOfBinary(x, LowerMode.Code);
+            }
+            finally
+            {
+                _inSpecTest = wasSpec;
+            }
+        }
+
         private KExpr DataExprCore(IOperation e, LowerMode mode)
         {
             // (a span: Lowering.Spans; a decimal: Lowering.Decimals)
@@ -103,7 +118,7 @@ namespace CsVerify.Verifier.Boogie
                 case IDefaultValueOperation: return DataExprCoreOfDefaultValue(e, mode);
                 case IObjectCreationOperation: return DataExprCoreOfObjectCreation(e, mode);
                 case IConversionOperation: return DataExprCoreOfConversion(e, mode);
-                case IBinaryOperation: return DataExprCoreOfBinary(e, mode);
+                case IBinaryOperation: return DataExprCoreOfBinary(Operator.Of(e), mode);
                 case IIsPatternOperation: return DataExprCoreOfIsPattern(e, mode);
                 case IUnaryOperation: return DataExprCoreOfUnary(e, mode);
                 case ITupleBinaryOperation: return DataExprCoreOfTupleBinary(e, mode);
@@ -452,7 +467,8 @@ namespace CsVerify.Verifier.Boogie
                     var v = Operand(nn.Operand, mode);
                     return Ite(IsNull(v), KLit.Null, NullableOf(NullableValue(v, nn.Operand.Type), nn.Type));
                 }
-                case IConversionOperation nu when IsNullableValue(nu.Operand.Type) && !IsNullableValue(nu.Type) && nu.OperatorMethod == null:
+                // (int? to int: its value, which it must have; boxed, as an object, it is Lowering.Expressions' Boxed)
+                case IConversionOperation nu when IsNullableValue(nu.Operand.Type) && !IsNullableValue(nu.Type) && nu.OperatorMethod == null && !nu.Type.IsReferenceType:
                 {
                     if (!SymbolEqualityComparer.Default.Equals(nu.Type, Underlying(nu.Operand.Type)))
                     {
@@ -544,32 +560,38 @@ namespace CsVerify.Verifier.Boogie
         }
 
         /// <summary>DataExprCore of a binary: its forms, in order; any other as DataExprCoreOther.</summary>
-        private KExpr DataExprCoreOfBinary(IOperation e, LowerMode mode)
+        private KExpr DataExprCoreOfBinary(Operator x, LowerMode mode)
         {
-            switch (e)
+            switch (x)
             {
+                // (decimals: Lowering.Decimals)
+                case { } dm when IsDecimal(dm.LeftOperand.Type) && IsDecimal(dm.RightOperand.Type):
+                    return DecimalBinary(dm, mode);
+                // (a DateTime's or a TimeSpan's own + and -: Lowering.Times)
+                case { OperatorMethod: { } tm } tb when OpaqueOperator(tm) && IsOpaqueTicks(tb.Type) && tb.OperatorKind is BinaryOperatorKind.Add or BinaryOperatorKind.Subtract:
+                    return TimeArith(tb.LeftOperand, tb.RightOperand, tb.OperatorKind == BinaryOperatorKind.Add, tb.Type, mode);
                 // (objects compared in a database query's lambda, with SQL's nulls (UseRelationalNulls): where one that may be
                 // null is, SQL's unknown, for each comparison, as for strings; against the literal null, IS NULL, exact)
-                case IBinaryOperation rb when _inDatabase > 0 && KernelTypes.Ef?.RelationalNulls == true && rb.OperatorMethod == null &&
+                case { } rb when _inDatabase > 0 && KernelTypes.Ef?.RelationalNulls == true && rb.OperatorMethod == null &&
                                               rb.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals &&
                                               Unconverted(rb.LeftOperand).Type is { IsReferenceType: true } lt && !IsString(lt) && IsRef(lt) &&
                                               Unconverted(rb.RightOperand).Type is { IsReferenceType: true } rt && !IsString(rt) && IsRef(rt):
                     return RelationalNullsCompared(rb, mode);
                 // (lifted: == on the values, or both null; the comparisons false where either is null)
-                case IBinaryOperation nb when (nb.OperatorMethod == null || nb.IsLifted && OpaqueOperator(nb.OperatorMethod)) && (IsNullableValue(nb.LeftOperand.Type) || nb.LeftOperand.Type == null) && (IsNullableValue(nb.RightOperand.Type) || nb.RightOperand.Type == null) &&
+                case { } nb when (nb.OperatorMethod == null || nb.IsLifted && OpaqueOperator(nb.OperatorMethod)) && (IsNullableValue(nb.LeftOperand.Type) || nb.LeftOperand.Type == null) && (IsNullableValue(nb.RightOperand.Type) || nb.RightOperand.Type == null) &&
                                               (IsNullableValue(nb.LeftOperand.Type) || IsNullableValue(nb.RightOperand.Type)):
                     return LiftedBinary(nb, mode);
                 // (DateTime and TimeSpan compared: their ticks, the int the kernel keeps for them, are what C# compares)
-                case IBinaryOperation dt when IsOpaqueTicks(dt.LeftOperand.Type) && SymbolEqualityComparer.Default.Equals(dt.LeftOperand.Type, dt.RightOperand.Type) &&
+                case { } dt when IsOpaqueTicks(dt.LeftOperand.Type) && SymbolEqualityComparer.Default.Equals(dt.LeftOperand.Type, dt.RightOperand.Type) &&
                                               dt.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals or BinaryOperatorKind.LessThan or BinaryOperatorKind.LessThanOrEqual
                                                   or BinaryOperatorKind.GreaterThan or BinaryOperatorKind.GreaterThanOrEqual:
                     return TicksCompared(dt, mode);
                 // (Guids compared: their ints, one per value)
-                case IBinaryOperation gd when IsOpaqueId(gd.LeftOperand.Type) && SymbolEqualityComparer.Default.Equals(gd.LeftOperand.Type, gd.RightOperand.Type) &&
+                case { } gd when IsOpaqueId(gd.LeftOperand.Type) && SymbolEqualityComparer.Default.Equals(gd.LeftOperand.Type, gd.RightOperand.Type) &&
                                               gd.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals:
                     return TicksCompared(gd, mode);
                 // (a record struct's synthesized ==: field by field)
-                case IBinaryOperation rs when rs.OperatorMethod?.IsImplicitlyDeclared == true && HasStructEquality(rs.LeftOperand.Type) &&
+                case { } rs when rs.OperatorMethod?.IsImplicitlyDeclared == true && HasStructEquality(rs.LeftOperand.Type) &&
                                               SymbolEqualityComparer.Default.Equals(rs.LeftOperand.Type, rs.RightOperand.Type) && rs.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals:
                 {
                     var (l, r) = (Lower(rs.LeftOperand, mode), Lower(rs.RightOperand, mode));
@@ -581,20 +603,20 @@ namespace CsVerify.Verifier.Boogie
                     return rs.OperatorKind == BinaryOperatorKind.Equals ? same : Not(same);
                 }
                 // (float and double, as IEEE 754: operations round to nearest; == is IEEE's, < and the rest false at NaN)
-                case IBinaryOperation fb when fb.OperatorMethod == null && IsFloating(fb.LeftOperand.Type) && IsFloating(fb.RightOperand.Type):
+                case { } fb when fb.OperatorMethod == null && IsFloating(fb.LeftOperand.Type) && IsFloating(fb.RightOperand.Type):
                     return FloatBinary(fb, mode);
-                case IBinaryOperation ob when !mode.InSpec && ob.OperatorMethod != null && IsObjSet(ob.OperatorMethod.ContainingType):
-                    return Spec(ob, null);
+                case { } ob when !mode.InSpec && ob.OperatorMethod != null && IsObjSet(ob.OperatorMethod.ContainingType):
+                    return Spec(ob.Operation, null);
                 // (an anonymous object compared with null: its reference, null where an OrDefault found none, never one made)
-                case IBinaryOperation an when AnonymousVsNull(an) is var (anon, anonEq):
+                case { } an when AnonymousVsNull(an.Operation) is var (anon, anonEq):
                     return new KOp(anonEq ? "==" : "!=", Lower(anon, mode), KLit.Null);
                 // (a record's == and !=: its values' equality, which is its references', a value being its constructor's)
-                case IBinaryOperation eq when eq.OperatorMethod != null && eq.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals &&
+                case { } eq when eq.OperatorMethod != null && eq.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals &&
                                               IsData(eq.OperatorMethod.ContainingType):
                     return RecordEquality(eq, mode);
                 // (a nullable struct's == and !=, the synthesized operator lifted: with null, whether it has a value; else
                 // both null, or neither and their values equal)
-                case IBinaryOperation ns when ns.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals && ns.IsLifted && ns.OperatorMethod is { IsImplicitlyDeclared: true } &&
+                case { } ns when ns.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals && ns.IsLifted && ns.OperatorMethod is { IsImplicitlyDeclared: true } &&
                                               (IsNullableStruct(ns.LeftOperand.Type) || IsNullableStruct(ns.RightOperand.Type)):
                 {
                     var (l, r) = (LoweredSide(ns.LeftOperand, mode), LoweredSide(ns.RightOperand, mode));
@@ -604,11 +626,11 @@ namespace CsVerify.Verifier.Boogie
                     return ns.OperatorKind == BinaryOperatorKind.Equals ? same : Not(same);
                 }
                 // (a value object's == and !=: the same object, or two whose fields are equal; not where its own Equals decides)
-                case IBinaryOperation vo when vo.OperatorMethod != null && vo.OperatorMethod.IsImplicitlyDeclared && vo.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals &&
+                case { } vo when vo.OperatorMethod != null && vo.OperatorMethod.IsImplicitlyDeclared && vo.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals &&
                                               IsValueObject(vo.OperatorMethod.ContainingType) && !OwnEquals(vo.OperatorMethod.ContainingType):
                     return ValueObjectEquality(vo, mode);
                 // (where its own Equals decides: the same object, or the left one's Equals of the right, a function)
-                case IBinaryOperation ve when ve.OperatorMethod != null && ve.OperatorMethod.IsImplicitlyDeclared && ve.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals &&
+                case { } ve when ve.OperatorMethod != null && ve.OperatorMethod.IsImplicitlyDeclared && ve.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals &&
                                               IsValueObject(ve.OperatorMethod.ContainingType) && OwnEquals(ve.OperatorMethod.ContainingType):
                 {
                     var type = ve.OperatorMethod.ContainingType;
@@ -629,14 +651,14 @@ namespace CsVerify.Verifier.Boogie
                     return ve.OperatorKind == BinaryOperatorKind.Equals ? same : Not(same);
                 }
                 // (a record struct's == and !=: each field equal, as its synthesized Equals compares them)
-                case IBinaryOperation rs when rs.OperatorMethod != null && rs.OperatorMethod.IsImplicitlyDeclared && rs.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals &&
+                case { } rs when rs.OperatorMethod != null && rs.OperatorMethod.IsImplicitlyDeclared && rs.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals &&
                                               IsStruct(rs.OperatorMethod.ContainingType) && !OwnEquals(rs.OperatorMethod.ContainingType):
                 {
                     var t = rs.OperatorMethod.ContainingType;
                     var same = ValuesEqual(Lower(rs.LeftOperand, mode), Lower(rs.RightOperand, mode), t, rs.Syntax, 0) ?? throw new NotTranslated("== of " + t.Name);
                     return rs.OperatorKind == BinaryOperatorKind.Equals ? same : Not(same);
                 }
-                default: return DataExprCoreOther(e, mode);
+                default: return DataExprCoreOther(x.Operation, mode);
             }
         }
 
@@ -756,14 +778,14 @@ namespace CsVerify.Verifier.Boogie
             return null;
         }
 
-        private KExpr RelationalNullsCompared(IBinaryOperation rb, LowerMode mode)
+        private KExpr RelationalNullsCompared(Operator rb, LowerMode mode)
         {
             var (l, r) = (Lower(Unconverted(rb.LeftOperand), mode), Lower(Unconverted(rb.RightOperand), mode));
             var same = Eq(l, r);
             return RelationalStrings(rb, rb.OperatorKind == BinaryOperatorKind.Equals ? same : Not(same), l, r);
         }
 
-        private KExpr LiftedBinary(IBinaryOperation nb, LowerMode mode)
+        private KExpr LiftedBinary(Operator nb, LowerMode mode)
         {
             var (l, r) = (LoweredSide(nb.LeftOperand, mode), LoweredSide(nb.RightOperand, mode));
             var t = nb.LeftOperand.Type;
@@ -818,6 +840,26 @@ namespace CsVerify.Verifier.Boogie
                 }
                 return Ite(both, NullableOf(bits, nb.Type), KLit.Null);
             }
+            // (&, |, ^ of two bool?, three-valued (C# 12.13.5): & false where either is false, | true where either is
+            // true; else null where either is null, else the values')
+            if (nb.OperatorKind is BinaryOperatorKind.And or BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr && t != null && IsNullableValue(t) &&
+                Underlying(t).SpecialType == SpecialType.System_Boolean && SymbolEqualityComparer.Default.Equals(t, nb.RightOperand.Type) && IsNullableValue(nb.Type))
+            {
+                if (!mode.InSpec)
+                {
+                    l = Operand(nb.LeftOperand, mode);
+                    r = Operand(nb.RightOperand, mode);
+                }
+                var (lv, rv) = (NullableValue(l, t), NullableValue(r, t));
+                var both = AndAlso(NotNull(l), NotNull(r));
+                KExpr Is(KExpr x, KExpr value, bool what) => AndAlso(NotNull(x), what ? value : Not(value));
+                return nb.OperatorKind switch
+                {
+                    BinaryOperatorKind.And => Ite(OrElse(Is(l, lv, false), Is(r, rv, false)), NullableOf(KLit.False, nb.Type), Ite(both, NullableOf(KLit.True, nb.Type), KLit.Null)),
+                    BinaryOperatorKind.Or => Ite(OrElse(Is(l, lv, true), Is(r, rv, true)), NullableOf(KLit.True, nb.Type), Ite(both, NullableOf(KLit.False, nb.Type), KLit.Null)),
+                    _ => Ite(both, NullableOf(Ne(lv, rv), nb.Type), KLit.Null),
+                };
+            }
             return nb.OperatorKind switch
             {
                 BinaryOperatorKind.Equals => Eq(l, r), BinaryOperatorKind.NotEquals => Ne(l, r),
@@ -831,7 +873,7 @@ namespace CsVerify.Verifier.Boogie
         private static bool OpaqueOperator(IMethodSymbol m) =>
             m.DeclaringSyntaxReferences.Length == 0 && (IsOpaqueTicks(m.ContainingType) || IsOpaqueId(m.ContainingType));
 
-        private KExpr LiftedBoth(string op, ITypeSymbol t, IBinaryOperation nb, KExpr l, KExpr r) => (IsIntegral(Underlying(t)) || IsOpaqueTicks(Underlying(t))) && SymbolEqualityComparer.Default.Equals(t, nb.RightOperand.Type)
+        private KExpr LiftedBoth(string op, ITypeSymbol t, Operator nb, KExpr l, KExpr r) => (IsIntegral(Underlying(t)) || IsOpaqueTicks(Underlying(t))) && SymbolEqualityComparer.Default.Equals(t, nb.RightOperand.Type)
             ? AndAlso(AndAlso(NotNull(l), NotNull(r)), new KOp(op, NullableValue(l, t), NullableValue(r, t)))
             : throw new NotTranslated("the lifted operator " + nb.OperatorKind);
 
@@ -1095,7 +1137,7 @@ namespace CsVerify.Verifier.Boogie
             return new KVar(t);
         }
 
-        private KExpr TicksCompared(IBinaryOperation dt, LowerMode mode)
+        private KExpr TicksCompared(Operator dt, LowerMode mode)
         {
             var (l, r) = (Lower(dt.LeftOperand, mode), Lower(dt.RightOperand, mode));
             var op = dt.OperatorKind switch
@@ -1106,7 +1148,7 @@ namespace CsVerify.Verifier.Boogie
             return new KOp(op, l, r);
         }
 
-        private KExpr FloatBinary(IBinaryOperation fb, LowerMode mode)
+        private KExpr FloatBinary(Operator fb, LowerMode mode)
         {
             var n = FloatSize(fb.LeftOperand.Type);
             var (l, r) = (Lower(fb.LeftOperand, mode), Lower(fb.RightOperand, mode));
@@ -1246,7 +1288,7 @@ namespace CsVerify.Verifier.Boogie
         /// A record class's synthesized ==, as C# defines it: the same reference, or neither null and each field equal by
         /// EqualityComparer&lt;T&gt;.Default (the EqualityContracts of a sealed record's two objects are the same).
         /// </summary>
-        private KExpr ValueObjectEquality(IBinaryOperation eq, LowerMode mode)
+        private KExpr ValueObjectEquality(Operator eq, LowerMode mode)
         {
             var l = Lower(eq.LeftOperand, mode);
             var r = Lower(eq.RightOperand, mode);
@@ -1368,7 +1410,7 @@ namespace CsVerify.Verifier.Boogie
         /// operator says before it asks Equals; two are some relation not known ($dataEq in a specification, a value not
         /// known in code).
         /// </summary>
-        private KExpr EqualityNotKnown(KExpr l, KExpr r, IBinaryOperation eq, LowerMode mode)
+        private KExpr EqualityNotKnown(KExpr l, KExpr r, Operator eq, LowerMode mode)
         {
             KExpr two;
             if (mode.InSpec)
@@ -1385,7 +1427,7 @@ namespace CsVerify.Verifier.Boogie
             return eq.OperatorKind == BinaryOperatorKind.Equals ? same : Not(same);
         }
 
-        private KExpr RecordEquality(IBinaryOperation eq, LowerMode mode)
+        private KExpr RecordEquality(Operator eq, LowerMode mode)
         {
             // (with null: whether it is null, whatever its fields are)
             bool withNull = Unconverted(eq.LeftOperand).ConstantValue is { HasValue: true, Value: null } || Unconverted(eq.RightOperand).ConstantValue is { HasValue: true, Value: null };
