@@ -1250,7 +1250,7 @@ namespace CsVerify.Verifier.Boogie
                 while (op is IFlowCaptureReferenceOperation r && _captured.TryGetValue(r.Id, out var v) ||
                        SourceHelper(op) != null)
                 {
-                    op = Unconverted(op is IFlowCaptureReferenceOperation fc ? _captured[fc.Id] : SourceHelper(op));
+                    op = Unconverted(op is IFlowCaptureReferenceOperation fc ? _captured[fc.Id] : HelperSource(op));
                 }
                 if (TableOf(op) != null)
                 {
@@ -1287,7 +1287,7 @@ namespace CsVerify.Verifier.Boogie
                    src is ILocalReferenceOperation lq && _lazyQueries.ContainsKey(lq.Local) ||
                    SourceHelper(src) != null)
             {
-                src = SourceHelper(src) is IOperation helped ? helped
+                src = HelperSource(src) is IOperation helped ? helped
                     : src is ITranslatedQueryOperation tq ? Unconverted(tq.Operation)
                     : src is ILocalReferenceOperation lazy ? Unconverted(_lazyQueries[lazy.Local])
                     : Unconverted(_captured[((IFlowCaptureReferenceOperation)src).Id]);

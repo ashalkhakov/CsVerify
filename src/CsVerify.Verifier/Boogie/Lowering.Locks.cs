@@ -462,7 +462,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 return;
             }
-            Expr(Unconverted(instance));
+            Evaluate(Unconverted(instance));
         }
 
         /// <summary>Taking a gate: what it guards is forgotten (others have had it), and its invariants hold.</summary>

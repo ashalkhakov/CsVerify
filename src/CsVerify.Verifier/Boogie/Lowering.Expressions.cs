@@ -281,7 +281,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 throw new NotTranslated("a capture of " + type);
             }
-            return Declare("c$" + id.GetHashCode(), type);
+            return Declare(_graphName + "c$" + id.GetHashCode(), type);
         }
 
         /// <summary>A field access's field, its object (null for a static field), whether that is this, and where it is.</summary>
@@ -355,6 +355,31 @@ namespace CsVerify.Verifier.Boogie
                 values[k] = new KVar(t);
             }
             return values;
+        }
+
+        /// <summary>
+        /// An operand evaluated whose value nothing here uses (a library member's argument): its checks are its term's, made
+        /// where a statement holds the term, so one that is only dropped would lose them.
+        /// </summary>
+        private void Evaluate(IOperation op)
+        {
+            var value = Expr(op);
+            if (value != null && !(value is KVar || value is KLit))
+            {
+                Emit(new KEval { Value = value });
+            }
+        }
+
+        /// <summary>A value of a type of the subset, evaluated here, once: itself, or a variable of its value.</summary>
+        private KExpr Once(KExpr value, ITypeSymbol type)
+        {
+            if (value == null || value is KVar || value is KLit)
+            {
+                return value;
+            }
+            var t = Declare("t$" + _temps++, type);
+            Emit(KAssign.Of(t, value));
+            return new KVar(t);
         }
 
         private KExpr Arith(string op, KExpr l, KExpr r, ITypeSymbol type, SyntaxNode at, bool isChecked)
@@ -444,6 +469,9 @@ namespace CsVerify.Verifier.Boogie
                 case IArrayElementReferenceOperation: return ExprOfArrayElementReference(e);
                 case IIncrementOrDecrementOperation: return ExprOfIncrementOrDecrement(e);
                 case IArrayCreationOperation: return ExprOfArrayCreation(e);
+                case HeldValue held: return held.Value;
+                case ICollectionExpressionOperation made: return CollectionExpression(made);
+                case ITypeParameterObjectCreationOperation made: return NewOfTypeParameter(made);
                 case IAwaitOperation: return ExprOfAwait(e);
                 case IIsNullOperation: return ExprOfIsNull(e);
                 case IDelegateCreationOperation: return ExprOfDelegateCreation(e);
@@ -583,7 +611,22 @@ namespace CsVerify.Verifier.Boogie
                     {
                         Emit(KAssume.Of(InRange(srv, srr.Type)));
                     }
+                    // (an array only its initializer makes: of the length that says)
+                    if (InitializedLength(srr) is int length)
+                    {
+                        Emit(KAssume.Of(AndAlso(NotNull(srv), Eq(Length(srv), KLit.Of(length)))));
+                    }
                     return srv;
+                }
+                // (a library's static field without a model, ValidateOptionsResult.Success: a value not known)
+                case IFieldReferenceOperation { Field: { IsStatic: true, IsConst: false } shared } when shared.DeclaringSyntaxReferences.Length == 0 && !IsField(shared) && InSubset(shared.Type):
+                {
+                    var span = e.Syntax.GetLocation().GetLineSpan();
+                    if (!_p.Warnings.Any(w => w.Span.Equals(span)))
+                    {
+                        _p.AddWarning(new VerificationDiagnostic("CSV1900", false, $"field '{shared.Name}' of {shared.ContainingType.Name} is not modeled; its value is unknown", span));
+                    }
+                    return Unknown(null, shared.Type, notNull: true);
                 }
                 case IFieldReferenceOperation _:
                     return FieldRead(e);
@@ -652,8 +695,108 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                 // (default(CancellationToken), CancellationToken.None: a token, of whatever state)
                 case IDefaultValueOperation dt when IsToken(dt.Type):
                     return AnyToken(e);
+                // (a type parameter's: null of one that is a reference; else what the type it stands for has, not known here)
+                case IDefaultValueOperation dt when IsRefParameter(dt.Type): return KLit.Null;
+                case IDefaultValueOperation dt when IsTypeParameter(dt.Type): return Unknown(null, dt.Type, notNull: false);
                 default: return ExprOther(e);
             }
+        }
+
+        /// <summary>new T() of a type parameter: code not known runs, and gives an object, of a class not known (of no constraint, a value).</summary>
+        private KExpr NewOfTypeParameter(ITypeParameterObjectCreationOperation made)
+        {
+            if (made.Initializer != null || !IsGenericParameter(made.Type))
+            {
+                throw new NotTranslated("'" + made.Syntax + "'");
+            }
+            _p.HavocsAll = true;
+            _p.CallsDelegates = true;
+            Emit(new KHavocAll());
+            MayThrow();
+            var t = Unknown(null, made.Type, notNull: false);
+            if (IsRefParameter(made.Type))
+            {
+                Emit(KAssume.Of(NotNull(t)));
+            }
+            return t;
+        }
+
+        /// <summary>
+        /// A collection expression, [x, y]: an array of its elements, also where a sequence or a read-only interface is
+        /// wanted (C# makes an object of its own, that reads as one); a list, an ICollection or an IList: a new list, each
+        /// added to it in order. With a spread, [..xs, y]: an array not known, of no fewer elements than are written.
+        /// </summary>
+        private KExpr CollectionExpression(ICollectionExpressionOperation made)
+        {
+            var spreads = made.Elements.OfType<ISpreadOperation>().ToList();
+            var element = made.Type is IArrayTypeSymbol { IsSZArray: true } array ? array.ElementType
+                : made.Type is INamedTypeSymbol { Arity: 1 } n && (IsSequence(n) || IsCollectionInterface(n) && n.Name is "IReadOnlyList" or "IReadOnlyCollection") ? n.TypeArguments[0]
+                : null;
+            if (element != null)
+            {
+                var type = _model.Compilation.CreateArrayTypeSymbol(element, elementNullableAnnotation: element.NullableAnnotation);
+                if (!IsArray(type))
+                {
+                    throw new NotTranslated("a collection expression of " + element);
+                }
+                var t = Declare("t$" + _temps++, type);
+                if (spreads.Count == 0)
+                {
+                    var elements = Operands(made.Elements.ToArray());
+                    Emit(KNew.Of(t, type, KLit.Of(elements.Length), elements: elements));
+                    WrittenOut(elements.Length);
+                }
+                else
+                {
+                    foreach (var e in made.Elements)
+                    {
+                        if (e is not ISpreadOperation spread)
+                        {
+                            Evaluate(e);
+                            continue;
+                        }
+                        var from = Unconverted(spread.Operand);
+                        if (!(IsArray(from.Type) || IsCollection(from.Type) || IsCollectionInterface(from.Type) || IsSequence(from.Type)))
+                        {
+                            throw new NotTranslated("a spread of " + from.Type);
+                        }
+                        var given = Once(Expr(from), from.Type);
+                        Emit(KCheck.Of(NotNull(given), "CSV1013", from.Syntax, $"'{from.Syntax}' might be null in '{made.Syntax}'"));
+                        // (a sequence's code runs, called from here)
+                        if (!IsArray(from.Type) && !IsCollection(from.Type))
+                        {
+                            _p.HavocsAll = true;
+                            _p.CallsDelegates = true;
+                            Emit(new KHavocAll());
+                            MayThrow();
+                        }
+                    }
+                    var size = Unknown(_model.Compilation.GetSpecialType(SpecialType.System_Int32));
+                    Emit(KAssume.Of(Le(KLit.Of(made.Elements.Length - spreads.Count), size)));
+                    var map = Elements(type);
+                    Emit(KNew.Of(t, type, size));
+                    Emit(KRow.Of(map, new KVar(t), new KVar(LinqMap("[int]" + ElementValue(map)))));
+                }
+                if (!IsArray(made.Type))
+                {
+                    var seen = Declare("t$" + _temps++, made.Type);
+                    Emit(KAssign.Of(seen, new KVar(t)));
+                    return new KVar(seen);
+                }
+                return new KVar(t);
+            }
+            if (spreads.Count == 0 && IsCollection(made.Type) && made.ConstructMethod is { MethodKind: MethodKind.Constructor, Parameters.Length: 0 } ctor)
+            {
+                WrittenOut(made.Elements.Length);
+                var list = Invoke(ctor, null, new List<IArgumentOperation>(), made.Syntax, null);
+                var add = made.Type.GetMembers("Add").OfType<IMethodSymbol>().FirstOrDefault(m => m.Parameters.Length == 1);
+                foreach (var e in made.Elements)
+                {
+                    Invoke(add ?? throw new NotTranslated("a collection expression of " + made.Type), new HeldValue(made, list), new List<IArgumentOperation> { new OperatorArgument(add.Parameters[0], e) }, e.Syntax, null);
+                }
+                return list;
+            }
+            throw new NotTranslated("a collection expression of " + made.Type);
         }
 
         /// <summary>Expr of a invocation: its forms, in order; any other as ExprOther.</summary>
@@ -737,6 +880,13 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                     Emit(KAssume.Of(KLit.False));
                     return Unknown(null, th.Type, false);
                 }
+                // (a conversion the program declares: a call of its method)
+                case IConversionOperation uc when UserConversion(uc.OperatorMethod):
+                    if (uc.OperatorMethod.Parameters[0].Type.IsValueType && !SymbolEqualityComparer.Default.Equals(uc.OperatorMethod.Parameters[0].Type, uc.Operand.Type))
+                    {
+                        throw new NotTranslated("a conversion lifted to " + uc.Type); // (of a nullable: no call where it has no value)
+                    }
+                    return OperatorCall(uc.OperatorMethod, uc.Syntax, uc.Operand);
                 // (a dictionary's keys or its values, kept as a collection: a view of it, one object for the dictionary, neither
                 // an array nor a list; what it holds is read where it is read, through its interface)
                 case IConversionOperation { IsImplicit: true, Conversion.IsReference: true, Operand: IPropertyReferenceOperation { Property.Name: "Keys" or "Values", Instance: { } whole } part } vc
@@ -814,10 +964,31 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                 // (a value boxed, as object or an interface it has: an object of its own, not null, which no other is known to be)
                 case IConversionOperation bx when bx.IsImplicit && bx.Operand.Type?.IsValueType == true && !bx.Type.IsValueType && InSubset(bx.Operand.Type) && TypeOf(bx.Type) == "Ref":
                     return Boxed(bx);
+                // (a new one of values the kernel has no collection of: a library's object, of contents not known)
+                case IConversionOperation { Operand: IObjectCreationOperation { Initializer: null, Arguments.Length: 0 } made } rn
+                    when rn.IsImplicit && IsReadOnlyDictionary(rn.Type) && made.Type.Name == "Dictionary" && made.Type.DeclaringSyntaxReferences.Length == 0 && !IsCollection(made.Type):
+                    return LibraryObject();
+                // (a dictionary read through IReadOnlyDictionary: the same reference, whose contents its members don't say)
+                case IConversionOperation ro when ro.IsImplicit && ro.Conversion.IsReference && IsReadOnlyDictionary(ro.Type) && IsCollection(ro.Operand.Type):
+                    return Expr(ro.Operand);
                 // (a task, or a library's object, as object or an interface it has: the same reference)
                 case IConversionOperation tr when tr.IsImplicit && tr.Conversion.IsReference && (IsGivenTask(tr.Operand.Type) || IsLibraryObject(tr.Operand.Type) ||
                                                   IsSequence(tr.Type) && (IsCollection(tr.Operand.Type) || IsArray(tr.Operand.Type))) && TypeOf(tr.Type) == "Ref":
                     return Expr(tr.Operand);
+                // (a type parameter's value as an object: its box, or itself, not known; null only where the value may be)
+                case IConversionOperation tb when tb.IsImplicit && tb.OperatorMethod == null && IsTypeParameter(tb.Operand.Type) && TypeOf(tb.Type) == "Ref":
+                {
+                    Evaluate(tb.Operand);
+                    var box = Unknown(tb.Type);
+                    if (((ITypeParameterSymbol)tb.Operand.Type).HasNotNullConstraint && tb.Operand.Type.NullableAnnotation != NullableAnnotation.Annotated)
+                    {
+                        Emit(KAssume.Of(NotNull(box)));
+                    }
+                    return box;
+                }
+                // (a library's own conversion of a value, which the kernel has no model of: DateTime to DateTimeOffset)
+                case IConversionOperation { OperatorMethod: { } library, Conversion.IsNullable: false } lc when LibraryOperatorOfValues(library, lc.Operand):
+                    return LibraryOperator(library, lc.Operand);
                 default: return ExprOther(e);
             }
         }
@@ -849,6 +1020,8 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
         {
             switch (e)
             {
+                // (a source helper's parameter: what its call gives it)
+                case IParameterReferenceOperation hp when _helperArguments.TryGetValue(hp.Parameter.OriginalDefinition, out var ha): return Expr(ha);
                 case IParameterReferenceOperation ap when _assigned.TryGetValue(ap.Parameter, out var apLocal): return new KVar(apLocal);
                 // (a compiled query's lambda's, where it's called: its argument)
                 case IParameterReferenceOperation cq when _compiledParams.Contains(cq.Parameter): return new KVar("q$" + cq.Parameter.Name);
@@ -1033,6 +1206,13 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                 case { } b when b.OperatorMethod == null && !(IsString(b.Type) && b.OperatorKind == BinaryOperatorKind.Add) && (InSubset(b.LeftOperand.Type) && InSubset(b.RightOperand.Type) ||
                                              b.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals && (RefOperand(b.LeftOperand) || RefOperand(b.RightOperand))):
                     return Binary(b);
+                // (a record compared with null by its own ==: is it null?)
+                case { OperatorKind: BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals, OperatorMethod: { IsImplicitlyDeclared: true, ContainingType: { IsRecord: true, TypeKind: TypeKind.Class } record } } rn
+                    when IsClass(record) && (IsNullLiteral(rn.LeftOperand) || IsNullLiteral(rn.RightOperand)):
+                {
+                    var isNull = IsNull(Expr(Unconverted(IsNullLiteral(rn.LeftOperand) ? rn.RightOperand : rn.LeftOperand)));
+                    return rn.OperatorKind == BinaryOperatorKind.Equals ? isNull : Not(isNull);
+                }
                 // (a string + something else, "line " + n: the other's text, ToString's, is a string not known)
                 case { } so when so.OperatorKind == BinaryOperatorKind.Add && IsString(so.Type) &&
                                               IsString(Unconverted(so.LeftOperand).Type) != IsString(Unconverted(so.RightOperand).Type):
@@ -1051,9 +1231,15 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             }
         }
 
+        private static bool IsNullLiteral(IOperation op) => Unconverted(op).ConstantValue is { HasValue: true, Value: null };
+
         /// <summary>An operator the program declares (not a record's ==, which is its fields').</summary>
         private static bool UserOperator(IMethodSymbol m) =>
-            m is { IsImplicitlyDeclared: false, MethodKind: MethodKind.UserDefinedOperator } && m.DeclaringSyntaxReferences.Length > 0;
+            m is { IsImplicitlyDeclared: false, MethodKind: MethodKind.UserDefinedOperator } && m.DeclaringSyntaxReferences.Length > 0 || UserConversion(m);
+
+        /// <summary>A conversion the program declares (not CsVerify's own: a Ghost&lt;T&gt;'s is its value).</summary>
+        internal static bool UserConversion(IMethodSymbol m) =>
+            m is { MethodKind: MethodKind.Conversion } && m.DeclaringSyntaxReferences.Length > 0 && m.ContainingNamespace?.ToDisplayString() != SpecSymbols.Namespace;
 
         /// <summary>a + b of a user-defined operator: a call of its method, op_Addition(a, b), by its contract.</summary>
         private KExpr OperatorCall(IMethodSymbol op, SyntaxNode at, params IOperation[] operands) =>
@@ -1144,7 +1330,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                 case IDelegateCreationOperation dc when IsFunc(dc.Type) && LambdaOf(dc.Target) is IAnonymousFunctionOperation af:
                     return Lambda(dc, af);
                 case IDelegateCreationOperation mg when IsFunc(mg.Type) && mg.Target is IMethodReferenceOperation mr &&
-                                                       (!mr.Method.IsGenericMethod || mr.Method.IsStatic && mr.Method.OriginalDefinition.TypeParameters.All(IsGenericParameter) &&
+                                                       (!mr.Method.IsGenericMethod || mr.Method.IsStatic && mr.Method.DeclaringSyntaxReferences.Length == 0 || mr.Method.IsStatic && mr.Method.OriginalDefinition.TypeParameters.All(IsGenericParameter) &&
                                                         mr.Method.OriginalDefinition.TypeParameters.Zip(mr.Method.TypeArguments).All(x => Instantiates(x.First, x.Second))) &&
                                                        (mr.Method.IsStatic || mr.Instance != null && IsRef(mr.Instance.Type)) &&
                                                        !SymbolEqualityComparer.Default.Equals(mr.Method.OriginalDefinition, _m.OriginalDefinition):
@@ -1190,7 +1376,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
 
         /// <summary>A library's operator given values and strings only, which gives one: it reaches none of the program's objects.</summary>
         private static bool LibraryOperatorOfValues(IMethodSymbol op, params IOperation[] operands) =>
-            op.MethodKind == MethodKind.UserDefinedOperator && op.DeclaringSyntaxReferences.Length == 0 &&
+            op.MethodKind is MethodKind.UserDefinedOperator or MethodKind.Conversion && op.DeclaringSyntaxReferences.Length == 0 &&
             operands.Select(x => x.Type).Append(op.ReturnType).All(t => t != null && (t.IsValueType || IsString(t)) && InSubset(t));
 
         /// <summary>
@@ -1223,7 +1409,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
         {
             if (lockRead.Instance != null && !(lockRead.Instance is IInstanceReferenceOperation))
             {
-                Expr(lockRead.Instance);
+                Evaluate(lockRead.Instance);
             }
             var lt = Declare("t$" + _temps++, lockRead.Type);
             Emit(KHavoc.Of(lt));
@@ -1327,8 +1513,8 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
 
         private KExpr AnonymousObjectsCompared(Operator ac)
         {
-            Expr(Unconverted(ac.LeftOperand));
-            Expr(Unconverted(ac.RightOperand));
+            Evaluate(Unconverted(ac.LeftOperand));
+            Evaluate(Unconverted(ac.RightOperand));
             var same = Declare("t$" + _temps++, ac.Type);
             Emit(KHavoc.Of(same));
             return new KVar(same);
@@ -1348,7 +1534,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                 MadeString(hole);
                 if (part.Alignment != null)
                 {
-                    Expr(part.Alignment);
+                    Evaluate(part.Alignment);
                 }
             }
             var str = Declare("t$" + _temps++, istr.Type);
@@ -1467,7 +1653,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             {
                 throw new NotTranslated("a string + " + other.Type);
             }
-            Expr(other);
+            Evaluate(other);
             MadeString(other);
             var text = Declare("t$" + _temps++, so.Type);
             Emit(KHavoc.Of(text));
@@ -1502,7 +1688,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
 
         private KExpr GivenTaskResult(IPropertyReferenceOperation tr)
         {
-            Expr(tr.Instance);
+            Evaluate(tr.Instance);
             var r = Declare("t$" + _temps++, tr.Type);
             Emit(KHavoc.Of(r));
             return new KVar(r);
@@ -1533,7 +1719,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
 
         private KExpr DataAsObject(IConversionOperation dobj)
         {
-            Expr(dobj.Operand);
+            Evaluate(dobj.Operand);
             var t = Declare("t$" + _temps++, dobj.Type);
             Emit(KHavoc.Of(t));
             Emit(KAssume.Of(NotNull(new KVar(t))));
@@ -1852,7 +2038,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             }
             foreach (var a in lp.Arguments)
             {
-                Expr(a.Value);
+                Evaluate(a.Value);
             }
             var prop = lp.Property;
             var ns = prop.ContainingType.ContainingNamespace?.ToDisplayString();
@@ -1904,7 +2090,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
         {
             foreach (var a in ne.Arguments.Where(a => InSubset(a.Value.Type) && !(a.Value is IInterpolatedStringOperation)))
             {
-                Expr(a.Value);
+                Evaluate(a.Value);
             }
             var t = Declare("t$" + _temps++, ne.Type);
             _p.AddExceptionType(ne.Type);

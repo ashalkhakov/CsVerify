@@ -66,7 +66,7 @@ namespace CsVerify.Verifier.Boogie
                 }
                 case "ToAcc" when IsView(own.Arguments[0].Value.Type):
                     // (the view goes, its permission stays in hand: a view and Spec.Acc are one permission here)
-                    Expr(own.Arguments[0].Value);
+                    Evaluate(own.Arguments[0].Value);
                     return null;
                 case "FromAcc" when IsOwnedClass(own.Arguments[0].Value.Type):
                 {

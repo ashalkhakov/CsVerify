@@ -281,7 +281,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     if (InSubset(a.Value.Type))
                     {
-                        Expr(a.Value);
+                        Evaluate(a.Value);
                     }
                 }
                 op = Unconverted(c.Instance ?? c.Arguments.First(a => a.Parameter.Ordinal == 0).Value);
@@ -304,7 +304,7 @@ namespace CsVerify.Verifier.Boogie
                     }
                     else
                     {
-                        Expr(a.Value);
+                        Evaluate(a.Value);
                     }
                 }
                 return;

@@ -60,7 +60,8 @@ namespace CsVerify.Verifier.Boogie
                 ProveInvariant(m.ContainingType, new MVar("this"), ret.At, $"when '{m.Name}' returns");
             }
             // (a class with a required member is built once its initializer has set it: proved there)
-            if (_p.IsCtor && HasObjectInvariant(m.ContainingType) && !BuiltByInitializer(m))
+            // (of one nobody wrote, whoever makes the object proves it, once its initializer has run)
+            if (_p.IsCtor && !m.IsImplicitlyDeclared && HasObjectInvariant(m.ContainingType) && !BuiltByInitializer(m))
             {
                 ProveInvariant(m.ContainingType, new MVar("this"), ret.At, $"when the constructor of {m.ContainingType.Name} returns");
             }
@@ -77,7 +78,8 @@ namespace CsVerify.Verifier.Boogie
             {
                 Assert(NotNull(new MVar(Local(param))), At("CSV1014", ret.At, $"'{param.Name}' might be null on return, but its type '{param.Type}' is not nullable"));
             }
-            if (_p.IsCtor)
+            // (of a constructor with no body, StaticChecks.ImplicitConstructorNulls says it, of the declarations)
+            if (_p.IsCtor && !(ret.At is Microsoft.CodeAnalysis.CSharp.Syntax.TypeDeclarationSyntax))
             {
                 foreach (var field in InstanceFields(m.ContainingType).Where(NonNullField))
                 {
@@ -380,6 +382,9 @@ namespace CsVerify.Verifier.Boogie
                     }
                     return;
                 }
+                case KEval ev:
+                    Code(ev.Value);
+                    return;
                 case KAssume a:
                     Emit(MAssume.Of(Code(a.Cond)));
                     return;

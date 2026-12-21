@@ -61,8 +61,41 @@ options:
 
        csverify erase --out <dir> ...   writes the program with every proof erased (csverify erase -h)";
 
+        /// <summary>The colours the console had when the run began (Windows, where they are the console's own state).</summary>
+        private static (ConsoleColor text, ConsoleColor back)? _colors;
+
+        /// <summary>
+        /// The console's colours as they were. The build of a solution, and a program's own start that is run for its
+        /// database model, write to the same console, and may leave it red for what csverify writes next.
+        /// </summary>
+        private static void RestoreColors()
+        {
+            try
+            {
+                if (_colors is var (text, back))
+                {
+                    if (Console.ForegroundColor != text || Console.BackgroundColor != back)
+                    {
+                        (Console.ForegroundColor, Console.BackgroundColor) = (text, back);
+                    }
+                }
+                else
+                {
+                    Console.ResetColor();
+                }
+            }
+            catch (IOException)
+            {
+                // (no console)
+            }
+        }
+
         public static int Main(string[] args)
         {
+            if (OperatingSystem.IsWindows())
+            {
+                _colors = (Console.ForegroundColor, Console.BackgroundColor);
+            }
             if (args.Length > 0 && args[0] == "erase")
             {
                 return Erase(ResponseFile.Expand(args.Skip(1)).ToList());
@@ -94,6 +127,7 @@ options:
                         project.Parse(arguments);
                         var sources = project.Inputs.ToList();
                         project.Parse(args);
+                        RestoreColors();
                         Console.WriteLine("csverify: verifying " + project.Options.AssemblyName);
                         results.Add(Verify(sources, project.Options));
                     }
@@ -106,6 +140,7 @@ options:
                 var result = VerificationResult.Combine(results);
                 var options = given.Options;
 
+                RestoreColors();
                 foreach (var d in result.Diagnostics)
                 {
                     Console.WriteLine(d);

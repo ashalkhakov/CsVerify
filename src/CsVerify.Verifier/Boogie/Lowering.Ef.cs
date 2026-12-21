@@ -73,7 +73,7 @@ namespace CsVerify.Verifier.Boogie
             while (op is IFlowCaptureReferenceOperation r && _captured.TryGetValue(r.Id, out var v) ||
                    SourceHelper(op) != null)
             {
-                op = Unconverted(op is IFlowCaptureReferenceOperation fc ? _captured[fc.Id] : SourceHelper(op));
+                op = Unconverted(op is IFlowCaptureReferenceOperation fc ? _captured[fc.Id] : HelperSource(op));
             }
             switch (op)
             {
@@ -1730,23 +1730,87 @@ namespace CsVerify.Verifier.Boogie
 
         private EfModel.Entity DatabaseRoot(IOperation op, out bool noTracking) => DatabaseRootIn(op, out noTracking, null);
 
+        /// <summary>The parameters of source helpers read here (HelperSource): the arguments their calls give, which nothing writes.</summary>
+        private readonly Dictionary<IParameterSymbol, IOperation> _helperArguments = new Dictionary<IParameterSymbol, IOperation>(SymbolEqualityComparer.Default);
+
+        /// <summary>A source helper's query (SourceHelper), its parameters read as the call's arguments from here on; else null.</summary>
+        private IOperation HelperSource(IOperation op)
+        {
+            if (SourceHelper(op) is not IOperation source)
+            {
+                return null;
+            }
+            foreach (var a in ((IInvocationOperation)op).Arguments)
+            {
+                var p = a.Parameter.OriginalDefinition;
+                // (a query is read where it runs, after another call's of the same helper maybe: one value for each parameter)
+                if (_helperArguments.TryGetValue(p, out var before) && !SameArgument(before, a.Value))
+                {
+                    throw new NotTranslated($"{((IInvocationOperation)op).TargetMethod.Name}, a query of its arguments, called with different ones in one method");
+                }
+                _helperArguments[p] = a.Value;
+            }
+            return source;
+        }
+
+        private static bool SameArgument(IOperation a, IOperation b)
+        {
+            var (x, y) = (Unconverted(a), Unconverted(b));
+            return a.ConstantValue.HasValue && b.ConstantValue.HasValue ? Equals(a.ConstantValue.Value, b.ConstantValue.Value)
+                : x is IParameterReferenceOperation p && y is IParameterReferenceOperation q ? SymbolEqualityComparer.Default.Equals(p.Parameter, q.Parameter)
+                : x is ILocalReferenceOperation l && y is ILocalReferenceOperation m && SymbolEqualityComparer.Default.Equals(l.Local, m.Local);
+        }
+
+        /// <summary>An argument that is the same whenever it is read: a constant, or a method's parameter or a local that nothing writes once it has its value.</summary>
+        private static bool SteadyArgument(IArgumentOperation a)
+        {
+            if (a.Value.ConstantValue.HasValue)
+            {
+                return true;
+            }
+            ISymbol s = Unconverted(a.Value) switch
+            {
+                IParameterReferenceOperation { Parameter: { RefKind: RefKind.None } p } => p,
+                ILocalReferenceOperation { Local: { RefKind: RefKind.None } l } when Initializer((ILocalReferenceOperation)Unconverted(a.Value)) != null => l,
+                _ => null,
+            };
+            // (not a lambda's parameter, which is another at each call)
+            return s?.ContainingSymbol is IMethodSymbol { MethodKind: not MethodKind.AnonymousFunction } m &&
+                   m.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is SyntaxNode owner && NeverWrittenIn(owner, s);
+        }
+
+        /// <summary>The helpers being read by this thread: one that calls itself is none.</summary>
+        [System.ThreadStatic] private static HashSet<IMethodSymbol> _readingHelpers;
+
         /// <summary>
         /// A private source helper's call (#129: a repository's table, written once with its includes): a method of the
-        /// same type, without parameters, returning a query in one expression made of Queryable's and EF's operators on a
+        /// same type, given only constants and what its caller doesn't write (SteadyArgument), returning a query in one expression made of Queryable's and EF's operators on a
         /// context's set. What it returns; else null.
         /// </summary>
         private static IOperation SourceHelper(IOperation op)
         {
-            if (op is not IInvocationOperation call || call.Arguments.Length != 0 || call.TargetMethod is not { } m || !IsQueryHandle(m.ReturnType) ||
+            if (op is not IInvocationOperation call || !call.Arguments.All(SteadyArgument) || call.TargetMethod is not { } m || m.Parameters.Any(p => p.RefKind != RefKind.None) || !IsQueryHandle(m.ReturnType) ||
                 m.DeclaredAccessibility != Accessibility.Private || m.MethodKind != MethodKind.Ordinary || m.IsVirtual || m.IsAbstract || m.IsOverride || m.IsGenericMethod ||
                 m.IsAsync || !(m.IsStatic || call.Instance is IInstanceReferenceOperation) || m.DeclaringSyntaxReferences.Length != 1 ||
                 m.DeclaringSyntaxReferences[0].GetSyntax() is not Microsoft.CodeAnalysis.CSharp.Syntax.MethodDeclarationSyntax decl ||
                 KernelTypes.Compilation.ModelOf(decl.SyntaxTree).GetOperation(decl) is not IMethodBodyOperation body ||
-                (body.ExpressionBody ?? body.BlockBody) is not { Operations: [IReturnOperation { ReturnedValue: { } value }] } || !QueryChain(value))
+                (body.ExpressionBody ?? body.BlockBody) is not { Operations: [IReturnOperation { ReturnedValue: { } value }] })
             {
                 return null;
             }
-            return Unconverted(value);
+            _readingHelpers ??= new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+            if (!_readingHelpers.Add(m))
+            {
+                return null;
+            }
+            try
+            {
+                return QueryChain(value) ? Unconverted(value) : null;
+            }
+            finally
+            {
+                _readingHelpers.Remove(m);
+            }
         }
 
         private static EfModel.Entity DatabaseRootIn(IOperation op, out bool noTracking, Dictionary<IParameterSymbol, IOperation> queryArgs)
@@ -1839,6 +1903,10 @@ namespace CsVerify.Verifier.Boogie
                 // (an entry's: Lowering.EfEntries')
                 case "State" or "CurrentValue" or "OriginalValue":
                     return IsEntryType(pr.Instance.Type);
+                case "Entity":
+                    return IsEntryType(pr.Instance.Type) && !IsPropertyEntry(pr.Instance.Type);
+                case "IsModified":
+                    return IsPropertyEntry(pr.Instance.Type);
                 // (a local view, read by LINQ or for its Count)
                 case "Local" when DbSetEntity(pr.Instance.Type) != null:
                 {
@@ -2017,8 +2085,8 @@ namespace CsVerify.Verifier.Boogie
             {
                 return null;
             }
-            // (a context's constructor calling DbContext's)
-            if (m.MethodKind == MethodKind.Constructor && inv.Instance is IInstanceReferenceOperation && m.ContainingType?.ToDisplayString() == "Microsoft.EntityFrameworkCore.DbContext")
+            // (a context's constructor calling DbContext's, or a library context's: IdentityDbContext's)
+            if (IsLibraryContextsConstructor(inv))
             {
                 return null;
             }
@@ -2036,7 +2104,7 @@ namespace CsVerify.Verifier.Boogie
                 case "Add" or "Attach" or "Update" or "Remove" when onContext && given == 1 && Discarded(inv):
                 case "AddRange" when onContext && given == 1 && Discarded(inv):
                 case "SaveChanges" when onContext && (given == 0 || given == 1 && m.Parameters[0].Type.SpecialType == SpecialType.System_Boolean):
-                case "Find" when onContext && receiver is INamedTypeSymbol { Name: "DbSet" } && !m.Name.EndsWith("Async"):
+                case "Find" when onContext && receiver is INamedTypeSymbol { Name: "DbSet" } && (!m.Name.EndsWith("Async") || AwaitedHere(inv)):
                     return null;
                 // (entries: Lowering.EfEntries' values, which say where one is used another way)
                 case "Entry" when KernelTypes.Ef.IsContextType(receiver) && given == 1:
@@ -2054,6 +2122,20 @@ namespace CsVerify.Verifier.Boogie
         }
 
         /// <summary>A call whose value isn't used (awaited or not).</summary>
+        private static bool IsLibraryContextsConstructor(IInvocationOperation inv) =>
+            inv.TargetMethod is { MethodKind: MethodKind.Constructor, ContainingType: { } t } && inv.Instance is IInstanceReferenceOperation &&
+            t.DeclaringSyntaxReferences.Length == 0 && KernelTypes.Ef?.IsContextType(t) == true;
+
+        private static bool AwaitedHere(IOperation op)
+        {
+            var p = op.Parent;
+            while (p is IConversionOperation || p is IInvocationOperation { TargetMethod.Name: "ConfigureAwait" })
+            {
+                p = p.Parent;
+            }
+            return p is IAwaitOperation;
+        }
+
         private static bool Discarded(IOperation op)
         {
             var p = op.Parent;

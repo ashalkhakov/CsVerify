@@ -673,7 +673,7 @@ namespace CsVerify.Verifier.Boogie
                 case IIsPatternOperation any when any.Pattern is IDiscardPatternOperation or IDeclarationPatternOperation { MatchesNull: true } && InSubset(Unconverted(any.Value).Type):
                     return IsPattern(any, mode);
                 case IIsPatternOperation ip when IsData(Unconverted(ip.Value).Type) || Scalar(ip.Value.Type) ||
-                                                 (IsRef(ip.Value.Type) || IsString(ip.Value.Type)) && NullPattern(ip.Pattern) ||
+                                                 (IsRef(ip.Value.Type) || IsString(ip.Value.Type) || IsDelegate(ip.Value.Type)) && NullPattern(ip.Pattern) ||
                                                  IsArray(Unconverted(ip.Value).Type) && ip.Pattern is IListPatternOperation ||
                                                  IsTuple(Unconverted(ip.Value).Type) || IsStruct(Unconverted(ip.Value).Type) ||
                                                  IsClass(Unconverted(ip.Value).Type) && !IsData(Unconverted(ip.Value).Type) && ip.Pattern is IRecursivePatternOperation ||

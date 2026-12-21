@@ -69,7 +69,7 @@ namespace CsVerify.Verifier
             var specTrees = Engine.SpecSources().Select(s => CSharpSyntaxTree.ParseText(s.text, parse, s.name)).ToList();
             var refs = ReferencesFor(references);
             var compilation = CSharpCompilation.Create(assemblyName, userTrees.Concat(specTrees), refs,
-                new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, allowUnsafe: true, nullableContextOptions: NullableContextOptions.Disable));
+                new CSharpCompilationOptions(Engine.OutputOf(userTrees), allowUnsafe: true, nullableContextOptions: NullableContextOptions.Disable));
             // (what generators add is bound with the program, and not written: the compiler generates it again)
             compilation = Generators.Run(compilation, parse, analyzers, analyzerConfigs, warnings).compilation;
 
@@ -109,7 +109,7 @@ namespace CsVerify.Verifier
             var erasedParse = new CSharpParseOptions(LanguageVersion.Latest, preprocessorSymbols: defines);
             var erased = CSharpCompilation.Create(assemblyName,
                 result.Files.Select(f => CSharpSyntaxTree.ParseText(f.Text, erasedParse, f.OutputName)), refs,
-                new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, allowUnsafe: true, nullableContextOptions: NullableContextOptions.Disable));
+                new CSharpCompilationOptions(Engine.OutputOf(userTrees), allowUnsafe: true, nullableContextOptions: NullableContextOptions.Disable));
             erased = Generators.Run(erased, erasedParse, analyzers, analyzerConfigs, warnings).compilation;
             foreach (var w in warnings.Distinct())
             {

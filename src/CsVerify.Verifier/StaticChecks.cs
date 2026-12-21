@@ -50,6 +50,10 @@ namespace CsVerify.Verifier
 
         public void Run()
         {
+            if (_contract.Declaration == null)
+            {
+                return; // (a constructor with no body: its class's initializers)
+            }
             var body = _model.GetOperation(_contract.Declaration);
             CheckSequences(body);
             ControlFlowGraph cfg;
@@ -111,11 +115,8 @@ namespace CsVerify.Verifier
         {
             BlockSyntax block = (_contract.Declaration as BaseMethodDeclarationSyntax)?.Body ?? (_contract.Declaration as AccessorDeclarationSyntax)?.Body ??
                                 (_contract.Declaration as LocalFunctionStatementSyntax)?.Body ?? (_contract.Declaration as AnonymousFunctionExpressionSyntax)?.Block;
-            if (block == null)
-            {
-                return;
-            }
-            foreach (var s in block.Statements.OfType<ExpressionStatementSyntax>())
+            var statements = block?.Statements.AsEnumerable() ?? (_contract.Declaration as CompilationUnitSyntax)?.Members.OfType<GlobalStatementSyntax>().Select(g => g.Statement);
+            foreach (var s in statements?.OfType<ExpressionStatementSyntax>() ?? Enumerable.Empty<ExpressionStatementSyntax>())
             {
                 if (s.Expression is InvocationExpressionSyntax inv && SpecName(inv) is string n && (n == "Requires" || n == "Ensures" || n == "EnsuresOnThrow" || n == "Decreases" || n == "Modifies" || n == "Reads"))
                 {

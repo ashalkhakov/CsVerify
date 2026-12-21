@@ -48,7 +48,10 @@
       <_CsVerifyNative Include="@(RuntimeTargetsCopyLocalItems)" Condition="'%(RuntimeTargetsCopyLocalItems.AssetType)' == 'native'" />
       <_CsVerifyNative Include="@(NativeCopyLocalItems)" />
       <_CsVerifyProjectArg Include="@(_CsVerifyNative->'--native %(FullPath)')" />
-      <_CsVerifyProjectArg Include="@(EditorConfigFiles->'--analyzer-config %(FullPath)')" Condition="Exists('%(FullPath)')" />
+      <!-- (chosen as items of their own: a condition's %(FullPath) is also asked of the items of the type it adds to, and
+           of "-a C:\..." .NET Framework's MSBuild, Visual Studio's, has none: it fails the build, #156) -->
+      <_CsVerifyEditorConfig Include="@(EditorConfigFiles)" Condition="Exists('%(FullPath)')" />
+      <_CsVerifyProjectArg Include="@(_CsVerifyEditorConfig->'--analyzer-config %(FullPath)')" />
     </ItemGroup>
     <PropertyGroup>
       <!-- the project's nullable context: its non-nullable reference types are contracts (unset means disabled) -->

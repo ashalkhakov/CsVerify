@@ -426,7 +426,7 @@ public static class Use
         [Fact]
         public void ABaseWhoseConstructorDoesMore_IsNotData()
         {
-            // (one that checks its argument: no value's definition, so the record is neither data nor a class of the subset)
+            // (one that checks its argument: no value's definition, so the record is an object, whose constructor runs)
             var r = Harness.Verify(@"public abstract record Checked
 {
     protected Checked(int n) { if (n < 0) { throw new ArgumentOutOfRangeException(nameof(n)); } N = n; }
@@ -436,9 +436,14 @@ public sealed record One(int N) : Checked(N);
 public static class Use
 {
     public static int Of(One c) { Spec.Ensures<int>(r => r == c.N); return c.N; }
+    public static void Other() { var o = new One(3); Spec.Assert(o.N == 4); }
+    public static void Zero() { var o = new One(3); Spec.Assert(o.N == 0); }
+    public static void Same(One a, One b) { Spec.Requires(a.N == b.N); Spec.Assert(a == b); }
 }");
-            Assert.Equal(new[] { "CSV1902" }, r.Errors("Of"));
-            Assert.Contains("a record whose state isn't its constructor's parameters as given", r.Explain("Checked..ctor"));
+            Assert.Empty(r.Errors("Of"));
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("Other"));
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("Zero"));
+            Assert.Equal(new[] { "CSV1902" }, r.Errors("Same"));
         }
 
         [Fact]

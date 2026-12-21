@@ -452,7 +452,7 @@ namespace CsVerify.Verifier.Boogie
             // (an argument boxed for it, to object: what it is, as the library's use of it isn't modeled)
             foreach (var a in arguments.OrderBy(a => a.Parameter.Ordinal))
             {
-                Expr(a.Value is IConversionOperation { IsImplicit: true, Type.SpecialType: SpecialType.System_Object } box && InSubset(box.Operand.Type) ? box.Operand : a.Value);
+                Evaluate(a.Value is IConversionOperation { IsImplicit: true, Type.SpecialType: SpecialType.System_Object } box && InSubset(box.Operand.Type) ? box.Operand : a.Value);
             }
             foreach (var model in ModelsOf((INamedTypeSymbol)callee.ContainingType))
             {
@@ -499,7 +499,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 var a = Expr(Unconverted(ordered[0].Value));
                 CheckNotNull(ordered[0], a, m);
-                Expr(ordered[1].Value);
+                Evaluate(ordered[1].Value);
                 var r = Declare("t$" + _temps++, m.ReturnType);
                 Emit(KHavoc.Of(r));
                 Emit(KAssume.Of(AndAlso(Le(KLit.MinusOne, new KVar(r)), Lt(new KVar(r), Length(a)))));
@@ -761,7 +761,10 @@ namespace CsVerify.Verifier.Boogie
                                                                                        (InSubset(a.Value.Type) || a.Value is IConversionOperation { IsImplicit: true } ac && IsArray(ac.Operand.Type))))
             {
                 // (an array as System.Array: the array)
-                var av = Expr(a.Value is IConversionOperation { IsImplicit: true } box && (box.Type.SpecialType == SpecialType.System_Object && InSubset(box.Operand.Type) || IsArray(box.Operand.Type) && !InSubset(box.Type)) ? box.Operand : a.Value);
+                var taken = a.Value is IConversionOperation { IsImplicit: true } box && (box.Type.SpecialType == SpecialType.System_Object && InSubset(box.Operand.Type) || IsArray(box.Operand.Type) && !InSubset(box.Type)) ? box.Operand : a.Value;
+                // (evaluated, once, whether or not anything below reads it: in a[i] i must be in range, though what the
+                // library does with the element isn't known)
+                var av = Once(Expr(taken), taken.Type);
                 if (handed.Contains(a))
                 {
                     delegates.Add((a, av));
@@ -781,9 +784,6 @@ namespace CsVerify.Verifier.Boogie
                 // (a parameter not nullable: the caller proves its argument isn't null, CSV1014)
                 if (a.Parameter.RefKind == RefKind.None && IsNullable(a.Value.Type) && StaticChecks.IsNonNullable(a.Parameter))
                 {
-                    // (read once, as code reads it: what the argument itself dereferences is checked there, CSV1013,
-                    // not lost in this check's condition)
-                    av = RefOnce(av);
                     Emit(KCheck.Of(
                         NotNull(av),
                         "CSV1014",
@@ -1251,7 +1251,7 @@ namespace CsVerify.Verifier.Boogie
             // (waiting for a task one is given: a library call that changes nothing here)
             if (call.TargetMethod.Name == "Wait" && call.Arguments.Length == 0 && call.Instance != null && IsGivenTask(call.Instance.Type))
             {
-                Expr(call.Instance);
+                Evaluate(call.Instance);
                 return null;
             }
             // (a delegate type's contract: its Invoke is a procedure of it alone, as an interface member is)
@@ -1283,7 +1283,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     if (InSubset(a.Value.Type))
                     {
-                        Expr(a.Value);
+                        Evaluate(a.Value);
                     }
                 }
                 if (call.TargetMethod.Name != "Wait")
@@ -1320,7 +1320,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     if (InSubset(a.Value.Type) && a.Parameter.RefKind == RefKind.None)
                     {
-                        Expr(a.Value);
+                        Evaluate(a.Value);
                     }
                 }
                 var name = call.TargetMethod.Name;
@@ -1355,7 +1355,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 if (call.Instance != null)
                 {
-                    Expr(Unconverted(call.Instance));
+                    Evaluate(Unconverted(call.Instance));
                 }
                 return null;
             }
@@ -1433,7 +1433,7 @@ namespace CsVerify.Verifier.Boogie
             if (call.TargetMethod.ContainingType.ToDisplayString() == "System.IDisposable" && call.TargetMethod.Name == "Dispose" && call.Instance != null &&
                 IsLibraryObject(Unconverted(call.Instance).Type) && !IsSemaphore(Unconverted(call.Instance).Type) && InSubset(Unconverted(call.Instance).Type))
             {
-                Expr(Unconverted(call.Instance));
+                Evaluate(Unconverted(call.Instance));
                 return null;
             }
             if (call.TargetMethod.ContainingType.ToDisplayString() == "System.IDisposable" && call.TargetMethod.Name == "Dispose" && call.Instance != null &&
@@ -1444,7 +1444,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     throw new NotTranslated("a call of Dispose where exceptions are seen");
                 }
-                Expr(Unconverted(call.Instance));
+                Evaluate(Unconverted(call.Instance));
                 _p.HavocsAll = true;
                 _p.CallsDelegates = true;
                 Emit(new KHavocAll());
@@ -1485,7 +1485,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     if (InSubset(a.Value.Type))
                     {
-                        Expr(a.Value);
+                        Evaluate(a.Value);
                     }
                 }
                 Emit(KCheck.Of(c, "CSV1004", call.Syntax, $"'{call.TargetMethod.ContainingType.Name}.Assert({cond.Syntax})' might not hold"));
@@ -1506,7 +1506,7 @@ namespace CsVerify.Verifier.Boogie
                 var o = other ? Expr(ordered[1].Value) : null;
                 foreach (var a in ordered.Skip(other ? 2 : 1).Where(a => a.ArgumentKind == ArgumentKind.Explicit && InSubset(a.Value.Type)))
                 {
-                    Expr(a.Value);
+                    Evaluate(a.Value);
                 }
                 if (_cfgBlock != null && ThrowTarget(_cfgBlock.EnclosingRegion) is string gt)
                 {

@@ -121,7 +121,7 @@ namespace CsVerify.Verifier.Boogie
             // meanwhile; what it gives isn't known)
             IParameterReferenceOperation or ILocalReferenceOperation or IFlowCaptureReferenceOperation when IsGivenTask(op.Type) &&
                 !(op is ILocalReferenceOperation gl && _tasks.ContainsKey(gl.Local)) && !(op is IFlowCaptureReferenceOperation gc && _startedCaptures.ContainsKey(gc.Id)) =>
-                new Awaited { Value = Unknown(op, op.Type is INamedTypeSymbol { Arity: 1 } gt ? gt.TypeArguments[0] : null, notNull: false) },
+                new Awaited { Value = Unknown(op, op.Type is INamedTypeSymbol { Arity: 1 } gt ? gt.TypeArguments[0] : null, notNull: true) },
             _ => throw new NotTranslated("an await of " + op.Syntax),
         };
 
@@ -155,7 +155,7 @@ namespace CsVerify.Verifier.Boogie
         {
             if (of != null)
             {
-                Expr(of);
+                Evaluate(of);
             }
             if (type == null)
             {
@@ -205,7 +205,7 @@ namespace CsVerify.Verifier.Boogie
                 case IInvocationOperation pt when pt.TargetMethod.DeclaringSyntaxReferences.Length > 0 && !pt.TargetMethod.IsAsync && !pt.TargetMethod.IsAbstract &&
                                                   IsTaskLike(pt.TargetMethod.ReturnType) && _isProcedure(pt.TargetMethod):
                 {
-                    Expr(pt);
+                    Evaluate(pt);
                     if (pt.Type is INamedTypeSymbol { Arity: 1 } ptt && aw.Type != null && aw.Type.SpecialType != SpecialType.System_Void)
                     {
                         if (!InSubset(ptt.TypeArguments[0]))
@@ -294,11 +294,11 @@ namespace CsVerify.Verifier.Boogie
                 case IInvocationOperation wait when IsSemaphore(wait.TargetMethod.ContainingType) && wait.TargetMethod.Name == "WaitAsync" && wait.Arguments.All(a => IsToken(a.Value.Type)) && InWrapper:
                     if (wait.Instance != null)
                     {
-                        Expr(Unconverted(wait.Instance));
+                        Evaluate(Unconverted(wait.Instance));
                     }
                     foreach (var a in wait.Arguments)
                     {
-                        Expr(a.Value);
+                        Evaluate(a.Value);
                     }
                     return Nothing;
                 case IInvocationOperation wait when IsSemaphore(wait.TargetMethod.ContainingType) && wait.TargetMethod.Name == "WaitAsync" && wait.Arguments.All(a => IsToken(a.Value.Type)):
@@ -314,22 +314,22 @@ namespace CsVerify.Verifier.Boogie
                 case IInvocationOperation timed when IsSemaphore(timed.TargetMethod.ContainingType) && timed.TargetMethod.Name == "WaitAsync" && timed.Arguments.Any(a => !IsToken(a.Value.Type)) && InSubset(aw.Type ?? timed.Type):
                     if (timed.Instance != null)
                     {
-                        Expr(Unconverted(timed.Instance));
+                        Evaluate(Unconverted(timed.Instance));
                     }
                     foreach (var a in timed.Arguments)
                     {
                         if (InSubset(a.Value.Type))
                         {
-                            Expr(a.Value);
+                            Evaluate(a.Value);
                         }
                     }
-                    return new Awaited { Value = aw.Type != null && aw.Type.SpecialType != SpecialType.System_Void ? Unknown(null, aw.Type, notNull: false) : null };
+                    return new Awaited { Value = aw.Type != null && aw.Type.SpecialType != SpecialType.System_Void ? Unknown(null, aw.Type, notNull: true) : null };
                 case IInvocationOperation lib when lib.TargetMethod.ContainingType?.ToDisplayString() == "System.Threading.Tasks.Task" && lib.TargetMethod.Name is "Yield" or "Delay":
                     foreach (var a in lib.Arguments.Select(x => x.Value))
                     {
                         if (InSubset(a.Type))
                         {
-                            Expr(a);
+                            Evaluate(a);
                         }
                         else if (!(Unconverted(a) is IParameterReferenceOperation or ILocalReferenceOperation))
                         {
@@ -346,7 +346,7 @@ namespace CsVerify.Verifier.Boogie
                     {
                         throw new NotTranslated("a call of DisposeAsync where exceptions are seen");
                     }
-                    Expr(Unconverted(da.Instance));
+                    Evaluate(Unconverted(da.Instance));
                     _p.HavocsAll = true;
                     Emit(new KHavocAll());
                     return Nothing;
@@ -373,7 +373,7 @@ namespace CsVerify.Verifier.Boogie
                     }
                     foreach (var a in la.Arguments.OrderBy(a => a.Parameter.Ordinal))
                     {
-                        Expr(a.Value);
+                        Evaluate(a.Value);
                     }
                     if (la.Type is INamedTypeSymbol { Arity: 1 } lt)
                     {
@@ -468,7 +468,7 @@ namespace CsVerify.Verifier.Boogie
                 else if (Unconverted(a is IFlowCaptureReferenceOperation gc && _captured.TryGetValue(gc.Id, out var gv) ? gv : a) is var given &&
                          (given is ILocalReferenceOperation gl && !StartedByProgram(gl.Local) || given is IParameterReferenceOperation) && IsGivenTask(given.Type))
                 {
-                    Expr(given);
+                    Evaluate(given);
                 }
                 else
                 {
@@ -1201,7 +1201,7 @@ namespace CsVerify.Verifier.Boogie
             }
             var src = Expr(Unconverted(source));
             Emit(KCheck.Of(NotNull(src), "CSV1013", source.Syntax, $"'{source.Syntax}' might be null: LINQ would throw ArgumentNullException"));
-            Expr(select.Arguments.First(a => a.Parameter.Ordinal == 1).Value);
+            Evaluate(select.Arguments.First(a => a.Parameter.Ordinal == 1).Value);
             var effects = EffectsOfDelegate(lambda);
             foreach (var o in AllTasks().Where(x => x.Effects != null))
             {

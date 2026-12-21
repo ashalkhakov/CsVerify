@@ -961,6 +961,12 @@ namespace CsVerify.Verifier.Boogie
         };
     }
 
+    /// <summary>An expression evaluated though nothing uses its value: what its evaluation may throw is still checked.</summary>
+    internal sealed class KEval : KStmt
+    {
+        public KExpr Value;
+    }
+
     /// <summary>An immutable object of a class with invariants, where a condition holds: its invariants hold (Checks' ObjectInvariant).</summary>
     internal sealed class KAssumeInvariant : KStmt
     {

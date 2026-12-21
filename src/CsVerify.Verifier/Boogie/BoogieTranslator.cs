@@ -126,7 +126,7 @@ namespace CsVerify.Verifier.Boogie
             }
             if (m.IsStatic)
             {
-                return m.MethodKind is MethodKind.Ordinary or MethodKind.StaticConstructor or MethodKind.PropertyGet or MethodKind.PropertySet or MethodKind.UserDefinedOperator;
+                return m.MethodKind is MethodKind.Ordinary or MethodKind.StaticConstructor or MethodKind.PropertyGet or MethodKind.PropertySet or MethodKind.UserDefinedOperator or MethodKind.Conversion;
             }
             var ofItsType = OwnerTakesInstanceMember(m) && InstanceKindInSubset(m);
             return ofItsType || StructConstructor(m) || StructReader(m) || IsData(m.ContainingType) && Verifier.DataTypes.Delegates(m);
@@ -247,7 +247,7 @@ namespace CsVerify.Verifier.Boogie
             var t = m.ContainingType;
             if (!StaticContext(m) && !IsClass(t) && !IsInterface(t) && !DataConstructor(m))
             {
-                return "a member of " + t.Name + ", a type outside the subset" + (WhyNotClass(t) is string why ? ": it " + why : WhyNotRecord(t) is string record ? ": " + record : "");
+                return "a member of " + t.Name + ", a type outside the subset" + (WhyNotClass(t) is string why ? ": it " + why : "");
             }
             if (m.IsAsync && !IsTaskLike(m.ReturnType))
             {
@@ -255,7 +255,8 @@ namespace CsVerify.Verifier.Boogie
             }
             if (!GenericInSubset(m))
             {
-                return "generic";
+                return m.IsVirtual || m.IsAbstract || m.IsOverride ? "generic and virtual"
+                    : m.TypeParameters.First(p => !IsGenericParameter(p)) is var parameter ? $"generic, its type parameter {parameter.Name} constrained to {ConstraintOf(parameter)}" : null;
             }
             if (!KnownAttributes(m))
             {
@@ -289,17 +290,16 @@ namespace CsVerify.Verifier.Boogie
             return "an inherited contract";
         }
 
-        /// <summary>What keeps a record class out of the subset: neither data nor a value object (for CSV1902's message).</summary>
-        private static string WhyNotRecord(INamedTypeSymbol t) =>
-            t.IsRecord && t.TypeKind == TypeKind.Class && !IsData(t) && !IsValueObject(t)
-                ? "a record whose state isn't its constructor's parameters as given (positional, or stored by an abstract base's constructor and nothing else), nor a sealed one derived from object"
-                : null;
+        /// <summary>The constraint of a type parameter that puts it outside the subset, as it is written.</summary>
+        private static string ConstraintOf(ITypeParameterSymbol p) =>
+            p.HasUnmanagedTypeConstraint ? "unmanaged" : p.HasValueTypeConstraint ? "struct"
+            : string.Join(", ", p.ConstraintTypes.Where(c => !IsRef(c)).DefaultIfEmpty(p.ConstraintTypes.FirstOrDefault()).Select(c => c?.ToDisplayString()));
 
         /// <summary>A kind of method the translation takes somewhere: a method, an accessor, a constructor, a lambda or local function.</summary>
         private static bool TakenKind(IMethodSymbol m)
         {
             var taken = m.MethodKind is MethodKind.Ordinary or MethodKind.StaticConstructor or MethodKind.PropertyGet or MethodKind.PropertySet or MethodKind.ExplicitInterfaceImplementation or
-                MethodKind.UserDefinedOperator;
+                MethodKind.UserDefinedOperator or MethodKind.Conversion;
             var instanceConstructor = m.MethodKind == MethodKind.Constructor && !m.IsStatic;
             return taken || instanceConstructor || IsNested(m);
         }

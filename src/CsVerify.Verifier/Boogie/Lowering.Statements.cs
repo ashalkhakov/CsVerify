@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Linq;
 using CsVerify.Analyzers;
 using Microsoft.CodeAnalysis;
@@ -149,44 +150,186 @@ namespace CsVerify.Verifier.Boogie
             } // (this(...): the constructor it calls runs them, called on this as base(...) is)
             _block = KBlock.Of("init", -1, jump: new KGoto("b0"));
             _p.AddBlock(_block);
-            foreach (var member in _m.ContainingType.GetMembers().Where(x => !x.IsStatic && (x is IFieldSymbol || x is IPropertySymbol)))
+            int n = 0;
+            foreach (var (member, init) in FieldEffects.Initializers(_m.ContainingType, _m.IsStatic))
             {
-                foreach (var syntax in member.DeclaringSyntaxReferences.Select(r => r.GetSyntax()))
+                // (a constant's value is a term's; a lock's object: no state of the kernel's)
+                if (member is IFieldSymbol { IsConst: true } || IsLockObject(member))
                 {
-                    var init = (SyntaxNode)(syntax as VariableDeclaratorSyntax)?.Initializer ?? (syntax as PropertyDeclarationSyntax)?.Initializer;
-                    if (init == null)
+                    continue;
+                }
+                var model = _model;
+                try
+                {
+                    // (a partial class's, in another of its files)
+                    _model = init.SyntaxTree == model.SyntaxTree ? model : KernelTypes.TreeModel?.Invoke(init.SyntaxTree) ?? model.Compilation.GetSemanticModel(init.SyntaxTree);
+                    InitializerCode(OperationAt(init) switch
                     {
-                        continue;
-                    }
-                    if (IsLockObject(member))
-                    {
-                        continue; // (a lock's object: no state of the kernel's)
-                    } // (a lock's object: no state of the kernel's)
-                    if (!IsField(member))
-                    {
-                        throw new NotTranslated("an initializer of " + member.Name);
-                    }
-                    if (init.SyntaxTree != _decl.SyntaxTree)
-                    {
-                        throw new NotTranslated("an initializer in another file");
-                    }
-                    if (!(OperationAt(init) is ISymbolInitializerOperation op))
-                    {
-                        throw new NotTranslated("the initializer of " + member.Name);
-                    }
-                    var value = Expr(op.Value);
-                    _p.AddField(member.OriginalDefinition);
-                    Emit(new KFieldStore
-                    {
-                        Field = member.OriginalDefinition,
-                        Instance = new KVar("this"),
-                        Value = value,
-                        OnThis = true,
-                        At = init,
-                        InstanceAt = init,
-                    });
+                        IFieldInitializerOperation f => ControlFlowGraph.Create(f),
+                        IPropertyInitializerOperation p => ControlFlowGraph.Create(p),
+                        _ => throw new NotTranslated("the initializer of " + member.Name),
+                    }, member, $"init{n++}$");
+                }
+                finally
+                {
+                    _model = model;
                 }
             }
+        }
+
+        /// <summary>What the names of the flow graph's captures begin with: nothing, but in an initializer's graph.</summary>
+        private string _graphName = "";
+
+        /// <summary>
+        /// An initializer's flow graph, run here: its blocks between the block that is current and the one that is after,
+        /// under names of their own (a graph numbers its blocks and its captures from 0).
+        /// </summary>
+        private void InitializerCode(ControlFlowGraph graph, ISymbol member, string name)
+        {
+            foreach (var r in graph.Root.NestedRegions.SelectMany(AllRegions).Concat(graph.Root.NestedRegions))
+            {
+                if (r.Kind != ControlFlowRegionKind.LocalLifetime)
+                {
+                    throw new NotTranslated(r.Kind.ToString());
+                }
+            }
+            var next = _block.Jump;
+            _block.Jump = new KGoto(name + KBlock.Start(0));
+            int first = _p.Blocks.Count;
+            var branched = _branched;
+            _graphName = name;
+            _branched = graph.Blocks.SelectMany(b => b.Operations).SelectMany(o => o.DescendantsAndSelf()).OfType<IFlowCaptureOperation>()
+                .GroupBy(c => c.Id).Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet();
+            KBlock last = null;
+            foreach (var b in graph.Blocks)
+            {
+                _block = KBlock.Of(KBlock.Start(b.Ordinal), b.Ordinal);
+                _p.AddBlock(_block);
+                _cfgBlock = b;
+                if (b.Kind == BasicBlockKind.Exit)
+                {
+                    last = _block;
+                    continue;
+                }
+                foreach (var op in b.Operations)
+                {
+                    // (a member the kernel keeps nothing of, a struct's static one: its value evaluated all the same)
+                    if (!IsField(member) && op is ISimpleAssignmentOperation { Target: IMemberReferenceOperation { Member: var to } } set && SymbolEqualityComparer.Default.Equals(to, member))
+                    {
+                        Evaluate(set.Value);
+                        continue;
+                    }
+                    Statement(op);
+                }
+                Branch(b);
+            }
+            foreach (var b in _p.Blocks.Skip(first))
+            {
+                b.Label = name + b.Label;
+                b.Ordinal = -1;
+                if (b.Jump is KGoto g)
+                {
+                    b.Jump = new KGoto(g.Targets.Select(t => name + t).ToArray());
+                }
+                // (the graph's end, which every way out of it goes to)
+                else if (b.Jump is KReturn)
+                {
+                    b.Jump = new KGoto(last.Label.StartsWith(name) ? last.Label : name + last.Label);
+                }
+            }
+            last.Jump = next;
+            _block = last;
+            _cfgBlock = null;
+            _graphName = "";
+            _branched = branched;
+            _captured.Clear();
+            _lvalues.Clear();
+            _initializing.Clear();
+        }
+
+        /// <summary>
+        /// A constructor with no body to read (one nobody wrote, static or not; a primary one): its class's initializers,
+        /// then its base's constructor, for what they check. What it makes of the object is said where one is made.
+        /// </summary>
+        private KProcedure InitializersAlone(TypeDeclarationSyntax type)
+        {
+            Initializers();
+            if (!_m.IsStatic)
+            {
+                PositionalProperties();
+                var written = type.BaseList?.Types.OfType<PrimaryConstructorBaseTypeSyntax>().FirstOrDefault();
+                if (written != null)
+                {
+                    var chain = OperationAt(written) as IInvocationOperation ?? throw new NotTranslated("the call of its base's constructor");
+                    if (chain.TargetMethod.ContainingType.DeclaringSyntaxReferences.Length > 0)
+                    {
+                        ConstructorChain(chain);
+                    }
+                    else
+                    {
+                        // (a library's base, DbContext(options): what it is given; its state isn't the kernel's)
+                        foreach (var a in chain.Arguments.OrderBy(a => a.Parameter.Ordinal).Where(a => InSubset(a.Value.Type)))
+                        {
+                            Evaluate(a.Value);
+                        }
+                    }
+                }
+                else if (FieldEffects.ImplicitBase(_m.ContainingType)?.OriginalDefinition is { } next && next.ContainingType.DeclaringSyntaxReferences.Length > 0)
+                {
+                    if (next.IsImplicitlyDeclared)
+                    {
+                        ImplicitConstructor(new KVar("this"), next.ContainingType, _decl, made: false);
+                    }
+                    else
+                    {
+                        CallBase(new KVar("this"), next, _decl);
+                    }
+                }
+            }
+            LockInvariantsEstablished();
+            _p.AddBlock(KBlock.Of("b0", 0, jump: KReturn.Of(_decl)));
+            return _p;
+        }
+
+        /// <summary>A record's properties its primary constructor's parameters declare: each set to its parameter.</summary>
+        private void PositionalProperties()
+        {
+            foreach (var p in _m.ContainingType.IsRecord ? _m.Parameters : ImmutableArray<IParameterSymbol>.Empty)
+            {
+                if (!(PositionalField(p) is IPropertySymbol property))
+                {
+                    continue;
+                }
+                _p.AddField(property.OriginalDefinition);
+                Emit(new KFieldStore
+                {
+                    Field = property.OriginalDefinition,
+                    Instance = new KVar("this"),
+                    Value = new KVar(Local(p)),
+                    OnThis = true,
+                    At = _decl,
+                    InstanceAt = _decl,
+                });
+            }
+        }
+
+        /// <summary>A constructor that takes no argument, called on an object as the base of its class.</summary>
+        private void CallBase(KExpr target, IMethodSymbol ctor, SyntaxNode at)
+        {
+            if (ctor.Parameters.Length > 0 || !_isProcedure(ctor))
+            {
+                throw new NotTranslated("a call of " + ctor.ContainingType.Name + "'s constructor");
+            }
+            _p.AddCall(ctor);
+            Emit(new KCall
+            {
+                Callee = ctor,
+                Receiver = target,
+                ReceiverIsThis = true,
+                Args = new KExpr[0],
+                ArgsAt = new SyntaxNode[0],
+                At = at,
+            });
         }
 
         private void Statement(IOperation op)
@@ -277,15 +420,14 @@ namespace CsVerify.Verifier.Boogie
                                                         baseCall.TargetMethod.ContainingType.SpecialType == SpecialType.System_Object:
                     return; // (object's constructor does nothing)
                 // (a context's base, DbContext(options): nothing the kernel keeps; a new context is new where it's made)
-                case IInvocationOperation efBase when efBase.TargetMethod.MethodKind == MethodKind.Constructor && _p.IsCtor && KernelTypes.Ef != null &&
-                                                      efBase.TargetMethod.ContainingType?.ToDisplayString() == "Microsoft.EntityFrameworkCore.DbContext" && efBase.Instance is IInstanceReferenceOperation:
+                case IInvocationOperation efBase when _p.IsCtor && IsLibraryContextsConstructor(efBase):
                     return;
                 // (a library exception's base(...): its arguments evaluated; its state isn't the kernel's)
                 case IInvocationOperation excBase when excBase.TargetMethod.MethodKind == MethodKind.Constructor && _p.IsCtor &&
                                                        IsLibraryException(excBase.TargetMethod.ContainingType) && excBase.Instance is IInstanceReferenceOperation:
                     foreach (var a in excBase.Arguments.Where(a => InSubset(a.Value.Type) && !(a.Value is IInterpolatedStringOperation)))
                     {
-                        Expr(a.Value);
+                        Evaluate(a.Value);
                     }
                     return;
                 case IInvocationOperation chain when chain.TargetMethod.MethodKind == MethodKind.Constructor && _p.IsCtor &&
@@ -453,7 +595,7 @@ namespace CsVerify.Verifier.Boogie
                     }
                     else
                     {
-                        Expr(oc);
+                        Evaluate(oc);
                     }
                     Start(ol, null, at: oc.Syntax);
                     return;
@@ -476,13 +618,13 @@ namespace CsVerify.Verifier.Boogie
                     return;
                 // (a thread made background: nothing the kernel keeps)
                 case ISimpleAssignmentOperation bg when bg.Target is IPropertyReferenceOperation { Property.Name: "IsBackground", Instance: ILocalReferenceOperation { Local: var bgl } } && _threads.ContainsKey(bgl):
-                    Expr(bg.Value);
+                    Evaluate(bg.Value);
                     return;
                 // (Task.Run(...) kept in a field or discarded: it runs on, alongside the rest of this method)
                 case ISimpleAssignmentOperation kr when kr.Target is IDiscardOperation or IFieldReferenceOperation && IsTaskLike(kr.Target.Type) && IsTaskRun(kr.Value, out var krun, out var klam):
                     if (kr.Target is IFieldReferenceOperation { Instance: { } ki } && !(ki is IInstanceReferenceOperation))
                     {
-                        Expr(ki);
+                        Evaluate(ki);
                     }
                     Detach(krun, klam, kept: true);
                     return;
@@ -506,13 +648,13 @@ namespace CsVerify.Verifier.Boogie
                                                         Unconverted(lk.Value) is IObjectCreationOperation { Initializer: null } lc && lc.Arguments.All(x => Scalar(x.Value.Type) && x.Parameter.RefKind == RefKind.None):
                     foreach (var x in lc.Arguments.OrderBy(x => x.Parameter.Ordinal))
                     {
-                        Expr(x.Value);
+                        Evaluate(x.Value);
                     }
                     return;
                 // (a lock's object given to a constructor, a lock wrapper's releaser's: kept, no state of the kernel's)
                 case ISimpleAssignmentOperation lg when lg.Target is IFieldReferenceOperation { Field: var lgf, Instance: IInstanceReferenceOperation } && IsLockObject(lgf) && _p.IsCtor &&
                                                         Unconverted(lg.Value) is IParameterReferenceOperation or ILocalReferenceOperation:
-                    Expr(lg.Value);
+                    Evaluate(lg.Value);
                     return;
                 // (EF's Entry(o).State = s, of a state known here: no value to read)
                 case ISimpleAssignmentOperation efs when efs.Value.ConstantValue.HasValue && efs.Value.ConstantValue.Value is int && TrackerAssign(efs.Target, null):
@@ -726,7 +868,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 // (new C(...); as a statement: made, its constructor run, the object not kept)
                 case IObjectCreationOperation made when InSubset(made.Type):
-                    Expr(made);
+                    Evaluate(made);
                     return;
                 default:
                 {
@@ -826,6 +968,26 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         private void ImplicitConstructor(KExpr target, INamedTypeSymbol type, SyntaxNode at, bool made)
         {
+            // (an initializer that makes an object of its own class, directly or not: it never ends; its value unknown)
+            if (!_constructing.Add(type.OriginalDefinition))
+            {
+                throw new NotTranslated("a constructor of " + type.Name + ", whose initializers make another " + type.Name);
+            }
+            try
+            {
+                ImplicitConstructorOf(target, type, at, made);
+            }
+            finally
+            {
+                _constructing.Remove(type.OriginalDefinition);
+            }
+        }
+
+        /// <summary>The classes whose constructor nobody wrote is being run in place (ImplicitConstructor).</summary>
+        private readonly HashSet<ISymbol> _constructing = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+
+        private void ImplicitConstructorOf(KExpr target, INamedTypeSymbol type, SyntaxNode at, bool made)
+        {
             for (var t = type.OriginalDefinition; ;)
             {
                 var initialized = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
@@ -852,20 +1014,7 @@ namespace CsVerify.Verifier.Boogie
                     t = next.ContainingType;
                     continue;
                 }
-                if (next.Parameters.Length > 0 || !_isProcedure(next))
-                {
-                    throw new NotTranslated("a call of " + next.ContainingType.Name + "'s constructor");
-                }
-                _p.AddCall(next);
-                Emit(new KCall
-                {
-                    Callee = next,
-                    Receiver = target,
-                    ReceiverIsThis = true,
-                    Args = new KExpr[0],
-                    ArgsAt = new SyntaxNode[0],
-                    At = at,
-                });
+                CallBase(target, next, at);
                 return;
             }
 
@@ -1183,7 +1332,7 @@ namespace CsVerify.Verifier.Boogie
                     Emit(KCheck.Of(NotNull(recv), "CSV1013", lps.Instance.Syntax, $"'{lps.Instance.Syntax}' might be null in '{lps.Syntax}'"));
                     foreach (var a in lps.Arguments.OrderBy(a => a.Parameter.Ordinal))
                     {
-                        Expr(a.Value);
+                        Evaluate(a.Value);
                     }
                     return;
                 }
@@ -1297,6 +1446,10 @@ namespace CsVerify.Verifier.Boogie
                 case IFlowCaptureReferenceOperation tc when _captured.TryGetValue(tc.Id, out var tv) && SimpleTarget(tv) && !(tv is IDiscardOperation):
                     Assign(tv, value);
                     return;
+                // (_ = e: e evaluated, and dropped)
+                case IDiscardOperation:
+                    Emit(new KEval { Value = value });
+                    return;
                 default: throw new NotTranslated("an assignment to " + target.Kind + " '" + target.Syntax + "'");
             }
         }
@@ -1404,16 +1557,10 @@ namespace CsVerify.Verifier.Boogie
             }
             // (a constructor's end: the invariants of its object's locks hold, before anyone can take them)
             // (a static constructor's: its type's static locks')
-            if (fall?.Destination?.Kind == BasicBlockKind.Exit && (_p.IsCtor || _m.MethodKind == MethodKind.StaticConstructor) && KernelTypes.Locks != null)
+            // (not an initializer's: the constructor's body is yet to run)
+            if (fall?.Destination?.Kind == BasicBlockKind.Exit && _graphName == "" && (_p.IsCtor || _m.MethodKind == MethodKind.StaticConstructor))
             {
-                foreach (var (lockField, invariant) in KernelTypes.Locks.InvariantsIn(_m.ContainingType).Where(x => x.lockField.IsStatic == _m.IsStatic))
-                {
-                    Emit(KCheck.Of(
-                        InvariantCall(invariant, _m.IsStatic ? null : new KVar("this")),
-                        "CSV1024",
-                        _decl,
-                        $"the constructor might not establish the invariant of lock '{lockField.Name}'"));
-                }
+                LockInvariantsEstablished();
             }
             // (the end of a finally: on to where whatever ran it was going)
             if (fall?.Semantics == ControlFlowBranchSemantics.StructuredExceptionHandling && FinallyOf(b.EnclosingRegion) is ControlFlowRegion fin)
@@ -1423,6 +1570,19 @@ namespace CsVerify.Verifier.Boogie
             }
             _block.Jump = Edge(b, fall);
             Next(b, fall?.Destination, _block);
+        }
+
+        /// <summary>A constructor's end: the invariants of its object's locks are proved (a static one's: its type's static locks').</summary>
+        private void LockInvariantsEstablished()
+        {
+            foreach (var (lockField, invariant) in KernelTypes.Locks?.InvariantsIn(_m.ContainingType).Where(x => x.lockField.IsStatic == _m.IsStatic).ToArray() ?? new (ISymbol, IMethodSymbol)[0])
+            {
+                Emit(KCheck.Of(
+                    InvariantCall(invariant, _m.IsStatic ? null : new KVar("this")),
+                    "CSV1024",
+                    _decl,
+                    $"the constructor might not establish the invariant of lock '{lockField.Name}'"));
+            }
         }
 
         /// <summary>An edge back to a foreach's head: the next element.</summary>
