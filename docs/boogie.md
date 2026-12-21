@@ -398,6 +398,20 @@ named. A pass that asks whether a name is a field's or the cells', or what a mod
   initializer, which would run first) or to establish an invariant: `this` may not leave the base's constructor
   then (CSV1015, naming the derived class). An object
   initializer's assignments are field stores on the new object (the control-flow graph spells them out).
+- A constructor nobody wrote is checked too, though no declaration of its own says so. Where an initializer may fail
+  (a call, an index, a division, a dereference: `Engine.MayFail`) or the base's constructor has something to prove, the
+  type's instance or static initializers, or its primary constructor, are a unit of their own, `C..ctor` or `C..cctor`.
+  Each initializer is read from its own control-flow graph, so one that branches is read as code that does. A lock's
+  invariant is proved once, where the constructor ends (CSV1024), not after its initializers.
+- A term's checks are made where a statement holds it. So what a statement evaluates and doesn't use (an argument of a
+  library call that nothing is said of, a hole of an interpolated string, `_ = a[i]`, an exception's message) is a
+  statement of its own, `KEval`: its checks, and no effect.
+- A program's top-level statements are its `Main`, verified as `Program.Main`: `args` isn't null, and local functions
+  and lambdas in them are units as in any method. Sources with such statements are compiled as a program.
+- A conversion the program declares (`implicit` or `explicit operator`) is a call of it wherever C# makes one: its
+  precondition is proved, and what it writes is in its caller's frame.
+- A collection expression makes what its target type is: an array or a list of its elements, a spread's (not null,
+  CSV1013) among them in order; for an interface, a value read as one.
 - A method that runs alongside other code (`[RunsConcurrently]`, or started as a task or thread), or reads a field a
   lock guards, is checked for races (CSV1027, and warnings: `Lowering.Races`).
 

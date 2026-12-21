@@ -220,6 +220,7 @@ namespace CsVerify.Verifier
             var syntax = (method.PartialImplementationPart ?? method).DeclaringSyntaxReferences.Select(r => r.GetSyntax()).FirstOrDefault();
             BlockSyntax block;
             ExpressionSyntax exprBody;
+            IEnumerable<StatementSyntax> statements = null;
             switch (syntax)
             {
                 case MethodDeclarationSyntax m:
@@ -254,6 +255,12 @@ namespace CsVerify.Verifier
                     block = lambda.Block;
                     exprBody = lambda.ExpressionBody;
                     break; // x => ... // x => ...
+                // (a program's top-level statements: its Main)
+                case CompilationUnitSyntax program:
+                    block = null;
+                    exprBody = null;
+                    statements = program.Members.OfType<GlobalStatementSyntax>().Select(g => g.Statement);
+                    break;
                 case SyntaxNode clause when method.MethodKind == MethodKind.AnonymousFunction:
                     // a query clause's lambda (select x + y, where p, let y = ...): its expression, without a specification
                     c.Declaration = clause;
@@ -275,12 +282,13 @@ namespace CsVerify.Verifier
                 }
                 return c;
             }
-            if (block == null)
+            statements ??= block?.Statements;
+            if (statements == null)
             {
                 return c;
             }
             var rest = new List<StatementSyntax>();
-            foreach (var stmt in block.Statements)
+            foreach (var stmt in statements)
             {
                 if (stmt is ExpressionStatementSyntax es && es.Expression is InvocationExpressionSyntax inv &&
                     c.Model.GetOperation(inv) is IInvocationOperation op && SpecSymbols.IsSpecClass(op.TargetMethod.ContainingType))

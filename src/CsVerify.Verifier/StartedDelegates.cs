@@ -71,7 +71,7 @@ namespace CsVerify.Verifier
             {
                 return null;
             }
-            var member = lambda.Ancestors().First(a => a is BaseMethodDeclarationSyntax || a is AccessorDeclarationSyntax);
+            var member = lambda.Ancestors().First(a => a is BaseMethodDeclarationSyntax || a is AccessorDeclarationSyntax || a is CompilationUnitSyntax);
             if (call.Expression is MemberAccessExpressionSyntax ma && !IsFixed(ma.Expression, model, member) && m.IsStatic == false)
             {
                 return null;
@@ -105,7 +105,7 @@ namespace CsVerify.Verifier
             {
                 return false;
             }
-            var member = creation.Ancestors().First(a => a is BaseMethodDeclarationSyntax || a is AccessorDeclarationSyntax);
+            var member = creation.Ancestors().First(a => a is BaseMethodDeclarationSyntax || a is AccessorDeclarationSyntax || a is CompilationUnitSyntax);
             int starts = 0;
             foreach (var id in member.DescendantNodes().OfType<IdentifierNameSyntax>().Where(x => SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(x).Symbol, local)))
             {
@@ -363,7 +363,7 @@ namespace CsVerify.Verifier
                 return false;
             }
             SyntaxNode at = inv.FirstAncestorOrSelf<StatementSyntax>();
-            while (at != null && !(at is BaseMethodDeclarationSyntax || at is AccessorDeclarationSyntax))
+            while (at != null && !(at is BaseMethodDeclarationSyntax || at is AccessorDeclarationSyntax || at is CompilationUnitSyntax))
             {
                 var parent = at.Parent;
                 if (parent is AnonymousFunctionExpressionSyntax || parent is LocalFunctionStatementSyntax)

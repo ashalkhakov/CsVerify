@@ -569,6 +569,11 @@ namespace CsVerify.Verifier.Boogie
         private void KeepsToWhatItOverrides()
         {
             var m = _p.Method;
+            // (a constructor nobody wrote overrides nothing)
+            if (m.DeclaringSyntaxReferences.Length == 0)
+            {
+                return;
+            }
             var decl = m.DeclaringSyntaxReferences[0].GetSyntax();
             foreach (var (b, reqs) in _p.BaseRequires)
             {

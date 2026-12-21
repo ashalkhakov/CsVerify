@@ -235,6 +235,7 @@ namespace CsVerify.Verifier.Boogie
         {
             switch (e)
             {
+                case IParameterReferenceOperation hp when _helperArguments.TryGetValue(hp.Parameter.OriginalDefinition, out var ha): return Spec(ha, result);
                 case IParameterReferenceOperation bp when _boundParams.TryGetValue(bp.Parameter.OriginalDefinition, out var bv): return bv;
                 case IParameterReferenceOperation p when result != null && SymbolEqualityComparer.Default.Equals(p.Parameter, result): return new KVar("result");
                 case IParameterReferenceOperation cp when _capturedIn.ContainsKey(cp.Parameter): return CapturedInSpec(cp.Parameter);

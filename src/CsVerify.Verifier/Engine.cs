@@ -417,6 +417,15 @@ namespace CsVerify.Verifier
                 {
                     writes = true;
                 }
+                // (the calls not written as calls: a constructor's, an operator's, a conversion's; new T()'s isn't known)
+                if (n is BaseObjectCreationExpressionSyntax created && (c.Model.GetTypeInfo(created).Type is ITypeParameterSymbol ||
+                        c.Model.GetSymbolInfo(created).Symbol is IMethodSymbol { DeclaringSyntaxReferences.Length: > 0 } ctor && MayWriteHeap(ctor)) ||
+                    n is BinaryExpressionSyntax or PrefixUnaryExpressionSyntax && c.Model.GetSymbolInfo(n).Symbol is IMethodSymbol { DeclaringSyntaxReferences.Length: > 0 } op && MayWriteHeap(op) ||
+                    n is ExpressionSyntax converted && c.Model.GetConversion(converted).MethodSymbol is { DeclaringSyntaxReferences.Length: > 0 } conversion && MayWriteHeap(conversion) ||
+                    n is CastExpressionSyntax && c.Model.GetSymbolInfo(n).Symbol is IMethodSymbol { DeclaringSyntaxReferences.Length: > 0 } cast && MayWriteHeap(cast))
+                {
+                    writes = true;
+                }
                 if (writes)
                 {
                     break;
@@ -927,6 +936,37 @@ namespace CsVerify.Verifier
                           // (a lock statement's lock, an object: Boogie's; a semaphore or a flag: not yet)
                           !Boogie.KernelTypes.IsLockObject(g) && !engine.Locks.IsFlag(g) && !(g is IFieldSymbol gf && engine.Locks.IsMutexGate(gf)));
 
+        /// <summary>
+        /// Could an initializer throw, or need something proved? Not one that is only constants, new library objects of
+        /// no arguments, arrays of such, lambdas (units of their own) and variables read.
+        /// </summary>
+        private static bool MayFail(IOperation op)
+        {
+            switch (op)
+            {
+                case null: case IAnonymousFunctionOperation: return false;
+                case { ConstantValue.HasValue: true }: return false;
+                // (text made of constants: no code of the program's runs)
+                case IInterpolatedStringOperation text: return text.Parts.OfType<IInterpolationOperation>().Any(p => MayFail(p.Expression) || p.Expression.Type?.IsValueType != true);
+                case IObjectCreationOperation oc when oc.Arguments.Length > 0 || oc.Constructor?.DeclaringSyntaxReferences.Length > 0 || oc.Type?.DeclaringSyntaxReferences.Length > 0: return true;
+                case IConversionOperation { OperatorMethod: null } c: return !(c.IsImplicit || c.Operand.ConstantValue.HasValue || c.Operand is IDefaultValueOperation) || MayFail(c.Operand);
+                case IFieldReferenceOperation { Field.IsStatic: true }:
+                case IFieldInitializerOperation: case IPropertyInitializerOperation: case IObjectCreationOperation: case IArrayCreationOperation: case IArrayInitializerOperation:
+                case IDelegateCreationOperation: case IDefaultValueOperation: case IParameterReferenceOperation: case IInstanceReferenceOperation: case ITypeOfOperation: case ITupleOperation:
+                    return op.ChildOperations.Any(MayFail);
+                default: return true;
+            }
+        }
+
+        /// <summary>The methods a file declares with a declaration of their own, and the one its top-level statements are.</summary>
+        private static IEnumerable<SyntaxNode> MethodsIn(SyntaxTree tree) =>
+            tree.GetRoot().DescendantNodes().OfType<BaseMethodDeclarationSyntax>().Concat<SyntaxNode>(HasTopLevelCode(tree) ? new[] { tree.GetRoot() } : new SyntaxNode[0]);
+
+        internal static bool HasTopLevelCode(SyntaxTree tree) => tree.GetRoot() is CompilationUnitSyntax unit && unit.Members.Any(m => m is GlobalStatementSyntax);
+
+        /// <summary>What these files are compiled to: a program where one has top-level statements (a library has none, CS8805), else a library.</summary>
+        internal static OutputKind OutputOf(IEnumerable<SyntaxTree> trees) => trees.Any(HasTopLevelCode) ? OutputKind.ConsoleApplication : OutputKind.DynamicallyLinkedLibrary;
+
         /// <summary>A member whose body is not known at the call: virtual, abstract, an interface member (not sealed).</summary>
         internal static bool IsOverridable(IMethodSymbol m) =>
             (m.IsVirtual || m.IsAbstract || m.IsOverride || m.ContainingType?.TypeKind == TypeKind.Interface) &&
@@ -1092,9 +1132,9 @@ namespace CsVerify.Verifier
                         forBoogie.Add((di, engine.ContractOf(di), dd, new MethodResult { Name = null }));
                     }
                 }
-                foreach (var decl in tree.GetRoot().DescendantNodes().OfType<BaseMethodDeclarationSyntax>())
+                foreach (var decl in MethodsIn(tree))
                 {
-                    if (decl.Body == null && decl.ExpressionBody == null)
+                    if (decl is BaseMethodDeclarationSyntax { Body: null, ExpressionBody: null })
                     {
                         // an abstract member: for Boogie, a procedure with no body, which calls through the base go to
                         // (nothing of its own to verify: it has no result)
@@ -1133,7 +1173,7 @@ namespace CsVerify.Verifier
                     var span = decl.GetLocation().GetLineSpan();
                     var mr = new MethodResult
                     {
-                        Name = method.ContainingType.Name + "." + method.Name,
+                        Name = method.ContainingType.Name + "." + (decl is CompilationUnitSyntax ? "Main" : method.Name),
                         Declared = span.Path + ":" + (span.StartLinePosition.Line + 1),
                     };
                     // (its lambdas and local functions, each a unit of its own: selected or not, as it is; a referenced
@@ -1164,18 +1204,53 @@ namespace CsVerify.Verifier
                     RunNested(engine, decl, model, mr.Name, result, declarations, options, forBoogie);
                 }
             }
-            // a class's primary constructor: a procedure of its contract (what it sets its parameters to, its writes the
-            // effects analysis's), so new calls it; its initializers aren't verified
-            foreach (var tree in engine.UserTrees)
+            // the constructors with no body: one nobody wrote, instance or static, and a class's primary one. What their
+            // classes' initializers do, no other method verifies, so where any of it may fail each is a unit of its own
+            // (C..ctor, C..cctor); a primary one that isn't is a procedure of its contract, so new calls it
+            foreach (var type in engine.SourceTypes.Where(t => t.TypeKind is TypeKind.Class or TypeKind.Struct && !SpecSymbols.IsContractsClass(t)))
             {
-                var model = compilation.ModelOf(tree);
-                foreach (var td in tree.GetRoot().DescendantNodes().OfType<ClassDeclarationSyntax>().Where(c => c.ParameterList != null))
+                foreach (var ctor in type.StaticConstructors.Concat(type.TypeKind == TypeKind.Class && !engine.Data.IsData(type) ? type.InstanceConstructors : Enumerable.Empty<IMethodSymbol>()))
                 {
-                    if (model.GetDeclaredSymbol(td) is INamedTypeSymbol ct &&
-                        ct.InstanceConstructors.FirstOrDefault(c => c.DeclaringSyntaxReferences.Any(r => r.GetSyntax() == td)) is IMethodSymbol pc &&
-                        !SpecSymbols.IsContractsClass(ct) && Boogie.BoogieTranslator.Candidate(pc, engine.ContractOf(pc), asContract: true))
+                    var parts = type.DeclaringSyntaxReferences.Select(r => r.GetSyntax()).OfType<TypeDeclarationSyntax>().ToList();
+                    var primary = parts.FirstOrDefault(td => ctor.DeclaringSyntaxReferences.Any(r => r.GetSyntax() == td));
+                    if (primary == null && !ctor.IsImplicitlyDeclared || ctor.Parameters.Length == 1 && ctor.IsImplicitlyDeclared || parts.Count == 0)
                     {
-                        forBoogie.Add((pc, engine.ContractOf(pc), td, new MethodResult { Name = null }));
+                        continue; // (one written, a method like the others; a record's copy constructor)
+                    }
+                    var inits = FieldEffects.Initializers(type, ctor.IsStatic).Where(x => !Boogie.KernelTypes.IsLockObject(x.member)).Select(x => x.init)
+                        .Where(x => MayFail(compilation.ModelOf(x.SyntaxTree).GetOperation(x) as ISymbolInitializerOperation)).ToList();
+                    var decl = primary ?? inits.FirstOrDefault()?.Ancestors().OfType<TypeDeclarationSyntax>().First() ?? parts[0];
+                    var contract = engine.ContractOf(ctor);
+                    bool code = inits.Count > 0 || engine.Locks.InvariantsIn(type).Any(x => x.lockField.IsStatic == ctor.IsStatic) ||
+                                !ctor.IsStatic && (primary?.BaseList?.Types.OfType<PrimaryConstructorBaseTypeSyntax>().Any(b => b.ArgumentList.Arguments.Count > 0) == true ||
+                                                   FieldEffects.ImplicitBase(type) is { IsImplicitlyDeclared: false } based && engine.ContractOf(based).Requires.Count > 0);
+                    var where = decl.Identifier.GetLocation().GetLineSpan();
+                    var mr = new MethodResult
+                    {
+                        Name = type.Name + "." + ctor.Name,
+                        Declared = where.Path + ":" + (where.StartLinePosition.Line + 1),
+                    };
+                    if (!code || !engine.Verifies(decl.SyntaxTree) || !options.Selects(mr.Name, ctor))
+                    {
+                        if (primary != null && Boogie.BoogieTranslator.Candidate(ctor, contract, asContract: true))
+                        {
+                            forBoogie.Add((ctor, contract, decl, new MethodResult { Name = null }));
+                        }
+                        continue;
+                    }
+                    result.AddMethod(mr);
+                    foreach (var init in inits)
+                    {
+                        declarations.Add((init, mr));
+                    }
+                    bool candidate = Boogie.BoogieTranslator.Candidate(ctor, contract);
+                    if (candidate && inits.All(x => Sequential(engine, ctor, x, compilation.ModelOf(x.SyntaxTree))))
+                    {
+                        forBoogie.Add((ctor, contract, decl, mr));
+                    }
+                    else
+                    {
+                        NotVerified(engine, contract, mr, decl.Identifier.GetLocation(), null, candidate ? "a field guarded by a semaphore or a flag" : Boogie.BoogieTranslator.WhyNot(ctor, contract));
                     }
                 }
             }
@@ -1327,17 +1402,22 @@ namespace CsVerify.Verifier
                             continue;
                         }
                         var nulls = StaticChecks.ImplicitConstructorNulls(type, t => compilation.ModelOf(t)).ToList();
-                        var mr = new MethodResult { Name = type.Name + "..ctor" };
-                        if (nulls.Count == 0 || !options.Selects(mr.Name))
+                        var name = type.Name + "..ctor";
+                        if (nulls.Count == 0 || !options.Selects(name))
                         {
                             continue;
                         }
-                        mr.Obligations = nulls.Count;
+                        // (its constructor's, where that is a unit)
+                        var mr = result.Methods.FirstOrDefault(x => x.Name == name) ?? new MethodResult { Name = name };
+                        mr.Obligations += nulls.Count;
                         foreach (var (_, at, message) in nulls)
                         {
                             mr.AddDiagnostic(new VerificationDiagnostic("CSV1014", true, message, at.GetLocation().GetLineSpan()));
                         }
-                        result.AddMethod(mr);
+                        if (!result.Methods.Contains(mr))
+                        {
+                            result.AddMethod(mr);
+                        }
                     }
                 }
             }
@@ -1514,7 +1594,7 @@ namespace CsVerify.Verifier
             var included = reached ?? whole;
             // (those whose bodies don't translate but whose contracts do: procedures of their contracts alone, which
             // their callers call; their bodies are verified as always)
-            var opaque = new HashSet<MethodResult>(held.Where(x => SpecSymbols.IsTrusted(x.method) || x.result.Unselected || x.decl is TypeDeclarationSyntax).Select(x => x.result));
+            var opaque = new HashSet<MethodResult>(held.Where(x => SpecSymbols.IsTrusted(x.method) || x.result.Unselected || x.decl is TypeDeclarationSyntax && x.result.Name == null).Select(x => x.result));
             var why = new Dictionary<MethodResult, string>();
             // (methods not selected whose bodies are translated all the same: they prove a fact a selected method assumes)
             var provers = new HashSet<MethodResult>();
@@ -1599,7 +1679,7 @@ namespace CsVerify.Verifier
                     reached = null;
                     included = whole;
                     why.Clear();
-                    opaque = new HashSet<MethodResult>(held.Where(x => SpecSymbols.IsTrusted(x.method) || x.result.Unselected || x.decl is TypeDeclarationSyntax).Select(x => x.result));
+                    opaque = new HashSet<MethodResult>(held.Where(x => SpecSymbols.IsTrusted(x.method) || x.result.Unselected || x.decl is TypeDeclarationSyntax && x.result.Name == null).Select(x => x.result));
                     continue;
                 }
                 // (--only, or a project's run with the projects it references: a fact a method of this run assumes, of a
@@ -2214,7 +2294,7 @@ namespace CsVerify.Verifier
                 refs.AddRange(projects.Select(p => Project(p).ToMetadataReference()));
                 refs.Add(_set.Spec);
                 var compilation = CSharpCompilation.Create(assembly, trees, refs,
-                    new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, allowUnsafe: true, nullableContextOptions: nullable));
+                    new CSharpCompilationOptions(OutputOf(trees), allowUnsafe: true, nullableContextOptions: nullable));
                 added = new List<SyntaxTree>();
                 if (analyzers.Count > 0)
                 {

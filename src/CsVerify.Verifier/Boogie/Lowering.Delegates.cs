@@ -498,13 +498,13 @@ namespace CsVerify.Verifier.Boogie
         private bool NeverWritten(ISymbol s) => NeverWrittenIn(s.ContainingSymbol?.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(), s);
 
         /// <summary>Assigned nowhere in this code (nor passed by ref or out).</summary>
-        private bool NeverWrittenIn(SyntaxNode owner, ISymbol s)
+        private static bool NeverWrittenIn(SyntaxNode owner, ISymbol s)
         {
             if (owner == null)
             {
                 return false;
             }
-            var model = (_model?.Compilation ?? KernelTypes.Compilation).ModelOf(owner.SyntaxTree);
+            var model = KernelTypes.Compilation.ModelOf(owner.SyntaxTree);
             foreach (var id in owner.DescendantNodes().OfType<IdentifierNameSyntax>())
             {
                 if (id.Identifier.Text != s.Name || !SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(id).Symbol, s))

@@ -1,0 +1,115 @@
+using Xunit;
+
+namespace CsVerify.Tests
+{
+    /// <summary>
+    /// What a class's initializers do, wherever they run: in a constructor written, one nobody wrote (static or not), a
+    /// primary one. Each is checked as code is (#160); and what a call is given is, though the call uses none of it (#153).
+    /// </summary>
+    public class InitializerTests
+    {
+        [Fact]
+        public void InitializersNobodyWroteAConstructorFor_AreChecked()
+        {
+            var r = Harness.Verify(@"
+public static class Settings
+{
+    private static int Div(int a, int b) { Spec.Requires(b != 0); return a / b; }
+    public static readonly int Ratio = Div(1, 0);
+}
+public class Options { public int First = (new int[0])[0]; }
+public class Primary(int d) { public int Q { get; } = 10 / d; }
+public class Below(int d) : Primary(d / (d - d)) { }
+public struct Table { public static int Last = (new int[2])[2]; }
+public class Branches { public static int[] A = { 1 }; public int V = A.Length > 0 ? A[0] : A[3]; }
+public class Written { public int First = (new int[1])[1]; public Written() { } }
+public class Fine { public static readonly int[] T = { 1, 2, 3 }; public static int Third = T[2]; public int N = 10 / 2; }", overflow: false);
+            Assert.Equal(new[] { "CSV1001" }, r.Errors("Settings..cctor"));
+            Assert.Equal(new[] { "CSV1003" }, r.Errors("Options..ctor"));
+            Assert.Equal(new[] { "CSV1009" }, r.Errors("Primary..ctor"));
+            Assert.Contains("CSV1009", r.Errors("Below..ctor"));
+            Assert.Equal(new[] { "CSV1003" }, r.Errors("Table..cctor"));
+            Assert.Contains("CSV1003", r.Errors("Branches..ctor"));
+            Assert.Equal(new[] { "CSV1003" }, r.Errors("Written..ctor"));
+            Assert.Empty(r.Errors("Fine..cctor"));
+        }
+
+        [Fact]
+        public void AStaticReadonlyArray_HasItsInitializersLength()
+        {
+            var r = Harness.Verify(@"
+public static class P
+{
+    private static readonly int[] T = { 1, 2, 3 };
+    private static readonly int[] U = Make();
+    private static int[] Make() => new int[3];
+    public static int Third() => T[2];
+    public static int Fourth() => T[3];
+    public static int Unknown() => U[2];
+}");
+            Assert.Empty(r.Errors("Third"));
+            Assert.Equal(new[] { "CSV1003" }, r.Errors("Fourth"));
+            Assert.Equal(new[] { "CSV1003" }, r.Errors("Unknown"));
+        }
+
+        [Fact]
+        public void AnInitializerThatMakesItsOwnClass_Ends()
+        {
+            var r = Harness.Verify(@"
+public class Node { public Node Next = new Node(); }
+public class A { public B Other = new B(); }
+public class B { public A Other = new A(); }
+public static class P { public static void F() { var n = new Node(); Spec.Assert(n.Next == null); } }");
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("P.F"));
+        }
+
+        [Fact]
+        public void WhatACallIsGiven_IsChecked_ThoughNothingUsesIt()
+        {
+            var r = Harness.Verify(@"
+public class E : Exception { public E(string m) : base(m) { } }
+public class F : Exception { public F(int[] a) : base(""at "" + a[7]) { } }
+public static class P
+{
+    public static void Line(int[] a) { Console.WriteLine(a[5]); }
+    public static void Hole(int[] a) { Console.WriteLine($""{a[5]}""); }
+    public static void Format(int d) { Console.WriteLine(""{0} {1}"", 1, 10 / d); }
+    
+#nullable enable
+    public static void Null(string? s) { Console.WriteLine(s.Length); }
+#nullable disable
+    public static void Discard(int[] a) { _ = a[5]; }
+    public static void Thrown(int[] a) { throw new E(""x"" + a[5]); }
+    public static void Guard(int[] a) { ArgumentOutOfRangeException.ThrowIfNegative(a[5]); }
+    public static void Fine(int[] a) { Spec.Requires(a != null && a.Length > 5); Console.WriteLine(a[5]); _ = a[0]; }
+}", overflow: false);
+            foreach (var m in new[] { "P.Line", "P.Hole", "P.Discard", "P.Thrown", "P.Guard" })
+                Assert.Contains("CSV1003", r.Errors(m));
+            Assert.Contains("CSV1003", r.Errors("F..ctor"));
+            Assert.Contains("CSV1009", r.Errors("P.Format"));
+            Assert.Contains("CSV1013", r.Errors("P.Null"));
+            Assert.Empty(r.Errors("P.Fine"));
+        }
+
+        [Fact]
+        public void ALocksInvariant_IsProvedOnceTheConstructorHasRun()
+        {
+            var r = Harness.Verify(@"
+public class Late
+{
+    private readonly object _gate = new object();
+    [GuardedBy(nameof(_gate))] private int _n = 0;
+    [LockInvariant(nameof(_gate)), Pure] private bool Valid() => _n == 1;
+    public Late() { _n = 1; }
+}
+public class Never
+{
+    private readonly object _gate = new object();
+    [GuardedBy(nameof(_gate))] private int _n = 2;
+    [LockInvariant(nameof(_gate)), Pure] private bool Valid() => _n == 1;
+}");
+            Assert.Empty(r.Errors("Late..ctor"));
+            Assert.Equal(new[] { "CSV1024" }, r.Errors("Never..ctor"));
+        }
+    }
+}

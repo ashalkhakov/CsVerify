@@ -86,11 +86,27 @@ namespace CsVerify.Verifier
             }
         }
 
-        /// <summary>An auto-property: accessors without bodies, declared as a property (positional ones are values).</summary>
+        /// <summary>
+        /// An auto-property: accessors without bodies, declared as a property. A positional one is a data record's value;
+        /// of a record that others may derive from, or that derives from such a one, it is an object's, as any other.
+        /// </summary>
         public static bool IsAutoProperty(IPropertySymbol p) =>
-            !p.IsIndexer && p.DeclaringSyntaxReferences.Length > 0 &&
+            !p.IsIndexer && p.DeclaringSyntaxReferences.Length > 0 && (DataTypes.IsPositional(p) && IsOpenRecord(p.ContainingType) ||
             p.DeclaringSyntaxReferences.All(r => r.GetSyntax() is PropertyDeclarationSyntax pd && pd.AccessorList != null &&
-                                                 pd.AccessorList.Accessors.All(a => a.Body == null && a.ExpressionBody == null));
+                                                 pd.AccessorList.Accessors.All(a => a.Body == null && a.ExpressionBody == null)));
+
+        /// <summary>A record class with one neither sealed nor abstract among it and its bases: never data, as its values may have more to them.</summary>
+        private static bool IsOpenRecord(INamedTypeSymbol t)
+        {
+            for (; t is { IsRecord: true, TypeKind: TypeKind.Class }; t = t.BaseType)
+            {
+                if (!t.IsSealed && !t.IsAbstract)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
 
         /// <summary>
         /// A static member set once, where its class is initialized, and read ever after: a static readonly field, or a
@@ -267,6 +283,14 @@ namespace CsVerify.Verifier
                 (m.IsImplicitlyDeclared || m.DeclaringSyntaxReferences.Any(r => r.GetSyntax() is TypeDeclarationSyntax)))
             {
                 Walk(d, m, Construction(d, m, null));
+                // (a record's primary one: the properties its parameters declare)
+                foreach (var p in m.Parameters.Where(_ => m.ContainingType.IsRecord))
+                {
+                    foreach (var property in m.ContainingType.GetMembers(p.Name).OfType<IPropertySymbol>().Where(x => DataTypes.IsPositional(x) && IsHeapField(x)))
+                    {
+                        d.AddSelfWrite(Key(property));
+                    }
+                }
                 return d;
             }
             // a virtual member may run any override: they are all reachable from it
@@ -297,10 +321,10 @@ namespace CsVerify.Verifier
 
         private static bool IsInstanceConstructor(IMethodSymbol m) => m.MethodKind == MethodKind.Constructor && !m.IsStatic;
 
-        /// <summary>The instance members of a class that have an initializer, each with it.</summary>
-        internal static IEnumerable<(ISymbol member, EqualsValueClauseSyntax init)> Initializers(INamedTypeSymbol type)
+        /// <summary>The instance members of a class (or its static ones) that have an initializer, each with it.</summary>
+        internal static IEnumerable<(ISymbol member, EqualsValueClauseSyntax init)> Initializers(INamedTypeSymbol type, bool ofStatic = false)
         {
-            foreach (var member in type.GetMembers().Where(x => !x.IsStatic && (x is IFieldSymbol || x is IPropertySymbol)))
+            foreach (var member in type.GetMembers().Where(x => x.IsStatic == ofStatic && (x is IFieldSymbol || x is IPropertySymbol)))
             {
                 foreach (var syntax in member.DeclaringSyntaxReferences.Select(r => r.GetSyntax()))
                 {
@@ -468,6 +492,10 @@ namespace CsVerify.Verifier
                     case BaseObjectCreationExpressionSyntax oc when model.GetSymbolInfo(oc).Symbol is IMethodSymbol ctorCallee:
                         AddCallee(d, ctorCallee);
                         break;
+                    // (new T(): a constructor not known)
+                    case BaseObjectCreationExpressionSyntax any when model.GetTypeInfo(any).Type is ITypeParameterSymbol:
+                        d.All = true;
+                        break;
                     // (the calls nobody wrote as calls)
                     case CommonForEachStatementSyntax fe:
                     {
@@ -630,7 +658,9 @@ namespace CsVerify.Verifier
         }
 
         /// <summary>A body's nodes, but a lambda's or an anonymous method's inside it.</summary>
-        private static IEnumerable<SyntaxNode> Within(SyntaxNode body) => body.DescendantNodes(n => n == body || !(n is AnonymousFunctionExpressionSyntax));
+        private static IEnumerable<SyntaxNode> Within(SyntaxNode body) => 
+            // (a program's top-level statements: not the types its file declares)
+            body.DescendantNodes(n => n == body || !(n is AnonymousFunctionExpressionSyntax || n is BaseTypeDeclarationSyntax && body is CompilationUnitSyntax));
 
         /// <summary>
         /// The delegates a call hands a library member that is judged by what this call hands it: one no class

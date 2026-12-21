@@ -124,10 +124,10 @@ namespace CsVerify.Verifier.Boogie
                     ordered[0].Syntax,
                     notAssumedAfter: true,
                     message: $"passing '{ordered[0].Value.Syntax}' by ref is not supported: only locals, parameters, array elements and their structs' members"));
-                Expr(Unconverted(target));
+                Evaluate(Unconverted(target));
                 foreach (var a in ordered.Skip(1))
                 {
-                    Expr(a.Value);
+                    Evaluate(a.Value);
                 }
                 if (inv.Type == null || inv.Type.SpecialType == SpecialType.System_Void)
                 {

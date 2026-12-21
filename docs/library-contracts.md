@@ -71,6 +71,26 @@ public static class ListContracts<T>
 ```
 
 - **Preconditions are proved** at every call (CSV1001), like any callee's.
+- **A stub of yours replaces CsVerify's.** `ArgumentException.ThrowIfNullOrEmpty(value)` is read as code that throws
+  for a bad argument: callers may pass one, and the method knows after it that `value` is not null and not empty. If
+  your guard clauses are preconditions, whose failure is the caller's bug, say so once in a stub, and every call must
+  prove it:
+
+  ```csharp
+  [ContractsFor(typeof(ArgumentException))]
+  public static class GuardContracts
+  {
+      public static void ThrowIfNullOrEmpty(string? argument, string? paramName)
+      {
+          Spec.Requires(argument != null && argument.Length > 0);
+          Spec.Ensures(argument != null && argument.Length > 0);
+          throw null!;
+      }
+  }
+  ```
+
+  A method with that guard then needs `Spec.Requires(value != null && value.Length > 0)` of its own, which its callers
+  prove in turn. (`Spec.Requires(value == null)` before the guard contradicts it: the guard always throws there.)
 - **Postconditions are assumed, never proved.** A stub's contract is trusted, like `[Trusted]`. A wrong stub makes
   wrong things provable (`StubTests.StubContracts_AreTrusted_AndCounted` shows one). CsVerify's own stubs are tested
   against the real BCL instead ([below](#conformance-tests)). Every run counts the stubbed

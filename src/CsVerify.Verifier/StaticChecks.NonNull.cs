@@ -82,6 +82,8 @@ namespace CsVerify.Verifier
                     return true;
                 case LiteralExpressionSyntax l: return l.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.StringLiteralExpression);
                 case ParenthesizedExpressionSyntax paren: return StartsNotNull(paren.Expression, model);
+                case BinaryExpressionSyntax either when either.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.CoalesceExpression): return StartsNotNull(either.Right, model);
+                case ConditionalExpressionSyntax either: return StartsNotNull(either.WhenTrue, model) && StartsNotNull(either.WhenFalse, model);
                 // (a static readonly field that starts with an object stays that one: string.Empty, the program's own)
                 case ExpressionSyntax e when model.GetSymbolInfo(e).Symbol is IFieldSymbol { IsStatic: true, IsReadOnly: true } made && IsNonNullableType(made.Type):
                     return made.ContainingType.SpecialType == SpecialType.System_String && made.Name == "Empty" || made.DeclaringSyntaxReferences.Select(r => r.GetSyntax()).OfType<VariableDeclaratorSyntax>().Any(v =>

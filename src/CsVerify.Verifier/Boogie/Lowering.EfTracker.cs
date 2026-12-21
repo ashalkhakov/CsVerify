@@ -934,7 +934,7 @@ namespace CsVerify.Verifier.Boogie
                 case "SaveChanges" when args.Count == 0 || args.Count == 1 && args[0].Parameter.Type.SpecialType == SpecialType.System_Boolean:
                     foreach (var a in args)
                     {
-                        Expr(a.Value);
+                        Evaluate(a.Value);
                     }
                     return (true, SaveChanges(ctx, at));
                 case "Find" when setEntity != null:
@@ -1055,7 +1055,9 @@ namespace CsVerify.Verifier.Boogie
         private void TrackedContext(IOperation db, ref ISymbol of, ref bool ok, ref IOperation context)
         {
             db = Unconverted(db);
-            var s = db is IParameterReferenceOperation p ? (ISymbol)p.Parameter : db is ILocalReferenceOperation l ? l.Local : null;
+            var s = db is IParameterReferenceOperation p ? (ISymbol)p.Parameter : db is ILocalReferenceOperation l ? l.Local
+                // (this object's context, a readonly field: the same all through a method that isn't its constructor)
+                : db is IFieldReferenceOperation { Field.IsReadOnly: true, Instance: IInstanceReferenceOperation } f && !_p.IsCtor ? f.Field : null;
             if (s == null || of != null && !SymbolEqualityComparer.Default.Equals(of, s))
             {
                 ok = false;
@@ -1673,6 +1675,33 @@ namespace CsVerify.Verifier.Boogie
             if (_failed == null || target is not IPropertyReferenceOperation { Instance: { } held } pr || !IsEntryType(held.Type))
             {
                 return false;
+            }
+            // (asked before its value is read, for a State known here: a column's value is read first)
+            if (pr.Property.Name == "CurrentValue" && value == null)
+            {
+                return false;
+            }
+            // (a column's value: the entity's property written, where the column is known and the class has it)
+            if (pr.Property.Name == "CurrentValue" && value != null && StaticColumn(held) is { p: { } column } set)
+            {
+                var (_, of, _) = EntryParts(held, null, spec: false);
+                var entity = RefOnce(of);
+                var here = target.Syntax;
+                if (IsNullable(column.Type) && NotNullable(column.Type))
+                {
+                    Emit(KCheck.Of(NotNull(value), "CSV1014", here, $"'{here}' is set to a value that might be null, and {column.Name} isn't nullable"));
+                }
+                _p.AddField(column.OriginalDefinition);
+                Emit(new KFieldStore
+                {
+                    Field = column.OriginalDefinition,
+                    Instance = entity,
+                    Value = value,
+                    At = here,
+                    InstanceAt = here,
+                });
+                TrackerFieldWrite(column, entity, set.e.Type, here);
+                return true;
             }
             if (pr.Property.Name != "State" || IsPropertyEntry(held.Type))
             {

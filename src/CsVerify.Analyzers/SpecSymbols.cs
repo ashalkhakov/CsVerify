@@ -303,6 +303,11 @@ namespace CsVerify.Analyzers
                 {
                     return model.GetDeclaredSymbol(cur) as IMethodSymbol;
                 }
+                // (a program's top-level statement: its Main)
+                if (cur is GlobalStatementSyntax)
+                {
+                    return cur.SyntaxTree.GetRoot() is CompilationUnitSyntax unit ? model.GetDeclaredSymbol(unit) as IMethodSymbol : null;
+                }
                 // (a property or an indexer written as one expression, => e: its getter)
                 if (cur is ArrowExpressionClauseSyntax && cur.Parent is BasePropertyDeclarationSyntax written)
                 {

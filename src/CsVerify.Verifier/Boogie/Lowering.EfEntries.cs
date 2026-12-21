@@ -201,7 +201,7 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         private KExpr EntryRead(IPropertyReferenceOperation pr, IParameterSymbol result, bool spec)
         {
-            if (KernelTypes.Ef == null || pr.Instance == null || !IsEntryType(pr.Instance.Type) || pr.Property.Name is not ("State" or "CurrentValue" or "OriginalValue"))
+            if (KernelTypes.Ef == null || pr.Instance == null || !IsEntryType(pr.Instance.Type) || pr.Property.Name is not ("State" or "CurrentValue" or "OriginalValue" or "Entity" or "IsModified"))
             {
                 return null;
             }
@@ -212,6 +212,20 @@ namespace CsVerify.Verifier.Boogie
             {
                 case "State" when !column:
                     return State(c, o);
+                // (the entity it is an entry of, never null: EF has no entry of null)
+                case "Entity" when !column && InSubset(pr.Type):
+                {
+                    if (spec)
+                    {
+                        return o;
+                    }
+                    var entity = RefOnce(o);
+                    Emit(KAssume.Of(Ne(entity, Null)));
+                    return entity;
+                }
+                // (whether the column is to be written: EF compares it with the value read, which isn't known here)
+                case "IsModified" when column && !spec:
+                    return Unknown(null, pr.Type, notNull: true);
                 case "CurrentValue" when known is { p: { } p }:
                     _p.AddField(p.OriginalDefinition);
                     return new KField

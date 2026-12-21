@@ -215,6 +215,16 @@ namespace CsVerify.Verifier.Boogie
                     l._p.PrimaryParameters.Add(p);
                 }
             }
+            // (a record's: the property a parameter declares is that parameter)
+            foreach (var p in l._m.Parameters)
+            {
+                if (PositionalField(p) is IPropertySymbol property)
+                {
+                    var at = property.DeclaringSyntaxReferences[0].GetSyntax();
+                    l._p.AddField(property);
+                    l._p.AddEnsures(KSpec.Of(Eq(new KField { Field = property, Instance = new KVar("this"), OnThis = true, At = at, InstanceAt = at }, new KVar(Local(p))), at));
+                }
+            }
             foreach (var r in contract.Requires)
             {
                 var held = l.Spec(r, null);

@@ -300,6 +300,10 @@ namespace CsVerify.Verifier.Boogie
             {
                 throw new NotTranslated("an iterator's postcondition");
             }
+            if (_decl is TypeDeclarationSyntax type)
+            {
+                return InitializersAlone(type);
+            }
             var cfg = _graph ?? OperationAt(_decl) switch
             {
                 IMethodBodyOperation body => ControlFlowGraph.Create(body),
@@ -414,7 +418,7 @@ namespace CsVerify.Verifier.Boogie
             ForEachInvariants();
             TrackedForEachFacts();
             BuiltListFacts();
-            if (_p.IsCtor)
+            if (_p.IsCtor || _m.MethodKind == MethodKind.StaticConstructor)
             {
                 Initializers();
             }
@@ -721,7 +725,7 @@ namespace CsVerify.Verifier.Boogie
 
         private static IOperation Unconverted(IOperation op)
         {
-            while (op is IConversionOperation c && c.IsImplicit)
+            while (op is IConversionOperation c && c.IsImplicit && !UserConversion(c.OperatorMethod))
             {
                 op = c.Operand;
             }

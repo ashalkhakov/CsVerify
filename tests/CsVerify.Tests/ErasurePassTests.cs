@@ -117,6 +117,15 @@ namespace CsVerify.Tests
             Erasure.Erase(new[] { ("Test.cs", "using System; using CsVerify;\n" + source) }, Array.Empty<string>(), Array.Empty<string>());
 
         [Fact]
+        public void TopLevelStatements_AreErasedAsAProgram()
+        {
+            var r = Erase("var n = args.Length; Spec.Assert(n >= 0); Console.WriteLine(Twice(n));\n" +
+                          "static int Twice(int x) { Spec.Requires(x >= 0 && x < 1000); return x * 2; }");
+            Assert.True(r.Success, string.Join("; ", r.Errors));
+            Assert.DoesNotContain("Spec.", r.Files[0].Text);
+        }
+
+        [Fact]
         public void GhostLeakingIntoRunTimeCode_IsReported()
         {
             // a view hidden in a tuple, a ghost value boxed: neither can be erased

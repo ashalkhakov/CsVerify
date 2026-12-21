@@ -379,8 +379,14 @@ Entries are kept in locals, passed to methods and returned like any reference; a
 gives an entry of its arguments (an extension naming a column, a generic one over the entity too) is read as its body
 where it's called. An entry's `State` is read and set as the tracker has it; a property entry's `CurrentValue` is
 `o.P` where the column is known where it's read (a shadow column's, a value of its type), and its `OriginalValue` a
-value of its type; reading them changes nothing. `Entry` of a null entity throws, as EF does. A column the model
-hasn't, or a value set through an entry, isn't translated.
+value of its type; reading them changes nothing. Setting `CurrentValue` writes `o.P`, as an assignment does (an entity
+tracked unchanged is modified, a key's change is CSV1033). `Entity` is `o`, and `IsModified` is not known. `Entry` of a
+null entity throws, as EF does. A column the model hasn't, and an entry's `OriginalValues`, `CurrentValues` and
+`Reference`, aren't translated; nor is raw SQL.
+
+A private method of the same type that returns a query in one expression is read as that query where it's called, of
+its arguments: constants, and parameters and locals nothing writes after they have their value. A method that calls it
+with different arguments twice isn't translated.
 
 In LINQ to Objects' `Select`, a method of the program the lambda (or a method group) calls, static or of this object,
 whose body declares locals and returns a value or a new object, is read as that body; and a library's method given
