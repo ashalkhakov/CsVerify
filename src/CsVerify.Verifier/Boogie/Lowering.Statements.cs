@@ -260,7 +260,19 @@ namespace CsVerify.Verifier.Boogie
                 var written = type.BaseList?.Types.OfType<PrimaryConstructorBaseTypeSyntax>().FirstOrDefault();
                 if (written != null)
                 {
-                    ConstructorChain(OperationAt(written) as IInvocationOperation ?? throw new NotTranslated("the call of its base's constructor"));
+                    var chain = OperationAt(written) as IInvocationOperation ?? throw new NotTranslated("the call of its base's constructor");
+                    if (chain.TargetMethod.ContainingType.DeclaringSyntaxReferences.Length > 0)
+                    {
+                        ConstructorChain(chain);
+                    }
+                    else
+                    {
+                        // (a library's base, DbContext(options): what it is given; its state isn't the kernel's)
+                        foreach (var a in chain.Arguments.OrderBy(a => a.Parameter.Ordinal).Where(a => InSubset(a.Value.Type)))
+                        {
+                            Evaluate(a.Value);
+                        }
+                    }
                 }
                 else if (FieldEffects.ImplicitBase(_m.ContainingType)?.OriginalDefinition is { } next && next.ContainingType.DeclaringSyntaxReferences.Length > 0)
                 {
@@ -408,8 +420,7 @@ namespace CsVerify.Verifier.Boogie
                                                         baseCall.TargetMethod.ContainingType.SpecialType == SpecialType.System_Object:
                     return; // (object's constructor does nothing)
                 // (a context's base, DbContext(options): nothing the kernel keeps; a new context is new where it's made)
-                case IInvocationOperation efBase when efBase.TargetMethod.MethodKind == MethodKind.Constructor && _p.IsCtor && KernelTypes.Ef != null &&
-                                                      efBase.TargetMethod.ContainingType?.ToDisplayString() == "Microsoft.EntityFrameworkCore.DbContext" && efBase.Instance is IInstanceReferenceOperation:
+                case IInvocationOperation efBase when _p.IsCtor && IsLibraryContextsConstructor(efBase):
                     return;
                 // (a library exception's base(...): its arguments evaluated; its state isn't the kernel's)
                 case IInvocationOperation excBase when excBase.TargetMethod.MethodKind == MethodKind.Constructor && _p.IsCtor &&

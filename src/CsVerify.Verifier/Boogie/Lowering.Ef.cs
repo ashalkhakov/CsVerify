@@ -2085,8 +2085,8 @@ namespace CsVerify.Verifier.Boogie
             {
                 return null;
             }
-            // (a context's constructor calling DbContext's)
-            if (m.MethodKind == MethodKind.Constructor && inv.Instance is IInstanceReferenceOperation && m.ContainingType?.ToDisplayString() == "Microsoft.EntityFrameworkCore.DbContext")
+            // (a context's constructor calling DbContext's, or a library context's: IdentityDbContext's)
+            if (IsLibraryContextsConstructor(inv))
             {
                 return null;
             }
@@ -2122,6 +2122,10 @@ namespace CsVerify.Verifier.Boogie
         }
 
         /// <summary>A call whose value isn't used (awaited or not).</summary>
+        private static bool IsLibraryContextsConstructor(IInvocationOperation inv) =>
+            inv.TargetMethod is { MethodKind: MethodKind.Constructor, ContainingType: { } t } && inv.Instance is IInstanceReferenceOperation &&
+            t.DeclaringSyntaxReferences.Length == 0 && KernelTypes.Ef?.IsContextType(t) == true;
+
         private static bool AwaitedHere(IOperation op)
         {
             var p = op.Parent;

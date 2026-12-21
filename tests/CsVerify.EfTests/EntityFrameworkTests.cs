@@ -3601,15 +3601,15 @@ public sealed class Store(Db db)
     public void SetCurrent(Invoice invoice)
     {
         db.Entry(invoice).Property(i => i.Note).CurrentValue = ""x"";
+        Spec.Assert(invoice.Note == ""x"");
     }
 }");
-            foreach (var ok in new[] { "HeldInvoice", "HeldAsync", "Current" })
+            foreach (var ok in new[] { "HeldInvoice", "HeldAsync", "Current", "SetCurrent" })
             {
                 Assert.True(r.Errors("Store." + ok).Length == 0, ok + ": " + r.Explain("Store." + ok));
             }
-            // (the original value isn't the current one; a write of one isn't translated)
+            // (the original value isn't the current one)
             Assert.NotEmpty(r.Errors("Store.Original"));
-            Assert.Contains(r["Store.SetCurrent"].Diagnostics, d => d.Id == "CSV1902");
         }
 
         [Fact]

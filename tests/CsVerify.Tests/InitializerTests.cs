@@ -20,6 +20,8 @@ public static class Settings
 public class Options { public int First = (new int[0])[0]; }
 public class Primary(int d) { public int Q { get; } = 10 / d; }
 public class Below(int d) : Primary(d / (d - d)) { }
+public class Reader(string s, int[] a) : System.IO.StringReader(s + a[0]) { }
+public class Text(string s) : System.IO.StringReader(s) { }
 public struct Table { public static int Last = (new int[2])[2]; }
 public class Branches { public static int[] A = { 1 }; public int V = A.Length > 0 ? A[0] : A[3]; }
 public class Written { public int First = (new int[1])[1]; public Written() { } }
@@ -28,6 +30,9 @@ public class Fine { public static readonly int[] T = { 1, 2, 3 }; public static 
             Assert.Equal(new[] { "CSV1003" }, r.Errors("Options..ctor"));
             Assert.Equal(new[] { "CSV1009" }, r.Errors("Primary..ctor"));
             Assert.Contains("CSV1009", r.Errors("Below..ctor"));
+            // (a library's base: what it is given is checked, what it does isn't the program's)
+            Assert.Contains("CSV1003", r.Errors("Reader..ctor"));
+            Assert.Empty(r.Errors("Text..ctor"));
             Assert.Equal(new[] { "CSV1003" }, r.Errors("Table..cctor"));
             Assert.Contains("CSV1003", r.Errors("Branches..ctor"));
             Assert.Equal(new[] { "CSV1003" }, r.Errors("Written..ctor"));
