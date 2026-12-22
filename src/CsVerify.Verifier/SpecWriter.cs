@@ -214,7 +214,7 @@ namespace CsVerify.Verifier
                 // (named for its class: a program's model functions have a name each)
                 _models[field] = name = Identifier(field.ContainingType.ToDisplayString()) + "_" + field.Name;
             }
-            return $"global::{_namespace}.State.{name}";
+            return $"StateOf.{name}";
         }
 
         /// <summary>
@@ -663,7 +663,7 @@ namespace CsVerify.Verifier
             Add($"namespace {_namespace}");
             Add("{");
             // (generic methods of a class that isn't, as a generic class has no extension methods)
-            Add($"{Hidden}\npublic static class State", 1);
+            Add($"{Hidden}\npublic static class StateOf", 1);
             Add("    {", 0);
             foreach (var (field, name) in _models.OrderBy(x => x.Value, StringComparer.Ordinal))
             {

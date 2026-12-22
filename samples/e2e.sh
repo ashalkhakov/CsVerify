@@ -234,7 +234,7 @@ if ls Acme.App/bin/Debug/net10.0 | grep -F "Acme.Tally.Spec"; then
 fi
 # (a call that breaks a contract is an error; and the same from the command line)
 printf 'public static class Broken { public static void None(Acme.Tally t) { t.Add(0); } }\n' > Acme.App/Broken.cs
-if dotnet csverify Acme.App > untallied.txt 2>&1; then
+if dotnet csverify Acme.App/Acme.App.csproj > untallied.txt 2>&1; then
     echo "error: a call that breaks a packed contract verifies" >&2
     exit 1
 fi
