@@ -101,7 +101,30 @@ jobs:
           npm run package
           gh release upload "$TAG" "csverify-$VERSION.vsix" --clobber
 
-  # the extension published to the Visual Studio Marketplace by trusted publishing: the publisher ashalkhakov's policy
+  # the Visual Studio extension of the same version (docs/visual-studio.md), attached to the GitHub release: a job of its
+  # own, since its package is built on Windows
+  visual-studio:
+    needs: release
+    runs-on: windows-latest
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet build editors/visualstudio/Extension -c Release -p:Version="${TAG#v}"
+      - run: |
+          cp editors/visualstudio/Extension/bin/Release/CsVerify.VisualStudio.vsix "CsVerify.VisualStudio-${TAG#v}.vsix"
+          gh release upload "$TAG" "CsVerify.VisualStudio-${TAG#v}.vsix" --clobber
+
+  # the VS Code extension published to the Visual Studio Marketplace by trusted publishing: the publisher ashalkhakov's policy
   # names this repository, this workflow and the production environment, and vsce exchanges the job's OIDC token
   # (id-token: write, above) for a credential of 15 minutes. A job of its own, so that only it runs in the environment
   marketplace:
@@ -119,3 +142,31 @@ jobs:
         run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "csverify-${TAG#v}.vsix"
       - name: Publish it
         run: npx --yes @vscode/vsce@4 publish --oidc --packagePath "csverify-${TAG#v}.vsix" --skip-duplicate
+
+  # the Visual Studio extension published there too, as editors/visualstudio/Marketplace says, by the same policy: with
+  # VsixPublisher, of Visual Studio's SDK, since vsce is for VS Code's. (A version published already is replaced by itself)
+  marketplace-visual-studio:
+    needs: visual-studio
+    runs-on: windows-latest
+    environment: production
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+      VSSDK: 18.13.1091
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+      - name: The release's extension
+        run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "CsVerify.VisualStudio-${TAG#v}.vsix"
+      - name: VsixPublisher
+        run: |
+          curl -sSfL --retry 3 -o vssdk.zip "https://api.nuget.org/v3-flatcontainer/microsoft.vssdk.buildtools/$VSSDK/microsoft.vssdk.buildtools.$VSSDK.nupkg"
+          7z x -y -ovssdk vssdk.zip > /dev/null
+      - name: Publish it
+        run: |
+          vssdk/tools/VSSDK/bin/VsixPublisher.exe publish -payload "CsVerify.VisualStudio-${TAG#v}.vsix" \
+            -publishManifest editors/visualstudio/Marketplace/publish.json -oidc
