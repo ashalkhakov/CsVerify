@@ -155,6 +155,8 @@ This repository's workflows, in [`.github/workflows`](../.github/workflows):
     erase it, and test it with Tarp;
   - `ef`: runs `tests/CsVerify.EfTests`, Entity Framework Core's model and its samples, and the model checked
     against EF on SQLite and on SQL Server (in a container; see [Entity Framework Core](entity-framework.md));
+  - `vscode`: builds the [VS Code extension](vscode.md), runs its unit tests, and its integration test in VS Code
+    (on Linux and Windows), and packs it;
   - `coyote`: runs `tests/CsVerify.CoyoteTests`, what is proved of the concurrent samples checked under Coyote over
     10,000 schedules each, on a checked build of them, with every wait checked to end (see
     [CsVerify and Coyote](coyote.md));
@@ -164,7 +166,8 @@ This repository's workflows, in [`.github/workflows`](../.github/workflows):
 - **Release** (`release.yml`), on a `v*` tag: the version is the tag's (`v0.2.0` → `0.2.0`). It runs the tests,
   packs `CsVerify` and `dotnet-csverify`, runs `e2e.sh` on those packages, creates the GitHub release with them,
   and pushes them to nuget.org: those two only (the packages `e2e.sh` makes for its own checks stay in its temporary
-  folder).
+  folder). It packs the [VS Code extension](vscode.md) of the same version too, attached to the GitHub release,
+  and publishes it to the Visual Studio Marketplace where the `VSCE_PAT` secret is set.
 
 To release, push a tag:
 

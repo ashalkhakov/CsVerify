@@ -1,0 +1,75 @@
+{
+  "name": "csverify",
+  "displayName": "CsVerify",
+  "description": "Verifies C# with CsVerify when you save, and shows what it can't prove at the code.",
+  "version": "0.0.0",
+  "publisher": "ashalkhakov",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ashalkhakov/CsVerify",
+    "directory": "editors/vscode"
+  },
+  "homepage": "https://github.com/ashalkhakov/CsVerify/blob/master/docs/vscode.md",
+  "bugs": "https://github.com/ashalkhakov/CsVerify/issues",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": ["Programming Languages", "Linters"],
+  "keywords": ["C#", "verification", "contracts", "Z3", "proof"],
+  "activationEvents": [
+    "workspaceContains:**/*.csproj"
+  ],
+  "main": "./out/src/extension.js",
+  "contributes": {
+    "commands": [
+      { "command": "csverify.verifyProject", "title": "Verify Project", "category": "CsVerify" },
+      { "command": "csverify.clear", "title": "Clear Diagnostics", "category": "CsVerify" },
+      { "command": "csverify.showOutput", "title": "Show Output", "category": "CsVerify" }
+    ],
+    "menus": {
+      "explorer/context": [
+        { "command": "csverify.verifyProject", "when": "resourceExtname == .csproj || resourceExtname == .cs", "group": "csverify" }
+      ]
+    },
+    "configuration": {
+      "title": "CsVerify",
+      "properties": {
+        "csverify.verifyOnSave": {
+          "type": "boolean",
+          "default": true,
+          "description": "Verify a project when one of its C# files is saved."
+        },
+        "csverify.delay": {
+          "type": "number",
+          "default": 500,
+          "description": "Milliseconds to wait after a save before verifying, so that saving several files verifies once."
+        },
+        "csverify.dotnetPath": {
+          "type": "string",
+          "default": "dotnet",
+          "description": "The dotnet command that builds and verifies the project."
+        },
+        "csverify.buildArguments": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "description": "More arguments for the build, e.g. \"-p:CsVerifyArgs=--checks null\" or \"-c\", \"Release\"."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p .",
+    "test:unit": "node --test out/test/unit/output.test.js",
+    "test:integration": "node out/test/integration/run.js",
+    "package": "node -e \"require('fs').copyFileSync('../../LICENSE','LICENSE')\" && vsce package --no-dependencies"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "@types/vscode": "~1.90.0",
+    "@vscode/test-electron": "^2.5.0",
+    "@vscode/vsce": "^3.0.0",
+    "typescript": "~5.9.0"
+  }
+}

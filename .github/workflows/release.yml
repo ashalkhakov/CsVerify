@@ -26,6 +26,9 @@ jobs:
       # the nuget.org account (profile name, not email) with a trusted publishing policy for this
       # workflow; without it, nothing is published to nuget.org
       NUGET_USER: ${{ secrets.NUGET_USER }}
+      # a token of the VS Code extension's Marketplace publisher (ashalkhakov); without it, the extension is only
+      # attached to the GitHub release
+      VSCE_PAT: ${{ secrets.VSCE_PAT }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -86,3 +89,21 @@ jobs:
       - name: Publish to nuget.org
         if: env.NUGET_USER != ''
         run: dotnet nuget push $PACKAGES --api-key "${{ steps.nuget-login.outputs.NUGET_API_KEY }}" --source https://api.nuget.org/v3/index.json --skip-duplicate
+
+      # the VS Code extension of the same version (docs/vscode.md), attached to the GitHub release; and on the
+      # Marketplace, where the VSCE_PAT secret is set. (After the packages: it holds none of them back)
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 20
+      - name: The VS Code extension
+        working-directory: editors/vscode
+        run: |
+          npm ci
+          npm version "$VERSION" --no-git-tag-version --allow-same-version
+          npm run compile
+          npm run package
+          gh release upload "$TAG" "csverify-$VERSION.vsix" --clobber
+      - name: Publish the VS Code extension to the Marketplace
+        if: env.VSCE_PAT != ''
+        working-directory: editors/vscode
+        run: npx vsce publish --packagePath "csverify-$VERSION.vsix" --skip-duplicate
