@@ -304,6 +304,8 @@ namespace CsVerify.Verifier.Boogie
         public ITypeSymbol From, To;
         public KMode Mode;
         public SyntaxNode At;
+        /// <summary>Checked, and it doesn't fit: where the OverflowException goes (as KArith's).</summary>
+        public string ThrowsTo;
     }
 
     /// <summary>
@@ -590,6 +592,8 @@ namespace CsVerify.Verifier.Boogie
         public HashSet<ISymbol> Given;
         /// <summary>An initializer follows, which sets members of it: its invariant is proved once that has run (KConstructed), and not assumed here.</summary>
         public bool Initialized;
+        /// <summary>Where an exception its constructor throws goes, where exceptions are seen (as KCall's).</summary>
+        public string ThrowsTo;
     }
 
     /// <summary>

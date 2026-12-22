@@ -420,6 +420,7 @@ namespace CsVerify.Verifier.Boogie
                 _p.CallsDelegates = true;
                 Emit(new KHavocAll { Unless = new KOp("$nochange", d) });
             }
+            ThrownBy(lambda, quiet);
             if (call.Type == null || call.Type.SpecialType == SpecialType.System_Void || !InSubset(call.Type))
             {
                 return null;
@@ -879,6 +880,7 @@ namespace CsVerify.Verifier.Boogie
                     _p.CallsDelegates = true;
                     Emit(new KHavocAll { Unless = new KOp("$nochange", dv) });
                 }
+                ThrownBy(lambda, quiet);
             }
             ReentryUnderLock(m, call.Syntax);
             bool arrays = KernelTypes.MayWriteHeap(m), fields = KernelTypes.WritesFieldsAt(call);
@@ -1575,10 +1577,6 @@ namespace CsVerify.Verifier.Boogie
                 IsClass(Unconverted(call.Instance).Type))
             {
                 DelegatesHere("a call of Dispose");
-                if (_cfgBlock != null && ThrowTarget(_cfgBlock.EnclosingRegion) != null)
-                {
-                    throw new NotTranslated("a call of Dispose where exceptions are seen");
-                }
                 Evaluate(Unconverted(call.Instance));
                 _p.HavocsAll = true;
                 _p.CallsDelegates = true;
@@ -2045,7 +2043,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 throw new NotTranslated($"a read of '{callee.AssociatedSymbol?.Name ?? callee.Name}', which may throw, where nothing may (a lemma, ghost code, a [Pure] member that isn't its expression)");
             }
-            var throwsTo = _cfgBlock == null || !partial && _contractOf?.Invoke(callee) is Contract cc && (cc.IsPure || cc.IsLemma) ? null : ThrowTarget(_cfgBlock.EnclosingRegion);
+            var throwsTo = ThrownTo(callee);
             SteadyArguments(callee, args, call.Syntax);
             // (an async callee's awaits let other code run, which can't reach this method's confined objects)
             var keepers = IsTaskMethod(constructed) && !list ? Confined().Select(l => Declare(l, l.Type)).ToList() : new List<string>();
@@ -2115,11 +2113,18 @@ namespace CsVerify.Verifier.Boogie
             }
             // (a collection that compares its elements with an Equals of the program's, or hashes them: that code runs, and
             // may change anything, unless the effects analysis finds it changes nothing)
-            if (list && RunsEquals(callee) && KernelTypes.RunsUserCode?.Invoke(callee) != false)
+            if (list && RunsEquals(callee))
             {
-                _p.HavocsAll = true;
-                _p.CallsDelegates = true;
-                Emit(new KHavocAll { ProgramState = true });
+                if (KernelTypes.RunsUserCode?.Invoke(callee) != false)
+                {
+                    _p.HavocsAll = true;
+                    _p.CallsDelegates = true;
+                    Emit(new KHavocAll { ProgramState = true });
+                }
+                else
+                {
+                    MayThrow();
+                }
             }
             CopyBack(lent);
             if (keepers.Count > 0)

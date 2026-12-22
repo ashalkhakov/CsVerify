@@ -1852,3 +1852,765 @@ a[1]
 var a = new int[2]; var p = new Span<int>(a); for (int i = 0; i < 2; i++) { p[i] = 5; }
 ---
 a[1]
+=== small: a byte shifted out
+
+---
+byte b = 200; b <<= 1; int r = b;
+---
+r
+=== small: a byte shifted out, unchecked
+
+---
+byte b = 200; unchecked { b <<= 1; }
+---
+(int)b
+=== small: an sbyte divided by minus one, unchecked
+
+---
+sbyte b = -128; unchecked { b /= -1; }
+---
+(int)b
+=== small: an sbyte divided by minus one
+
+---
+sbyte b = -128; b /= -1; int r = b;
+---
+r
+=== small: an sbyte's remainder by minus one
+
+---
+sbyte b = -128; b %= -1;
+---
+(int)b
+=== small: a short's logical shift, unchecked
+
+---
+short b = -1; unchecked { b >>>= 1; }
+---
+(int)b
+=== small: an sbyte's logical shift
+
+---
+sbyte b = -1; b >>>= 1; int r = b;
+---
+r
+=== small: a cell shifted out
+
+---
+var a = new byte[1]; a[0] = 200; a[0] <<= 1; int r = a[0];
+---
+r
+=== small: a char divided
+
+---
+char k = 'd'; k /= (char)7;
+---
+(int)k
+=== small: a compound sum, unchecked
+
+---
+byte b = 200; unchecked { b += 100; }
+---
+(int)b
+=== small: a shift by an unknown count
+static int N() { Spec.Ensures(Spec.Result<int>() == 9); return 9; }
+---
+byte b = 1; unchecked { b <<= N(); }
+---
+(int)b
+=== small: a shift's count is an int's
+
+---
+byte b = 1; unchecked { b <<= 8; }
+---
+(int)b
+=== caught: a conversion
+
+---
+int n = 300; int r = 0; try { byte b = checked((byte)n); r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== caught: a conversion of a long
+
+---
+long n = 5000000000; int r = 0; try { int b = checked((int)n); r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== caught: a conversion to unsigned
+
+---
+int n = -1; int r = 0; try { uint b = checked((uint)n); r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== caught: a conversion in a call
+static int I(int x) { return x; }
+---
+int n = 300; int r = 0; try { int b = I(checked((byte)n)); r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== caught: a conversion in a condition
+
+---
+int n = 300; int r = 0; try { if (checked((byte)n) > 0) { } r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== caught: a compound sum
+
+---
+byte b = 200; int r = 0; try { checked { b += 100; } r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== caught: a compound quotient
+
+---
+sbyte b = -128; int r = 0; try { checked { b /= -1; } r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== caught: a compound shift
+
+---
+byte b = 200; int r = 0; try { checked { b <<= 1; } r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== caught: an increment
+
+---
+byte b = 255; int r = 0; try { checked { b++; } r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== caught: a negation
+
+---
+int n = int.MinValue; int r = 0; try { n = checked(-n); r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== caught: an enum's
+public enum E8 : byte { A, B }
+---
+int n = 256; int r = 0; try { var e = checked((E8)n); r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== caught: a double's
+
+---
+double n = 1e10; int r = 0; try { int b = checked((int)n); r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== caught: a decimal's
+
+---
+decimal n = 10000000000m; int r = 0; try { int b = (int)n; r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== caught: a nullable's
+
+---
+int? n = 300; int r = 0; try { byte? b = checked((byte?)n); r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== caught: a loop's element
+
+---
+var a = new int[1]; a[0] = 300; int r = 0; try { checked { foreach (byte b in a) { } } r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== caught: a conversion's finally
+
+---
+int n = 300; int r = 0; try { try { byte b = checked((byte)n); } finally { r = r + 1; } } catch (OverflowException) { r = r + 10; }
+---
+r
+=== caught: a divided by minus one
+
+---
+int n = int.MinValue; int m = -1; int r = 0; try { n = n / m; r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== caught: Math.Abs
+
+---
+int n = int.MinValue; int r = 0; try { n = Math.Abs(n); r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== thrown by a callee: a conversion
+static int M(int n) { return checked((byte)n); }
+---
+int r = 0; try { int b = M(300); r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== thrown by a callee: a compound sum
+static int M(int n) { byte b = 200; checked { b += 100; } return b; }
+---
+int r = 0; try { int b = M(3); r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== thrown by a callee: a compound quotient
+static int M(int n) { sbyte b = -128; checked { b /= -1; } return b; }
+---
+int r = 0; try { int b = M(3); r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== thrown by a callee: an increment
+static int M(int n) { checked { n++; } return n; }
+---
+int r = 0; try { int b = M(int.MaxValue); r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== thrown by a callee: a negation
+static int M(int n) { return checked(-n); }
+---
+int r = 0; try { int b = M(int.MinValue); r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== thrown by a callee: an int's quotient
+static int M(int n) { int k = -1; return n / k; }
+---
+int r = 0; try { int b = M(int.MinValue); r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== thrown by a callee: Math.Abs
+static int M(int n) { return Math.Abs(n); }
+---
+int r = 0; try { int b = M(int.MinValue); r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== thrown by a callee: a double's conversion
+static int M(double n) { return checked((int)n); }
+---
+int r = 0; try { int b = M(1e10); r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== thrown by a callee: a decimal's sum
+static decimal M(decimal n) { return n + 1m; }
+---
+int r = 0; try { var b = M(decimal.MaxValue); r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== thrown by a callee: an expression body
+static int M(int n) => checked((byte)n);
+---
+int r = 0; try { int b = M(300); r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== thrown by a callee: a lambda
+
+---
+Func<int, int> f = n => checked((byte)n); int r = 0; try { int b = f(300); r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== thrown by a callee: a local function
+
+---
+int f(int n) { return checked((byte)n); } int r = 0; try { int b = f(300); r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== thrown by a callee: a property
+public class O9 { public int N; public int P { get { return checked((byte)N); } } }
+---
+var o = new O9(); o.N = 300; int r = 0; try { int b = o.P; r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== thrown by a callee: a constructor
+public class O9 { public int N; public O9(int n) { N = checked((byte)n); } }
+---
+int r = 0; try { var o = new O9(300); r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== thrown by a callee: an operator
+public struct O9 { public int N; public static O9 operator +(O9 a, int b) { return new O9 { N = checked(a.N + b) }; } }
+---
+var o = new O9(); o.N = int.MaxValue; int r = 0; try { o = o + 1; r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== throws: a constructor
+public class O9 { public int N; public O9(int n) { if (n > 5) throw new InvalidOperationException(); N = n; } }
+---
+int r = 0; try { var o = new O9(9); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: a constructor's write before it
+public class C9 { public int F; } public class O9 { public int N; public O9(C9 c) { c.F = 7; throw new InvalidOperationException(); } }
+---
+var c = new C9(); try { var o = new O9(c); } catch (Exception) { }
+---
+c.F
+=== throws: a base's constructor
+public class B9 { public B9(int n) { if (n > 5) throw new InvalidOperationException(); } } public class O9 : B9 { public O9(int n) : base(n) { } }
+---
+int r = 0; try { var o = new O9(9); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: a struct's constructor
+public struct O9 { public int N; public O9(int n) { if (n > 5) throw new InvalidOperationException(); N = n; } }
+---
+int r = 0; try { var o = new O9(9); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: a record's constructor
+public record O9 { public int N; public O9(int n) { if (n > 5) throw new InvalidOperationException(); N = n; } }
+---
+int r = 0; try { var o = new O9(9); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: a field's initializer
+public class O9 { static int Z() { throw new InvalidOperationException(); } public int N = Z(); }
+---
+int r = 0; try { var o = new O9(); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: an exception's constructor
+public class E9 : Exception { public E9(int n) { if (n > 5) throw new ArgumentException(); } }
+---
+int r = 0; try { throw new E9(9); } catch (E9) { r = 1; } catch (ArgumentException) { r = 2; }
+---
+r
+=== throws: an exception's constructor writes
+public class C9 { public int F; } public class E9 : Exception { public E9(C9 c) { c.F = 7; } }
+---
+var c = new C9(); try { throw new E9(c); } catch (E9) { }
+---
+c.F
+=== throws: a property's setter
+public class O9 { int n; public int P { get { return n; } set { if (value > 5) throw new InvalidOperationException(); n = value; } } }
+---
+var o = new O9(); int r = 0; try { o.P = 9; r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: an indexer
+public class O9 { public int this[int i] { get { if (i > 5) throw new InvalidOperationException(); return i; } } }
+---
+var o = new O9(); int r = 0; try { int k = o[9]; r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: an object's initializer
+public class O9 { int n; public int P { get { return n; } set { if (value > 5) throw new InvalidOperationException(); n = value; } } }
+---
+int r = 0; try { var o = new O9 { P = 9 }; r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: a virtual method
+public class O9 { public virtual int M() { return 1; } } public class P9 : O9 { public override int M() { throw new InvalidOperationException(); } }
+---
+O9 o = new P9(); int r = 0; try { int k = o.M(); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: an interface's method
+public interface I9 { int M(); } public class P9 : I9 { public int M() { throw new InvalidOperationException(); } }
+---
+I9 o = new P9(); int r = 0; try { int k = o.M(); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: a Dispose
+public class O9 : IDisposable { public void Dispose() { throw new InvalidOperationException(); } }
+---
+int r = 0; try { using (var o = new O9()) { } r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: an operator
+public class O9 { public static O9 operator +(O9 a, O9 b) { throw new InvalidOperationException(); } }
+---
+var o = new O9(); int r = 0; try { var p = o + o; r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: a conversion
+public class O9 { public static implicit operator int(O9 a) { throw new InvalidOperationException(); } }
+---
+var o = new O9(); int r = 0; try { int k = o; r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: an iterator
+static IEnumerable<int> It() { yield return 1; throw new InvalidOperationException(); }
+---
+int r = 0; try { foreach (var x in It()) { } r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== async: throws
+static async Task M() { await Task.Yield(); throw new InvalidOperationException(); }
+---
+int r = 0; try { await M(); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== async: throws, awaited later
+static async Task M() { await Task.Yield(); throw new InvalidOperationException(); }
+---
+var t = M(); int r = 0; try { await t; r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== async: throws, one of several
+static async Task M() { await Task.Yield(); throw new InvalidOperationException(); }
+---
+int r = 0; try { await Task.WhenAll(M(), M()); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: a lambda
+
+---
+Action f = () => { throw new InvalidOperationException(); }; int r = 0; try { f(); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: a lambda handed to a library
+
+---
+var l = new List<int> { 1 }; int r = 0; try { l.ForEach(e => { throw new InvalidOperationException(); }); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: a query
+
+---
+var l = new List<int> { 1 }; int r = 0; try { var q = l.Select(e => e > 0 ? throw new InvalidOperationException() : e).ToList(); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: a predicate
+static bool Is(int e) { throw new InvalidOperationException(); }
+---
+var l = new List<int> { 1 }; int r = 0; try { bool q = l.Any(e => Is(e)); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: First of none
+
+---
+var l = new List<int>(); int r = 0; try { int q = l.First(e => e > 5); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: int.Parse
+
+---
+int r = 0; try { int q = int.Parse("x"); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: a library's constructor
+
+---
+int r = 0; try { var q = new Uri("x"); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: a static initializer
+public static class Z9 { public static int N = Q(); static int Q() { throw new InvalidOperationException(); } }
+---
+int r = 0; try { int q = Z9.N; r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: Equals
+public class O9 { public override bool Equals(object? o) { throw new InvalidOperationException(); } public override int GetHashCode() { return 1; } }
+---
+var l = new List<O9> { new O9() }; int r = 0; try { bool q = l.Contains(new O9()); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: ToString
+public class O9 { public override string ToString() { throw new InvalidOperationException(); } }
+---
+var o = new O9(); int r = 0; try { string q = $"{o}"; r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: a switch of no arm
+
+---
+int n = 3; int r = 0; try { int q = n switch { 1 => 1, 2 => 2 }; r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: a deconstruction
+public class O9 { public void Deconstruct(out int a, out int b) { a = 1; b = 2; throw new InvalidOperationException(); } }
+---
+var o = new O9(); int r = 0; try { var (a, b) = o; r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: a TimeSpan's sum
+
+---
+int r = 0; try { var q = TimeSpan.MaxValue + TimeSpan.FromSeconds(1); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: a pure sum of decimals
+static decimal P9(decimal n) => n + 1m; static decimal Q9(decimal n) => P9(n);
+---
+int r = 0; try { var q = Q9(decimal.MaxValue); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: a monitor's exit in a lock
+static void M(object l) { lock (l) { throw new InvalidOperationException(); } }
+---
+int r = 0; try { M(new object()); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws in a query: a partial function
+static int P9(int e) => e > 0 ? throw new InvalidOperationException() : e; 
+---
+var l = new List<int> { 1 }; int r = 0; try { bool q = l.Any(e => P9(e) > 0); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws in a query: a partial selector
+static int P9(int e) => e > 0 ? throw new InvalidOperationException() : e; 
+---
+var l = new List<int> { 1 }; int r = 0; try { var q = l.Select(e => P9(e)).ToList(); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws in a query: a method group
+static int P9(int e) => e > 0 ? throw new InvalidOperationException() : e; 
+---
+var l = new List<int> { 1 }; int r = 0; try { var q = l.Select(P9).ToList(); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws in a query: a quotient
+
+---
+var l = new List<int> { 1 }; int r = 0; try { int q = l.Sum(e => 10 / (e - 1)); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws in a query: a checked sum
+
+---
+var l = new List<int> { 1 }; int r = 0; try { var q = l.Select(e => checked(e + int.MaxValue)).ToList(); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws in a query: checked Sum
+
+---
+var l = new List<int> { int.MaxValue, 1 }; int r = 0; try { int q = l.Sum(); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws in a query: a decimal's sum
+
+---
+var l = new List<decimal> { decimal.MaxValue }; int r = 0; try { var q = l.Select(e => e + 1m).ToList(); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws in a query: decimals summed
+
+---
+var l = new List<decimal> { decimal.MaxValue, 1m }; int r = 0; try { var q = l.Sum(); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws in a query: a comparison
+
+---
+var l = new List<int> { 2, 1 }; int r = 0; try { l.Sort((a, b) => a > 0 ? throw new InvalidOperationException() : 0); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws in a query: a key
+static int P9(int e) => e > 0 ? throw new InvalidOperationException() : e; 
+---
+var l = new List<int> { 1, 2 }; int r = 0; try { var q = l.OrderBy(e => P9(e)).ToList(); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws in a query: later
+
+---
+var l = new List<int> { 1 }; var q = l.Select(e => e > 0 ? throw new InvalidOperationException() : e); int r = 0; try { int n = q.Count(); foreach (var x in q) { } r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws in a query: a delegate given
+static int G9(List<int> l, Func<int, bool> f) { return l.Count(f); }
+---
+var l = new List<int> { 1 }; int r = 0; try { int q = G9(l, e => e > 0 ? throw new InvalidOperationException() : true); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws in a query: Single of two
+
+---
+var l = new List<int> { 1, 2 }; int r = 0; try { int q = l.Single(); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: a DateTime's constructor
+
+---
+int r = 0; try { var q = new DateTime(2000, 13, 1); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: a list's constructor
+
+---
+int r = 0; try { var q = new List<int>(-1); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: a string's constructor
+
+---
+int r = 0; try { var q = new string('a', -1); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: an array's size
+
+---
+int n = -1; int r = 0; try { var q = new int[n]; r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: a dictionary's Add twice
+
+---
+var d = new Dictionary<int, int>(); d[1] = 1; int r = 0; try { d.Add(1, 1); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: a cast
+
+---
+object o = new List<int>(); int r = 0; try { var q = (string)o; r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: an unboxing
+
+---
+object o = 1L; int r = 0; try { int q = (int)o; r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: a covariant array's store
+
+---
+object[] a = new string[1]; int r = 0; try { a[0] = new List<int>(); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: a nullable's Value
+
+---
+int? n = null; int r = 0; try { int q = n.Value; r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: Dispose, by an interface
+public class O9 : IDisposable { public void Dispose() { throw new InvalidOperationException(); } }
+---
+IDisposable o = new O9(); int r = 0; try { o.Dispose(); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: a finally's write kept
+static void M() { throw new InvalidOperationException(); }
+---
+int r = 0; try { try { M(); } finally { r = 5; } } catch (Exception) { }
+---
+r
+=== throws: a filter
+static void M() { throw new InvalidOperationException(); }
+---
+int r = 0; try { M(); r = 1; } catch (Exception) when (r == 0) { r = 2; }
+---
+r
+=== throws: writes before a throw
+public class C9 { public int F; public void M() { F = 7; throw new InvalidOperationException(); } }
+---
+var c = new C9(); try { c.M(); } catch (Exception) { }
+---
+c.F
+=== throws: a ref written before a throw
+static void M(ref int p) { p = 7; throw new InvalidOperationException(); }
+---
+int r = 0; try { M(ref r); } catch (Exception) { }
+---
+r
+=== throws: a struct's this before a throw
+public struct S9 { public int F; public void M() { F = 7; throw new InvalidOperationException(); } }
+---
+var s = new S9(); try { s.M(); } catch (Exception) { }
+---
+s.F
+=== throws: a cell by ref before a throw
+static void M(ref int p) { p = 7; throw new InvalidOperationException(); }
+---
+var a = new int[1]; try { M(ref a[0]); } catch (Exception) { }
+---
+a[0]
+=== throws: a local kept through one
+static void M() { throw new InvalidOperationException(); }
+---
+int r = 3; try { r = 4; M(); r = 5; } catch (Exception) { }
+---
+r
+=== async: throws after a write
+public class C9 { public int F; public async Task M() { F = 7; await Task.Yield(); throw new InvalidOperationException(); } }
+---
+var c = new C9(); try { await c.M(); } catch (Exception) { }
+---
+c.F
+=== throws, deeper: a member's member
+static int A(int n) { if (n > 5) throw new InvalidOperationException(); return n; } static int B(int n) { return A(n) + 1; } static int D(int n) { int k = B(n); return k; }
+---
+int r = 0; try { int q = D(9); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws, deeper: two that call each other
+static int A(int n) { if (n <= 0) throw new InvalidOperationException(); return B(n); } static int B(int n) { return A(n - 1); }
+---
+int r = 0; try { int q = A(3); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws, deeper: a base's initializer
+public class B9 { static int Z() { throw new InvalidOperationException(); } int f = Z(); } public class O9 : B9 { public int N; public O9(int n) { N = n; } }
+---
+int r = 0; try { var o = new O9(9); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws, deeper: a base with no constructor of its own
+public class A9 { public A9() { throw new InvalidOperationException(); } } public class B9 : A9 { } public class O9 : B9 { public O9(int n) { } }
+---
+int r = 0; try { var o = new O9(9); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws, deeper: a constructor's this
+public class O9 { public O9() { throw new InvalidOperationException(); } public O9(int n) : this() { } }
+---
+int r = 0; try { var o = new O9(9); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws, deeper: a property written
+public class O9 { int n; public int P { get { return n; } set { throw new InvalidOperationException(); } } public O9(int k) { P = k; } }
+---
+int r = 0; try { var o = new O9(9); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws, deeper: an override of a property
+public class B9 { public virtual int P { get; set; } } public class O9 : B9 { public override int P { get { throw new InvalidOperationException(); } set { } } } static class H9 { public static int R(B9 b) { return b.P; } }
+---
+var o = new O9(); int r = 0; try { int q = H9.R(o); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws, deeper: a cell refused
+static void A(object[] a) { a[0] = new List<int>(); }
+---
+var a = new string[1]; int r = 0; try { A(a); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws, deeper: a cast
+static string A(object a) { return (string)a; }
+---
+int r = 0; try { var q = A(new List<int>()); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws, deeper: an implicit conversion
+public class O9 { public static implicit operator int(O9 o) { throw new InvalidOperationException(); } } static int A(O9 o) { return o; }
+---
+var o = new O9(); int r = 0; try { int q = A(o); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws, deeper: a comparison
+public class O9 { public static bool operator ==(O9 a, O9 b) { throw new InvalidOperationException(); } public static bool operator !=(O9 a, O9 b) { return false; } } static bool A(O9 a, O9 b) { return a == b; }
+---
+var o = new O9(); int r = 0; try { bool q = A(o, o); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws, deeper: a string made
+public class O9 { public override string ToString() { throw new InvalidOperationException(); } } static string A(O9 o) { return "a" + o; }
+---
+var o = new O9(); int r = 0; try { var q = A(o); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws, deeper: a sum of decimals
+static decimal A(decimal n) { decimal k = n; k += 1m; return k; }
+---
+int r = 0; try { var q = A(decimal.MaxValue); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws, deeper: an exception's own
+public class E9 : Exception { public E9(int n) : base(n > 5 ? throw new ArgumentException() : "") { } }
+---
+int r = 0; try { throw new E9(9); } catch (E9) { r = 1; } catch (ArgumentException) { r = 2; }
+---
+r
+=== throws, deeper: a local's array
+static int A(int n) { var a = new int[n]; return a.Length; }
+---
+int r = 0; try { int q = A(-1); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws, deeper: a nested using
+public class O9 : IDisposable { public void Dispose() { throw new InvalidOperationException(); } } static void A() { using (var o = new O9()) { } }
+---
+int r = 0; try { A(); r = 1; } catch (Exception) { r = 2; }
+---
+r

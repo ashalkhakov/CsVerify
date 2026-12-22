@@ -171,6 +171,11 @@ namespace CsVerify.Verifier.Boogie
                             }
                             if (n.Ctor != null)
                             {
+                                // (or it throws, as a call may)
+                                if (n.ThrowsTo != null)
+                                {
+                                    stmts.Add(new MFork { Call = MCall.Thrown(n.Ctor, t, n.Args, new List<(int, string)>()), Target = n.ThrowsTo });
+                                }
                                 stmts.Add(MCall.OfConstructor(n, t));
                             }
                             else
@@ -463,6 +468,10 @@ namespace CsVerify.Verifier.Boogie
                                 if (o.Ctor != null)
                                 {
                                     frame.Calls.Add((o.Ctor, MLit.Null, o.Args, true));
+                                    if (o.ThrowsTo != null)
+                                    {
+                                        frame.Calls.Add((o.Ctor, MLit.Null, o.Args, false));
+                                    }
                                 }
                                 break;
                             case MCall c:

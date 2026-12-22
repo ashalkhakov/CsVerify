@@ -736,6 +736,11 @@ namespace CsVerify.Verifier.Boogie
             {
                 _block.AddStmt(KAssume.Of(Still(variable, was, same)));
             }
+            // (code that isn't known, called from here, may throw; an iterator's caller isn't)
+            if (s is KHavocAll { Callers: false })
+            {
+                MayThrow();
+            }
         }
 
         private string Declare(string name, ITypeSymbol type, ISymbol of = null)

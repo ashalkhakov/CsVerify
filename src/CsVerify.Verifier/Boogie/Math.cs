@@ -488,6 +488,7 @@ namespace CsVerify.Verifier.Boogie
         public SyntaxNode At;
         public Check Check;
         public HashSet<ISymbol> Given;
+        public string ThrowsTo;
 
         /// <summary>A kernel allocation at level 2: its constructor's arguments these, its precondition's check this.</summary>
         public static MNewObj Of(KNewObj n, MExpr[] args, Check check) => new MNewObj
@@ -500,6 +501,7 @@ namespace CsVerify.Verifier.Boogie
             ArgsAt = n.ArgsAt,
             At = n.At,
             Check = check,
+            ThrowsTo = n.ThrowsTo,
         };
     }
 

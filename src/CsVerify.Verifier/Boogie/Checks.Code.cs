@@ -370,16 +370,7 @@ namespace CsVerify.Verifier.Boogie
                 return new MOp(ar.Op == "/" ? "div" : "rem", l, r);
             }
             var value = new MOp(ar.Op, l, r);
-            // (checked: out of range, it throws an OverflowException, which the handlers may catch)
-            if (ar.ThrowsTo != null && ar.Mode == KMode.Checked)
-            {
-                Emit(new MFork
-                {
-                    Overflow = MathTypes.InRange(value, ar.Type),
-                    Target = ar.ThrowsTo,
-                });
-            }
-            return Fit(value, ar.Type, ar.Mode, ar.At, $"arithmetic '{ar.At}' might overflow {ar.Type.Name}");
+            return Fit(value, ar.Type, ar.Mode, ar.ThrowsTo, ar.At, $"arithmetic '{ar.At}' might overflow {ar.Type.Name}");
         }
 
         /// <summary>l / r of decimals, $dq of the exact quotient (in units, l * 10^28 / r); l % r, exact.</summary>
@@ -389,17 +380,24 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>An explicit conversion between integer types: as arithmetic where it narrows; a widening one is the value.</summary>
         private MExpr Convert(KConv cv, MExpr value)
         {
-            var (lo, hi) = Range(cv.To);
-            var (flo, fhi) = Range(cv.From);
-            if (flo >= lo && fhi <= hi)
+            if (Lowering.Widens(cv.From, cv.To))
             {
                 return value;
             }
-            return Fit(value, cv.To, cv.Mode, cv.At, $"conversion '{cv.At}' might overflow {cv.To.Name}");
+            return Fit(value, cv.To, cv.Mode, cv.ThrowsTo, cv.At, $"conversion '{cv.At}' might overflow {cv.To.Name}");
         }
 
-        private MExpr Fit(MExpr value, ITypeSymbol type, KMode mode, SyntaxNode at, string message)
+        private MExpr Fit(MExpr value, ITypeSymbol type, KMode mode, string throwsTo, SyntaxNode at, string message)
         {
+            // (checked: out of range, it throws an OverflowException, which the handlers may catch)
+            if (throwsTo != null && mode == KMode.Checked)
+            {
+                Emit(new MFork
+                {
+                    Overflow = MathTypes.InRange(value, type),
+                    Target = throwsTo,
+                });
+            }
             switch (mode)
             {
                 case KMode.Unchecked: return MathTypes.Wrap(value, type);

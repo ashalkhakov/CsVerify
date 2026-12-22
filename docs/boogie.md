@@ -317,6 +317,9 @@ narrowing conversions are:
 
 `/` and `%` assert a divisor that isn't zero (CSV1009) and assume not `MinValue / -1`, which throws in .NET.
 
+`x op= y` of a type smaller than `int` is `(T)(x op y)`, computed as `int`s: a shift's or a quotient's value is
+converted back, as that cast is (`sbyte b = -128; b /= -1` is 128, which doesn't fit, and unchecked is -128 again).
+
 `Math.Max` and `Math.Min` of integers are `if`s; `Math.Abs(x)` is `x >= 0 ? x : checked(0 - x)`: `Abs(MinValue)`
 throws, as checked negation does.
 
@@ -1393,6 +1396,14 @@ exception type, where classes have dynamic types too: see "Dynamic types").
   arithmetic out of range, and `int.MinValue / -1`, fork the same way with an `OverflowException`.
 - The method's exit for exceptions (`x$exit`, where no handler catches) asserts each `Spec.EnsuresOnThrow<E>(cond)`
   as `sub(dtype(ex$), T#E) ==> cond`, with `Spec.Old` of the entry state (CSV1002).
+- Everything that may throw has that way out: a constructor, as a call (its twin called on the new object); a checked
+  conversion, as checked arithmetic; an array of a negative size; and code the kernel doesn't know, which may throw
+  anything wherever it may change anything: a delegate a library is handed, a `Dispose` through its interface, an
+  `Equals` a collection runs, a `ToString` a string is made by. A LINQ lambda read as a function of each element has it
+  where the lambda may throw (`Throws`: a throw, a checked operation, a division, `decimal`'s arithmetic, a library's
+  code, a member that may). A call of a `[Pure]` member has it only if the member is partial, or does arithmetic that is
+  assumed to fit (`Overflows`: `decimal`, `TimeSpan`). Any other member of the program's has it unless its code throws
+  nothing (`ThrowsNothing`): it is made only of operations that don't, its obligations met, and calls of such members.
 - Where nothing sees an exception (no enclosing `catch`, no `EnsuresOnThrow`), a throw ends the path;
   proofs (lemmas, `[Pure]` and ghost code) never throw.
 - A function may throw where its body is its definition: `public State Current => Stored ?? throw new
