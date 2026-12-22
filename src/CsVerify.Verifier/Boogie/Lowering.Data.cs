@@ -511,7 +511,7 @@ namespace CsVerify.Verifier.Boogie
                 case IConversionOperation uc when !uc.IsImplicit && uc.Conversion.IsReference && uc.Conversion.IsImplicit && (IsRef(uc.Type) || IsString(uc.Type)) && IsRef(uc.Operand.Type):
                     return Lower(uc.Operand, mode);
                 // ((string)o: its contents, of the string the object is)
-                case IConversionOperation st when !mode.InSpec && !st.IsImplicit && !st.IsTryCast && st.Conversion.IsReference && IsString(st.Type) && st.Operand.Type?.SpecialType == SpecialType.System_Object:
+                case IConversionOperation st when !mode.InSpec && NamedValue(st.Operand) == null && !st.IsImplicit && !st.IsTryCast && st.Conversion.IsReference && IsString(st.Type) && st.Operand.Type?.SpecialType == SpecialType.System_Object:
                 {
                     var cast = (KCast)DataCast(st, mode);
                     var text = new KOp("$strOf", cast.Value);
@@ -523,7 +523,7 @@ namespace CsVerify.Verifier.Boogie
                     return Lower(fd.Operand, mode);
                 // ((T)o and o as T, of a type without a dynamic type here (an array, a list, a generic class, a delegate):
                 // whether the object is one is known of what was converted from one, Upcast)
-                case IConversionOperation rc when !mode.InSpec && !rc.IsImplicit && rc.Conversion.IsReference && !rc.Conversion.IsImplicit && IsTestedByName(rc.Type) && IsRef(rc.Operand.Type) && !IsData(rc.Operand.Type):
+                case IConversionOperation rc when !mode.InSpec && NamedValue(rc.Operand) == null && !rc.IsImplicit && rc.Conversion.IsReference && !rc.Conversion.IsImplicit && IsTestedByName(rc.Type) && IsRef(rc.Operand.Type) && !IsData(rc.Operand.Type):
                 {
                     var v = Operand(rc.Operand, mode);
                     // (a data value's object is one of its own: the value it holds, as a box does)
@@ -545,8 +545,8 @@ namespace CsVerify.Verifier.Boogie
                     CastThrows(ok, mode.InSpec);
                     return new KCast { Value = v, Test = ok, At = rc.Syntax };
                 }
-                // ((T)o, of an object: the value it is a box of, or for a T? null)
-                case IConversionOperation ub when !mode.InSpec && ub.OperatorMethod == null && ub.Type is { IsValueType: true } && ub.Operand.Type is { IsReferenceType: true } && ub.Operand.ConstantValue is not { HasValue: true } && !ub.IsTryCast && !ub.IsImplicit && TypeOf(ub.Operand.Type) == "Ref" &&
+                // ((T)o, of an object: the value it is a box of, or for a T? null; an EF entry's value by name is read with its cast)
+                case IConversionOperation ub when !mode.InSpec && NamedValue(ub.Operand) == null && ub.OperatorMethod == null && ub.Type is { IsValueType: true } && ub.Operand.Type is { IsReferenceType: true } && ub.Operand.ConstantValue is not { HasValue: true } && !ub.IsTryCast && !ub.IsImplicit && TypeOf(ub.Operand.Type) == "Ref" &&
                                                   Unboxed(KLit.Null, IsNullableValue(ub.Type) ? Underlying(ub.Type) : ub.Type) != null:
                 {
                     var v = Operand(ub.Operand, mode);
