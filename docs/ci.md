@@ -163,7 +163,8 @@ This repository's workflows, in [`.github/workflows`](../.github/workflows):
   on the [corpus](../corpus/README.md), in the job's summary. It does not fail on what it finds.
 - **Release** (`release.yml`), on a `v*` tag: the version is the tag's (`v0.2.0` → `0.2.0`). It runs the tests,
   packs `CsVerify` and `dotnet-csverify`, runs `e2e.sh` on those packages, creates the GitHub release with them,
-  and pushes them to nuget.org.
+  and pushes them to nuget.org: those two only (the packages `e2e.sh` makes for its own checks stay in its temporary
+  folder).
 
 To release, push a tag:
 

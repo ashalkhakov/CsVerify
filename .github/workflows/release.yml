@@ -50,7 +50,7 @@ jobs:
       - name: Packages (the ones already released, if the tag's release has them)
         run: |
           if gh release view "$TAG" --json assets --jq '.assets[].name' 2> /dev/null | grep -q '\.nupkg$'; then
-            gh release download "$TAG" --pattern '*.nupkg' --dir nupkg
+            gh release download "$TAG" --pattern 'CsVerify.*.nupkg' --pattern 'dotnet-csverify.*.nupkg' --dir nupkg
             echo "RELEASED=true" >> "$GITHUB_ENV"
           else
             dotnet pack src/CsVerify.Spec -c Release -o nupkg -p:Version=$VERSION
@@ -63,13 +63,17 @@ jobs:
       - name: Check the packages end to end
         run: bash samples/e2e.sh nupkg
 
+      # (only these two: nothing else that may be in the folder is published)
+      - name: The packages to publish
+        run: echo "PACKAGES=nupkg/CsVerify.$VERSION.nupkg nupkg/dotnet-csverify.$VERSION.nupkg" >> "$GITHUB_ENV"
+
       - name: GitHub release with the packages
         if: env.RELEASED != 'true'
         run: |
           if [ "$HAS_RELEASE" = true ]; then
-            gh release upload "$TAG" nupkg/*.nupkg
+            gh release upload "$TAG" $PACKAGES
           else
-            gh release create "$TAG" nupkg/*.nupkg --title "$TAG" --generate-notes
+            gh release create "$TAG" $PACKAGES --title "$TAG" --generate-notes
           fi
 
       - name: nuget.org login (trusted publishing)
@@ -81,4 +85,4 @@ jobs:
 
       - name: Publish to nuget.org
         if: env.NUGET_USER != ''
-        run: dotnet nuget push nupkg/*.nupkg --api-key "${{ steps.nuget-login.outputs.NUGET_API_KEY }}" --source https://api.nuget.org/v3/index.json --skip-duplicate
+        run: dotnet nuget push $PACKAGES --api-key "${{ steps.nuget-login.outputs.NUGET_API_KEY }}" --source https://api.nuget.org/v3/index.json --skip-duplicate
