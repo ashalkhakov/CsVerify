@@ -109,6 +109,61 @@ Methods are verified for partial correctness: any call may throw anything, and a
 - **Cost.** An exceptional path is explored only where something sees it: inside a try, or in a method with `EnsuresOnThrow`. Elsewhere a throw ends the path, as before.
 - **Not modeled.** Exceptions from property accessors with code, and from operations the verifier proves cannot fail (null dereference, array bounds, division by zero), are not raised. Catching a generic exception type is not supported (CSV1901). Neither are stack overflow and out-of-memory.
 
+### Guard clauses
+
+A method that starts by throwing an `ArgumentException` for some arguments has the precondition that it isn't given
+them. Nothing need be written:
+
+```csharp
+void Foo(string? value)
+{
+    ArgumentException.ThrowIfNullOrWhiteSpace(value);
+    ...
+}
+
+Foo("hello");                                    // proved
+Foo("   ");                                      // CSV1001, here: the guard, its method, its file and line
+if (!string.IsNullOrWhiteSpace(x)) { Foo(x); }   // proved
+```
+
+**What is a guard.** Anything that throws an `ArgumentException` (or a class derived from it) unless a condition of the
+parameters holds: a library's `ThrowIf...` method, `if (n < 0) throw new ArgumentOutOfRangeException(...)`,
+`x ?? throw new ArgumentNullException(...)`, `c ? x : throw ...`, and a call of a method or constructor that has such
+guards itself (a helper, `: base(name)`, `: this(name, 0)`, `=> Foo(name, 0)`). There is no list of names: what a
+library's guard checks is its contract, so a [stub](library-contracts.md) for another library's guard makes it one.
+
+**Where.** At the start of the member, reached on every call. What comes before a guard may only be other guards, local
+variables computed without effects, and in a constructor the assignments of its own fields. A guard in an `if`, a
+`try`, a loop or a lambda, or after a statement that does anything else, is code that may throw, as before. So is a
+guard of a parameter that has been assigned, or that was already used: in `int n = s.Length; ThrowIfNull(s);` the
+dereference comes first, and is an error of the method's own.
+
+**Of what.** Of the values passed: the parameters, constants, comparisons and patterns, a string's or an array's
+length, a string's characters, and `[Pure]` static functions of those. A condition of a field, a list's `Count` or an
+array's cell may change, and isn't taken as a precondition; nor is one that does arithmetic, which wraps in code and
+doesn't in a specification.
+
+**With the rest of a contract.**
+- Preconditions written with `Spec.Requires` are kept, and the guards' are added. Where the two can't both hold
+  (`Spec.Requires(value == null)` before the guard above) the method can only throw, and that is an error (CSV1001 at
+  the guard).
+- An override or an implementation can't ask more than what it overrides or implements, so its own guards aren't
+  preconditions. A virtual method's are, and its overrides inherit them.
+- `[Pure]` members and lemmas have none: what they throw for is outside the function's domain. Nor do iterators, whose code runs only
+  when what they return is enumerated.
+- An async method's guards are preconditions of the call.
+
+**Code that wants the exception.** A call needn't meet a guard where the code around it says it expects what the guard
+throws:
+- in a `try` with a `catch` of that exception, or of a kind of `ArgumentException` above it. `catch (Exception)` doesn't
+  say so, and nor does a `catch` it comes before. The handler is verified as reached.
+- in a method with `Spec.EnsuresOnThrow<ArgumentException>(...)`, which passes the exception on.
+- in a lambda handed to a method with the exception as its type argument, as a test does:
+  `Assert.Throws<ArgumentException>(() => Foo(""))`.
+
+A method whose own contract has `Spec.EnsuresOnThrow` of what its guard throws has no precondition from it: throwing is
+part of what it promises. That is how to write a method that is meant to be called with bad arguments.
+
 ## Async and concurrency
 
 **The guarantee.** A verified method is correct in every run where no other thread writes the state it uses while it runs. That covers single-threaded programs, data confined to one thread, and data handed between threads with proper synchronization when no thread is working on it. Races are not ruled out: two threads writing one object at once are outside what is proved.
@@ -354,6 +409,8 @@ A string is its value. Two strings with the same characters are the same to the 
 as .NET does. `Length` is a function of the value. A literal is the same value wherever it appears, and different
 literals are different values. `a + b` is never null, and as long as both (null counts as empty).
 
+`string.IsNullOrWhiteSpace(s)` and `char.IsWhiteSpace(c)` are exact, as .NET defines them: `"\u00A0"` is blank, `"é"` is not.
+
 The characters are UTF-16 code units: `s[i]` is a value in `0..65535`, one function of the string and the index. A
 literal's are known; `a + b`'s are `a`'s, then `b`'s; and strings of one length with the same characters are one string,
 so a proof can show that `s.Substring(0, n) + s.Substring(n) == s`, or that a loop checked what its result claims (see
@@ -416,10 +473,11 @@ C#'s nullable reference types are only warnings, and deliberately unsound ones: 
   not checked for it.
 - **Guard clauses** say what they check, and change nothing: `ArgumentNullException.ThrowIfNull(x)` (built in: it runs
   nothing of x's),
-  `ArgumentException.ThrowIfNullOrEmpty(s)` and `ThrowIfNullOrWhiteSpace(s)` (not null, not empty: stubs), and
+  `ArgumentException.ThrowIfNullOrEmpty(s)` and `ThrowIfNullOrWhiteSpace(s)` (stubs), and
   `ArgumentOutOfRangeException.ThrowIfNegative`, `ThrowIfNegativeOrZero`, `ThrowIfZero`, `ThrowIfGreaterThan`,
   `ThrowIfGreaterThanOrEqual`, `ThrowIfLessThan`, `ThrowIfLessThanOrEqual`, `ThrowIfEqual`, `ThrowIfNotEqual` for
-  integer types (built in). After the call, the relation holds; otherwise it threw.
+  integer types (built in). After the call, the relation holds; otherwise it threw. At the start of a method they are
+  its preconditions: see [Guard clauses](#guard-clauses).
 - **Library calls keep what they cannot touch.** A library can run the program's code only through overrides and
   interfaces, and can read a field only through reflection, which is not covered. So a call handed an object whose
   class (and its subclasses) overrides nothing and implements no interface keeps its fields' facts: after

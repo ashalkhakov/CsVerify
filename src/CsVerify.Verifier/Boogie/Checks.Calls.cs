@@ -296,7 +296,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 var math = Spec(r.Expr, out _).Substitute(call.Given);
                 _facts.Clear();
-                Assert(math, At("CSV1001", call.C.At, $"'{call.C.At}' might throw: its precondition (precondition '{r.At}' of '{call.Callee.Name}') might not hold"));
+                Assert(math, At("CSV1001", call.C.At, $"'{call.C.At}' might throw: its precondition ({r.Precondition($"'{call.Callee.Name}'")}) might not hold"));
             }
         }
 

@@ -22,7 +22,7 @@ namespace CsVerify.Bcl
 
         public static void ThrowIfNullOrWhiteSpace(string? argument, string? paramName)
         {
-            Spec.Ensures(argument != null && argument.Length > 0);
+            Spec.Ensures(!string.IsNullOrWhiteSpace(argument));
             throw null!;
         }
     }

@@ -59,6 +59,14 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>The Boogie procedures of each method: its own, and its contract's well-formedness check.</summary>
         public readonly Dictionary<MethodResult, List<string>> Procedures = new Dictionary<MethodResult, List<string>>();
 
+        /// <summary>
+        /// The procedures that prove a method's preconditions and its guards can't both hold, each with its method and
+        /// the guard: one that Boogie proves is an error, one that it doesn't is nothing.
+        /// </summary>
+        public readonly Dictionary<string, (MethodResult method, SyntaxNode at)> Contradictions = new Dictionary<string, (MethodResult, SyntaxNode)>();
+        /// <summary>Those Boogie proved (BoogieRunner).</summary>
+        public readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> Contradicted = new System.Collections.Concurrent.ConcurrentDictionary<string, bool>();
+
         /// <summary>A lambda checked where it is applied: the methods whose procedures it is inlined in, which prove it.</summary>
         public readonly Dictionary<MethodResult, HashSet<MethodResult>> AppliedIn = new Dictionary<MethodResult, HashSet<MethodResult>>();
 
@@ -1177,6 +1185,14 @@ namespace CsVerify.Verifier.Boogie
                         .AddRange(new[] { p.Source.Name, p.Source.Name + "$wf" });
                 }
                 Obligations[p.Source.Result] = p.Obligations;
+                // (written preconditions, and guards: can both hold? If not, no call returns: Contradictions)
+                if (p.Source.Result != null && !p.Source.Abstract && p.Requires.Any(r => r.Guard) && p.Requires.Any(r => !r.Guard))
+                {
+                    _printer.Contradiction(p);
+                    Procedures[p.Source.Result].Add(p.Source.Name + "$guards");
+                    var guard = p.Requires.First(r => r.Guard);
+                    Contradictions[p.Source.Name + "$guards"] = (p.Source.Result, guard.At);
+                }
             }
             // (a lambda checked where it is applied is proved where it is inlined: by its callers' procedures, and theirs)
             for (bool more = true; more;)
@@ -1207,20 +1223,35 @@ namespace CsVerify.Verifier.Boogie
             // the twins of what's started as a task or a thread: its preconditions free, as its start checked them
             foreach (var callee in _printer.Started.ToList())
             {
+                Twin(callee, "$started", twin => twin.Source.FreeRequires = true);
+            }
+            _printer.ClearStarted();
+            // and of what's called where the exceptions of its guards are expected: it may be given what they throw for,
+            // and where it returns they held
+            foreach (var callee in _printer.Unguarded.ToList())
+            {
+                Twin(callee, "$unguarded", twin =>
+                {
+                    twin.Ensures = twin.Ensures.Concat(twin.Requires.Where(r => r.Guard)).ToList();
+                    twin.Requires = twin.Requires.Where(r => !r.Guard).ToList();
+                });
+            }
+            _printer.Unguarded.Clear();
+            void Twin(IMethodSymbol callee, string suffix, Action<HProcedure> change)
+            {
                 var p = _pending.FirstOrDefault(x => SymbolEqualityComparer.Default.Equals(x.Source.Method, callee.OriginalDefinition));
                 if (p == null)
                 {
-                    continue;
+                    return;
                 }
                 var twin = p.Clone();
-                twin.Source.Name = p.Source.Name + "$started";
+                twin.Source.Name = p.Source.Name + suffix;
                 twin.Source.Abstract = true;
-                twin.Source.FreeRequires = true;
+                change(twin);
                 var start = _printer.NextLine;
                 _printer.Procedure(twin, writes[p.Source.Method], any[p.Source.Method], null);
                 Spans.Add((start, _printer.NextLine - 1, p.Source.Result));
             }
-            _printer.ClearStarted();
             _printer.Tuples();
             _printer.StaticReadonlyFacts();
             // (the type table last: with the classes the declarations above said values are instances of)

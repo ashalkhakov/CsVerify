@@ -52,6 +52,41 @@ namespace CsVerify.Tests
         }
 
         [Fact]
+        public void Guards_AreInTheSpecAssembly()
+        {
+            var r = Use(@"using System;
+using CsVerify;
+namespace Acme
+{
+    public static class Guarded
+    {
+        internal static void Check(string? s, int least) { ArgumentNullException.ThrowIfNull(s); if (s.Length < least) throw new ArgumentException(""s""); }
+        public static void Named(string? s) { ArgumentException.ThrowIfNullOrWhiteSpace(s); }
+        public static void Few(int n) { if (n is < 0 or > 9) throw new ArgumentOutOfRangeException(nameof(n)); ArgumentOutOfRangeException.ThrowIfEqual(n, 5); }
+        public static void Long(string? s) { Check(s, 2); }
+        public static int Asks(string? s, int n) { Spec.Requires(n > 0); _ = s ?? throw new ArgumentNullException(nameof(s)); return n; }
+    }
+    public class Made { public Made(string? s) { ArgumentNullException.ThrowIfNull(s); } }
+}", @"
+public static class P
+{
+    public static void Good() { Acme.Guarded.Named(""a""); Acme.Guarded.Few(9); Acme.Guarded.Long(""ab""); Acme.Guarded.Asks("""", 1); new Acme.Made(""a""); }
+    public static void Named() { Acme.Guarded.Named("" ""); }
+    public static void Few1() { Acme.Guarded.Few(10); }
+    public static void Few2() { Acme.Guarded.Few(5); }
+    public static void Long1() { Acme.Guarded.Long(""a""); }
+    public static void Long2() { Acme.Guarded.Long(null); }
+    public static void Asks1() { Acme.Guarded.Asks(null, 1); }
+    public static void Asks2() { Acme.Guarded.Asks("""", 0); }
+    public static void Made1() { new Acme.Made(null); }
+    public static void Caught() { try { Acme.Guarded.Named("" ""); } catch (ArgumentException) { } }
+}");
+            Check(r, ("P.Good", ""), ("P.Named", "CSV1001"), ("Few1", "CSV1001"), ("Few2", "CSV1001"), ("Long1", "CSV1001"), ("Long2", "CSV1001"), ("Asks1", "CSV1001"), ("Asks2", "CSV1001"),
+                ("Made1", "CSV1001"), ("P.Caught", ""));
+            Assert.Contains("ThrowIfNullOrWhiteSpace", r.spec.Source);
+        }
+
+        [Fact]
         public void StaticMethods_AreCalledByTheirContracts()
         {
             var r = Use(@"using CsVerify;

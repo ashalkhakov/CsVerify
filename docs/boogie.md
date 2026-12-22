@@ -279,11 +279,18 @@ a task not awaited, what isn't modeled) is an `assert` on a branch of its own th
 once it has reported a failure, assumes it where it looks for the next, which would hide the failures after it on the
 same path (a check that no task is running, assumed, makes the rest unreachable).
 
+**Guard clauses.** A guard's clause is an ordinary `requires`, its operand the guard's own code. A call in code that
+expects what the guards throw (a handler of it) calls the twin `F$unguarded`, whose guards are promised where it returns
+instead of asked for; the way it throws, `F$throws`, goes to the handler as any call's does. A method that has written
+preconditions and guards has a procedure `F$guards` too, which assumes them all and asserts false: where Boogie proves
+it, no call returns, and that is reported (CSV1001). Its failure, or a timeout, says nothing.
+
 **Specifications in bodies.** `Spec.Assert` is an `assert` (CSV1004), `Spec.Assume` an `assume`; an asserted
 conjunction is asserted a conjunct at a time, each known for the next, as Dafny splits them (so that Z3 needn't find
 what the first says while it proves the second). `Debug.Assert(c)` and `Trace.Assert(c)` are asserted too (CSV1004,
 their message evaluated, not used), and the guard clauses (`ArgumentOutOfRangeException.ThrowIfNegative(i)`,
-`ThrowIfGreaterThanOrEqual(i, n)`, ...) may throw and give, when they return, what they checked. A call with a constant
+`ThrowIfGreaterThanOrEqual(i, n)`, ...) may throw and give, when they return, what they checked. A guard at the start
+of a member is its precondition too (`Guards.cs` finds them, `Lowering.Guards` says what each checks). A call with a constant
 composite format string that would throw `FormatException` (`string.Format`, `Console.WriteLine`, a `TextWriter`'s,
 `AppendFormat`) is CSV1001 (`StaticChecks.FormatProblem`). In a `[Pure]`
 member or a lemma, a checked overflow, `MinValue / -1` and `Math.Abs(MinValue)` are CSV1010 (it may not throw).
@@ -904,8 +911,8 @@ $Alloc[$guid.obj(g)]`, so a Guid made in an iteration is none there was when the
 is `g != 0 && !old($Alloc)[$guid.obj(g)]`: the method made it. `x.CompareTo(y)`
 of integers, decimals, `DateTime`s and `TimeSpan`s is the sign of `x - y`, and `char`'s ASCII tests
 (`char.IsAsciiDigit`, `IsAsciiLetter`, `IsAsciiLetterUpper`, ...) are ranges of the code. Its tests of a Unicode
-category (`char.IsWhiteSpace`, `IsLetter`, `IsDigit`, `IsUpper`, ...) are `[Pure]` stubs: functions of the character,
-of which nothing more is said.
+category (`IsLetter`, `IsDigit`, `IsUpper`, ...) are `[Pure]` stubs: functions of the character, of which nothing more is said;
+`char.IsWhiteSpace`'s stub says exactly which characters it holds for.
 
 **Decimals.** A `decimal` is an `int`, its value in units of 10^-28 (every decimal is *m* / 10^*e*, |*m*| < 2^96,
 0 <= *e* <= 28), so comparisons are exact. `+` and `-` are `$dround` of the exact result, and `*` and `/` are

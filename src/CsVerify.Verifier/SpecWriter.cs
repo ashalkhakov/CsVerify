@@ -491,7 +491,21 @@ namespace CsVerify.Verifier
 
             var env = Environment(m, c);
             var lines = new List<string>();
-            foreach (var r in c.Requires)
+            // (its guards, as code: they are read of the stub as they were of the member. One that can't be said is left to
+            // the library's code, which throws)
+            var guards = new List<string>();
+            foreach (var g in c.Requires.Select(Guard.Of).Where(g => g != null))
+            {
+                try
+                {
+                    guards.Add(Written(g, env));
+                }
+                catch (Unsayable e)
+                {
+                    notes.Add((g.Syntax, $"the guard '{g.Text}' of '{Name(m)}' isn't in the spec assembly: {e.Message}"));
+                }
+            }
+            foreach (var r in c.Requires.Where(r => Guard.Of(r) == null))
             {
                 try
                 {
@@ -580,7 +594,7 @@ namespace CsVerify.Verifier
                 lines.Add("global::CsVerify.Spec.Ensures(global::CsVerify.Ghost.Of(@this) == global::CsVerify.Spec.Old(global::CsVerify.Ghost.Of(@this)));");
                 promised++;
             }
-            if (!function && c.Requires.Count == 0 && promised == 0 && c.Modifies == null)
+            if (!function && c.Requires.Count(r => Guard.Of(r) == null) + guards.Count == 0 && promised == 0 && c.Modifies == null)
             {
                 return (null, notes);
             }
@@ -593,7 +607,7 @@ namespace CsVerify.Verifier
             var assigned = m.Parameters.Where(p => p.RefKind == RefKind.Out).Select(p => $"{Escape(p.Name)} = default!;");
             var text = (function ? "[global::CsVerify.Pure]\n" : "") +
                        $"public static {(m.IsAsync ? "async " : "")}{(ctor ? TypeName(SelfType(type)) : m.ReturnsVoid ? "void" : TypeName(m.ReturnType))} {(ctor ? "@new" : Escape(m.Name))}{Generics(m.TypeParameters).parameters}({string.Join(", ", parameters)}){Generics(m.TypeParameters).constraints}\n" +
-                       "{\n" + string.Join("\n", assigned.Concat(lines).Append("throw null!;")) + "\n}";
+                       "{\n" + string.Join("\n", guards.Concat(assigned).Concat(lines).Append("throw null!;")) + "\n}";
             if (Oblivious(m))
             {
                 text = "#nullable disable\n" + text + "\n#nullable restore";

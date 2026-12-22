@@ -1879,6 +1879,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                 Given = inline ? new HashSet<ISymbol>(InstanceFields(oc.Type), SymbolEqualityComparer.Default) : null,
                 Initialized = initialized,
                 ThrowsTo = isImplicit ? null : ThrownTo(ctor),
+                Unguarded = !isImplicit && ExpectsGuards(ctor),
             });
             if (inline)
             {

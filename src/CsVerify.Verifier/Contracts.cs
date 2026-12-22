@@ -42,10 +42,12 @@ namespace CsVerify.Verifier
         public IMethodSymbol Method;
         public SyntaxNode Declaration;
         public SemanticModel Model;
-        /// <summary>The effective precondition: the method's own, or else the one it inherits.</summary>
+        /// <summary>The effective precondition: the method's own, or else the one it inherits; and its guards' (Guard.Of says which).</summary>
         public readonly List<IOperation> Requires = new List<IOperation>();
         /// <summary>A local of the body that a contract names (CSV0014): the contract has no meaning, nothing is translated.</summary>
         public string BodyLocal;
+        /// <summary>Its guards (Guards) have been read, and are among its preconditions.</summary>
+        internal bool WithGuards;
         /// <summary>The effective postcondition: its own and everything it inherits.</summary>
         public readonly List<Postcondition> Ensures = new List<Postcondition>();
         /// <summary>Spec.EnsuresOnThrow&lt;E&gt;(cond): what holds if the method exits by throwing an E.</summary>

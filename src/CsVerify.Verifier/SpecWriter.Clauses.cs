@@ -62,6 +62,32 @@ namespace CsVerify.Verifier
         private string Translate(SyntaxNode e, Env env) =>
             new Translator(this, _engine.ModelOf(e.SyntaxTree), env).Visit(e).NormalizeWhitespace(indentation: "", eol: " ").ToFullString();
 
+        /// <summary>A guard, as a statement of a stub's that checks the same.</summary>
+        private string Written(Guard g, Env env)
+        {
+            string Throw() => $"throw default({TypeName(g.Throws[0] is { } t && Public(t) ? t : _engine.Compilation.GetTypeByMetadataName("System.ArgumentException"))})!;";
+            if (g.Test != null)
+            {
+                var test = Translate(g.Test.Syntax, env);
+                return $"if ({(g.Passes ? $"!({test})" : test)}) {Throw()}";
+            }
+            if (g.Value != null)
+            {
+                return $"if (({Translate(g.Value.Syntax, env)}) == null) {Throw()}";
+            }
+            var given = g.Arguments.ToDictionary(a => a.Parameter.Ordinal, a => new Translator(this, _engine.ModelOf(g.At.Syntax.SyntaxTree), env).Argument(a));
+            if (g.Inner == null)
+            {
+                return $"{TypeName(g.Called.ContainingType)}.{g.Called.Name}({string.Join(", ", g.Arguments.OrderBy(a => a.Parameter.Ordinal).Select(a => $"{Escape(a.Parameter.Name)}: {given[a.Parameter.Ordinal]}"))});";
+            }
+            var parameters = new Dictionary<IParameterSymbol, string>(SymbolEqualityComparer.Default);
+            foreach (var p in g.Inner.SelectMany(x => x.Parameters))
+            {
+                parameters[p] = given[Guard.Position(p)];
+            }
+            return string.Join("\n", g.Inner.Select(x => Written(x, env with { Parameters = parameters })));
+        }
+
         private static string Converted(ITypeSymbol from, ITypeSymbol to, string value) =>
             from != null && !SymbolEqualityComparer.Default.Equals(from, to) && to is not ITypeParameterSymbol && Public(to) ? $"({TypeName(to)})({value})" : value;
 
@@ -398,7 +424,7 @@ namespace CsVerify.Verifier
                 return SyntaxFactory.InvocationExpression(SyntaxFactory.MemberAccessExpression(SyntaxKind.SimpleMemberAccessExpression, target, called), given);
             }
 
-            private string Argument(IArgumentOperation a)
+            public string Argument(IArgumentOperation a)
             {
                 if (a.ArgumentKind == ArgumentKind.DefaultValue)
                 {

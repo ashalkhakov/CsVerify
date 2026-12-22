@@ -2035,6 +2035,9 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>The callees started as tasks or threads (their twins, of free preconditions, are declared once the procedures are).</summary>
         public readonly HashSet<IMethodSymbol> Started = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
 
+        /// <summary>The callees called where what their guards throw is expected (their twins, without the guards' preconditions, are declared once the procedures are).</summary>
+        public readonly HashSet<IMethodSymbol> Unguarded = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+
         /// <summary>The callees a call of throws (their twins are declared once the procedures are).</summary>
         public readonly HashSet<IMethodSymbol> Throwing = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
 
@@ -3401,6 +3404,38 @@ namespace CsVerify.Verifier.Boogie
             }
         }
 
+        /// <summary>Can a method's preconditions hold, those written and its guards'? A procedure that proves they can't, where they can't.</summary>
+        public void Contradiction(HProcedure p)
+        {
+            var name = p.Source.Name + "$guards";
+            var m = p.Source.Method;
+            var atEntry = new Context
+            {
+                Ins = m.Parameters.Where(x => x.RefKind == RefKind.Ref).Select(Local).ToHashSet(),
+                AtEntry = true,
+            };
+            _literals = new HashSet<string>(StringComparer.Ordinal);
+            _literalsOf[name] = (_literals, _literals, _calls = new HashSet<string>(StringComparer.Ordinal));
+            Starts(name);
+            HeapWrites(name, new string[0]);
+            var ps = (p.Source.HasThis ? new[] { p.Source.StructRefThis ? "this$in: Ref" : "this: Ref" } : new string[0])
+                .Concat(m.Parameters.Where(x => x.RefKind != RefKind.Out).Select(x => $"{Local(x)}{(x.RefKind == RefKind.Ref ? "$in" : "")}: {TypeOf(x.Type)}"))
+                .Concat(p.Source.Captured.Select(c => $"{c.input}: {TypeOf(c.type)}"));
+            Line($"procedure {name}({string.Join(", ", ps)})");
+            Given(p, atEntry);
+            foreach (var r in p.Requires.Where(r => !Snapshots(r.Expr)))
+            {
+                Line($"  free requires {E(r.Expr, atEntry)};");
+            }
+            Body();
+            LiteralsOf(name);
+            Line("  assert false;");
+            Line("}");
+            _literals = null;
+            _calls = null;
+            Ends();
+        }
+
         // (with ownership trees: the views' whole trees, and their roots)
         // (a constructor's own object is a tree of its own, its root not set yet)
         private string OutsideViews(string o, List<string> views, HProcedure p) => KernelTypes.Trees
@@ -4185,10 +4220,15 @@ namespace CsVerify.Verifier.Boogie
                     {
                         Started.Add(c.Callee);
                     }
+                    else if (c.Unguarded)
+                    {
+                        Unguarded.Add(c.Callee);
+                    }
+                    var twin = c.Phase == 2 ? "$started" : c.Unguarded ? "$unguarded" : "";
                     _calls?.Add(Name(c.Callee));
-                    Calls(Name(c.Callee) + (c.Phase == 2 ? "$started" : ""));
+                    Calls(Name(c.Callee) + twin);
                     StateThereNow(c.Callee);
-                    Line($"    call {(targets.Count == 0 ? "" : string.Join(", ", targets) + " := ")}{Name(c.Callee)}{(c.Phase == 2 ? "$started" : "")}({string.Join(", ", (c.Receiver == null ? given : new[] { c.Receiver }.Concat(given)).Select(a => E(a, cx)))});", c.Check);
+                    Line($"    call {(targets.Count == 0 ? "" : string.Join(", ", targets) + " := ")}{Name(c.Callee)}{twin}({string.Join(", ", (c.Receiver == null ? given : new[] { c.Receiver }.Concat(given)).Select(a => E(a, cx)))});", c.Check);
                     if (_ofDelegates)
                     {
                         WhereRead(Stateful, $"    assume {HeldOfMemory};");

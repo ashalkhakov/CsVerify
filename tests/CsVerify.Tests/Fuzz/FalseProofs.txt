@@ -2632,3 +2632,45 @@ r
 int r = 0; try { int q = U(new int[1]); r = 1; } catch (Exception) { r = 2; }
 ---
 r
+=== guards: caught where it is expected
+static int Foo(string s) { ArgumentException.ThrowIfNullOrWhiteSpace(s); return 1; }
+---
+int r = 0; try { r = Foo("  "); } catch (ArgumentException) { r = 2; }
+---
+r
+=== guards: one of two, caught
+static int Foo(string s, int n) { ArgumentNullException.ThrowIfNull(s); if (n < 0) throw new ArgumentOutOfRangeException(nameof(n)); return 1; }
+---
+int r = 0; try { r = Foo("a", -1); } catch (ArgumentNullException) { r = 3; } catch (ArgumentException) { r = 2; }
+---
+r
+=== guards: of a constructor, caught
+public class G9 { public int N; public G9(int n) { ArgumentOutOfRangeException.ThrowIfNegative(n); N = n; } }
+---
+int r = 0; try { r = new G9(-1).N; } catch (ArgumentException) { r = 2; }
+---
+r
+=== guards: a lambda's, caught where it is run
+static void Foo(string s) { ArgumentNullException.ThrowIfNull(s); } static void Throws<T>(Action code) { try { code(); } catch (ArgumentException) { } }
+---
+int r = 0; Throws<ArgumentNullException>(() => Foo(null)); r = 1;
+---
+r
+=== guards: what is written before one
+static int Foo(int[] a, string s) { a[0] = 7; ArgumentNullException.ThrowIfNull(s); return 1; }
+---
+var a = new int[1]; int r = 0; try { r = Foo(a, null); } catch (ArgumentException) { r = a[0]; }
+---
+r
+=== guards: white space that isn't ASCII
+
+---
+int r = string.IsNullOrWhiteSpace("\u00A0\u2003") ? 1 : string.IsNullOrWhiteSpace("\u00E9") ? 2 : 3;
+---
+r
+=== guards: a letter that isn't ASCII
+
+---
+int r = string.IsNullOrWhiteSpace(" \u00E9") ? 1 : 2;
+---
+r
