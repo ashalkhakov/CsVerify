@@ -167,6 +167,11 @@ jobs:
         run: |
           curl -sSfL --retry 3 -o vssdk.zip "https://api.nuget.org/v3-flatcontainer/microsoft.vssdk.buildtools/$VSSDK/microsoft.vssdk.buildtools.$VSSDK.nupkg"
           7z x -y -ovssdk vssdk.zip > /dev/null
+          # (it asks for another version of Microsoft.Identity.Client than the one packed with it)
+          bin=vssdk/tools/VSSDK/bin
+          version=$(powershell -NoProfile -Command "[Reflection.AssemblyName]::GetAssemblyName((Resolve-Path '$bin/lib/Microsoft.Identity.Client.dll')).Version.ToString()" | tr -d '\r')
+          sed -i "0,/<\/assemblyBinding>/s||<dependentAssembly><assemblyIdentity name=\"Microsoft.Identity.Client\" publicKeyToken=\"0a613f4dd989e8ae\" culture=\"neutral\" /><bindingRedirect oldVersion=\"0.0.0.0-99.0.0.0\" newVersion=\"$version\" /></dependentAssembly></assemblyBinding>|" $bin/VsixPublisher.exe.config
+          grep -o 'Microsoft.Identity.Client.*newVersion="[0-9.]*"' $bin/VsixPublisher.exe.config
       # (the job's OIDC token is exchanged here for a credential of a few minutes: VsixPublisher's own -oidc names no
       # api-version in the exchange, and the Marketplace refuses it, microsoft/vsmarketplace#2310)
       - name: Publish it
