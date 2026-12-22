@@ -67,10 +67,11 @@ namespace Acme
         public static int Asks(string? s, int n) { Spec.Requires(n > 0); _ = s ?? throw new ArgumentNullException(nameof(s)); return n; }
     }
     public class Made { public Made(string? s) { ArgumentNullException.ThrowIfNull(s); } }
+    public class Prime(string? s) { private readonly string _s = s ?? throw new ArgumentNullException(nameof(s)); }
 }", @"
 public static class P
 {
-    public static void Good() { Acme.Guarded.Named(""a""); Acme.Guarded.Few(9); Acme.Guarded.Long(""ab""); Acme.Guarded.Asks("""", 1); new Acme.Made(""a""); }
+    public static void Good() { Acme.Guarded.Named(""a""); Acme.Guarded.Few(9); Acme.Guarded.Long(""ab""); Acme.Guarded.Asks("""", 1); new Acme.Made(""a""); new Acme.Prime(""a""); }
     public static void Named() { Acme.Guarded.Named("" ""); }
     public static void Few1() { Acme.Guarded.Few(10); }
     public static void Few2() { Acme.Guarded.Few(5); }
@@ -79,10 +80,11 @@ public static class P
     public static void Asks1() { Acme.Guarded.Asks(null, 1); }
     public static void Asks2() { Acme.Guarded.Asks("""", 0); }
     public static void Made1() { new Acme.Made(null); }
+    public static void Prime1() { new Acme.Prime(null); }
     public static void Caught() { try { Acme.Guarded.Named("" ""); } catch (ArgumentException) { } }
 }");
             Check(r, ("P.Good", ""), ("P.Named", "CSV1001"), ("Few1", "CSV1001"), ("Few2", "CSV1001"), ("Long1", "CSV1001"), ("Long2", "CSV1001"), ("Asks1", "CSV1001"), ("Asks2", "CSV1001"),
-                ("Made1", "CSV1001"), ("P.Caught", ""));
+                ("Made1", "CSV1001"), ("Prime1", "CSV1001"), ("P.Caught", ""));
             Assert.Contains("ThrowIfNullOrWhiteSpace", r.spec.Source);
         }
 

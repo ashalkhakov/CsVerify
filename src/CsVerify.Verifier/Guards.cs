@@ -78,6 +78,7 @@ namespace CsVerify.Verifier
         private readonly Func<IMethodSymbol, Contract> _contractOf;
         private readonly Func<IMethodSymbol, bool> _hasBases;
         private readonly INamedTypeSymbol _argumentException, _exception;
+        private readonly Compilation _compilation;
         private readonly Dictionary<IMethodSymbol, (List<Guard> guards, bool only)> _known = new Dictionary<IMethodSymbol, (List<Guard>, bool)>(SymbolEqualityComparer.Default);
         private List<IMethodSymbol> _reading = new List<IMethodSymbol>();
         private bool _cycle;
@@ -86,6 +87,7 @@ namespace CsVerify.Verifier
         /// <param name="hasBases">Does it override or implement another?</param>
         public Guards(Compilation compilation, Func<IMethodSymbol, Contract> contractOf, Func<IMethodSymbol, bool> hasBases)
         {
+            _compilation = compilation;
             _contractOf = contractOf;
             _hasBases = hasBases;
             _argumentException = compilation.GetTypeByMetadataName("System.ArgumentException");
@@ -100,7 +102,7 @@ namespace CsVerify.Verifier
         public IReadOnlyList<Guard> Of(Contract c)
         {
             var m = c.Method;
-            if (c.Declaration == null || c.IsPure || c.IsLemma || _hasBases(m) || SpecSymbols.IsGhostMethod(m) || SpecSymbols.IsPredicate(m) ||
+            if (Code(c) == null || c.IsPure || c.IsLemma || _hasBases(m) || SpecSymbols.IsGhostMethod(m) || SpecSymbols.IsPredicate(m) ||
                 m.MethodKind is MethodKind.AnonymousFunction or MethodKind.StaticConstructor or MethodKind.Destructor || _argumentException == null)
             {
                 return Array.Empty<Guard>();
@@ -117,6 +119,10 @@ namespace CsVerify.Verifier
                 (_reading, _cycle) = (reading, cycle);
             }
         }
+
+        /// <summary>Where a member's code is written: its declaration, or for a primary constructor its type's.</summary>
+        private static SyntaxNode Code(Contract c) => c.Declaration ??
+            (c.Method.MethodKind == MethodKind.Constructor ? c.Method.DeclaringSyntaxReferences.Select(r => r.GetSyntax()).OfType<TypeDeclarationSyntax>().FirstOrDefault() : null);
 
         /// <summary>A member's guards, and whether they are all it does.</summary>
         private (List<Guard> guards, bool only) Read(Contract c)
@@ -241,7 +247,11 @@ namespace CsVerify.Verifier
             public (List<Guard> guards, bool only) Read()
             {
                 // (an iterator's code runs where what it returns is enumerated)
-                var code = _contract.Declaration;
+                var code = Code(_contract);
+                if (code is TypeDeclarationSyntax type)
+                {
+                    return (_found, Primary(type));
+                }
                 bool iterator = code.DescendantNodes(n => n == code || n is not (AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax)).Any(n => n is YieldStatementSyntax);
                 bool all = !iterator && _contract.Model.GetOperation(code) switch
                 {
@@ -252,6 +262,32 @@ namespace CsVerify.Verifier
                     _ => false,
                 };
                 return (_found, all);
+            }
+
+            /// <summary>
+            /// A primary constructor: its class's initializers, in order, then its base's constructor. (An initializer that
+            /// names no parameter is what any constructor runs before its code: the same for one argument as for another.)
+            /// </summary>
+            private bool Primary(TypeDeclarationSyntax type)
+            {
+                IOperation At(SyntaxNode n) => _guards._compilation.ModelOf(n.SyntaxTree).GetOperation(n);
+                foreach (var (member, init) in FieldEffects.Initializers(_method.ContainingType))
+                {
+                    if (At(init) is not ISymbolInitializerOperation { Value: var value })
+                    {
+                        return false;
+                    }
+                    if (Boogie.KernelTypes.NotNullable((member as IFieldSymbol)?.Type ?? ((IPropertySymbol)member).Type))
+                    {
+                        NotNull(value);
+                    }
+                    if (!Evaluated(value) && References(value).Any())
+                    {
+                        return false;
+                    }
+                }
+                var written = type.BaseList?.Types.OfType<PrimaryConstructorBaseTypeSyntax>().FirstOrDefault();
+                return written == null || Initializer(At(written));
             }
 
             // ------------------------------------------------------------------ statements: each says whether to read on
@@ -395,7 +431,7 @@ namespace CsVerify.Verifier
                     return false;
                 }
                 var contract = _guards._contractOf(definition);
-                if (contract.IsPure || contract.IsLemma || _guards._hasBases(contract.Method) || !contract.HasSource || !SameTypes(definition, called))
+                if (contract.IsPure || contract.IsLemma || _guards._hasBases(contract.Method) || Code(contract) == null || !SameTypes(definition, called))
                 {
                     return false;
                 }

@@ -236,6 +236,39 @@ public static class P
         }
 
         [Fact]
+        public void PrimaryConstructors_AskWhatTheirInitializersAndBaseCheck()
+        {
+            var r = Harness.Verify(@"
+#nullable enable
+public class Named(string? s, int n) { private readonly string _s = s ?? throw new ArgumentNullException(nameof(s)); public int N { get; } = n; public string S => _s; }
+public class Late(string? s) { private readonly int _n = s!.Length; private readonly string _s = s ?? throw new ArgumentNullException(nameof(s)); public int N => _n + _s.Length; }
+public abstract record Checked { protected Checked(int n) { if (n < 0) throw new ArgumentOutOfRangeException(nameof(n)); N = n; } public int N { get; } }
+public sealed record One(int N) : Checked(N);
+public class Base(string? s) { private readonly string _s = s ?? throw new ArgumentNullException(nameof(s)); public string S => _s; }
+public class Derived(string? s, int n) : Base(s) { public int N { get; } = n; }
+public static class P
+{
+    public static void Good() { var a = new Named(""a"", 1); var b = new One(3); var c = new Derived(""a"", 1); }
+    public static void Bad() { var a = new Named(null, 1); }
+    public static void BadOne() { var b = new One(-1); }
+    public static void BadDerived() { var c = new Derived(null, 1); }
+    public static int Caught() { try { var c = new Derived(null, 1); return 0; } catch (ArgumentException) { return 1; } }
+}");
+            string Errors(string method) => string.Join(",", r.Methods.Where(m => m.Name == method).SelectMany(m => m.Diagnostics).Where(d => d.IsError).Select(d => d.Id).Distinct());
+            var all = string.Join("\n", r.Methods.SelectMany(m => m.Diagnostics.Select(d => m.Name + ": " + d.Id + " " + d.Message)));
+            foreach (var good in new[] { "P.Good", "P.Caught", "Named..ctor", "One..ctor", "Derived..ctor" })
+            {
+                Assert.True(Errors(good) == Ok, good + "\n" + all);
+            }
+            foreach (var bad in new[] { "P.Bad", "P.BadOne", "P.BadDerived" })
+            {
+                Assert.True(Errors(bad) == Call, bad + "\n" + all);
+            }
+            // (it reads s before it checks it: an error of its own)
+            Assert.True(Errors("Late..ctor") != Ok, all);
+        }
+
+        [Fact]
         public void AMemberWhoseContractSaysHowItThrows_AsksNothing()
         {
             Check(Harness.Verify(@"

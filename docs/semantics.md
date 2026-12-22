@@ -129,7 +129,8 @@ if (!string.IsNullOrWhiteSpace(x)) { Foo(x); }   // proved
 **What is a guard.** Anything that throws an `ArgumentException` (or a class derived from it) unless a condition of the
 parameters holds: a library's `ThrowIf...` method, `if (n < 0) throw new ArgumentOutOfRangeException(...)`,
 `x ?? throw new ArgumentNullException(...)`, `c ? x : throw ...`, and a call of a method or constructor that has such
-guards itself (a helper, `: base(name)`, `: this(name, 0)`, `=> Foo(name, 0)`). There is no list of names: what a
+guards itself (a helper, `: base(name)`, `: this(name, 0)`, `=> Foo(name, 0)`). A primary constructor's are in its
+class's initializers (`string _name = name ?? throw ...`) and its base's arguments. There is no list of names: what a
 library's guard checks is its contract, so a [stub](library-contracts.md) for another library's guard makes it one.
 
 **Where.** At the start of the member, reached on every call. What comes before a guard may only be other guards, local
