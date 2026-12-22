@@ -152,7 +152,8 @@ jobs:
     env:
       TAG: ${{ inputs.tag || github.ref_name }}
       GH_TOKEN: ${{ github.token }}
-      VSSDK: 18.13.1091
+      # (not 18.13.1091: its VsixPublisher is refused whatever it signs in with, VS30063 "You are not authorized")
+      VSSDK: 18.12.1606
     defaults:
       run:
         shell: bash
