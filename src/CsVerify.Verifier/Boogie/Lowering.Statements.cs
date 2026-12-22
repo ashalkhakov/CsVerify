@@ -73,7 +73,8 @@ namespace CsVerify.Verifier.Boogie
                 t = captured;
             }
             // (a struct's member, at any depth: the variable it is in, written whole)
-            while (StructMember(Unconverted(t)) is (IOperation whole, _))
+            // (and a property of it whose setter writes it)
+            while (WrittenThrough(Unconverted(t)) is IOperation whole)
             {
                 t = whole;
             }
@@ -86,6 +87,11 @@ namespace CsVerify.Verifier.Boogie
                 found.Add(p);
             }
         }
+
+        /// <summary>The struct a write of its member writes: a field's, or a property's whose setter writes this; null for anything else.</summary>
+        private static IOperation WrittenThrough(IOperation t) =>
+            StructMember(t) is (IOperation whole, _) ? whole
+            : t is IPropertyReferenceOperation { Instance: { } of, Property.SetMethod: { } setter } && WritesStructThis(setter) ? of : null;
 
         /// <summary>The locals a deconstruction declares or writes, in order (null for a discard); null if it is anything else.</summary>
         private static ITypeSymbol dc_Type(IDeconstructionAssignmentOperation d) => Unconverted(d.Value) is ITupleOperation t && t.Type == null ? d.Target.Type : d.Value.Type;

@@ -510,11 +510,22 @@ namespace CsVerify.Verifier.Boogie
             }
         }
 
+        /// <summary>The operand compared to the constant null, or null where neither is it.</summary>
+        private static IOperation ComparedToNull(IBinaryOperation b) =>
+            b.RightOperand.ConstantValue is { HasValue: true, Value: null } ? b.LeftOperand : b.LeftOperand.ConstantValue is { HasValue: true, Value: null } ? b.RightOperand : null;
+
         /// <summary>Spec of a binary: its forms, in order; any other as SpecOther.</summary>
         private KExpr SpecOfBinary(IOperation e, IParameterSymbol result)
         {
             switch (e)
             {
+                // (a type parameter's value and null: is it the box of a null reference?)
+                case IBinaryOperation nt when nt.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals && nt.OperatorMethod == null && ComparedToNull(nt) is IOperation compared &&
+                                              IsTypeParameter(Unconverted(compared).Type):
+                {
+                    var isNull = Eq(Spec(Unconverted(compared), result), new KOp("$box.Ref", KLit.Null));
+                    return nt.OperatorKind == BinaryOperatorKind.Equals ? isNull : Not(isNull);
+                }
                 case IBinaryOperation b when b.OperatorMethod == null && !(IsString(b.LeftOperand.Type) && IsString(b.RightOperand.Type)):
                     return SpecBinary(b, result);
                 case IBinaryOperation sb when IsString(sb.LeftOperand.Type) && IsString(sb.RightOperand.Type) &&
@@ -635,7 +646,9 @@ namespace CsVerify.Verifier.Boogie
                         : Model(mo.TargetMethod.Name, mc, Spec(Unconverted(mo.Arguments[0].Value), result));
                 // (a model a stub declares of its own, [Model] Len(b), At(b, i): a map of the objects, and of its other arguments)
                 case IInvocationOperation um when SpecSymbols.IsModel(um.TargetMethod.OriginalDefinition) && um.TargetMethod.IsStatic && um.Arguments.Length >= 1 &&
-                                                  um.TargetMethod.Parameters.Skip(1).All(x => Scalar(x.Type)) && InSubset(um.TargetMethod.ReturnType) && !um.TargetMethod.IsGenericMethod:
+                                                  (um.TargetMethod.IsGenericMethod
+                                                      ? IsGenericModel(um.TargetMethod) && um.TargetMethod.Parameters.Skip(1).All(x => InSubset(x.Type)) && InSubset(um.TargetMethod.ReturnType)
+                                                      : um.TargetMethod.Parameters.Skip(1).All(x => Scalar(x.Type)) && InSubset(um.TargetMethod.ReturnType)):
                     return SpecStubModel(um, result);
                 // (a dictionary's ContainsKey and a set's Contains: its model, as their stubs say)
                 case IInvocationOperation ck when ck.Instance != null && CollectionOf(ck.Instance.Type) is INamedTypeSymbol cd && ck.Arguments.Length == 1 &&
@@ -1203,10 +1216,30 @@ namespace CsVerify.Verifier.Boogie
         private KExpr SpecStubModel(IInvocationOperation um, IParameterSymbol result)
         {
             var ordered = um.Arguments.OrderBy(a => a.Parameter.Ordinal).ToList();
+            var definition = um.TargetMethod.OriginalDefinition;
+            // (of a struct's value: a function of it)
+            if (definition.Parameters[0].Type.IsValueType)
+            {
+                if (!IsLibraryStruct(um.TargetMethod.Parameters[0].Type))
+                {
+                    throw new NotTranslated($"the model {definition.Name} of {um.TargetMethod.Parameters[0].Type.ToDisplayString()}, which has no stubs of its own");
+                }
+                var name = ValueModel(definition);
+                var ps = definition.Parameters.Select((p, k) => $"x{k}: {(k == 0 ? "Ref" : TypeOf(p.Type))}").ToList();
+                _p.AddFunction($"function {name}({string.Join(", ", ps)}): {TypeOf(definition.ReturnType)};");
+                if (IsIntegral(definition.ReturnType))
+                {
+                    var (lo, hi) = Range(definition.ReturnType);
+                    var app = $"{name}({string.Join(", ", ps.Select((_, k) => "x" + k))})";
+                    _p.AddFunction($"axiom (forall {string.Join(", ", ps)} :: {{ {app} }} {lo} <= {app} && {app} <= {hi});");
+                }
+                return Unbox(new KOp(name, ordered.Select(a => Box(Spec(a.Value, result), definition.Parameters[a.Parameter.Ordinal].Type, a.Parameter.Type)).ToArray()), definition.ReturnType, um.TargetMethod.ReturnType);
+            }
             var model = UserModel(um.TargetMethod.OriginalDefinition);
             _p.Models[model.Name] = model;
-            var args = new[] { new KVar(model.Name), Spec(Unconverted(ordered[0].Value), result) }.Concat(ordered.Skip(1).Select(a => Spec(a.Value, result))).ToArray();
-            return new KOp("sel", args);
+            var args = new[] { new KVar(model.Name), Spec(Unconverted(ordered[0].Value), result) }
+                .Concat(ordered.Skip(1).Select(a => Box(Spec(a.Value, result), um.TargetMethod.OriginalDefinition.Parameters[a.Parameter.Ordinal].Type, a.Parameter.Type))).ToArray();
+            return Unbox(new KOp("sel", args), um.TargetMethod.OriginalDefinition.ReturnType, um.TargetMethod.ReturnType);
         }
 
         private KExpr SpecIntegerMath(IInvocationOperation sm, IParameterSymbol result)

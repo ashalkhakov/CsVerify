@@ -1166,7 +1166,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                 // (new string(c, n), new string(chars): a string of the library's, not null, of what length its arguments say where they do)
                 case IObjectCreationOperation ns when IsString(ns.Type) && ns.Initializer == null && ns.Constructor != null && ns.Arguments.All(x => InSubset(x.Value.Type) && x.Parameter.RefKind == RefKind.None):
                     return NewString(ns);
-                case IObjectCreationOperation lob when (IsLibraryObject(lob.Type) || lob.Type.SpecialType == SpecialType.System_Object) && lob.Initializer == null && lob.Constructor != null &&
+                case IObjectCreationOperation lob when (IsLibraryObject(lob.Type) || IsLibraryStruct(lob.Type) || lob.Type.SpecialType == SpecialType.System_Object) && lob.Initializer == null && lob.Constructor != null &&
                                                        lob.Arguments.All(x => InSubset(x.Value.Type) && x.Parameter.RefKind == RefKind.None && (x.Value.Type?.TypeKind != TypeKind.Delegate || IsFunc(x.Parameter.Type))):
                     return NewLibraryObject(lob);
                 case IObjectCreationOperation oc when IsClass(oc.Type) && oc.Initializer == null && oc.Constructor != null:
@@ -2011,6 +2011,11 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
 
         private KExpr NewLibraryObject(IObjectCreationOperation lob)
         {
+            // (a struct made without a constructor of its own: its default value)
+            if (IsLibraryStruct(lob.Type) && lob.Constructor.IsImplicitlyDeclared && lob.Arguments.Length == 0)
+            {
+                return KLit.Null;
+            }
             // (by its stub's contract, as a collection's: a constructor outside what the kernel takes a stub of is not
             // translated, and never passed over)
             if (ConstructorSays(lob.Constructor))
@@ -2026,6 +2031,11 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                 }
             }
             var t = Declare("t$" + _temps++, lob.Type);
+            if (IsLibraryStruct(lob.Type))
+            {
+                Emit(KHavoc.Of(t));
+                return new KVar(t);
+            }
             Emit(new KNewObj
             {
                 Var = t,
@@ -2064,6 +2074,10 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
 
         private KExpr LibraryPropertyRead(IPropertyReferenceOperation lp)
         {
+            if (lp.Instance != null && IsLibraryStruct(lp.Property.ContainingType) && lp.Property.GetMethod?.IsReadOnly != true)
+            {
+                throw new NotTranslated($"a read of {lp.Property.Name}, which has no stub, and whose getter may change the {lp.Property.ContainingType.Name} it is read of");
+            }
             if (lp.Instance != null)
             {
                 var iv = Expr(lp.Instance);

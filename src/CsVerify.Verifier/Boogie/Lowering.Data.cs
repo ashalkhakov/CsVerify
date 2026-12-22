@@ -411,6 +411,9 @@ namespace CsVerify.Verifier.Boogie
                 // (a struct made without a constructor of its own, default(S): its default value)
                 case IDefaultValueOperation sd when IsStruct(sd.Type):
                     return StructDefault(sd.Type);
+                // (a library's: a value like any other, the same each time)
+                case IDefaultValueOperation ld when IsLibraryStruct(ld.Type):
+                    return KLit.Null;
                 // (default(Guid): Guid.Empty, the id 0)
                 case IDefaultValueOperation gd when IsOpaqueId(gd.Type):
                     return KLit.Zero;

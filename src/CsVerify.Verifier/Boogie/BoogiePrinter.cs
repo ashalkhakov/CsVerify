@@ -503,6 +503,9 @@ namespace CsVerify.Verifier.Boogie
             // (a box of an integer or a bool is no object: ObjSet.Of of a type parameter's value is then of none)
             Line("axiom (forall x: int :: { $box.int(x) } $unbox.Ref($box.int(x)) == null);");
             Line("axiom (forall x: bool :: { $box.bool(x) } $unbox.Ref($box.bool(x)) == null);");
+            // (nor is it a null reference's: an int is never null)
+            Line("axiom (forall x: int :: { $box.int(x) } $box.int(x) != $box.Ref(null));");
+            Line("axiom (forall x: bool :: { $box.bool(x) } $box.bool(x) != $box.Ref(null));");
             // (a box read as an integer type's value: within the type's range, and the value itself of a box of one)
             foreach (var t in Widths.Keys)
             {
@@ -1520,7 +1523,9 @@ namespace CsVerify.Verifier.Boogie
             var models = Checks.StubModels(m, contract);
             // (one of the state: the state first, which its contract reads what it reads of)
             bool state = ReadsState(m);
-            var given = (state ? new[] { (name: "s$", type: "St") } : new (string name, string type)[0]).Concat(models.Select((x, k) => (name: "m$" + k, type: x.Type))).ToList();
+            // (a generic one without a receiver: of its type arguments, first)
+            var tags = m.IsStatic ? TypeParametersOf(m).Select((_, k) => (name: "t$" + k, type: "int")) : new (string name, string type)[0];
+            var given = tags.Concat(state ? new[] { (name: "s$", type: "St") } : new (string name, string type)[0]).Concat(models.Select((x, k) => (name: "m$" + k, type: x.Type))).ToList();
             // (one of the state: its receiver an object, whatever its interface is of)
             var ps = given.Concat(contract.Stub.Parameters.Select((x, k) => (name: Local(x), type: state && k == 0 ? "Ref" : TypeOf(models.Count == 0 && !state ? x.Type : k == 0 ? m.ContainingType : m.Parameters[k - 1].Type)))).ToList();
             if (state)
@@ -3165,8 +3170,8 @@ namespace CsVerify.Verifier.Boogie
             {
                 Line($"  free ensures result == null || {Apply(made, "result")};");
             }
-            // (a list's constructor: a new list)
-            if (p.Source.ListCtor)
+            // (a list's constructor: a new list; a library struct's gives a value, which no other needn't be)
+            if (p.Source.ListCtor && !m.ContainingType.IsValueType)
             {
                 Line("  free ensures result != null && !old($Alloc[result]) && $Alloc[result];");
                 if (Kind(m.ContainingType) is string built)
@@ -3468,11 +3473,11 @@ namespace CsVerify.Verifier.Boogie
             {
                 Line("  free requires $root[this] == this;");
             }
-            if (p.Source.HasThis && !IsStruct(m.ContainingType))
+            if (p.Source.HasThis && !m.ContainingType.IsValueType)
             {
                 Line(IsData(m.ContainingType) ? $"  free requires {E(MathTypes.IsCase(new MVar("this"), m.ContainingType), cx)};" : "  free requires this != null && $Alloc[this];");
             }
-            if (p.Source.HasThis && IsStruct(m.ContainingType))
+            if (p.Source.HasThis && m.ContainingType.IsValueType)
             {
                 foreach (var fact in ValueFacts("this", m.ContainingType, null, cx))
                 {

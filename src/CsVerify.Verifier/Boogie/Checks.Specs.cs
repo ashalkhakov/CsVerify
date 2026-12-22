@@ -114,16 +114,20 @@ namespace CsVerify.Verifier.Boogie
             return given;
         }
 
-        private MExpr StubApp(IMethodSymbol callee, MExpr receiver, MExpr[] args) =>
-            new MFnApp
+        private MExpr StubApp(KFnCall call, MExpr receiver, MExpr[] args)
+        {
+            var callee = call.Callee;
+            return new MFnApp
             {
                 Callee = callee,
                 Function = StubName(callee),
                 Plain = true,
+                // (a generic one without a receiver: its type arguments first)
                 // (one of the state: the state first)
-                Args = (ReadsState(callee) ? new MExpr[] { new MOp("$state") } : new MExpr[0])
+                Args = call.TypeTags.Select(t => Spec(t, out _)).Concat(ReadsState(callee) ? new MExpr[] { new MOp("$state") } : new MExpr[0])
                     .Concat(StubModels(callee, _program.ContractOf(callee)).Select(m => (MExpr)new MVar(m.Name))).Concat(receiver == null ? args : new[] { receiver }.Concat(args)).ToArray(),
             };
+        }
 
         /// <summary>The models a collection's [Pure] member is a function of (its version aside); none for a string's or a static stub's.</summary>
         public static List<HeapMap> StubModels(IMethodSymbol callee, Contract contract)
@@ -138,7 +142,7 @@ namespace CsVerify.Verifier.Boogie
             if (contract != null)
             {
                 foreach (var m in contract.Requires.Concat(contract.Ensures.Select(e => e.Expr)).Where(x => x != null).SelectMany(x => Microsoft.CodeAnalysis.Operations.OperationExtensions.DescendantsAndSelf(x)).OfType<Microsoft.CodeAnalysis.Operations.IInvocationOperation>()
-                             .Where(i => SpecSymbols.IsModel(i.TargetMethod.OriginalDefinition) && i.TargetMethod.IsStatic && i.Arguments.Length >= 1 && (!IsCollection(callee.ContainingType) || ModelOf(i.TargetMethod.Name, (INamedTypeSymbol)callee.ContainingType) == null))
+                             .Where(i => SpecSymbols.IsModel(i.TargetMethod.OriginalDefinition) && i.TargetMethod.IsStatic && i.Arguments.Length >= 1 && !i.TargetMethod.Parameters[0].Type.IsValueType && (!IsCollection(callee.ContainingType) || ModelOf(i.TargetMethod.Name, (INamedTypeSymbol)callee.ContainingType) == null))
                              .Select(i => UserModel(i.TargetMethod.OriginalDefinition)).OrderBy(x => x.Name, System.StringComparer.Ordinal))
                 {
                     if (!models.Any(x => x.Name == m.Name))
@@ -375,7 +379,10 @@ namespace CsVerify.Verifier.Boogie
                     if (st.Receiver != null)
                     {
                         receiver = Spec(st.Receiver, wf, guard);
-                        AddWellDefinedness(NotNull(receiver), wf, guard);
+                        if (!st.Callee.ContainingType.IsValueType)
+                        {
+                            AddWellDefinedness(NotNull(receiver), wf, guard);
+                        }
                     }
                     var args = st.Args.Select(a => Spec(a, wf, guard)).ToArray();
                     var given = StubGiven(st.Callee, receiver, args);
@@ -387,7 +394,7 @@ namespace CsVerify.Verifier.Boogie
                     _facts.Clear();
                     _facts.AddRange(saved);
                     _p.AddStub(st.Callee);
-                    return StubApp(st.Callee, receiver, args);
+                    return StubApp(st, receiver, args);
                 }
                 case KAcc acc:
                 {

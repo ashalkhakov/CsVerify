@@ -31,16 +31,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 foreach (var id in fn.DescendantNodes().OfType<IdentifierNameSyntax>())
                 {
-                    SyntaxNode e = id;
-                    while (e.Parent is ParenthesizedExpressionSyntax)
-                    {
-                        e = e.Parent;
-                    }
-                    // (++x, --x, x++, x--: not -x, !x, x!)
-                    bool written = e.Parent is AssignmentExpressionSyntax a && a.Left == e ||
-                                   e.Parent is PrefixUnaryExpressionSyntax pre && pre.Kind() is Microsoft.CodeAnalysis.CSharp.SyntaxKind.PreIncrementExpression or Microsoft.CodeAnalysis.CSharp.SyntaxKind.PreDecrementExpression ||
-                                   e.Parent is PostfixUnaryExpressionSyntax pu && !pu.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.SuppressNullableWarningExpression) ||
-                                   e.Parent is ArgumentSyntax arg && !arg.RefKindKeyword.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.None);
+                    bool written = WrittenAt(id, KernelTypes.Compilation.ModelOf(id.SyntaxTree));
                     if (written && SymbolAt(id).Symbol is ISymbol s && s is ILocalSymbol or IParameterSymbol { RefKind: RefKind.None } &&
                         SymbolEqualityComparer.Default.Equals(s.ContainingSymbol, s is IParameterSymbol ? _m : s.ContainingSymbol) &&
                         !fn.Span.Contains(s.DeclaringSyntaxReferences.FirstOrDefault()?.Span ?? default))
@@ -497,7 +488,7 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>A local or parameter assigned nowhere after its declaration (nor passed by ref or out).</summary>
         private bool NeverWritten(ISymbol s) => NeverWrittenIn(s.ContainingSymbol?.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(), s);
 
-        /// <summary>Assigned nowhere in this code (nor passed by ref or out).</summary>
+        /// <summary>Assigned nowhere in this code (nor passed by ref or out), whole or a struct's member of it.</summary>
         private static bool NeverWrittenIn(SyntaxNode owner, ISymbol s)
         {
             if (owner == null)
@@ -511,25 +502,55 @@ namespace CsVerify.Verifier.Boogie
                 {
                     continue;
                 }
-                SyntaxNode e = id;
-                while (e.Parent is ParenthesizedExpressionSyntax)
-                {
-                    e = e.Parent;
-                }
-                if (e.Parent is AssignmentExpressionSyntax a && a.Left == e)
-                {
-                    return false;
-                }
-                if (e.Parent is PrefixUnaryExpressionSyntax || e.Parent is PostfixUnaryExpressionSyntax pu && !pu.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.SuppressNullableWarningExpression))
-                {
-                    return false;
-                }
-                if (e.Parent is ArgumentSyntax arg && !arg.RefKindKeyword.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.None))
+                if (WrittenAt(id, model))
                 {
                     return false;
                 }
             }
             return true;
+        }
+
+        /// <summary>
+        /// Is a variable written where it is named: assigned (in a deconstruction too), counted up or down, given by ref or
+        /// out; and a struct's, where a member of it is, or a method of it that writes this is called?
+        /// </summary>
+        private static bool WrittenAt(IdentifierNameSyntax id, SemanticModel model)
+        {
+            SyntaxNode e = id;
+            while (true)
+            {
+                if (e.Parent is ParenthesizedExpressionSyntax)
+                {
+                    e = e.Parent;
+                }
+                else if (e.Parent is MemberAccessExpressionSyntax part && part.Expression == e && model.GetTypeInfo(e).Type is { IsValueType: true })
+                {
+                    if (model.GetSymbolInfo(part).Symbol is IMethodSymbol called && WritesStructThis(called))
+                    {
+                        return true;
+                    }
+                    e = part;
+                }
+                // (a struct's indexer; not a span's, whose cells are elsewhere)
+                else if (e.Parent is ElementAccessExpressionSyntax cell && cell.Expression == e && model.GetTypeInfo(e).Type is { IsValueType: true, IsRefLikeType: false })
+                {
+                    e = cell;
+                }
+                // ((x, y) = ..., at any depth)
+                else if (e.Parent is ArgumentSyntax { Parent: TupleExpressionSyntax tuple })
+                {
+                    e = tuple;
+                }
+                else
+                {
+                    break;
+                }
+            }
+            return e.Parent is AssignmentExpressionSyntax a && a.Left == e ||
+                   // (++x, --x, &x, x++, x--: not -x, !x, x!)
+                   e.Parent is PrefixUnaryExpressionSyntax pre && pre.Kind() is Microsoft.CodeAnalysis.CSharp.SyntaxKind.PreIncrementExpression or Microsoft.CodeAnalysis.CSharp.SyntaxKind.PreDecrementExpression or Microsoft.CodeAnalysis.CSharp.SyntaxKind.AddressOfExpression ||
+                   e.Parent is PostfixUnaryExpressionSyntax pu && !pu.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.SuppressNullableWarningExpression) ||
+                   e.Parent is ArgumentSyntax arg && !arg.RefKindKeyword.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.None);
         }
 
         /// <summary>A lambda that writes no field, array cell or captured variable, makes no object and calls only what's [Pure].</summary>

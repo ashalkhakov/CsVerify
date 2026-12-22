@@ -371,7 +371,7 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>Values: integers and bools, floats, structs, tuples, int?, data types, values the kernel knows only by equality.</summary>
         private static bool IsValueType(ITypeSymbol t) =>
-            Scalar(t) || IsFloating(t) || IsDecimal(t) || IsStruct(t) || IsTuple(t) || IsNullableValue(t) || IsData(t) || IsOpaqueValue(t) || IsGenericParameter(t);
+            Scalar(t) || IsFloating(t) || IsDecimal(t) || IsStruct(t) || IsTuple(t) || IsNullableValue(t) || IsData(t) || IsOpaqueValue(t) || IsLibraryStruct(t) || IsGenericParameter(t);
 
         /// <summary>Objects: arrays (and spans of them), classes and interfaces of the program's, object, strings, exceptions, delegates.</summary>
         private static bool IsObjectType(ITypeSymbol t) =>
@@ -406,6 +406,11 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         public static bool WritesStructThis(IMethodSymbol m)
         {
+            // (a library's: where its stub takes @this by ref)
+            if (!m.IsStatic && m.MethodKind != MethodKind.Constructor && IsLibraryStruct(m.ContainingType))
+            {
+                return StubOf?.Invoke(m) is { Parameters: { Length: > 0 } given } && given[0] is { Name: "this", RefKind: RefKind.Ref };
+            }
             m = m.OriginalDefinition;
             if (m.IsStatic || m.IsReadOnly || !(m.MethodKind is MethodKind.Ordinary or MethodKind.PropertySet) || !IsStruct(m.ContainingType) || Compilation == null)
             {
@@ -1011,12 +1016,27 @@ namespace CsVerify.Verifier.Boogie
             t is INamedTypeSymbol { TypeKind: TypeKind.Class } n && n.DeclaringSyntaxReferences.Length == 0 && n.SpecialType == SpecialType.None &&
             n.ContainingNamespace?.ToDisplayString() is string ns && ns != SpecSymbols.Namespace && !ns.StartsWith("CsVerify") && !ModeledOtherwise(n);
 
+        /// <summary>The stub that gives a library's member its contract, and whether a library's struct has a stub class (ContractStubs').</summary>
+        [System.ThreadStatic] public static System.Func<IMethodSymbol, IMethodSymbol> StubOf;
+        [System.ThreadStatic] public static System.Func<INamedTypeSymbol, bool> StubbedStruct;
+
+        /// <summary>
+        /// A struct of a library's that the program has a stub class for: a value of which the kernel knows what the stubs
+        /// say. Its members are the library's, whose stubs are functions of the value (its models), of it and the state
+        /// (a [Pure] member, as it may hold an object's reference), or calls, which give a new value where @this is by ref.
+        /// </summary>
+        public static bool IsLibraryStruct(ITypeSymbol t) =>
+            t is INamedTypeSymbol { TypeKind: TypeKind.Struct } n && n.DeclaringSyntaxReferences.Length == 0 && StubbedStruct?.Invoke(n) == true &&
+            !IsOpaqueValue(n) && !IsToken(n) && !IsPair(n) && !IsMemValue(n) && !IsGivenTask(n) && !IsCollection(n) && n.ContainingNamespace?.ToDisplayString().StartsWith("CsVerify") != true &&
+            n.OriginalDefinition.TypeParameters.Zip(n.TypeArguments).All(x => Instantiates(x.First, x.Second) || IsQuiet(x.Second));
+
         /// <summary>
         /// The constructor of a library object, called for the object it makes by its stub's contract: a procedure that
-        /// gives a new object, as a collection's constructor is (and not one run on an object made before it).
+        /// gives a new object, as a collection's constructor is (and not one run on an object made before it). A
+        /// library struct's likewise, but that what it gives is a value, not new.
         /// </summary>
         public static bool MakesLibraryObject(IMethodSymbol m) =>
-            m.MethodKind == MethodKind.Constructor && !m.IsStatic && m.DeclaringSyntaxReferences.Length == 0 && IsLibraryObject(m.ContainingType);
+            m.MethodKind == MethodKind.Constructor && !m.IsStatic && m.DeclaringSyntaxReferences.Length == 0 && (IsLibraryObject(m.ContainingType) || IsLibraryStruct(m.ContainingType));
 
         /// <summary>
         /// A library's interface, not generic, the kernel has no model of (IServiceProvider, an interface of a referenced
@@ -1044,14 +1064,103 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         public static bool ReadsState(IMethodSymbol m) =>
             m != null && !m.IsStatic && !m.IsGenericMethod && m.DeclaringSyntaxReferences.Length == 0 && m.MethodKind is MethodKind.Ordinary or MethodKind.PropertyGet &&
-            m.ContainingType is INamedTypeSymbol t && (t.TypeKind == TypeKind.Interface && t.DeclaringSyntaxReferences.Length == 0 || IsLibraryObject(t)) &&
+            m.ContainingType is INamedTypeSymbol t && (t.TypeKind == TypeKind.Interface && t.DeclaringSyntaxReferences.Length == 0 || IsLibraryObject(t) || IsLibraryStruct(t)) &&
             !IfcReads(m.AssociatedSymbol as IPropertySymbol);
 
         /// <summary>
         /// A library member that is one procedure or function per construction of its type (not one for all its type's
         /// arguments): a collection's, and one that reads the state, whose contract names that type's state functions.
         /// </summary>
-        public static bool PerConstruction(IMethodSymbol m) => IsCollection(m.ContainingType) || ReadsState(m);
+        public static bool PerConstruction(IMethodSymbol m) => IsCollection(m.ContainingType) || ReadsState(m) || IsQuiet(m);
+
+        /// <summary>
+        /// A library's member with type parameters, its class's or its own (Lazy&lt;T&gt;'s Value, Volatile.Read&lt;T&gt;):
+        /// one procedure for all their arguments, their values boxes, as a generic member of the program's is. Not an
+        /// interface's, one object of which may implement it for several arguments, each its own way.
+        /// </summary>
+        public static bool IsGenericLibraryMember(IMethodSymbol m) =>
+            m != null && m.DeclaringSyntaxReferences.Length == 0 &&
+            (m.IsGenericMethod || m.ContainingType is INamedTypeSymbol { IsGenericType: true, TypeKind: not TypeKind.Interface } t && !IsCollection(t));
+
+        /// <summary>
+        /// Type parameters whose values run no code of the program's (an int's, a string's): they stand for the type
+        /// arguments of a generic library member called with such ones (Quiet).
+        /// </summary>
+        private static readonly INamedTypeSymbol QuietParameters = Microsoft.CodeAnalysis.CSharp.CSharpCompilation.Create("CsVerify.Quiet", new[]
+        {
+            Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText("class Quiet<" + string.Join(", ", Enumerable.Range(0, 16).Select(k => "Quiet" + k)) + "> { }"),
+        }).GetTypeByMetadataName("Quiet`16");
+
+        /// <summary>Is a type parameter one of those that stand for types which run no code of the program's?</summary>
+        public static bool IsQuiet(ITypeSymbol t) => t is ITypeParameterSymbol p && SymbolEqualityComparer.Default.Equals(p.ContainingSymbol, QuietParameters);
+
+        /// <summary>Is a member a generic library one, of the parameters that stand for types which run no code of the program's?</summary>
+        public static bool IsQuiet(IMethodSymbol m) => m.TypeArguments.Any(IsQuiet) || m.ContainingType?.TypeArguments.Any(IsQuiet) == true;
+
+        /// <summary>
+        /// A generic library member as called here, where what it is given runs no code of the program's: the member of
+        /// the parameters that stand for such types, a procedure of its own, which may change only what its stub says
+        /// (the definition's, whose T may be anything, may change anything). Null where it isn't so, or isn't known.
+        /// </summary>
+        public static IMethodSymbol Quiet(IMethodSymbol m)
+        {
+            var definition = m.OriginalDefinition;
+            var type = definition.ContainingType;
+            if (RunsUserCode == null || MayWriteHeap == null || RunsUserCode(m) || type.ContainingType is { IsGenericType: true } || TypeParametersOf(m).Length > 16 || !TypeParametersOf(m).All(IsTypeParameter))
+            {
+                return null;
+            }
+            var of = type.TypeParameters.Length == 0 ? type : type.Construct(QuietParameters.TypeParameters.Take(type.TypeParameters.Length).ToArray<ITypeSymbol>());
+            var quiet = of.GetMembers(m.Name).OfType<IMethodSymbol>().First(x => SymbolEqualityComparer.Default.Equals(x.OriginalDefinition, definition));
+            if (definition.TypeParameters.Length > 0)
+            {
+                quiet = quiet.Construct(QuietParameters.TypeParameters.Skip(type.TypeParameters.Length).Take(definition.TypeParameters.Length).ToArray<ITypeSymbol>());
+            }
+            return MayWriteHeap(m) == MayWriteHeap(quiet) && !RunsUserCode(quiet) ? quiet : null;
+        }
+
+        /// <summary>
+        /// A state function of a generic library class's object, as one function for all its type's arguments whose values
+        /// box (the object, which it is given, is of one of them); of any other argument (a double), one of its own.
+        /// </summary>
+        public static IMethodSymbol OfAnyArguments(IMethodSymbol m)
+        {
+            if (!(m.ContainingType is INamedTypeSymbol { IsGenericType: true, TypeKind: not TypeKind.Interface } t) || !(IsLibraryObject(t) || IsLibraryStruct(t)))
+            {
+                return m;
+            }
+            var definition = t.OriginalDefinition;
+            var args = definition.TypeParameters.Zip(t.TypeArguments, (p, a) => Instantiates(p, a) || IsQuiet(a) ? p : a).ToArray();
+            return args.All(a => a is ITypeParameterSymbol p && SymbolEqualityComparer.Default.Equals(p.ContainingSymbol, definition))
+                ? m.OriginalDefinition
+                : definition.Construct(args).GetMembers(m.Name).OfType<IMethodSymbol>().First(x => SymbolEqualityComparer.Default.Equals(x.OriginalDefinition, m.OriginalDefinition));
+        }
+
+        /// <summary>Does a type have a type parameter in it (List&lt;T&gt;, T[], (T, int))?</summary>
+        public static bool HasTypeParameter(ITypeSymbol t) =>
+            t switch
+            {
+                ITypeParameterSymbol => true,
+                IArrayTypeSymbol a => HasTypeParameter(a.ElementType),
+                INamedTypeSymbol n => n.TypeArguments.Any(HasTypeParameter) || HasTypeParameter(n.ContainingType),
+                _ => false,
+            };
+
+        /// <summary>
+        /// The type arguments a generic library function without a receiver is called with, an integer each, which it is a
+        /// function of too: a Has&lt;int&gt;() says nothing of a Has&lt;string&gt;(). Of closed types alone: in generic code, a
+        /// type parameter's is not known (NotTranslated).
+        /// </summary>
+        public static KExpr[] TypeTags(IMethodSymbol m) =>
+            TypeParametersOf(m).Length == 0 || !m.IsStatic ? new KExpr[0]
+            : (m.ContainingType.TypeArguments.Concat(m.TypeArguments)).Select(a => HasTypeParameter(a)
+                ? throw new NotTranslated($"a call of '{m.Name}', a [Pure] generic member of a library's, with a type parameter ({a.ToDisplayString()}) as its type argument")
+                : Number(new BigInteger(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(
+                    a.WithNullableAnnotation(NullableAnnotation.NotAnnotated).ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) + "," + a.ContainingAssembly?.Name)).Take(15).Append((byte)0).ToArray()))).ToArray();
+
+        /// <summary>A static library member's type parameters, its class's and its own.</summary>
+        public static ITypeParameterSymbol[] TypeParametersOf(IMethodSymbol m) =>
+            m.OriginalDefinition.ContainingType.TypeParameters.Concat(m.OriginalDefinition.TypeParameters).ToArray();
 
         /// <summary>A collection interface's Count or element: the kernel has a model of these (IfcRead).</summary>
         public static bool IfcReads(IPropertySymbol p) =>
@@ -1476,7 +1585,7 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>A value whose state the kernel has no model of: a library object, a library's interface.</summary>
         public static bool HasHiddenState(ITypeSymbol t) =>
-            t != null && (IsLibraryObject(t) || t.TypeKind == TypeKind.Interface && t.DeclaringSyntaxReferences.Length == 0);
+            t != null && (IsLibraryObject(t) || IsLibraryStruct(t) || t.TypeKind == TypeKind.Interface && t.DeclaringSyntaxReferences.Length == 0);
 
         /// <summary>In a set of maps written: any of a collection's models.</summary>
         public const string AnyModel = "$M.";
@@ -1566,6 +1675,29 @@ namespace CsVerify.Verifier.Boogie
         }
 
         /// <summary>All of a collection's models (what a member that changes it may change).</summary>
+        /// <summary>
+        /// A model with type parameters ([Model] static T Held&lt;T&gt;(this Box&lt;T&gt; b)) that the kernel keeps in one map for
+        /// all their arguments, as boxes where a value is of a type parameter's: they are exactly the arguments of its
+        /// object's type (a class's: an object is of one construction of it), so the object says what they are; and no
+        /// value or argument of it is made of one another way (a Seq&lt;T&gt;, whose values code that knows T keeps as they are).
+        /// </summary>
+        public static bool IsGenericModel(IMethodSymbol m)
+        {
+            var d = m.OriginalDefinition;
+            bool Kept(ITypeSymbol t) => t is ITypeParameterSymbol ? IsGenericParameter(t) : !HasTypeParameter(t);
+            return d.Parameters[0].Type is INamedTypeSymbol { IsGenericType: true, TypeKind: TypeKind.Class or TypeKind.Struct } of && of.TypeArguments.Length == d.TypeParameters.Length &&
+                   of.TypeArguments.All(a => a is ITypeParameterSymbol p && SymbolEqualityComparer.Default.Equals(p.ContainingSymbol, d)) &&
+                   of.TypeArguments.Distinct<ITypeSymbol>(SymbolEqualityComparer.Default).Count() == d.TypeParameters.Length &&
+                   Kept(d.ReturnType) && d.Parameters.Skip(1).All(p => Kept(p.Type)) &&
+                   d.TypeParameters.Zip(m.TypeArguments).All(x => Instantiates(x.First, x.Second));
+        }
+
+        /// <summary>
+        /// A model of a library's struct ([Model] static int X(this Point p)): a function of its value (and its other
+        /// arguments), which no call changes, as a value doesn't.
+        /// </summary>
+        public static string ValueModel(IMethodSymbol m) => "$model." + Ident(m.ContainingType.ToDisplayString() + "." + m.Name + (m.Arity > 0 ? "`" + m.Arity : ""));
+
         /// <summary>A model a stub declares ([Model] static R M(T o, int i, ...)): a map of objects (and its other arguments) to its values.</summary>
         public static HeapMap UserModel(IMethodSymbol m)
         {
@@ -1573,7 +1705,7 @@ namespace CsVerify.Verifier.Boogie
             var kind = Scalar(m.ReturnType) ? NameOf(Sp(m.ReturnType)) : null;
             return Declared(new HeapMap
             {
-                Name = UserModelPrefix + Ident(m.ContainingType.ToDisplayString() + "." + m.Name),
+                Name = UserModelPrefix + Ident(m.ContainingType.ToDisplayString() + "." + m.Name + (m.Arity > 0 ? "`" + m.Arity : "")),
                 Kind = MapKind.Model,
                 Keys = keys,
                 Value = TypeOf(m.ReturnType),
@@ -2006,7 +2138,7 @@ namespace CsVerify.Verifier.Boogie
         public static string TypeOf(ITypeSymbol t) =>
             IsGhost(t) ? TypeOf(GhostOf(t)) : IsTypeParameter(t) ? "Box" : IsObjSet(t) ? "[Ref]bool" : IsMemValue(t) ? "Ref" : IsFloating(t) ? FloatType(t) : IsLinqGroup(t) ? "int" :
             IsSeqValue(t) ? "[int]" + (((INamedTypeSymbol)t).TypeArguments[0].SpecialType == SpecialType.System_Boolean ? "bool" : "int") :
-            IsRef(t) || IsView(t) || IsShare(t) || IsString(t) || IsException(t) || IsDelegate(t) || IsPair(t) || IsData(t) || IsToken(t) || IsGivenTask(t) || IsTuple(t) || IsStruct(t) || IsSpan(t) || IsNullableValue(t) || IsQueryHandle(t) || IsEfTransaction(t) || IsEfFactory(t) || IsSemaphore(t) ? "Ref" : t.SpecialType == SpecialType.System_Boolean ? "bool" :
+            IsRef(t) || IsView(t) || IsShare(t) || IsString(t) || IsException(t) || IsDelegate(t) || IsPair(t) || IsData(t) || IsToken(t) || IsGivenTask(t) || IsTuple(t) || IsStruct(t) || IsLibraryStruct(t) || IsSpan(t) || IsNullableValue(t) || IsQueryHandle(t) || IsEfTransaction(t) || IsEfFactory(t) || IsSemaphore(t) ? "Ref" : t.SpecialType == SpecialType.System_Boolean ? "bool" :
             // (an object the kernel knows nothing of, a pattern's variable of a class outside the subset: a reference all the same)
             t.TypeKind is TypeKind.Class or TypeKind.Interface && t.IsReferenceType ? "Ref" : "int";
 

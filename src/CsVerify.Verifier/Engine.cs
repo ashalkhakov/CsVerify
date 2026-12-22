@@ -1089,6 +1089,8 @@ namespace CsVerify.Verifier
             Boogie.KernelTypes.Levels = engine.Levels;
             Boogie.KernelTypes.MayWriteHeap = engine.MayWriteHeap;
             Boogie.KernelTypes.QueryOf = engine.Stubs.QueryOf;
+            Boogie.KernelTypes.StubbedStruct = engine.Stubs.IsStubbedStruct;
+            Boogie.KernelTypes.StubOf = engine.Stubs.StubOf;
             Boogie.KernelTypes.AsyncStub = m => m.DeclaringSyntaxReferences.Length == 0 && engine.ContractOf(m) is Contract sc && sc.IsStub && sc.Stub?.IsAsync == true;
             Boogie.KernelTypes.NestedGraphs = new Dictionary<IMethodSymbol, ControlFlowGraph>(SymbolEqualityComparer.Default);
             Boogie.KernelTypes.WritesFieldsAt = engine.Fields.WritesFieldsAt;

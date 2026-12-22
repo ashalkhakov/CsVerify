@@ -298,8 +298,11 @@ namespace CsVerify.Verifier.Boogie
                 {
                     _p.AddModifies(model.Name);
                 }
-                _p.AddModifies("$Alloc");
-                _p.AddAnyWrite("$Alloc");
+                if (!_m.ContainingType.IsValueType)
+                {
+                    _p.AddModifies("$Alloc");
+                    _p.AddAnyWrite("$Alloc");
+                }
                 return _p;
             }
             // (a library member's stub: its contract alone)

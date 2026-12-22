@@ -166,11 +166,11 @@ namespace CsVerify.Verifier
 
         /// <summary>
         /// The [Model] functions a call of a library member may change: all of them (within its Spec.Modifies, if its
-        /// stub has one), except those over strings, which never change. A stub without Spec.Modifies changes none,
+        /// stub has one), except those over strings and structs, whose values never change. A stub without Spec.Modifies changes none,
         /// except a constructor, which sets up the new object's.
         /// </summary>
         private IEnumerable<ISymbol> MutableModels() =>
-            _engine.Models.Where(m => m.Parameters[0].Type.SpecialType != SpecialType.System_String);
+            _engine.Models.Where(m => m.Parameters[0].Type.SpecialType != SpecialType.System_String && !m.Parameters[0].Type.IsValueType);
 
         /// <summary>The model functions of a stub's own type (a list's, for List's stub; none for Array's).</summary>
         private IEnumerable<ISymbol> ModelsOf(INamedTypeSymbol type) =>
@@ -197,7 +197,7 @@ namespace CsVerify.Verifier
             {
                 case null: return false;
                 case IArrayTypeSymbol a: return ReachesModels(a.ElementType);
-                case ITypeParameterSymbol _: return true;
+                case ITypeParameterSymbol p: return !Boogie.KernelTypes.IsQuiet(p);
             }
             if (t.SpecialType == SpecialType.System_String || t.SpecialType == SpecialType.System_Object || t.TypeKind == TypeKind.Interface || t.TypeKind == TypeKind.Delegate)
             {
@@ -914,7 +914,7 @@ namespace CsVerify.Verifier
             {
                 case null: return false;
                 case IArrayTypeSymbol a: return HandsOver(a.ElementType);
-                case ITypeParameterSymbol _: return true;
+                case ITypeParameterSymbol p: return !Boogie.KernelTypes.IsQuiet(p);
             }
             // (a list interface: a library's collection, trusted to run nothing of the program's but its elements'
             // code; or an object of a class of the program's that implements it)

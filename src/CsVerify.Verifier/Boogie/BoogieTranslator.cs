@@ -994,7 +994,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 foreach (var frame in p.Blocks.SelectMany(b => b.Stmts).OfType<MCallFrame>().Where(f => !f.After))
                 {
-                    frame.AddMaps((writes.TryGetValue(frame.Callee.OriginalDefinition, out var w) ? w : new HashSet<string>())
+                    frame.AddMaps((writes.TryGetValue(frame.Callee, out var w) || writes.TryGetValue(frame.Callee.OriginalDefinition, out w) ? w : new HashSet<string>())
                         .Where(_printer.OwnedMaps.Contains).OrderBy(x => x, StringComparer.Ordinal));
                     p.Source.AddLocal(KLocal.Of($"s{frame.Id}$perm", "[Ref]bool"));
                     p.Source.AddLocal(KLocal.Of($"s{frame.Id}$pinst", "[Inst]int"));
