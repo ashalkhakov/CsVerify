@@ -167,8 +167,8 @@ This repository's workflows, in [`.github/workflows`](../.github/workflows):
   packs `CsVerify` and `dotnet-csverify`, runs `e2e.sh` on those packages, creates the GitHub release with them,
   and pushes them to nuget.org: those two only (the packages `e2e.sh` makes for its own checks stay in its temporary
   folder). It packs the [VS Code extension](vscode.md) of the same version too, attached to the GitHub release,
-  and publishes it to the Visual Studio Marketplace by trusted publishing (the publisher's policy names this
-  repository and `release.yml`; no token is kept).
+  and a job of its own, in the `production` environment, publishes it to the Visual Studio Marketplace by trusted
+  publishing (the publisher's policy names this repository, `release.yml` and that environment; no token is kept).
 
 To release, push a tag:
 

@@ -87,10 +87,8 @@ jobs:
         if: env.NUGET_USER != ''
         run: dotnet nuget push $PACKAGES --api-key "${{ steps.nuget-login.outputs.NUGET_API_KEY }}" --source https://api.nuget.org/v3/index.json --skip-duplicate
 
-      # the VS Code extension of the same version (docs/vscode.md), attached to the GitHub release, and published to the
-      # Visual Studio Marketplace by trusted publishing: the publisher ashalkhakov's policy names this repository and
-      # this workflow, and vsce exchanges the job's OIDC token (id-token: write, above) for a short-lived credential.
-      # (After the packages: it holds none of them back)
+      # the VS Code extension of the same version (docs/vscode.md), attached to the GitHub release. (After the packages:
+      # it holds none of them back)
       - uses: actions/setup-node@v5
         with:
           node-version: 22
@@ -102,6 +100,22 @@ jobs:
           npm run compile
           npm run package
           gh release upload "$TAG" "csverify-$VERSION.vsix" --clobber
-      - name: Publish the VS Code extension to the Marketplace
-        working-directory: editors/vscode
-        run: npx vsce publish --oidc --packagePath "csverify-$VERSION.vsix" --skip-duplicate
+
+  # the extension published to the Visual Studio Marketplace by trusted publishing: the publisher ashalkhakov's policy
+  # names this repository, this workflow and the production environment, and vsce exchanges the job's OIDC token
+  # (id-token: write, above) for a credential of 15 minutes. A job of its own, so that only it runs in the environment
+  marketplace:
+    needs: release
+    runs-on: ubuntu-latest
+    environment: production
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: The release's extension
+        run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "csverify-${TAG#v}.vsix"
+      - name: Publish it
+        run: npx --yes @vscode/vsce@4 publish --oidc --packagePath "csverify-${TAG#v}.vsix" --skip-duplicate
