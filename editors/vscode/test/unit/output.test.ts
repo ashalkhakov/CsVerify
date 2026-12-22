@@ -80,14 +80,16 @@ test('the build is the project\'s, with the verifier on and its extra arguments 
 });
 
 test('a reported file, spelled as the workspace folder is: its 8.3 names, its case', () => {
-    // (a pretend disk: the folder was opened by its short name, the build printed the long one)
-    const longOf = (p: string) => p.replace('/Users/RUNNER~1/', '/Users/runneradmin/').replace('/temp/', '/Temp/');
-    const folder = '/Users/RUNNER~1/AppData/Local/temp/ws';
-    const reported = '/Users/runneradmin/AppData/Local/Temp/ws/App/Calls.cs';
-    const mapped = inWorkspace(reported, [folder], longOf);
-    assert.equal(mapped, path.join(folder, 'App/Calls.cs'));
-    // (outside the folders: its real path)
-    assert.equal(inWorkspace('/Users/RUNNER~1/elsewhere/A.cs', [folder], longOf), '/Users/runneradmin/elsewhere/A.cs');
-    // (the folder's own file)
-    assert.equal(inWorkspace(reported.replace('/App/Calls.cs', ''), [folder], longOf), folder);
+    // (a pretend disk: the folder was opened by its short name, the build printed the long one; with the system's own
+    // separators, as VS Code and MSBuild give them)
+    const native = path.normalize;
+    const longOf = (p: string) => p.replace('RUNNER~1', 'runneradmin').replace(native('/temp/'), native('/Temp/'));
+    const folder = native('/Users/RUNNER~1/AppData/Local/temp/ws');
+    const root = native('/Users/runneradmin/AppData/Local/Temp/ws');
+    assert.equal(inWorkspace(path.join(root, 'App', 'Calls.cs'), [folder], longOf), path.join(folder, 'App', 'Calls.cs'));
+    // (outside the folders: its real path; a folder whose name only starts the same is outside)
+    assert.equal(inWorkspace(native('/Users/RUNNER~1/elsewhere/A.cs'), [folder], longOf), native('/Users/runneradmin/elsewhere/A.cs'));
+    assert.equal(inWorkspace(path.join(root + '2', 'A.cs'), [folder], longOf), path.join(root + '2', 'A.cs'));
+    // (the folder itself)
+    assert.equal(inWorkspace(root, [folder], longOf), folder);
 });
