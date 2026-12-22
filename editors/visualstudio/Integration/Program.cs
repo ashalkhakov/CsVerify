@@ -241,7 +241,8 @@ void Install()
     // (3010: Windows is to be restarted)
     if (!ended || p.ExitCode is not (0 or 3010))
         throw new Exception($"the Visual Studio Installer: {(ended ? $"exit code {p.ExitCode}" : "doesn't end")}");
-    string[] places = Directory.GetFiles(Path.Combine(ide, "Extensions"), "CsVerify*.dll", SearchOption.AllDirectories);
+    string[] places = Directory.Exists(Path.Combine(ide, "VSExtensions"))
+        ? Directory.GetFiles(Path.Combine(ide, "VSExtensions"), "CsVerify.VisualStudio.dll", SearchOption.AllDirectories) : [];
     if (places.Length == 0)
         throw new Exception("the Visual Studio Installer ended, and the extension isn't in Visual Studio's folder");
     Log($"the extension is installed in {Path.GetDirectoryName(places[0])}");
