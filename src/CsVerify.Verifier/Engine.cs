@@ -425,6 +425,11 @@ namespace CsVerify.Verifier
             {
                 return false;
             }
+            // (a member whose library says what it writes; and what the program's own code does where the library runs it)
+            if (c.Header != null && !IsOverridable(key))
+            {
+                return c.Header.WritesArrays || Fields.RunsUserCode(key);
+            }
             // (a stub whose frame names an array it isn't handed, @this.Buffer(): that one too)
             if (c.IsStub && c.Modifies != null && c.Modifies.DescendantsAndSelf().Any(o => StaticChecks.IsWritableSequence(o.Type)))
             {
@@ -798,7 +803,7 @@ namespace CsVerify.Verifier
             // a member without sources, specified by a stub
             if (key.DeclaringSyntaxReferences.Length == 0 && StubOrInherited(key) is IMethodSymbol stub)
             {
-                return _contracts[key] = Contract.ReadStub(key, stub, _compilation);
+                return _contracts[key] = WithHeader(Contract.ReadStub(key, stub, _compilation));
             }
             // a contract class's member, named in its own specifications, stands for the member it specifies
             if (SpecSymbols.ContractClassTarget(key.ContainingType) != null && SpecifiedMember(key) is IMethodSymbol target)
@@ -828,8 +833,52 @@ namespace CsVerify.Verifier
             {
                 c.Default = key.MethodKind is MethodKind.PropertySet or MethodKind.EventAdd or MethodKind.EventRemove ? FrameDefault.Self : FrameDefault.Nothing;
             }
+            return WithHeader(c);
+        }
+
+        /// <summary>A library's member's contract, with the header its library's spec assembly gives it: its default frame is the one the library was verified with.</summary>
+        private Contract WithHeader(Contract c)
+        {
+            c.Header = Stubs.HeaderOf(c.Method);
+            if (c.Header != null && c.Modifies == null)
+            {
+                c.Default = c.Header.Frame switch
+                {
+                    "Nothing" => FrameDefault.Nothing,
+                    "Self" => FrameDefault.Self,
+                    _ => FrameDefault.Inferred,
+                };
+            }
             return c;
         }
+
+        /// <summary>
+        /// The program's classes of which a contract that callers rely on isn't proved: one that implements a library's
+        /// member, or overrides it, where the library's spec assembly can't say all that the library assumes of one; and
+        /// one that has a library's class implement an interface it doesn't know, whose code nobody holds to it.
+        /// </summary>
+        internal IEnumerable<(INamedTypeSymbol type, IMethodSymbol member, string why)> UnkeptContracts() =>
+            (from x in Implementations().Select(x => (x.type, x.member))
+                 .Concat(SourceTypes.SelectMany(t => t.GetMembers().OfType<IMethodSymbol>().Where(m => m.OverriddenMethod != null).Select(m => (type: t, member: m.OverriddenMethod))))
+             let why = Stubs.HeaderOf(x.member)?.UnsaidToImplementers
+             where why != null
+             select (x.type, x.member, why))
+            .Concat(from x in Implementations()
+                    where x.code.OriginalDefinition.DeclaringSyntaxReferences.Length == 0 && !x.code.IsImplicitlyDeclared &&
+                          x.type.BaseType?.AllInterfaces.Contains(x.member.ContainingType, SymbolEqualityComparer.Default) != true && Promises(x.member, x.code)
+                    select (x.type, x.member, $"{x.code.ContainingType.Name}.{x.code.AssociatedSymbol?.Name ?? x.code.Name}, which implements it, is a library's (write the member in {x.type.Name}, and call it there)"));
+
+        /// <summary>Does an interface's member promise more of what implements it than is known of a library's member?</summary>
+        private bool Promises(IMethodSymbol member, IMethodSymbol code)
+        {
+            var c = ContractOf(member.OriginalDefinition);
+            return (c.HasSource || c.Header != null || member.OriginalDefinition.DeclaringSyntaxReferences.Length > 0) &&
+                (c.Ensures.Count > 0 || c.ThrowEnsures.Count > 0 || ContractOf(code.OriginalDefinition).Requires.Count > 0 ||
+                 MayWriteHeap(code.OriginalDefinition) || Fields.WritesOf(code.OriginalDefinition) is not ({ Count: 0 }, false));
+        }
+
+        /// <summary>Does the spec assembly of its library give a member's header?</summary>
+        internal bool HasHeader(IMethodSymbol m) => m != null && Stubs.HeaderOf(m) != null;
 
         /// <summary>Is the member, and each it overrides, the program's own? A library's member has the contract its stub gives it.</summary>
         private static bool SeenWhole(Contract c) => c.Method.DeclaringSyntaxReferences.Length > 0 && c.Bases.All(SeenWhole);
@@ -945,17 +994,29 @@ namespace CsVerify.Verifier
             {
                 yield return m.OverriddenMethod.OriginalDefinition;
             }
-            foreach (var iface in m.ContainingType.AllInterfaces)
+            foreach (var im in Implemented[m.OriginalDefinition])
             {
-                foreach (var im in iface.GetMembers().OfType<IMethodSymbol>())
-                {
-                    if (SymbolEqualityComparer.Default.Equals(m.ContainingType.FindImplementationForInterfaceMember(im)?.OriginalDefinition, m))
-                    {
-                        yield return im.OriginalDefinition;
-                    }
-                }
+                yield return im;
             }
         }
+
+        private ILookup<IMethodSymbol, IMethodSymbol> _implemented;
+
+        /// <summary>
+        /// The interface members each method implements, in its own class or in one that inherits it and declares the
+        /// interface: a call through the interface runs it either way, so it keeps the interface's contract either way.
+        /// </summary>
+        private ILookup<IMethodSymbol, IMethodSymbol> Implemented => _implemented ??= Implementations()
+            .Select(x => (code: x.code.OriginalDefinition, member: x.member.OriginalDefinition)).Distinct()
+            .ToLookup(x => x.code, x => x.member, (IEqualityComparer<IMethodSymbol>)SymbolEqualityComparer.Default);
+
+        private IEnumerable<(INamedTypeSymbol type, IMethodSymbol member, IMethodSymbol code)> Implementations() =>
+            from type in SourceTypes.Distinct<INamedTypeSymbol>(SymbolEqualityComparer.Default)
+            where type.TypeKind is TypeKind.Class or TypeKind.Struct && SpecSymbols.ContractClassTarget(type) == null
+            from member in type.AllInterfaces.SelectMany(i => i.GetMembers().OfType<IMethodSymbol>())
+            let code = type.FindImplementationForInterfaceMember(member) as IMethodSymbol
+            where code != null
+            select (type, member, code);
 
         /// <summary>
         /// For the Boogie engine, which doesn't check races yet: the method doesn't run alongside other code, and reads
@@ -1061,6 +1122,7 @@ namespace CsVerify.Verifier
             Boogie.KernelTypes.Started = engine.StartedDelegates;
             Boogie.KernelTypes.Levels = engine.Levels;
             Boogie.KernelTypes.MayWriteHeap = engine.MayWriteHeap;
+            Boogie.KernelTypes.CallsOf = engine.Fields.Calls;
             Boogie.KernelTypes.ChangesNothing = engine.Fields.ChangesNothing;
             Boogie.KernelTypes.QueryOf = engine.Stubs.QueryOf;
             Boogie.KernelTypes.StubbedStruct = engine.Stubs.IsStubbedStruct;
@@ -1082,6 +1144,7 @@ namespace CsVerify.Verifier
             Boogie.KernelTypes.TreeModel = engine.ModelOf;
             Boogie.KernelTypes.StringOfWrites = engine.Fields.StringOfWrites;
             Boogie.KernelTypes.HandsOver = engine.Fields.HandsOver;
+            Boogie.KernelTypes.LibraryRuns = engine.Fields.LibraryObjectRuns;
             Boogie.KernelTypes.FieldEffectsOf = m =>
             {
                 var (f, all) = engine.Fields.WritesOf(m);
@@ -1510,6 +1573,11 @@ namespace CsVerify.Verifier
             }
             result.AddAssumptions(result.Methods.SelectMany(mr => mr.Assumptions));
             result.Lap("the rest", clock);
+            foreach (var (type, member, why) in engine.UnkeptContracts())
+            {
+                result.AddAnalyzerError(new VerificationDiagnostic("CSV1018", true,
+                    $"{type.Name} can't be held to the contract of {member.ContainingType.Name}.{member.AssociatedSymbol?.Name ?? member.Name}, which its library's proofs assume of every implementation: {why}", type.Locations[0].GetLineSpan()));
+            }
             AddAnalyzerErrors(compilation, userTrees, declarations, result, options);
             result.Lap("analyzers", clock);
             return result;

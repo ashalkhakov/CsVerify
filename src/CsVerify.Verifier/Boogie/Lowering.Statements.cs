@@ -1346,7 +1346,7 @@ namespace CsVerify.Verifier.Boogie
                 // changes isn't the program's, so nothing known changes; reading it back is a library's read, not known)
                 case IPropertyReferenceOperation lps when lps.Property.DeclaringSyntaxReferences.Length == 0 && lps.Property.SetMethod != null && lps.Instance != null &&
                                                          IsLibraryObject(lps.Instance.Type) && !IsCollection(lps.Instance.Type) && InSubset(lps.Instance.Type) &&
-                                                         !(_contractOf?.Invoke(lps.Property.SetMethod) is Contract lpc && lpc.IsStub) && KernelTypes.MayWriteHeap != null && !KernelTypes.MayWriteHeap(lps.Property.SetMethod) &&
+                                                         !(_contractOf?.Invoke(lps.Property.SetMethod) is Contract lpc && (lpc.IsStub || lpc.Header != null)) && KernelTypes.MayWriteHeap != null && !KernelTypes.MayWriteHeap(lps.Property.SetMethod) &&
                                                          lps.Arguments.All(a => InSubset(a.Value.Type)):
                 {
                     var recv = Expr(Unconverted(lps.Instance));

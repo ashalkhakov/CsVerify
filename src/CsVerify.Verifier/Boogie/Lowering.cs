@@ -218,6 +218,7 @@ namespace CsVerify.Verifier.Boogie
                 Captures(_graph);
             }
             RefuseStaticDispatch();
+            RefuseUnsaid();
             // (a data type's member: this is one of its cases, which the program declares)
             if (_p.HasThis && IsData(_m.ContainingType))
             {
@@ -246,7 +247,7 @@ namespace CsVerify.Verifier.Boogie
             }
             else
             {
-                _p.Frame = FrameOf(_contract.Default, _m);
+                _p.Frame = FrameOf(_contract, _contract.Default, _m);
                 _p.FrameIsDefault = _p.Frame != null;
             }
             ContractOf(this, _contract);
@@ -260,7 +261,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 _p.Abstract = true;
                 // (a library's, whose stub has a frame, Stream.Read's: it writes what the effects analysis says, within it)
-                _p.Opaque = _contract.Modifies != null && LibraryStub(_m);
+                _p.Opaque = (_contract.Modifies != null || _contract.Header != null) && LibraryStub(_m);
                 return _p;
             }
             // (a body that doesn't translate: its contract alone, which its callers call)
@@ -304,7 +305,7 @@ namespace CsVerify.Verifier.Boogie
             if (_p.ListCtor && LibraryStub(_m))
             {
                 _p.Abstract = true;
-                _p.Opaque = _contract.Modifies != null;
+                _p.Opaque = _contract.Modifies != null || _contract.Header != null;
                 foreach (var model in _p.Models.Values.Where(x => x.Kind == MapKind.Model && x.Name != HiddenMap).ToList())
                 {
                     _p.AddModifies(model.Name);

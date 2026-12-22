@@ -5,6 +5,34 @@ using Microsoft.CodeAnalysis;
 
 namespace CsVerify.Analyzers
 {
+    /// <summary>A member's header in its library's spec assembly ([SpecHeader]): what the library's proof has it change, and what its stub can't say.</summary>
+    public sealed class MemberHeader
+    {
+        internal MemberHeader(IReadOnlyDictionary<string, TypedConstant> given)
+        {
+            bool Is(string name) => given.TryGetValue(name, out var v) && v.Value is true;
+            string Text(string name) => given.TryGetValue(name, out var v) ? v.Value as string : null;
+            Frame = Text("Frame");
+            Writes = given.TryGetValue("Writes", out var writes) && !writes.IsNull ? writes.Values.Select(v => v.Value as string).ToList() : new List<string>();
+            WritesAnything = Is("WritesAnything");
+            WritesArrays = Is("WritesArrays");
+            WritesHidden = Is("WritesHidden");
+            UnsaidToCallers = Text("UnsaidToCallers");
+            UnsaidToImplementers = Text("UnsaidToImplementers");
+        }
+
+        public string Frame { get; }
+        public IReadOnlyList<string> Writes { get; }
+        public bool WritesAnything { get; }
+        public bool WritesArrays { get; }
+        public bool WritesHidden { get; }
+        public string UnsaidToCallers { get; }
+        public string UnsaidToImplementers { get; }
+
+        /// <summary>May it change something a caller sees?</summary>
+        public bool ChangesState => WritesAnything || WritesArrays || WritesHidden || Writes.Count > 0;
+    }
+
     /// <summary>
     /// The [ContractsFor] stubs of a compilation: which stub method specifies which external member, and the [Model]
     /// functions. Stubs are found in the sources, in the spec assemblies referenced (a library's own contracts) and in the
@@ -109,6 +137,49 @@ namespace CsVerify.Analyzers
             }
             Models = models.OrderBy(m => m.ToDisplayString()).ToList();
             Errors = errors;
+            foreach (var assembly in assemblies.Skip(1))
+            {
+                Headers(assembly);
+            }
+        }
+
+        private readonly Dictionary<(string library, string member), MemberHeader> _headers = new Dictionary<(string, string), MemberHeader>();
+
+        private void Headers(IAssemblySymbol assembly)
+        {
+            var attributes = assembly.GetAttributes().Where(a => a.AttributeClass?.ContainingNamespace?.ToDisplayString() == SpecSymbols.Namespace).ToList();
+            var library = attributes.FirstOrDefault(a => a.AttributeClass.Name == "SpecAssemblyAttribute")?.ConstructorArguments.FirstOrDefault().Value as string;
+            foreach (var a in attributes.Where(a => library != null && a.AttributeClass.Name == "SpecHeaderAttribute"))
+            {
+                if (a.ConstructorArguments.FirstOrDefault().Value is string member)
+                {
+                    _headers[(library, member)] = new MemberHeader(a.NamedArguments.ToDictionary(x => x.Key, x => x.Value));
+                }
+            }
+        }
+
+        /// <summary>
+        /// The library types with an object whose own overrides or interface members may change something, as their
+        /// spec assemblies say: their names, by the documentation comment's ID ("T:Acme.Loud").
+        /// </summary>
+        public IEnumerable<(string library, string type)> TypesThatRun => _headers.Where(h => h.Value.WritesAnything && h.Key.member.StartsWith("T:")).Select(h => h.Key);
+
+        /// <summary>
+        /// The header a library's spec assembly gives a member, if any. One the program wrote a stub for is as that stub says.
+        /// </summary>
+        public MemberHeader HeaderOf(IMethodSymbol member)
+        {
+            if (member == null || _headers.Count == 0)
+            {
+                return null;
+            }
+            member = (member.ReducedFrom ?? member).OriginalDefinition;
+            if (member.DeclaringSyntaxReferences.Length > 0 || member.ContainingAssembly == null || !(member.GetDocumentationCommentId() is string id) ||
+                !_headers.TryGetValue((member.ContainingAssembly.Name, id), out var header))
+            {
+                return null;
+            }
+            return StubOf(member) is IMethodSymbol stub && !SpecSymbols.HasAttribute(stub.ContainingAssembly, "SpecAssemblyAttribute") ? null : header;
         }
 
         /// <summary>From the CsVerify library (as a reference, or as its sources compiled in by the verifier)?</summary>

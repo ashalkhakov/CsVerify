@@ -79,7 +79,7 @@ namespace CsVerify.Verifier.Boogie
             }
             else
             {
-                l._p.Frame = FrameOf(contract.Default, m);
+                l._p.Frame = FrameOf(contract, contract.Default, m);
                 l._p.FrameIsDefault = l._p.Frame != null;
             }
             if ((SpecSymbols.IsPredicate(m) || isFunction(m) && !Engine.IsOverridable(m)) && contract.PureBody != null)
@@ -372,7 +372,7 @@ namespace CsVerify.Verifier.Boogie
             }
             foreach (var (b, frame) in contract.BaseDefaults.Where(x => contract.Modifies != null || x.Frame != contract.Default))
             {
-                l._p.AddBaseFrame((b.Method, FrameOf(frame, l._m)));
+                l._p.AddBaseFrame((b.Method, FrameOf(contract, frame, l._m)));
             }
         }
 
@@ -380,10 +380,11 @@ namespace CsVerify.Verifier.Boogie
         /// The frame of a member that gives no Spec.Modifies, where it isn't the one its code is found to have: no
         /// object, or its own. (An [Owned] class's objects are framed by their views.)
         /// </summary>
-        private static KExpr FrameOf(FrameDefault frame, IMethodSymbol m) =>
+        private static KExpr FrameOf(Contract contract, FrameDefault frame, IMethodSymbol m) =>
             m.ContainingType != null && SpecSymbols.IsOwned(m.ContainingType) ? null
-            // (a library object's constructor, whose stub names no object it changes: the new one's state alone)
-            : MakesLibraryObject(m) ? KLit.NoObjects : frame switch
+            // (a library object's constructor, whose stub names no object it changes: the new one's state alone, unless its
+            // library says that it writes other objects')
+            : MakesLibraryObject(m) ? (contract.Header is { } header && (header.WritesAnything || header.Writes.Count > 0) ? null : KLit.NoObjects) : frame switch
             {
                 FrameDefault.Nothing => KLit.NoObjects,
                 FrameDefault.Self => new KOp("set.of", new KVar("this")),

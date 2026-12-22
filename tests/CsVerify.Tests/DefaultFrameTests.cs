@@ -106,5 +106,28 @@ public class Held : IDisposable { private bool _done; public virtual void Dispos
             Assert.True(r.Errors("Res.Dispose").Length == 0, r.Explain("Res.Dispose"));
             Assert.True(r.Errors("Held.Dispose").Length == 0, r.Explain("Held.Dispose"));
         }
+
+        [Fact]
+        public void AnInheritedImplementation_KeepsTheInterfacesContract()
+        {
+            // (Mine implements ISource by a member of a class that doesn't name it)
+            var r = Harness.Verify(@"
+public interface ISource { int Next(); void Rest(); }
+[ContractClassFor(typeof(ISource))] internal abstract class SourceContract : ISource
+{
+    public int Next() { Spec.Ensures<int>(r => r >= 0); return 0; }
+    public void Rest() { }
+}
+public class Good { public int N; public int Next() { return 1; } public void Rest() { } }
+public class Bad { public int N; public int Next() { return -1; } public void Rest() { N = 5; } }
+public class Alone { public int N; public int Next() { return -1; } public void Rest() { N = 5; } }
+public sealed class GoodSource : Good, ISource { }
+public sealed class BadSource : Bad, ISource { }
+public static class C { static void F(ISource s, Good g) { Spec.Requires(g.N == 1); s.Rest(); var n = s.Next(); Spec.Assert(g.N == 1 && n >= 0); } }");
+            foreach (var m in new[] { "Good.Next", "Good.Rest", "Alone.Next", "Alone.Rest", "C.F" })
+                Assert.True(r.Errors(m).Length == 0, r.Explain(m));
+            Assert.Contains("CSV1002", r.Errors("Bad.Next"));
+            Assert.Contains("CSV1017", r.Errors("Bad.Rest"));
+        }
     }
 }

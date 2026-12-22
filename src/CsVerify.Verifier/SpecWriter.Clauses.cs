@@ -17,6 +17,8 @@ namespace CsVerify.Verifier
         {
             /// <summary>The object <c>this</c> is; null where there is none.</summary>
             public string Self;
+            /// <summary>What the object's fields are, of one being made, which nothing else can be said of (Self is null then).</summary>
+            public Dictionary<ISymbol, string> Fields;
             public Dictionary<IParameterSymbol, string> Parameters;
             /// <summary>The type parameters that stand for others: of a function written out, those its call gives.</summary>
             public Dictionary<ITypeParameterSymbol, ITypeSymbol> Types;
@@ -285,6 +287,15 @@ namespace CsVerify.Verifier
                     }
                     return Parse($"{Type(s.ContainingType)}.{Escape(s.Name)}");
                 }
+                if (_env.Fields != null && receiver is null or ThisExpressionSyntax && _env.Fields.TryGetValue(s.OriginalDefinition, out var made))
+                {
+                    return Parenthesized(made);
+                }
+                // (a computed property of the object being made: its definition, of those fields)
+                if (_env.Fields != null && receiver is null or ThisExpressionSyntax && !IsState(s) && s is IPropertySymbol { GetMethod: { } computed } && _writer.Own(s))
+                {
+                    return Inline(computed.OriginalDefinition, computed, null, new Dictionary<IParameterSymbol, string>(SymbolEqualityComparer.Default), at);
+                }
                 var on = receiver == null ? Self() : (ExpressionSyntax)Visit(receiver);
                 var member = SyntaxFactory.MemberAccessExpression(SyntaxKind.SimpleMemberAccessExpression, Wrapped(on), SyntaxFactory.IdentifierName(Escape(s.Name)));
                 if (!_writer.Own(s))
@@ -301,16 +312,14 @@ namespace CsVerify.Verifier
                     {
                         return member;
                     }
-                    if (!FieldEffects.IsHeapField(s) && !IsStructState(s))
+                    if (!IsState(s))
                     {
                         return Inline(get.OriginalDefinition, get, on.ToString(), new Dictionary<IParameterSymbol, string>(SymbolEqualityComparer.Default), at);
                     }
                 }
                 if (!_writer.Modelled(s))
                 {
-                    throw new Unsayable(_writer._leaky.Contains(s.OriginalDefinition)
-                        ? $"'{at}' is changed by a member that has no contract in the spec assembly and isn't handed the object"
-                        : $"'{at}' is state a stub can't give");
+                    throw new Unsayable($"'{at}' is state a stub can't give");
                 }
                 return Parse($"{_writer.Model(s)}({on})");
             }
@@ -347,7 +356,8 @@ namespace CsVerify.Verifier
                 if (_writer.Own(m))
                 {
                     // (as called: its arguments in the order of its parameters, each given)
-                    if (!Usable(m))
+                    bool ofMade = _env.Fields != null && call.Instance is IInstanceReferenceOperation;
+                    if (ofMade || !Usable(m))
                     {
                         var arguments = new Dictionary<IParameterSymbol, string>(SymbolEqualityComparer.Default);
                         foreach (var a in call.Arguments)
@@ -358,7 +368,7 @@ namespace CsVerify.Verifier
                             }
                             arguments[a.Parameter.OriginalDefinition] = Argument(a);
                         }
-                        var on = m.IsStatic ? null : call.Instance is IInstanceReferenceOperation ? Self().ToString() : Visit(call.Instance.Syntax).ToString();
+                        var on = m.IsStatic || ofMade ? null : call.Instance is IInstanceReferenceOperation ? Self().ToString() : Visit(call.Instance.Syntax).ToString();
                         return Inline(m.OriginalDefinition, m, on, arguments, node);
                     }
                 }
@@ -430,6 +440,7 @@ namespace CsVerify.Verifier
                 var text = _writer.Translate(body, _env with
                 {
                     Self = self,
+                    Fields = self == null ? _env.Fields : null,
                     Parameters = arguments,
                     Types = types,
                     Inlined = _env.Inlined.Add(m),

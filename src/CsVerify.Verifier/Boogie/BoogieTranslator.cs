@@ -1751,9 +1751,10 @@ namespace CsVerify.Verifier.Boogie
                     continue;
                 }
                 // (the boxes' map holds arrays' cells too: kept only where the body writes no array a caller had)
-                // (nor what the kernel has no model of: a library's member, or a body that calls one, may change it)
+                // (nor what the kernel has no model of: a library's member, or a body that calls one, may change it, but for one
+                // whose library says it doesn't)
                 // (nor the variables a lambda or a local function shares with what it is in: the analysis is of fields)
-                var kept = all ? new HashSet<string>() : new HashSet<string>(_allMaps.Where(x => IsObjectMap(x) && x != HiddenMap && !(IsNested(p.Source.Method) && Closures.IsCell(x)) &&
+                var kept = all ? new HashSet<string>() : new HashSet<string>(_allMaps.Where(x => IsObjectMap(x) && (x != HiddenMap || ContractOf(p.Source.Method) is Contract { Header.WritesHidden: false }) && !(IsNested(p.Source.Method) && Closures.IsCell(x)) &&
                     (x != BoxItems || KernelTypes.MayWriteHeap != null && !KernelTypes.MayWriteHeap(p.Source.Method))));
                 if (!all)
                 {

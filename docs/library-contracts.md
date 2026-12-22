@@ -304,8 +304,19 @@ stops the pack.
 
 **Its users do nothing.** A project that references the CsVerify package and the library's finds `spec/X.Spec.dll` (or
 `X.Spec.dll`) beside each `X.dll` it references. The verifier takes its stubs, the analyzers its `[Pure]` members, and
-nothing of it is copied to the output. A project without CsVerify doesn't see it. A spec assembly from elsewhere works as
+nothing of it is copied to the output. So does `dotnet csverify`, given a project. A spec assembly from elsewhere works as
 an ordinary reference too (`<Reference Include="Acme.Ranges.Spec.dll" Private="false" />`).
+
+**Target frameworks.** The CsVerify package has its assembly for `net10.0` alone. A library for `net8.0;net10.0` is verified,
+and has its spec assembly, for `net10.0`; for `net8.0` it is [built erased](erasure.md), without its contracts
+(`netstandard2.0` isn't supported):
+
+```xml
+<PropertyGroup>
+  <CsVerifySpecAssembly Condition="'$(TargetFramework)' == 'net10.0'">true</CsVerifySpecAssembly>
+  <CsVerifyErase Condition="'$(TargetFramework)' == 'net8.0'">true</CsVerifyErase>
+</PropertyGroup>
+```
 
 **What is in it.** `Acme.Ranges.Spec.cs`, written beside it, is its source, to read:
 
@@ -313,24 +324,45 @@ an ordinary reference too (`<Reference Include="Acme.Ranges.Spec.dll" Private="f
 |---|---|
 | a contract over public members and parameters | the same contract |
 | a private field in it (`_count`), or an auto-property | a [model function](#model-functions-model) of the object, or of the struct's value |
-| a property with a setter | what the setter sets: the property's model |
+| a property with a setter | what the setter sets: the property's model, and nothing else |
 | a struct's member that may change it | a stub that takes `ref @this`; one that doesn't change it says so |
 | a generic class's or method's contract | the same, with its type parameters |
-| a record struct's own constructor | what it sets: each parameter's property |
+| a record's own constructor | what it sets: each parameter's property |
+| an immutable type's `[Invariant]` | what its record's own constructor requires, and what every object of it is known to have |
 | a private constant, a private `[Pure]` or expression-bodied function | its value, its definition written out |
 | a public `[Pure]` or expression-bodied function | a `[Pure]` stub, with its definition where it is one expression (not an `[Opaque]` one's) |
 | an interface's or abstract member's contract class | the contract, on the member |
+| what a member changes, and its [default frame](objects.md), with a contract or without | the member's header, `[SpecHeader]` |
 
 So a private field's name and type, and such functions' expressions, are visible to who reads it; no other code is.
 
-**What is left out** is reported as a warning at the member, CSV1038, with the reason. Its users then see a member without
-a contract, which is safe: they know less. A precondition or a frame that can't be said leaves the member out, a
-postcondition only itself. Left out are:
+**Headers.** A proof of the library's gives each member what Boogie calls a procedure's header: its contract, the objects
+it may change, and which of their state. A stub has words for the first. The rest is a table of attributes in the spec
+assembly, a line for each member a user can call or implement:
 
-- a method with a contract that changes objects or arrays, or uses collections, and has no `Spec.Modifies`: say what it
-  changes (`Spec.Modifies(ObjSet.Empty)`: nothing the caller has);
-- what names static state, a field whose type isn't public, a public field that isn't `readonly`, or a field that some
-  member without a contract changes and isn't handed the object of (`Registry.Reset()`);
+```csharp
+[assembly: SpecHeader("M:Acme.Person.Birthday", Writes = new[] { "Acme.Ranges_Contracts.StateOf.Acme_Person_Age" }, WritesHidden = true)]
+[assembly: SpecHeader("M:Acme.ISource.Next", Frame = "Nothing", WritesAnything = true)]
+```
+
+So a call of `Birthday()`, which has no contract, keeps the person's `Name`; and a class of yours that implements `ISource` is
+held to changing nothing in `Next()`, which the library's own proofs of code that calls it count on. You write none of this.
+A stub of your own for a member replaces the library's stub and its header.
+
+**What is left out** is reported as a warning at the member, CSV1038, with the reason. What that means depends on who
+relied on the clause:
+
+- **a postcondition or a frame of a member that is only called:** its users know less (of a frame, that it may change what
+  its header says, of any object);
+- **a precondition:** the library's proof counts on it, and a caller couldn't prove it, so a method that calls the member is
+  not verified (CSV1902). The same of what a type's invariant asks of a constructor, and of an `init` property of a type
+  that has one;
+- **any clause of a member that others can implement or override:** the library's proof counts on it of every
+  implementation, so there may be none outside the library (CSV1018, at the class).
+
+Left out are:
+
+- what names static state, a field whose type isn't public, or a public field that isn't `readonly`;
 - operators, iterators, parameters by `ref` or `in`, and members of a type nested in a generic one;
 - in a generic class, what names a private field whose type is made of a type parameter (`List<T>`, `T[]`; one of type `T`
   is fine): name a public member that reads it (`Count`). And the definition of a function that asks what `T` is

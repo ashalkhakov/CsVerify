@@ -942,6 +942,17 @@ parameter `[MaybeNullWhen(b)]` is not null where the member returns `!b` (in a c
 parameter that isn't nullable is checked (CSV1014). A null check's message says where the null may come from (a
 parameter declared nullable, a call that may return null, a call between a check of a field and its use).
 
+**A verified library's members.** A library's spec assembly gives each of its members the header its own proof gave it:
+the stub's clauses, and `[SpecHeader]`'s default frame and written maps (`MemberHeader`, `Contract.Header`). A call is a
+call of that procedure, with a stub or without (`Lowering.LibraryStub`): it modifies the maps the header names, by the names of
+their `[Model]` functions, within the frame (`FieldEffects.ByHeader`). `$Hidden`, the state no model gives, changes where
+the header says so. The library was a closed world: what it runs of its own, of a delegate or of an interface of its own is in
+the header, and what it couldn't know, that the program has a class below one of its parameters' types, is added here
+(`FieldEffects.RunsOwnCode`). A type has a header too where its objects' overrides or interface members change something
+(`FieldEffects.LibraryObjectRuns`): a value of it made a string, or disposed of, may change anything. A clause no stub can
+say is an obligation nobody could meet, and the header says whose: a body that calls such a member is refused
+(`Lowering.RefuseUnsaid`, CSV1902), and so is a class that implements it (`Engine.UnkeptContracts`, CSV1018).
+
 **Library calls without a stub.** A library member with neither a stub nor sources is a library call: what it is
 handed decides what it may change. It may write the arrays it's handed (any of the element maps, then) where the
 Engine's analysis says it may write memory (`MayWriteHeap`), and anything where what it's handed may run
@@ -1030,7 +1041,7 @@ override only of the program's members, an abstract member's contract from its c
   default (a body not seen may write any field of the frame's objects), and its frame conditions keep the objects'
   state outside the frame; under a default frame, but for the maps EF's own operations write
   (`KProcedure.FrameIsDefault`, `Lowering.WrittenByEf`: the tracker's, generated keys, row versions), which no
-  frame is asked of. Not a member that overrides or implements a library's, nor a `[Pure]`, a
+  frame is asked of. Not a member that overrides or implements a library's (but one whose spec assembly gives its default frame), nor a `[Pure]`, a
   `[Trusted]` or an `[Owned]` class's: those are as their stubs, definitions and views say, and without a frame a
   virtual member's procedure modifies everything (an override not seen may write anything);
 - `base(...)` in a constructor calls the base class's constructor on `this`; a new object's fields, inherited ones
@@ -1038,7 +1049,9 @@ override only of the program's members, an abstract member's contract from its c
 
 - interfaces of the program's (abstract members only, their contracts from a contract class; `[RunsConcurrently]` too)
   are references, as parameters, locals, fields and results; their members are procedures with no body, and an
-  implementation inherits their contracts as an override does. A member that returns a task is awaited as an async
+  implementation inherits their contracts as an override does. So does a method that a class below its own implements
+  the interface by (`class Mine : Counter, ISource`, with `Next()` in `Counter`: `Engine.Implemented`); where that method is a
+  library's, which nobody holds to the contract, the class is refused if there is something to hold it to (CSV1018). A member that returns a task is awaited as an async
   method of the program is: a call of it, its contract of the task's result, other code running meanwhile (what the
   method doesn't hold is forgotten, its confined objects kept);
 - an interface's `static abstract` member is no procedure: an implementation inherits nothing of it (a class's static

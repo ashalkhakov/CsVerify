@@ -255,7 +255,7 @@ environment it prints the end too, as in a build.
 | CSV1015 | verifier | an object invariant might not hold for a new object |
 | CSV1016 | verifier | an [Owned] object written without its view in hand, or a view made for an object that is not new |
 | CSV1019 | verifier | a predicate's body might not hold where it is folded |
-| CSV1018 | verifier | an override breaks behavioural subtyping: it requires more than the member it overrides, or its `Spec.Modifies` is wider |
+| CSV1018 | verifier | an override breaks behavioural subtyping: it requires more than the member it overrides, or its `Spec.Modifies` is wider; or a class whose implementation of a member can't be held to its contract: a library's [spec assembly](library-contracts.md#a-librarys-own-contracts-spec-assemblies) can't give it, or the code is a library's |
 | CSV1020 | verifier | two places a call has by reference (arguments, or the struct it is called on), one of them written, might be the same variable or array cell, or one a part of the other |
 | CSV1017 | verifier | a dynamic frame broken: a write outside `Spec.Modifies`, a read outside `Spec.Reads`, a callee with no or a wider frame, or `Spec.Modifies`/`Reads` on an `[Owned]` class |
 | CSV1011 | verifier | a lemma or `[Pure]`/`[GhostFunction]` might not terminate: recursion or loop without `Spec.Decreases`, or a `throw` |
@@ -277,7 +277,7 @@ environment it prints the end too, as in a build.
 | CSV1035 | verifier | a transaction begun where one may be open, a commit with changes not saved, or a second save on a context outside a transaction |
 | CSV1036 | verifier | two operations at once on a `DbContext`: an asynchronous one not awaited where it starts, or a context used by code that runs alongside (`Task.Run`, threads, `Parallel`) |
 | CSV1037 | verifier | a sequence that writes as it is enumerated, handed on instead of enumerated where it is made: a query of a lambda or a method that writes, an iterator that writes, an object of the program's whose enumerator writes (reported in every check profile: a method reads a sequence it is handed as a value) |
-| CSV1038 | `csverify spec` | a warning: a contract, or a postcondition, left out of the library's [spec assembly](library-contracts.md#a-librarys-own-contracts-spec-assemblies), and why |
+| CSV1038 | `csverify spec` | a warning: a contract, or a part of one, left out of the library's [spec assembly](library-contracts.md#a-librarys-own-contracts-spec-assemblies), and why |
 | CSV1030 | verifier | an `[Atomic]` field's write that might not be a step from what it replaces, a step that might not be transitive, a plain use of one that isn't `volatile`, or one that can't be atomic (its type, `readonly`, `[GuardedBy]`, a struct, an `[Owned]` class, an ill-formed step, a function or invariant reading it) |
 | CSV1900 | verifier | warning: a value the verifier treats as unknown (sound), or a misplaced spec |
 | CSV1998 | verifier | Z3 stopped answering, past its own timeout, and was stopped: the rest of the method is not verified |
