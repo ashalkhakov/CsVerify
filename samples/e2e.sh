@@ -21,8 +21,11 @@ else
     dotnet pack "$repo/src/CsVerify.Spec" -c Release -o "$nupkg" -p:Version=$version
     dotnet pack "$repo/src/CsVerify.Verifier" -c Release -o "$nupkg" -p:Version=$version
 fi
+# the packages this script makes for its own checks: apart from those it is given, which a release publishes
+packages="$work/packages"
+mkdir "$packages"
 # NuGet.config needs a path dotnet can read: on Windows (Git Bash), /tmp/... is not one
-if command -v cygpath > /dev/null; then nupkg=$(cygpath -m "$nupkg"); fi
+if command -v cygpath > /dev/null; then nupkg=$(cygpath -m "$nupkg"); packages=$(cygpath -m "$packages"); fi
 version=$(ls "$nupkg" | sed -n 's/^dotnet-csverify\.\(.*\)\.nupkg$/\1/p' | head -1)
 
 cp -R "$repo/samples/Shop" "$work/Shop"
@@ -32,6 +35,7 @@ cat > NuGet.config <<CONFIG
 <configuration>
   <packageSources>
     <add key="csverify" value="$nupkg" />
+    <add key="e2e" value="$packages" />
     <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
   </packageSources>
 </configuration>
@@ -156,7 +160,7 @@ for floor in 0 -1; do
     v=$([ "$floor" = 0 ] && echo 1.0.0 || echo 2.0.0)-$prices
     mkdir -p "Prices/contracts/$v"
     printf 'using CsVerify;\n[ContractsFor(typeof(Prices.Price))]\ninternal static class PriceContracts\n{\n    public static int Of(int item) { Spec.Ensures<int>(r => r >= %s); return 0; }\n}\n' "$floor" > "Prices/contracts/$v/Contracts.cs"
-    dotnet pack Prices -o "$nupkg" -p:Version="$v"
+    dotnet pack Prices -o "$packages" -p:Version="$v"
 done
 cat > Prices.Use/Prices.Use.csproj <<'PROJECT'
 <Project Sdk="Microsoft.NET.Sdk">
