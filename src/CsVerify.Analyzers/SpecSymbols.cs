@@ -216,8 +216,7 @@ namespace CsVerify.Analyzers
                 m.MethodKind == MethodKind.PropertyGet && m.AssociatedSymbol is IPropertySymbol p && HasAttribute(p, "PureAttribute") || // a [Pure] property's getter
                 // an override or implementation of a [Pure] query is one too (its body must then be pure)
                 m.OverriddenMethod != null && IsPure(m.OverriddenMethod) ||
-                !m.IsStatic && m.ContainingType != null && m.ContainingType.AllInterfaces.SelectMany(i => i.GetMembers().OfType<IMethodSymbol>())
-                    .Any(im => SymbolEqualityComparer.Default.Equals(m.ContainingType.FindImplementationForInterfaceMember(im), m) && IsPure(im)));
+                !m.IsStatic && Implementations.MembersOf(m).Any(IsPure));
         /// <summary>A ghost collection: Seq&lt;T&gt; (and its static class Seq), Map&lt;K, V&gt; (and Map), ObjSet or Bag.</summary>
         public static bool IsSeqType(ITypeSymbol type) => IsCsVerifyType(type, "Seq`1") || IsCsVerifyType(type, "Seq") ||
             IsCsVerifyType(type, "Map`2") || IsCsVerifyType(type, "Map") || IsObjSet(type) || IsBag(type);

@@ -855,25 +855,26 @@ namespace CsVerify.Verifier
         /// <summary>
         /// The program's classes of which a contract that callers rely on isn't proved: one that implements a library's
         /// member, or overrides it, where the library's spec assembly can't say all that the library assumes of one; and
-        /// one that has a library's class implement an interface it doesn't know, whose code nobody holds to it.
+        /// one that has another assembly's class (a library's, another project's) implement an interface it doesn't know,
+        /// whose code nobody holds to it.
         /// </summary>
         internal IEnumerable<(INamedTypeSymbol type, IMethodSymbol member, string why)> UnkeptContracts() =>
-            (from x in Implementations().Select(x => (x.type, x.member))
+            (from x in Implemented().Select(x => (x.type, x.member))
                  .Concat(SourceTypes.SelectMany(t => t.GetMembers().OfType<IMethodSymbol>().Where(m => m.OverriddenMethod != null).Select(m => (type: t, member: m.OverriddenMethod))))
              let why = Stubs.HeaderOf(x.member)?.UnsaidToImplementers
              where why != null
              select (x.type, x.member, why))
-            .Concat(from x in Implementations()
-                    where x.code.OriginalDefinition.DeclaringSyntaxReferences.Length == 0 && !x.code.IsImplicitlyDeclared &&
+            .Concat(from x in Implemented()
+                    where !SymbolEqualityComparer.Default.Equals(x.code.ContainingAssembly, Compilation.Assembly) && !x.code.IsImplicitlyDeclared &&
                           x.type.BaseType?.AllInterfaces.Contains(x.member.ContainingType, SymbolEqualityComparer.Default) != true && Promises(x.member, x.code)
-                    select (x.type, x.member, $"{x.code.ContainingType.Name}.{x.code.AssociatedSymbol?.Name ?? x.code.Name}, which implements it, is a library's (write the member in {x.type.Name}, and call it there)"));
+                    select (x.type, x.member, $"{x.code.ContainingType.Name}.{x.code.AssociatedSymbol?.Name ?? x.code.Name}, which implements it, is verified without it, in another assembly (write the member in {x.type.Name}, and call it there)"));
 
-        /// <summary>Does an interface's member promise more of what implements it than is known of a library's member?</summary>
+        /// <summary>Does an interface's member promise more of what implements it than is known of another assembly's?</summary>
         private bool Promises(IMethodSymbol member, IMethodSymbol code)
         {
             var c = ContractOf(member.OriginalDefinition);
             return (c.HasSource || c.Header != null || member.OriginalDefinition.DeclaringSyntaxReferences.Length > 0) &&
-                (c.Ensures.Count > 0 || c.ThrowEnsures.Count > 0 || ContractOf(code.OriginalDefinition).Requires.Count > 0 ||
+                (c.Ensures.Count > 0 || c.ThrowEnsures.Count > 0 || c.IsPure && !ContractOf(code.OriginalDefinition).IsPure || ContractOf(code.OriginalDefinition).Requires.Count > 0 ||
                  MayWriteHeap(code.OriginalDefinition) || Fields.WritesOf(code.OriginalDefinition) is not ({ Count: 0 }, false));
         }
 
@@ -994,29 +995,19 @@ namespace CsVerify.Verifier
             {
                 yield return m.OverriddenMethod.OriginalDefinition;
             }
-            foreach (var im in Implemented[m.OriginalDefinition])
+            // (in a class that inherits it too: a call through the interface runs it there, so it keeps the interface's contract)
+            foreach (var im in Implementations.MembersOf(m, Compilation).Select(x => x.OriginalDefinition).Distinct<IMethodSymbol>(SymbolEqualityComparer.Default))
             {
                 yield return im;
             }
         }
 
-        private ILookup<IMethodSymbol, IMethodSymbol> _implemented;
-
-        /// <summary>
-        /// The interface members each method implements, in its own class or in one that inherits it and declares the
-        /// interface: a call through the interface runs it either way, so it keeps the interface's contract either way.
-        /// </summary>
-        private ILookup<IMethodSymbol, IMethodSymbol> Implemented => _implemented ??= Implementations()
-            .Select(x => (code: x.code.OriginalDefinition, member: x.member.OriginalDefinition)).Distinct()
-            .ToLookup(x => x.code, x => x.member, (IEqualityComparer<IMethodSymbol>)SymbolEqualityComparer.Default);
-
-        private IEnumerable<(INamedTypeSymbol type, IMethodSymbol member, IMethodSymbol code)> Implementations() =>
+        /// <summary>What answers each interface member in each of the program's types.</summary>
+        private IEnumerable<(INamedTypeSymbol type, IMethodSymbol member, IMethodSymbol code)> Implemented() =>
             from type in SourceTypes.Distinct<INamedTypeSymbol>(SymbolEqualityComparer.Default)
-            where type.TypeKind is TypeKind.Class or TypeKind.Struct && SpecSymbols.ContractClassTarget(type) == null
-            from member in type.AllInterfaces.SelectMany(i => i.GetMembers().OfType<IMethodSymbol>())
-            let code = type.FindImplementationForInterfaceMember(member) as IMethodSymbol
-            where code != null
-            select (type, member, code);
+            where SpecSymbols.ContractClassTarget(type) == null
+            from x in Implementations.Of(type)
+            select (type, x.member, x.code);
 
         /// <summary>
         /// For the Boogie engine, which doesn't check races yet: the method doesn't run alongside other code, and reads
@@ -2137,12 +2128,9 @@ namespace CsVerify.Verifier
                     }
                 }
                 Method(m.OverriddenMethod);
-                foreach (var i in m.ContainingType?.AllInterfaces.SelectMany(i => i.GetMembers(m.Name).OfType<IMethodSymbol>()) ?? Enumerable.Empty<IMethodSymbol>())
+                foreach (var i in Implementations.MembersOf(m, engine.Compilation))
                 {
-                    if (SymbolEqualityComparer.Default.Equals(m.ContainingType.FindImplementationForInterfaceMember(i)?.OriginalDefinition, m))
-                    {
-                        Method(i);
-                    }
+                    Method(i);
                 }
             }
             void Symbol(ISymbol s)

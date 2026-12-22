@@ -1050,8 +1050,8 @@ override only of the program's members, an abstract member's contract from its c
 - interfaces of the program's (abstract members only, their contracts from a contract class; `[RunsConcurrently]` too)
   are references, as parameters, locals, fields and results; their members are procedures with no body, and an
   implementation inherits their contracts as an override does. So does a method that a class below its own implements
-  the interface by (`class Mine : Counter, ISource`, with `Next()` in `Counter`: `Engine.Implemented`); where that method is a
-  library's, which nobody holds to the contract, the class is refused if there is something to hold it to (CSV1018). A member that returns a task is awaited as an async
+  the interface by (`class Mine : Counter, ISource`, with `Next()` in `Counter`: `Implementations.MembersOf`); where that method is a
+  library's or another project's, which nobody holds to the contract, the class is refused if there is something to hold it to (CSV1018). A member that returns a task is awaited as an async
   method of the program is: a call of it, its contract of the task's result, other code running meanwhile (what the
   method doesn't hold is forgotten, its confined objects kept);
 - an interface's `static abstract` member is no procedure: an implementation inherits nothing of it (a class's static

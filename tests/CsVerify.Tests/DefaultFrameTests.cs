@@ -129,5 +129,29 @@ public static class C { static void F(ISource s, Good g) { Spec.Requires(g.N == 
             Assert.Contains("CSV1002", r.Errors("Bad.Next"));
             Assert.Contains("CSV1017", r.Errors("Bad.Rest"));
         }
+
+        [Theory]
+        [InlineData("return -1;")]
+        [InlineData("Spec.Ensures<int>(r => r >= 0); return -1;")]
+        public void AnInterfacesOwnBody_IsNoImplementationOfItself(string body)
+        {
+            // (C has no Next of its own: the interface's answers the call; J's answers it for D, and implements it)
+            var r = Harness.Verify("public interface I { int Next() { " + body + " } } public interface J : I { int I.Next() { return -1; } } public sealed class C : I { } public sealed class D : J { } " +
+                                   "public static class U { static void F(I i) { Spec.Requires(i != null); var n = i.Next(); Spec.Assert(n >= 0); } }");
+            Assert.Contains(r.Diagnostics, d => d.IsError);
+            Assert.DoesNotContain(r.Diagnostics, d => d.Id == "CSV1999");
+        }
+
+        [Fact]
+        public void AnInheritedImplementation_OfAPureMember_IsAFunctionToo()
+        {
+            var r = Harness.Verify(@"
+public interface ISize { [Pure] int Size(); }
+public class Counts { public int N; public int Size() { N = 5; return N; } }
+public sealed class Counted : Counts, ISize { }
+public static class C { static void F(Counted c) { Spec.Requires(c.N == 1); ISize s = c; var a = s.Size(); Spec.Assert(c.N == 1); } }");
+            Assert.Contains(r.Diagnostics, d => d.IsError);
+        }
+
     }
 }

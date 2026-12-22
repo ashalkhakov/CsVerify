@@ -2341,12 +2341,9 @@ namespace CsVerify.Verifier.Boogie
             {
                 yield break;
             }
-            foreach (var i in m.ContainingType.AllInterfaces.SelectMany(t => t.GetMembers(m.Name)).OfType<IMethodSymbol>())
+            foreach (var i in Implementations.MembersOf(m, Compilation))
             {
-                if (SymbolEqualityComparer.Default.Equals(m.ContainingType.FindImplementationForInterfaceMember(i), m))
-                {
-                    yield return i;
-                }
+                yield return i;
             }
         }
 

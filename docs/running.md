@@ -255,7 +255,7 @@ environment it prints the end too, as in a build.
 | CSV1015 | verifier | an object invariant might not hold for a new object |
 | CSV1016 | verifier | an [Owned] object written without its view in hand, or a view made for an object that is not new |
 | CSV1019 | verifier | a predicate's body might not hold where it is folded |
-| CSV1018 | verifier | an override breaks behavioural subtyping: it requires more than the member it overrides, or its `Spec.Modifies` is wider; or a class whose implementation of a member can't be held to its contract: a library's [spec assembly](library-contracts.md#a-librarys-own-contracts-spec-assemblies) can't give it, or the code is a library's |
+| CSV1018 | verifier | an override breaks behavioural subtyping: it requires more than the member it overrides, or its `Spec.Modifies` is wider; or a class whose implementation of a member can't be held to its contract: a library's [spec assembly](library-contracts.md#a-librarys-own-contracts-spec-assemblies) can't give it, or the code that answers it is a library's or another project's |
 | CSV1020 | verifier | two places a call has by reference (arguments, or the struct it is called on), one of them written, might be the same variable or array cell, or one a part of the other |
 | CSV1017 | verifier | a dynamic frame broken: a write outside `Spec.Modifies`, a read outside `Spec.Reads`, a callee with no or a wider frame, or `Spec.Modifies`/`Reads` on an `[Owned]` class |
 | CSV1011 | verifier | a lemma or `[Pure]`/`[GhostFunction]` might not terminate: recursion or loop without `Spec.Decreases`, or a `throw` |
