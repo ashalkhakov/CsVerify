@@ -168,6 +168,11 @@ void Run()
         Wait($"the errors of {command}", 90, () => Errors(dte).Count == 3 ? "" : null);
         Log($"{command}: the errors");
     }
+
+    // (closed, its errors go with it)
+    dte.Solution.Close(false);
+    Wait("the closed solution's errors to go", 30, () => Errors(dte).Count == 0 ? "" : null);
+    Log("closed: no errors");
 }
 
 void StartOnce(string arguments)
