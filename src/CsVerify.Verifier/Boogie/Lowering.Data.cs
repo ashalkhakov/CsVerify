@@ -1585,7 +1585,8 @@ namespace CsVerify.Verifier.Boogie
             {
                 return Law("Equals", new[] { a, b }, t);
             }
-            if (depth >= 4 || !(t is INamedTypeSymbol n) || OwnEquals(n))
+            // (a tuple's own Equals is its parts')
+            if (depth >= 4 || !(t is INamedTypeSymbol n) || !IsTuple(n) && OwnEquals(n))
             {
                 return null;
             }
