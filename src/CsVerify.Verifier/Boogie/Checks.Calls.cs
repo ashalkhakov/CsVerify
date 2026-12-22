@@ -101,7 +101,7 @@ namespace CsVerify.Verifier.Boogie
                 return null;
             }
             var receiver = Code(c.Receiver);
-            if (!c.ReceiverIsThis && !IsStruct(c.Callee.ContainingType))
+            if (!c.ReceiverIsThis && !c.Callee.ContainingType.IsValueType)
             {
                 Assert(NotNull(receiver), NullAt(c.At, c.ReceiverAt, $"'{c.ReceiverAt}' might be null in '{c.At}'"));
             }

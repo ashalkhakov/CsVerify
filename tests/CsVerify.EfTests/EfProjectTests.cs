@@ -146,11 +146,10 @@ namespace Club
                 new Project("Data", Configurations, new[] { "Domain" }));
             // (a project of fewer references than the program's, as the Spec library is compiled with, is not retargeted)
             Assert.Empty(r.Warnings);
-            foreach (var m in new[] { "All", "WeightOf" })
+            foreach (var m in new[] { "All", "WeightOf", "IsDuplicate" })
             {
                 Assert.True(r.Errors(m).Length == 0, r.Explain(m));
             }
-            Assert.Contains(r["IsDuplicate"].Diagnostics, d => d.Id == "CSV1902" && d.Message.Contains("unboxing"));
         }
 
         [Fact]

@@ -550,14 +550,11 @@ public static class Keys
     public static int ByName(Dictionary<Named, int> d) { return d.Count; }
     public static bool WrongStock(Dictionary<ItemId, int> stock, ItemId a, ItemId b) { Spec.Requires(stock.ContainsKey(a)); Spec.Ensures<bool>(r => r); return stock.ContainsKey(b); }
 }");
-            foreach (var ok in new[] { "get_Items", "get_Current", "Size", "Later", "Stock", "Seen", "Has", "First", "Of", "Names" })
+            foreach (var ok in new[] { "get_Items", "get_Current", "Size", "Later", "Stock", "Seen", "Has", "First", "Of", "Names", "HasName", "ByName" })
             {
                 Assert.True(r.Errors(ok).Length == 0, r.Explain(ok));
             }
             Assert.Equal(new[] { "CSV1002" }, r.Errors("WrongStock"));
-            // (a struct with a string compares it by its characters, which a collection's model doesn't: no key, and no Contains)
-            Assert.Equal(new[] { "CSV1902" }, r.Errors("HasName"));
-            Assert.Equal(new[] { "CSV1902" }, r.Errors("ByName"));
         }
 
         [Fact]
@@ -1411,10 +1408,9 @@ public static class Uses
         }
 
         [Fact]
-        public void APatternOverABoxOfATypeNotModeled_IsNotVerified_Unboxing()
+        public void APatternOverABox_ReadsTheValueItHolds()
         {
-            // (#118, #143: a box of an integer holds its value; one of a decimal isn't modeled, and the other methods
-            // verify as they would without it)
+            // (#118, #143: a box holds its value, a decimal's too)
             var r = Harness.Verify(@"public sealed class Account { public long Balance { get; set; } }
 public static class Failures
 {
@@ -1436,11 +1432,7 @@ public static class Failures
         Spec.Assert(a.Balance > 0);
     }
 }");
-            foreach (var m in new[] { "IsHalf", "IsPrice" })
-            {
-                Assert.Contains(r[m].Diagnostics, d => d.Id == "CSV1902" && d.Message.Contains("unboxing"));
-            }
-            foreach (var m in new[] { "IsDuplicate", "IsDuplicateTyped", "IsSmall", "IsNotOne", "IsText", "Credit" })
+            foreach (var m in new[] { "IsDuplicate", "IsDuplicateTyped", "IsSmall", "IsNotOne", "IsText", "IsHalf", "IsPrice", "Credit" })
             {
                 Assert.True(r.Errors(m).Length == 0, r.Explain(m));
             }

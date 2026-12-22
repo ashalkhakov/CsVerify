@@ -166,11 +166,11 @@ namespace CsVerify.Verifier
 
         /// <summary>
         /// The [Model] functions a call of a library member may change: all of them (within its Spec.Modifies, if its
-        /// stub has one), except those over strings, which never change. A stub without Spec.Modifies changes none,
+        /// stub has one), except those over strings and structs, whose values never change. A stub without Spec.Modifies changes none,
         /// except a constructor, which sets up the new object's.
         /// </summary>
         private IEnumerable<ISymbol> MutableModels() =>
-            _engine.Models.Where(m => m.Parameters[0].Type.SpecialType != SpecialType.System_String);
+            _engine.Models.Where(m => m.Parameters[0].Type.SpecialType != SpecialType.System_String && !m.Parameters[0].Type.IsValueType);
 
         /// <summary>The model functions of a stub's own type (a list's, for List's stub; none for Array's).</summary>
         private IEnumerable<ISymbol> ModelsOf(INamedTypeSymbol type) =>
@@ -197,7 +197,7 @@ namespace CsVerify.Verifier
             {
                 case null: return false;
                 case IArrayTypeSymbol a: return ReachesModels(a.ElementType);
-                case ITypeParameterSymbol _: return true;
+                case ITypeParameterSymbol p: return !Boogie.KernelTypes.IsQuiet(p);
             }
             if (t.SpecialType == SpecialType.System_String || t.SpecialType == SpecialType.System_Object || t.TypeKind == TypeKind.Interface || t.TypeKind == TypeKind.Delegate)
             {
@@ -434,7 +434,7 @@ namespace CsVerify.Verifier
                     {
                         // the whole access (o.F or F) and whether it is assigned
                         ExpressionSyntax access = name.Parent is MemberAccessExpressionSyntax ma && ma.Name == name ? ma : (ExpressionSyntax)name;
-                        var (read, write) = Usage(access);
+                        var (read, write) = Usage(access, model);
                         var key = Key(s);
                         if (read)
                         {
@@ -459,9 +459,10 @@ namespace CsVerify.Verifier
                                                   model.GetSymbolInfo(pe).Symbol is IPropertySymbol sp:
                     {
                         ExpressionSyntax access = pe.Parent is MemberAccessExpressionSyntax pm && pm.Name == pe ? pm : pe;
-                        var (read, write) = Usage(access);
+                        var (read, write) = Usage(access, model);
                         bool library = sp.OriginalDefinition.DeclaringSyntaxReferences.Length == 0;
-                        if (read && sp.GetMethod != null && (library ? _engine.HasStub(sp.GetMethod) : true))
+                        // (one that gives a reference is read to be written)
+                        if ((read || sp.RefKind != RefKind.None) && sp.GetMethod != null && (library ? _engine.HasStub(sp.GetMethod) : true))
                         {
                             AddCallee(d, sp.GetMethod);
                         }
@@ -914,7 +915,7 @@ namespace CsVerify.Verifier
             {
                 case null: return false;
                 case IArrayTypeSymbol a: return HandsOver(a.ElementType);
-                case ITypeParameterSymbol _: return true;
+                case ITypeParameterSymbol p: return !Boogie.KernelTypes.IsQuiet(p);
             }
             // (a list interface: a library's collection, trusted to run nothing of the program's but its elements'
             // code; or an object of a class of the program's that implements it)
@@ -932,6 +933,11 @@ namespace CsVerify.Verifier
                        _engine.SourceTypes.Any(s => s.AllInterfaces.Any(i => SymbolEqualityComparer.Default.Equals(i.OriginalDefinition, map.OriginalDefinition)) && RunsUserCode(s));
             }
             if (t.TypeKind == TypeKind.Delegate || t.TypeKind == TypeKind.Interface || t.SpecialType == SpecialType.System_Object)
+            {
+                return true;
+            }
+            // (a struct of the program's: its Equals, its interfaces' members, or its fields' Equals)
+            if (t is INamedTypeSymbol { TypeKind: TypeKind.Struct } own && own.DeclaringSyntaxReferences.Length > 0 && !ChangesNothing(own))
             {
                 return true;
             }
@@ -970,11 +976,12 @@ namespace CsVerify.Verifier
             bool Judge()
             {
                 var run = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
-                for (var b = s; b != null && b.SpecialType != SpecialType.System_Object; b = b.BaseType)
+                for (var b = s; b != null && b.SpecialType is not (SpecialType.System_Object or SpecialType.System_ValueType); b = b.BaseType)
                 {
-                    // (a library's class: its own code calls what the program overrides)
+                    // (a library's class: its own code calls what the program overrides; a struct's Equals, where it has none
+                    // of its own, calls its fields')
                     if (b.DeclaringSyntaxReferences.Length == 0 ||
-                        b.IsRecord && b.GetMembers().OfType<IFieldSymbol>().Any(f => !f.IsStatic && HandsOver(f.Type)))
+                        (b.IsRecord || b.TypeKind == TypeKind.Struct) && b.GetMembers().OfType<IFieldSymbol>().Any(f => !f.IsStatic && HandsOver(f.Type)))
                     {
                         return false;
                     }
@@ -1017,7 +1024,7 @@ namespace CsVerify.Verifier
         }
 
         /// <summary>Is the access read, written, or both (<c>o.F += 1</c>, <c>o.F++</c>, <c>ref o.F</c>)?</summary>
-        private static (bool read, bool write) Usage(ExpressionSyntax access)
+        private static (bool read, bool write) Usage(ExpressionSyntax access, SemanticModel model)
         {
             var e = access;
             while (e.Parent is ParenthesizedExpressionSyntax p)
@@ -1032,22 +1039,8 @@ namespace CsVerify.Verifier
                     return (false, true);
                 }
             }
-            switch (e.Parent)
-            {
-                // (taken by reference: whoever holds the reference may write it)
-                case RefExpressionSyntax:
-                    return (true, true);
-                case AssignmentExpressionSyntax a when a.Left == e:
-                    return (!a.IsKind(SyntaxKind.SimpleAssignmentExpression), true);
-                case PrefixUnaryExpressionSyntax pre when pre.IsKind(SyntaxKind.PreIncrementExpression) || pre.IsKind(SyntaxKind.PreDecrementExpression):
-                    return (true, true);
-                case PostfixUnaryExpressionSyntax post when post.IsKind(SyntaxKind.PostIncrementExpression) || post.IsKind(SyntaxKind.PostDecrementExpression):
-                    return (true, true);
-                case ArgumentSyntax arg when arg.RefKindKeyword.IsKind(SyntaxKind.RefKeyword) || arg.RefKindKeyword.IsKind(SyntaxKind.OutKeyword):
-                    return (true, true);
-                default:
-                    return (true, false);
-            }
+            bool write = Writes.At(access, model);
+            return (!(write && e.Parent is AssignmentExpressionSyntax a && a.Left == e && a.IsKind(SyntaxKind.SimpleAssignmentExpression)), write);
         }
 
         /// <summary>The methods a call to <paramref name="m"/> may run (itself included).</summary>
@@ -1070,6 +1063,20 @@ namespace CsVerify.Verifier
             }
             return seen.ToList();
         }
+
+        /// <summary>Does a lambda write no field, array's element or variable it captures, itself or by what it calls (written as a call or not)?</summary>
+        public bool ChangesNothing(IAnonymousFunctionOperation lambda)
+        {
+            var d = new Direct();
+            Walk(d, lambda.Symbol, new List<SyntaxNode> { lambda.Syntax });
+            var model = _engine.ModelOf(lambda.Syntax.SyntaxTree);
+            return !d.All && d.Writes.Count == 0 && !Verifier.Writes.Outside(lambda.Syntax, model).Any() &&
+                   !lambda.Syntax.DescendantNodes().OfType<ExpressionSyntax>().Any(e => e is ElementAccessExpressionSyntax or ElementBindingExpressionSyntax && Verifier.Writes.At(e, model)) &&
+                   d.Callees.All(c => WritesOf(c) is ({ Count: 0 }, false) && !_engine.MayWriteHeap(c));
+        }
+
+        /// <summary>What a member's code calls, written as a call or not; and whether it runs code that isn't known.</summary>
+        public (IReadOnlyCollection<IMethodSymbol> callees, bool unknown) CallsOf(IMethodSymbol m) => (DirectOf(m).Callees, DirectOf(m).All);
 
         /// <summary>
         /// The heap fields a call may change, other than the fields of the object a constructor call builds:

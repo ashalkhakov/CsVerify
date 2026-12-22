@@ -470,7 +470,7 @@ namespace CsVerify.Verifier.Boogie
                     when quoted.ContainingNamespace?.ToDisplayString() == "System.Linq.Expressions":
                 case ITypeOfOperation:
                     return LibraryObject();
-                case IConversionOperation: return ExprOfConversion(e);
+                case IConversionOperation up: return Upcast(up, ExprOfConversion(e), inSpec: false);
                 case ILocalReferenceOperation: return ExprOfLocalReference(e);
                 case IParameterReferenceOperation: return ExprOfParameterReference(e);
                 case IFlowCaptureReferenceOperation: return ExprOfFlowCaptureReference(e);
@@ -1157,6 +1157,15 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                         WrittenOut(written.Expressions.Count);
                     }
                     return Invoke(lo.Constructor, null, lo.Arguments, lo.Syntax, null);
+                // (a pair: a value whose Key and Value are these)
+                case IObjectCreationOperation { Initializer: null, Arguments.Length: 2 } np when IsPair(np.Type):
+                {
+                    var parts = Operands(np.Arguments.OrderBy(a => a.Parameter.Ordinal).Select(a => a.Value).ToArray());
+                    var pair = Declare("t$" + _temps++, np.Type);
+                    Emit(KHavoc.Of(pair));
+                    Emit(KAssume.Of(AndAlso(NotNull(new KVar(pair)), AndAlso(Eq(Pair(new KVar(pair), np.Type, "Key"), parts[0]), Eq(Pair(new KVar(pair), np.Type, "Value"), parts[1])))));
+                    return new KVar(pair);
+                }
                 // (a struct's constructor: the value it gives)
                 case IObjectCreationOperation sc when IsStruct(sc.Type) && sc.Initializer == null && sc.Constructor != null && !sc.Constructor.IsImplicitlyDeclared:
                     return Invoke(sc.Constructor, null, sc.Arguments, sc.Syntax, null);
@@ -1166,7 +1175,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                 // (new string(c, n), new string(chars): a string of the library's, not null, of what length its arguments say where they do)
                 case IObjectCreationOperation ns when IsString(ns.Type) && ns.Initializer == null && ns.Constructor != null && ns.Arguments.All(x => InSubset(x.Value.Type) && x.Parameter.RefKind == RefKind.None):
                     return NewString(ns);
-                case IObjectCreationOperation lob when (IsLibraryObject(lob.Type) || lob.Type.SpecialType == SpecialType.System_Object) && lob.Initializer == null && lob.Constructor != null &&
+                case IObjectCreationOperation lob when (IsLibraryObject(lob.Type) || IsLibraryStruct(lob.Type) || lob.Type.SpecialType == SpecialType.System_Object) && lob.Initializer == null && lob.Constructor != null &&
                                                        lob.Arguments.All(x => InSubset(x.Value.Type) && x.Parameter.RefKind == RefKind.None && (x.Value.Type?.TypeKind != TypeKind.Delegate || IsFunc(x.Parameter.Type))):
                     return NewLibraryObject(lob);
                 case IObjectCreationOperation oc when IsClass(oc.Type) && oc.Initializer == null && oc.Constructor != null:
@@ -1740,10 +1749,16 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
 
         private KExpr DataAsObject(IConversionOperation dobj)
         {
-            Evaluate(dobj.Operand);
+            var value = Declare("t$" + _temps++, dobj.Operand.Type);
+            Emit(KAssign.Of(value, Expr(dobj.Operand)));
             var t = Declare("t$" + _temps++, dobj.Type);
             Emit(KHavoc.Of(t));
-            Emit(KAssume.Of(NotNull(new KVar(t))));
+            Emit(KAssume.Of(Eq(IsNull(new KVar(t)), IsNull(new KVar(value)))));
+            // (it holds the value: what a cast back gives)
+            if (Unboxed(new KVar(t), dobj.Operand.Type) is var (isOne, held))
+            {
+                Emit(KAssume.Of(Implies(NotNull(new KVar(t)), AndAlso(isOne, Eq(held, new KVar(value))))));
+            }
             return new KVar(t);
         }
 
@@ -2011,6 +2026,11 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
 
         private KExpr NewLibraryObject(IObjectCreationOperation lob)
         {
+            // (a struct made without a constructor of its own: its default value)
+            if (IsLibraryStruct(lob.Type) && lob.Constructor.IsImplicitlyDeclared && lob.Arguments.Length == 0)
+            {
+                return LibraryStructDefault(lob.Type);
+            }
             // (by its stub's contract, as a collection's: a constructor outside what the kernel takes a stub of is not
             // translated, and never passed over)
             if (ConstructorSays(lob.Constructor))
@@ -2026,6 +2046,11 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                 }
             }
             var t = Declare("t$" + _temps++, lob.Type);
+            if (IsLibraryStruct(lob.Type))
+            {
+                Emit(KHavoc.Of(t));
+                return new KVar(t);
+            }
             Emit(new KNewObj
             {
                 Var = t,
@@ -2064,6 +2089,10 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
 
         private KExpr LibraryPropertyRead(IPropertyReferenceOperation lp)
         {
+            if (lp.Instance != null && IsLibraryStruct(lp.Property.ContainingType) && lp.Property.GetMethod?.IsReadOnly != true)
+            {
+                throw new NotTranslated($"a read of {lp.Property.Name}, which has no stub, and whose getter may change the {lp.Property.ContainingType.Name} it is read of");
+            }
             if (lp.Instance != null)
             {
                 var iv = Expr(lp.Instance);

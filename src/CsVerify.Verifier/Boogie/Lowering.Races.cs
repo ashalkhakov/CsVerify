@@ -250,7 +250,7 @@ namespace CsVerify.Verifier.Boogie
                         var symbol = model.GetSymbolInfo(name).Symbol;
                         if (symbol is IPropertySymbol stubbed && stubbed.DeclaringSyntaxReferences.Length == 0)
                         {
-                            symbol = LockGuards.IsWriteTarget(name) ? stubbed.SetMethod : stubbed.GetMethod;
+                            symbol = Writes.At(name, model) ? stubbed.SetMethod : stubbed.GetMethod;
                         }
                         if (symbol is IMethodSymbol accessed)
                         {
@@ -263,7 +263,7 @@ namespace CsVerify.Verifier.Boogie
                         {
                             ExpressionSyntax whole = name.Parent is MemberAccessExpressionSyntax ma && ma.Name == name ? ma : name;
                             var on = symbol.IsStatic ? null : whole is MemberAccessExpressionSyntax owner ? ObjectOf(owner.Expression, model, scope) : scope.This;
-                            (LockGuards.IsWriteTarget(whole) ? e.Writes : e.Reads).Add((FieldEffects.Key(symbol), on));
+                            (Writes.At(whole, model) ? e.Writes : e.Reads).Add((FieldEffects.Key(symbol), on));
                         }
                         break;
                     }
@@ -271,7 +271,7 @@ namespace CsVerify.Verifier.Boogie
                     {
                         var array = ObjectOf(ea.Expression, model, scope);
                         e.AddUsedArray(array);
-                        if (LockGuards.IsWriteTarget(ea))
+                        if (Writes.At(ea, model))
                         {
                             e.AddWrittenArray(array);
                         }
@@ -279,7 +279,7 @@ namespace CsVerify.Verifier.Boogie
                     }
                     case ElementAccessExpressionSyntax ea when model.GetSymbolInfo(ea).Symbol is IPropertySymbol ix:
                         // (d[k] = v: a library's indexer)
-                        if ((LockGuards.IsWriteTarget(ea) ? ix.SetMethod : ix.GetMethod) is IMethodSymbol accessor)
+                        if ((Writes.At(ea, model) ? ix.SetMethod : ix.GetMethod) is IMethodSymbol accessor)
                         {
                             AddEffects(accessor, e, seen, new EffectScope());
                         }

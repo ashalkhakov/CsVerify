@@ -42,6 +42,7 @@ method's leading `Spec.Requires`/`Ensures`/`EnsuresOnThrow`/`Modifies` statement
 |---|---|
 | static method `M(p…)` | `static R M(p…)` |
 | instance method `M(p…)` | `static R M(X @this, p…)`: `@this` is the receiver |
+| a struct's member that changes it | `static R M(ref X @this, p…)` ([structs](#a-librarys-struct)) |
 | property getter / setter | `get_P(X @this)` / `set_P(X @this, T value)`, or a getter named `P` |
 | indexer | `get_Item(X @this, int index)`, `set_Item(X @this, int index, T value)` |
 | constructor `X(p…)` | `static X @new(p…)` |
@@ -103,6 +104,11 @@ public static class ListContracts<T>
 - **Classes with state.** A class of a third-party library is specified as `List<T>` is: a `[Model]` for each part of
   its state, `[Pure]` getters equal to them, a constructor's stub that says what a new object's are, and a frame on
   each method and setter that changes them ([an example](#a-class-with-state)).
+- **Generic classes and methods.** Their stubs are used as any other's, whatever the type arguments, your own type
+  parameters included ([an example](#a-generic-class-with-state)). Where the type arguments are types whose code the
+  verifier has none of (`int`, `string`), a call has exactly the effects its stub declares. Where one is a type of
+  yours, or a type parameter, the member may run code of yours (its `Equals`), and is taken to do what that may do.
+  Any type in the subset may be a type argument: `int?`, `decimal`, a struct, a tuple, a list, a delegate.
 - **Arrays.** A stubbed member that may write arrays (one it is handed) writes only the arrays its `Spec.Modifies`
   names: `Array.Fill(a, 0)` leaves every other array as it was. A library method without a stub, handed an array, may
   still write any array.
@@ -149,7 +155,8 @@ A library object's state is hidden. A model function names some of it as ghost s
 public static int Size<T>(this List<T> list) { Spec.Ensures<int>(r => r >= 0); throw null!; }
 ```
 
-A model function is static. Its first parameter is the object, of a reference type. It may take a second parameter, a
+A model function is static. Its first parameter is the object, of a reference type (or a value of a library's struct,
+[below](#a-librarys-struct)). It may take a second parameter, a
 key (a value at each index or key), and then it may not return a ghost collection. To the verifier it is a ghost field
 of the object, which stubs read and change and specifications read. Like a field, it changes only through calls that
 may write it: a stubbed member within its `Spec.Modifies`, or a library method without a stub that is handed something
@@ -205,6 +212,73 @@ public static void Use(Counter other)
 The new object is distinct from every object there was. A constructor without a stub (or whose stub only marks its
 parameters) makes an object of which nothing is known. A stub the verifier can't use is reported at its calls
 (CSV1902), never passed over: [Limitations](limitations.md) says which.
+
+### A generic class with state
+
+A generic class's stubs and models have its type parameters. A model is of the class constructed with the model's own
+type parameters (`Box<T>`, not `Box<int>`), and gives a `T`, a `Seq<T>`, or a type that has no type parameter in it:
+
+```csharp
+public static class BoxModels
+{
+    [Model] public static T Content<T>(this Box<T> box) => throw null!;
+}
+
+[ContractsFor(typeof(Box<>))]
+public static class BoxContracts<T>
+{
+    public static void Put(Box<T> @this, T value)
+    {
+        Spec.Modifies(ObjSet.Of(@this));
+        Spec.Ensures(Ghost.Of(@this.Content()) == Ghost.Of(value));
+        throw null!;
+    }
+}
+```
+
+### A library's struct
+
+A struct is a value: a copy of it is another, and nothing changes it but a member called on the variable it is in. So
+a model of a struct is a function of its value, which no call changes, and a member that changes the struct says so by
+taking `@this` by `ref`, as C# itself passes it:
+
+```csharp
+[ContractsFor(typeof(Point))]
+public static class PointContracts
+{
+    [Model] public static int Across(this Point p) => throw null!;
+
+    [Pure]
+    public static int get_X(Point @this) { Spec.Ensures<int>(r => r == @this.Across()); throw null!; }
+
+    public static void Move(ref Point @this, int dx)
+    {
+        Spec.Ensures(@this.Across() == Spec.Old(@this.Across()) + dx);
+        throw null!;
+    }
+}
+
+public static void Use(Point p)
+{
+    Spec.Requires(p.X == 1);
+    var q = p;
+    q.Move(2);
+    Spec.Assert(q.X == 3 && p.X == 1);   // the copy moved
+}
+```
+
+- Its public fields need nothing in the stub (`v.X = 2` leaves `v.Y` as it was). A field written may be one a model or a
+  member is of, so what those give is unknown after it, unless a contract says it of the fields: `r == @this.X * 2`.
+- A postcondition of a `ref @this` member says everything the caller knows of the new value: what it leaves out (`Y`
+  above, had `Point` one) is unknown after the call.
+- A stub that takes `@this` by value is for a `readonly` member or a `[Pure]` one. For any other its calls are not
+  verified (CSV1902), as C# lets such a member change the struct. Nor is a call of a member that is neither `readonly`
+  nor stubbed.
+- A struct that holds a reference to an object (`Memory<T>` does) may give different answers as the object changes.
+  Don't write a model of such an answer: a `[Pure]` member without one is a function of the value and the state.
+- `default(Point)` is one value, of which nothing is known. Nothing says that two values are the same or different but
+  what the stubs say.
+- A struct with no stub class of yours is as before: its values are not in the subset.
 
 ## Library models of EF contexts: `[ModelOf]`
 

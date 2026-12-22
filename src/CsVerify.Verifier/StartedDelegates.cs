@@ -154,7 +154,7 @@ namespace CsVerify.Verifier
         }
 
         private static bool IsWritten(ISymbol s, SyntaxNode member, SemanticModel model) =>
-            member.DescendantNodes().OfType<IdentifierNameSyntax>().Any(x => SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(x).Symbol, s) && LockGuards.IsWriteTarget(x));
+            member.DescendantNodes().OfType<IdentifierNameSyntax>().Any(x => SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(x).Symbol, s) && Writes.At(x, model));
 
         /// <summary>A parameter or an initialized local that's never written: it is one object for all of a method.</summary>
         public static bool StaysTheSame(ISymbol s, SyntaxNode member, SemanticModel model)

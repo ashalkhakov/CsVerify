@@ -174,7 +174,7 @@ namespace CsVerify.Verifier.Boogie
             Emit(KAssign.Of(v, value));
             Emit(KCheck.Of(NotNull(receiver), "CSV1013", pr.Instance.Syntax, $"'{pr.Instance.Syntax}' might be null in '{pr.Syntax}'"));
             // (an array: its element; one of Guids has no element map, and is as any other collection)
-            bool cells = !IsOpaqueKind(Kind(element));
+            bool cells = !IsOpaqueKind(Kind(element)) || BoxStored(element);
             var isArray = If(cells ? new KOp("$arr", receiver) : KLit.False);
             if (cells)
             {

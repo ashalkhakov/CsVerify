@@ -40,5 +40,7 @@
   <ItemGroup>
     <!-- (the EF tests compare the model the verifier reads with the one EF builds: EfModelOf) -->
     <InternalsVisibleTo Include="CsVerify.EfTests" />
+    <!-- (and WritesTests asks what code writes, which it compares with the compiler's answer: Writes) -->
+    <InternalsVisibleTo Include="CsVerify.Tests" />
   </ItemGroup>
 </Project>

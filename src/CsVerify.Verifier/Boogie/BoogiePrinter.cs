@@ -297,6 +297,23 @@ namespace CsVerify.Verifier.Boogie
         private readonly HashSet<int> _staticFacts = new HashSet<int>();
         private readonly HashSet<int> _staticTyped = new HashSet<int>();
 
+        /// <summary>The classes of equals used (KernelTypes.EqualityClass), each after those its body names.</summary>
+        private readonly List<string> _equalityClasses = new List<string>();
+
+        private void AddEqualityClass(string f)
+        {
+            if (!_equalityClasses.Contains(f))
+            {
+                // (what its axiom names is then declared too)
+                E(MathTerms.Math(FunctionOf(f).Body), InProcedure);
+                _named.Add("$eqk");
+                if (!_equalityClasses.Contains(f))
+                {
+                    _equalityClasses.Add(f);
+                }
+            }
+        }
+
         public void Tuples()
         {
 
@@ -314,6 +331,13 @@ namespace CsVerify.Verifier.Boogie
                     _tuples.Add(item);
                     Line($"axiom (forall {ps} :: {{ {app} }} {item}({app}) == x{i});");
                 }
+            }
+            // (a value of parts' class of equals: of its parts' classes, and what generic code has for it, $eqc)
+            foreach (var f in _equalityClasses)
+            {
+                var of = FunctionOf(f);
+                Line($"function {f}(x: Ref): Ref;");
+                Line($"axiom (forall x: Ref :: {{ {f}(x) }} {f}(x) == {E(MathTerms.Math(of.Body), InProcedure)} && $eqc(x) == {f}(x));");
             }
             // (a nullable value: null, or the one reference of its value)
             foreach (var (u, value) in _nullables.OrderBy(x => x.Key, System.StringComparer.Ordinal).Select(x => (x.Key, x.Value)))
@@ -489,41 +513,53 @@ namespace CsVerify.Verifier.Boogie
 
         private static string MapParams => string.Join(", ", ElementTypes.Select(t => $"h{ElementMap(t)}: [Ref][int]{ElementValue(t)}"));
 
+        private static readonly string[] FloatBoxes = { "float24e8", "float53e11" };
+
         /// <summary>What every program has: C#'s division, fuel, and the heap of arrays (Dafny's encoding).</summary>
         public void Prelude()
         {
             // (a type parameter's values, Dafny's boxes)
             Line("type Box;");
-            foreach (var t in new[] { "int", "bool", "Ref" })
+            foreach (var t in new[] { "int", "bool", "Ref" }.Concat(FloatBoxes))
             {
                 Line($"function $box.{t}(x: {t}): Box;");
                 Line($"function $unbox.{t}(b: Box): {t};");
                 Line($"axiom (forall x: {t} :: {{ $box.{t}(x) }} $unbox.{t}($box.{t}(x)) == x);");
             }
+            // (a DateTimeOffset's integer: a box of its own, as what its Equals says isn't what the integer is)
+            Line("function $box.instant(x: int): Box;");
+            Line("function $unbox.instant(b: Box): int;");
+            Line("axiom (forall x: int :: { $box.instant(x) } $unbox.instant($box.instant(x)) == x && $unbox.Ref($box.instant(x)) == null && $box.instant(x) != $box.Ref(null));");
             // (a box of an integer or a bool is no object: ObjSet.Of of a type parameter's value is then of none)
             Line("axiom (forall x: int :: { $box.int(x) } $unbox.Ref($box.int(x)) == null);");
             Line("axiom (forall x: bool :: { $box.bool(x) } $unbox.Ref($box.bool(x)) == null);");
-            // (a box read as an integer type's value: within the type's range, and the value itself of a box of one)
-            foreach (var t in Widths.Keys)
+            // (nor is it a null reference's: an int is never null)
+            Line("axiom (forall x: int :: { $box.int(x) } $box.int(x) != $box.Ref(null));");
+            Line("axiom (forall x: bool :: { $box.bool(x) } $box.bool(x) != $box.Ref(null));");
+            foreach (var t in FloatBoxes)
             {
-                var name = NameOf(t);
-                var (lo, hi) = Range(t);
+                Line($"axiom (forall x: {t} :: {{ $box.{t}(x) }} $unbox.Ref($box.{t}(x)) == null && $box.{t}(x) != $box.Ref(null));");
+            }
+            // (a box read as an integer type's value: within the type's range, and the value itself of a box of one)
+            foreach (var (name, lo, hi) in Widths.Keys.Select(t => (NameOf(t), Range(t).lo, Range(t).hi)).Concat(RangedUnboxes))
+            {
                 Optional(new[] { $"$unbox.{name}", $"$unrow.{name}" }, $"function $unbox.{name}(b: Box): int;");
                 Optional(new[] { $"$unbox.{name}", $"$unrow.{name}" }, $"axiom (forall b: Box :: {{ $unbox.{name}(b) }} {lo} <= $unbox.{name}(b) && $unbox.{name}(b) <= {hi});");
                 Optional(new[] { $"$unbox.{name}", $"$unrow.{name}" }, $"axiom (forall x: int :: {{ $box.int(x) }} {lo} <= x && x <= {hi} ==> $unbox.{name}($box.int(x)) == x);");
             }
             // (a collection's row of boxes as its element type's values, and a row of those as boxes: at each index)
             foreach (var (name, of, unbox) in Widths.Keys.Select(NameOf).Select(n => (n, "int", "$unbox." + n))
-                         .Append(("bool", "bool", "$unbox.bool")).Append(("Ref", "Ref", "$unbox.Ref")))
+                         .Append(("bool", "bool", "$unbox.bool")).Append(("Ref", "Ref", "$unbox.Ref")).Append(("int", "int", "$unbox.int")).Append(("instant", "int", "$unbox.instant"))
+                         .Concat(RangedUnboxes.Select(r => (r.name, "int", "$unbox." + r.name))).Concat(FloatBoxes.Select(f => (f, f, "$unbox." + f))))
             {
                 Optional($"$unrow.{name}", $"function $unrow.{name}(r: [int]Box): [int]{of};");
                 Optional($"$unrow.{name}", $"axiom (forall r: [int]Box, i: int :: {{ $unrow.{name}(r)[i] }} {{ {unbox}(r[i]) }} $unrow.{name}(r)[i] == {unbox}(r[i]));");
                 Optional($"$unrow.{name}", $"axiom (forall r: [int]Box, i: int, b: Box :: {{ $unrow.{name}(r[i := b]) }} $unrow.{name}(r[i := b]) == $unrow.{name}(r)[i := {unbox}(b)]);");
             }
-            foreach (var of in new[] { "int", "bool", "Ref" })
+            foreach (var (of, type) in new[] { "int", "bool", "Ref" }.Concat(FloatBoxes).Select(t => (t, t)).Append(("instant", "int")))
             {
-                Optional($"$row.{of}", $"function $row.{of}(r: [int]{of}): [int]Box;");
-                Optional($"$row.{of}", $"axiom (forall r: [int]{of}, i: int :: {{ $row.{of}(r)[i] }} $row.{of}(r)[i] == $box.{of}(r[i]));");
+                Optional($"$row.{of}", $"function $row.{of}(r: [int]{type}): [int]Box;");
+                Optional($"$row.{of}", $"axiom (forall r: [int]{type}, i: int :: {{ $row.{of}(r)[i] }} $row.{of}(r)[i] == $box.{of}(r[i]));");
             }
 
             Line("// C#'s / and % truncate toward zero; Boogie's div and mod are Euclidean");
@@ -580,6 +616,9 @@ namespace CsVerify.Verifier.Boogie
             Line("type LayerType;");
             Line("const $LZ: LayerType;");
             Line("function $LS(ly: LayerType): LayerType;");
+            Optional("$defaultOf", "function $defaultOf(k: int): Ref; // a library struct's default value: one of its own");
+            Optional("$defaultOf", "axiom (forall k: int :: { $defaultOf(k) } $defaultOf(k) != null);");
+            Optional("$openType", "function $openType(k: int): int; // a type parameter's type argument: not known");
             Optional("$canBeCanceled", "function $canBeCanceled(t: Ref): bool; // a cancellation token's, which never changes");
             Optional(GuidObject, "function $guid.obj(g: int): Ref; // a Guid's id as an object: allocated where there is such a Guid (Guid.NewGuid allocates a new one's)");
             Optional(GuidObject, "function $guid.id(o: Ref): int;");
@@ -604,11 +643,21 @@ namespace CsVerify.Verifier.Boogie
             Optional("$eqk", "axiom (forall x: bool :: { $eqk($box.bool(x)) } $eqk($box.bool(x)) == $box.bool(x));");
             // (a reference's class is its box's: what a class's own Equals says of it, a string its own)
             Optional("$eqk", "axiom (forall r: Ref :: { $eqk($box.Ref(r)) } $eqk($box.Ref(r)) == $box.Ref($eqc(r)));");
+            // (a float's is its value's, NaN's too, but that 0.0 and -0.0 are one)
+            foreach (var t in FloatBoxes)
+            {
+                var zero = $"0x0.0e0f{t.Substring("float".Length)}";
+                Optional("$eqk", $"axiom (forall x: {t} :: {{ $eqk($box.{t}(x)) }} $eqk($box.{t}(x)) == (if x == {zero} || x == -{zero} then $box.{t}({zero}) else $box.{t}(x)));");
+            }
             Optional("$eqk", "axiom (forall b: Box :: { $eqk($eqk(b)) } $eqk($eqk(b)) == $eqk(b));");
             Optional("$eqk", "axiom (forall s: Ref :: { $keyed(s) } $eqc(s) == s);");
             // (and only an integer's box is of an integer's class: a reference's class is never one)
             Optional("$eqk", "axiom (forall b: Box :: { $eqk(b) } $eqk(b) == $box.int($unbox.int($eqk(b))) ==> b == $eqk(b));");
             Optional("$eqk", "axiom (forall b: Box :: { $eqk(b) } $eqk(b) == $box.bool($unbox.bool($eqk(b))) ==> b == $eqk(b));");
+            // (a DateTimeOffset's Equals compares instants: a class of it not known)
+            Optional(new[] { "$eqi", "$eqk" }, "function $eqi(x: int): int;");
+            Optional(new[] { "$eqi", "$eqk" }, "axiom (forall x: int :: { $eqi($eqi(x)) } $eqi($eqi(x)) == $eqi(x));");
+            Optional("$eqk", "axiom (forall x: int :: { $eqk($box.instant(x)) } $eqk($box.instant(x)) == $box.instant($eqi(x)));");
             Optional("$hash", "function $hash(b: Box): int; // of a class of equals");
             Optional("$hash", "axiom (forall b: Box :: { $hash(b) } -2147483648 <= $hash(b) && $hash(b) <= 2147483647);");
             Optional("$cmp", "function $order(b: Box): int; // a type parameter's CompareTo: its order, not known");
@@ -1467,6 +1516,7 @@ namespace CsVerify.Verifier.Boogie
                             {
                                 case FunctionKind.TuplePart: _tuples.Add(f); break;
                                 case FunctionKind.TupleMaker: _tupleMakers.Add(f); break;
+                                case FunctionKind.EqualityClass: AddEqualityClass(f); break;
                                 case FunctionKind.TypeArgument: _typeArguments.Add(f); break;
                                 // (a nullable's two functions are declared together)
                                 case FunctionKind.NullableValue or FunctionKind.NullableMaker: _nullables[made.Key] = made; break;
@@ -1520,7 +1570,9 @@ namespace CsVerify.Verifier.Boogie
             var models = Checks.StubModels(m, contract);
             // (one of the state: the state first, which its contract reads what it reads of)
             bool state = ReadsState(m);
-            var given = (state ? new[] { (name: "s$", type: "St") } : new (string name, string type)[0]).Concat(models.Select((x, k) => (name: "m$" + k, type: x.Type))).ToList();
+            // (a generic one without a receiver: of its type arguments, first)
+            var tags = m.IsStatic ? TypeParametersOf(m).Select((_, k) => (name: "t$" + k, type: "int")) : new (string name, string type)[0];
+            var given = tags.Concat(state ? new[] { (name: "s$", type: "St") } : new (string name, string type)[0]).Concat(models.Select((x, k) => (name: "m$" + k, type: x.Type))).ToList();
             // (one of the state: its receiver an object, whatever its interface is of)
             var ps = given.Concat(contract.Stub.Parameters.Select((x, k) => (name: Local(x), type: state && k == 0 ? "Ref" : TypeOf(models.Count == 0 && !state ? x.Type : k == 0 ? m.ContainingType : m.Parameters[k - 1].Type)))).ToList();
             if (state)
@@ -3165,8 +3217,8 @@ namespace CsVerify.Verifier.Boogie
             {
                 Line($"  free ensures result == null || {Apply(made, "result")};");
             }
-            // (a list's constructor: a new list)
-            if (p.Source.ListCtor)
+            // (a list's constructor: a new list; a library struct's gives a value, which no other needn't be)
+            if (p.Source.ListCtor && !m.ContainingType.IsValueType)
             {
                 Line("  free ensures result != null && !old($Alloc[result]) && $Alloc[result];");
                 if (Kind(m.ContainingType) is string built)
@@ -3410,7 +3462,7 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>The kinds of what a collection behind its interface holds ($oitem.K).</summary>
         private IEnumerable<string> HeldKinds =>
-            ElementTypes.Where(t => !(t is SpecialType.System_Single or SpecialType.System_Double)).Select(t => t == SpecialType.System_Object ? "Ref" : NameOf(t))
+            ElementTypes.Select(t => t == SpecialType.System_Object ? "Ref" : NameOf(t)).Append(DecimalKind).Append(InstantKind)
                 .Append(OpaqueKind).Append(GuidKind).Append(BoxKindName);
 
         /// <summary>Whether a call of a method may allocate ($Alloc among what it modifies); not known, it may.</summary>
@@ -3468,11 +3520,11 @@ namespace CsVerify.Verifier.Boogie
             {
                 Line("  free requires $root[this] == this;");
             }
-            if (p.Source.HasThis && !IsStruct(m.ContainingType))
+            if (p.Source.HasThis && !m.ContainingType.IsValueType)
             {
                 Line(IsData(m.ContainingType) ? $"  free requires {E(MathTypes.IsCase(new MVar("this"), m.ContainingType), cx)};" : "  free requires this != null && $Alloc[this];");
             }
-            if (p.Source.HasThis && IsStruct(m.ContainingType))
+            if (p.Source.HasThis && m.ContainingType.IsValueType)
             {
                 foreach (var fact in ValueFacts("this", m.ContainingType, null, cx))
                 {

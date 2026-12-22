@@ -601,7 +601,6 @@ namespace CsVerify.Verifier.Boogie
                 };
                 Emit(KAssume.Of(Eq(read, new KVar(t))));
             }
-            ForgetCaptured();
         }
 
         /// <summary>A task started and kept in a local, awaited later: whether it has been, and its result.</summary>
@@ -1038,26 +1037,7 @@ namespace CsVerify.Verifier.Boogie
                                              value.DescendantNodesAndSelf().OfType<InvocationExpressionSyntax>().Any(i => SymbolAt(i).Symbol is IMethodSymbol im && im.DeclaringSyntaxReferences.Length > 0));
 
         /// <summary>Does the lambda assign a local or parameter declared outside it?</summary>
-        private bool WritesOutside(AnonymousFunctionExpressionSyntax lambda)
-        {
-            foreach (var n in lambda.Body.DescendantNodesAndSelf())
-            {
-                ExpressionSyntax target = n switch
-                {
-                    AssignmentExpressionSyntax a => a.Left,
-                    PrefixUnaryExpressionSyntax { RawKind: (int)Microsoft.CodeAnalysis.CSharp.SyntaxKind.PreIncrementExpression or (int)Microsoft.CodeAnalysis.CSharp.SyntaxKind.PreDecrementExpression } pu => pu.Operand,
-                    PostfixUnaryExpressionSyntax { RawKind: (int)Microsoft.CodeAnalysis.CSharp.SyntaxKind.PostIncrementExpression or (int)Microsoft.CodeAnalysis.CSharp.SyntaxKind.PostDecrementExpression } po => po.Operand,
-                    ArgumentSyntax { RefKindKeyword.RawKind: not 0 } ra => ra.Expression,
-                    _ => null,
-                };
-                if (target != null && SymbolAt(target).Symbol is ISymbol s && (s is ILocalSymbol || s is IParameterSymbol) &&
-                    !s.DeclaringSyntaxReferences.Any(r => lambda.Span.Contains(r.Span)))
-                {
-                    return true;
-                }
-            }
-            return false;
-        }
+        private bool WritesOutside(AnonymousFunctionExpressionSyntax lambda) => Writes.Outside(lambda, ModelAt(lambda)).Any();
 
         /// <summary>
         /// Task.Run(lambda) where it is awaited with others (Task.WhenAll): of one call, that call, its precondition proved

@@ -1154,10 +1154,10 @@ namespace CsVerify.Verifier
                         return;
                     case SimpleNameSyntax name when model.GetSymbolInfo(name).Symbol is IPropertySymbol p && !(name.Parent is NameColonSyntax || name.Parent is NameEqualsSyntax):
                         var pe = (ExpressionSyntax)(name.Parent is MemberAccessExpressionSyntax pm && pm.Name == name ? pm : name);
-                        Accessors(p, LockGuards.IsWriteTarget(name), model.GetOperation(pe) as IPropertyReferenceOperation, map, inMethod, atCall);
+                        Accessors(p, Writes.At(name, model), model.GetOperation(pe) as IPropertyReferenceOperation, map, inMethod, atCall);
                         return;
                     case ElementAccessExpressionSyntax ea when model.GetSymbolInfo(ea).Symbol is IPropertySymbol ip:
-                        Accessors(ip, LockGuards.IsWriteTarget(ea), model.GetOperation(ea) as IPropertyReferenceOperation, map, inMethod, atCall);
+                        Accessors(ip, Writes.At(ea, model), model.GetOperation(ea) as IPropertyReferenceOperation, map, inMethod, atCall);
                         return;
                 }
             }

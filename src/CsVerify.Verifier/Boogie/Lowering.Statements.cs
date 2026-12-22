@@ -18,43 +18,19 @@ namespace CsVerify.Verifier.Boogie
     {
         private readonly Dictionary<IParameterSymbol, string> _assigned = new Dictionary<IParameterSymbol, string>(SymbolEqualityComparer.Default);
 
-        /// <summary>The by-value parameters the body writes (not views, shares or packages, nor one a lambda captures).</summary>
-        private List<IParameterSymbol> AssignedParameters(ControlFlowGraph cfg)
+        /// <summary>
+        /// The by-value parameters the body writes (not views, shares or packages): its own, and those it captures. (One a
+        /// lambda or local function in it writes too: it is forgotten after each call that may run it, as a local it writes
+        /// is; a lambda that reads one reads its own input, the value when it runs.)
+        /// </summary>
+        private List<IParameterSymbol> AssignedParameters()
         {
             var found = new List<IParameterSymbol>();
-            // (a target the flow graph captured, as x = new C { ... }'s: the variable it is)
-            var captures = cfg.Blocks.SelectMany(b => b.Operations).SelectMany(o => o.DescendantsAndSelf()).OfType<IFlowCaptureOperation>().GroupBy(c => c.Id).ToDictionary(g => g.Key, g => g.First().Value);
-            var ops = cfg.Blocks.SelectMany(b => b.Operations.Concat(b.BranchValue == null ? new IOperation[0] : new[] { b.BranchValue })).SelectMany(o => o.DescendantsAndSelf()).ToList();
-            foreach (var o in ops)
+            foreach (var id in _decl?.DescendantNodes().OfType<IdentifierNameSyntax>() ?? Enumerable.Empty<IdentifierNameSyntax>())
             {
-                switch (o)
-                {
-                    case IAssignmentOperation a when !(a is IDeconstructionAssignmentOperation):
-                        Target(a.Target, captures, found);
-                        break;
-                    case IIncrementOrDecrementOperation i:
-                        Target(i.Target, captures, found);
-                        break;
-                    case IDeconstructionAssignmentOperation d when d.Target is ITupleOperation tt:
-                        foreach (var e in tt.Elements)
-                        {
-                            Target(e, captures, found);
-                        }
-                        break;
-                    case IArgumentOperation { Parameter.RefKind: RefKind.Ref or RefKind.Out } arg:
-                        Target(arg.Value, captures, found);
-                        break;
-                    // (a struct's method that writes its receiver: the parameter it's called on)
-                    case IInvocationOperation { Instance: { } wi } wc when WritesStructThis(wc.TargetMethod):
-                        Target(wi, captures, found);
-                        break;
-                }
-            }
-            // (one a lambda or local function writes: assigned too, and forgotten after each call that may run it, as a
-            // local it writes is; a lambda that reads one reads its own input, the value when it runs)
-            foreach (var p in CapturedWrites().OfType<IParameterSymbol>())
-            {
-                if (!found.Contains(p, SymbolEqualityComparer.Default))
+                var model = KernelTypes.Compilation.ModelOf(id.SyntaxTree);
+                if (Writes.At(id, model) && model.GetSymbolInfo(id).Symbol is IParameterSymbol { RefKind: RefKind.None } p && !found.Contains(p, SymbolEqualityComparer.Default) &&
+                    (SymbolEqualityComparer.Default.Equals(p.ContainingSymbol, _m) || Encloses(p.ContainingSymbol) || IsPrimaryParameter(p)))
                 {
                     if (!InSubset(p.Type) || IsView(p.Type) || IsShare(p.Type) || IsPackage(p.Type))
                     {
@@ -64,27 +40,6 @@ namespace CsVerify.Verifier.Boogie
                 }
             }
             return found;
-        }
-
-        private void Target(IOperation t, Dictionary<CaptureId, IOperation> captures, List<IParameterSymbol> found)
-        {
-            if (Unconverted(t) is IFlowCaptureReferenceOperation fc && captures.TryGetValue(fc.Id, out var captured))
-            {
-                t = captured;
-            }
-            // (a struct's member, at any depth: the variable it is in, written whole)
-            while (StructMember(Unconverted(t)) is (IOperation whole, _))
-            {
-                t = whole;
-            }
-            if (Unconverted(t) is IParameterReferenceOperation { Parameter: var p } && p.RefKind == RefKind.None && !found.Contains(p, SymbolEqualityComparer.Default))
-            {
-                if (!InSubset(p.Type) || IsView(p.Type) || IsShare(p.Type) || IsPackage(p.Type))
-                {
-                    throw new NotTranslated("an assignment to a parameter of " + p.Type);
-                }
-                found.Add(p);
-            }
         }
 
         /// <summary>The locals a deconstruction declares or writes, in order (null for a discard); null if it is anything else.</summary>
@@ -1233,7 +1188,53 @@ namespace CsVerify.Verifier.Boogie
         {
             var was = Expr(whole);
             var parts = StructFields(whole.Type).Select((f, j) => j == k ? value : TupleItem(was, whole.Type, j)).ToArray();
-            var now = MakeTuple(whole.Type, parts);
+            StructWritten(whole, MakeTuple(whole.Type, parts));
+        }
+
+        /// <summary>A public field of a library's struct (Vector3's X), as its definition has it; null of any other field.</summary>
+        private static IFieldSymbol LibraryStructField(IFieldReferenceOperation f) =>
+            !f.Field.IsStatic && f.Instance != null && IsLibraryStruct(f.Field.ContainingType) && f.Field.RefKind == RefKind.None && InSubset(f.Field.Type) ? f.Field : null;
+
+        /// <summary>
+        /// A library struct's field of a value of it: a function of the value, as a [Model] of it is ($field.S.X), for all of
+        /// its type arguments (a T's a box). A value of the field's type; of a reference, whether it is null isn't known,
+        /// as default(S) has it null whatever the type says.
+        /// </summary>
+        private KExpr LibraryFieldOf(KExpr value, IFieldSymbol field)
+        {
+            var of = field.OriginalDefinition;
+            var name = "$field." + Ident(of.ContainingType.ToDisplayString() + "." + of.Name);
+            _p.AddFunction($"function {name}(x: Ref): {TypeOf(of.Type)};");
+            if (RangeWithin(of.Type) is var (lo, hi))
+            {
+                _p.AddFunction($"axiom (forall x: Ref :: {{ {name}(x) }} {lo} <= {name}(x) && {name}(x) <= {hi});");
+            }
+            return Unbox(new KOp(name, value), of.Type, field.Type);
+        }
+
+        /// <summary>
+        /// A library struct's field written: a value of the struct whose field is this and whose other public fields are as
+        /// they were. What its models and its members say of it isn't known, as they may be of any of its fields.
+        /// </summary>
+        private void LibraryFieldWrite(IFieldReferenceOperation target, IFieldSymbol field, KExpr value)
+        {
+            var was = Declare("t$" + _temps++, target.Instance.Type);
+            Emit(KAssign.Of(was, Expr(target.Instance)));
+            var given = Declare("t$" + _temps++, field.Type);
+            Emit(KAssign.Of(given, value));
+            var now = Declare("t$" + _temps++, target.Instance.Type);
+            Emit(KHavoc.Of(now));
+            Emit(KAssume.Of(NotNull(new KVar(now))));
+            foreach (var f in field.ContainingType.GetMembers().OfType<IFieldSymbol>().Where(f => !f.IsStatic && f.DeclaredAccessibility == Accessibility.Public && f.RefKind == RefKind.None && InSubset(f.Type)))
+            {
+                Emit(KAssume.Of(Eq(LibraryFieldOf(new KVar(now), f), SymbolEqualityComparer.Default.Equals(f, field) ? new KVar(given) : LibraryFieldOf(new KVar(was), f))));
+            }
+            StructWritten(target.Instance, new KVar(now));
+        }
+
+        /// <summary>A struct's new value, written where the value it is made of was: a variable, an array's cell, a struct around it.</summary>
+        private void StructWritten(IOperation whole, KExpr now)
+        {
             switch (whole)
             {
                 case IInstanceReferenceOperation when _p.StructThis:
@@ -1251,7 +1252,7 @@ namespace CsVerify.Verifier.Boogie
                     Emit(KAssign.Of(Capture(c.Id, c.Type), now));
                     return;
                 // (a struct in a class's field isn't written in place)
-                case IFieldReferenceOperation or IPropertyReferenceOperation when StructMember(whole) is null:
+                case IFieldReferenceOperation or IPropertyReferenceOperation when StructMember(whole) is null && !(whole is IFieldReferenceOperation lib && LibraryStructField(lib) != null):
                     Emit(KCheck.Of(
                         KLit.False,
                         "CSV1901",
@@ -1271,6 +1272,11 @@ namespace CsVerify.Verifier.Boogie
             if (StructMember(target) is (IOperation sw, int sk))
             {
                 StructWrite(sw, sk, value);
+                return;
+            }
+            if (target is IFieldReferenceOperation lf && LibraryStructField(lf) is IFieldSymbol lff)
+            {
+                LibraryFieldWrite(lf, lff, value);
                 return;
             }
             if (SpanAssign(target, value))

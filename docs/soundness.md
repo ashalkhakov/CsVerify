@@ -129,8 +129,18 @@ semantics of C# to prove this against (A2). Our argument is per construct, and g
 - mutable structs have value semantics: a write makes a new value and writes it back;
 - spans are a base and an offset into the same heap rows as arrays.
 
+What code *writes* is asked by many analyses (what a lambda changes of what it captures, a method's frame, whether a
+variable keeps its value), and most false proofs so far were a form of a write that one of them didn't know. It has one
+definition, `Verifier/Writes.cs`: of variables, the C# compiler's own data-flow analysis; of a place an expression names,
+`Writes.At`, which `WritesTests` holds to the compiler's answer form by form. What a lambda writes is forgotten where a
+statement that may run other code is emitted (`Lowering.Emit`), not by each kind of call. What a call reaches is a
+closure over the call graph, so that methods that call each other are answered alike whichever is asked first.
+
 What would make it stronger: a core calculus with a semantics, and a proof that each construct's lowering simulates
-it. Short of that, testing (N5).
+it. Two published ways to it: a small core that the rest of the language is desugared to, tested against real
+implementations (Guha, Saftoiu and Krishnamurthi, *The Essence of JavaScript*, ECOOP 2010); and a proof made for each
+run that its translation is right (Parthasarathy et al., PLDI 2024, for Viper to Boogie; Lehner and Müller, 2007, prove
+one from bytecode to BoogiePL). Short of that, testing (N5).
 
 **N2. The combination of styles.** ATS views, dynamic frames, Viper permissions, ownership trees and `Mem` views share
 one heap and one write rule ([One write rule](objects.md#mutable-objects)). Each is sound alone; no paper proves the
@@ -185,6 +195,13 @@ were provable. The defences we have:
   (CSV1999) fails the test too. Pinned inputs (a precondition that fixes them) make the verifier all but exact, so
   many true variants verify and the test bites; their share is a measure of completeness. CI runs three seeds;
   `CSVERIFY_FUZZ_SEEDS=from..to`, `CSVERIFY_FUZZ_METHODS`, `CSVERIFY_FUZZ_SIZE` and `CSVERIFY_FUZZ_LOG` run a soak.
+
+  **Combinations are tested by grids** (RuntimeGridTests): every form of a write, of every kind of place, in every kind of
+  code that may run it (a lambda a constructor calls, a getter, an operator, methods that call each other); and every way
+  to compare two values, of every kind of type. A program is run, and the verifier is asked to prove that what it observed
+  is not so. The random programs have only the features their generator was taught, and missed these. `FalseProofs.txt`
+  keeps the programs behind the false proofs found this way: 16 of the first 67 were proved wrongly before `Writes`. CI runs a
+  sample; `CSVERIFY_GRID=shard/of` runs a part whole.
 
   Bitwise operators have one too (BitFuzzTests), of the same form over `int`, `uint`, `long` and `ulong`, with answers from C#'s own operators.
 

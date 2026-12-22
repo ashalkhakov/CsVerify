@@ -200,7 +200,10 @@ namespace CsVerify.Verifier.Boogie
                     if (st.Receiver != null)
                     {
                         receiver = Code(st.Receiver);
-                        Assert(NotNull(receiver), NullAt(st.At, st.ReceiverAt, $"'{st.ReceiverAt}' might be null in '{st.At}'"));
+                        if (!st.Callee.ContainingType.IsValueType)
+                        {
+                            Assert(NotNull(receiver), NullAt(st.At, st.ReceiverAt, $"'{st.ReceiverAt}' might be null in '{st.At}'"));
+                        }
                     }
                     var args = st.Args.Select(Code).ToArray();
                     var given = StubGiven(st.Callee, receiver, args);
@@ -211,7 +214,7 @@ namespace CsVerify.Verifier.Boogie
                         Assert(pre, At("CSV1001", st.At, $"'{st.At}' might throw: its precondition '{r.At}' might not hold"));
                     }
                     _p.AddStub(st.Callee);
-                    return StubApp(st.Callee, receiver, args);
+                    return StubApp(st, receiver, args);
                 }
                 case KArith ar: return Arith(ar, Code(ar.Left), Code(ar.Right));
                 case KConv cv: return Convert(cv, Code(cv.Value));

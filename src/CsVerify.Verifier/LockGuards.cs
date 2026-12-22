@@ -89,7 +89,7 @@ namespace CsVerify.Verifier
 
         private static void Infer(IEnumerable<SyntaxNode> held, IFieldSymbol lockField, SemanticModel model, Dictionary<ISymbol, HashSet<ISymbol>> inferred)
         {
-            foreach (var written in held.SelectMany(h => h.DescendantNodes()).OfType<ExpressionSyntax>().Where(IsWriteTarget))
+            foreach (var written in held.SelectMany(h => h.DescendantNodes()).OfType<ExpressionSyntax>().Where(e => Writes.At(e, model)))
             {
                 if (model.GetSymbolInfo(written).Symbol is ISymbol s && (s is IFieldSymbol || s is IPropertySymbol) && Inferable(s) && !SymbolEqualityComparer.Default.Equals(s, lockField) &&
                     SymbolEqualityComparer.Default.Equals(s.ContainingType, lockField.ContainingType))
@@ -128,19 +128,6 @@ namespace CsVerify.Verifier
             s is IFieldSymbol f ? !f.IsReadOnly && !f.IsVolatile && !f.IsConst && !Atomics.IsAtomic(f)
             : s is IPropertySymbol p && !p.IsIndexer && p.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is PropertyDeclarationSyntax d &&
               d.AccessorList != null && d.AccessorList.Accessors.All(x => x.Body == null && x.ExpressionBody == null);
-
-        internal static bool IsWriteTarget(ExpressionSyntax e)
-        {
-            var whole = e.Parent is MemberAccessExpressionSyntax ma && ma.Name == e ? (ExpressionSyntax)ma : e;
-            switch (whole.Parent)
-            {
-                case AssignmentExpressionSyntax a: return a.Left == whole;
-                case PrefixUnaryExpressionSyntax u: return u.IsKind(SyntaxKind.PreIncrementExpression) || u.IsKind(SyntaxKind.PreDecrementExpression);
-                case PostfixUnaryExpressionSyntax u: return u.IsKind(SyntaxKind.PostIncrementExpression) || u.IsKind(SyntaxKind.PostDecrementExpression);
-                case ArgumentSyntax arg: return !arg.RefKindKeyword.IsKind(SyntaxKind.None);
-                default: return false;
-            }
-        }
 
         /// <summary>The lock field an expression of a lock statement names, or null.</summary>
         public static IFieldSymbol LockOf(ExpressionSyntax e, SemanticModel model) => model.GetSymbolInfo(e).Symbol as IFieldSymbol;

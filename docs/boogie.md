@@ -297,7 +297,7 @@ was). A non-nullable
 array parameter is asserted not null at each call's argument (CSV1014), and assumed in the callee; a non-nullable
 result is asserted where it's returned.
 
-**Spans.** A `Span<T>` or `ReadOnlySpan<T>` of scalars is a value viewing memory: a base
+**Spans.** A `Span<T>` or `ReadOnlySpan<T>` is a value viewing memory: a base
 array (`$sbase`), an offset into it (`$soff`) and a length (`len`). `s[i]` checks `0 <= i < len` (CSV1003) and is the
 base's cell at offset + i, so what one span or the array writes, another sees. An array converted, `new Span<T>(a, start,
 length)` and `a.AsSpan(...)` have the array as their base (a null one an empty span); `Slice` moves the offset, checked
@@ -305,7 +305,7 @@ within the span (CSV1001); `CopyTo` (the destination long enough, CSV1001), `Try
 cells, as memmove does; `stackalloc` makes a new base. A span parameter's cells are some array's, within its length. A
 library's static `[Pure]` stubs over spans (`BinaryPrimitives`' reads) are functions of their contracts.
 
-**Rectangular arrays.** An `int[,]` (of any rank, of scalars) is a `Ref` as an array is, with a length per dimension
+**Rectangular arrays.** An `int[,]` (of any rank, of any element type) is a `Ref` as an array is, with a length per dimension
 (`$dim(a, d)`, `GetLength(d)` for `0 <= d < rank`, CSV1003 otherwise) and its cells in its element type's map, cell
 `[i, j]` at `$cell(i, j)` (`[i, j, k]` at `$cell($cell(i, j), k)`): an injective pairing, its inverses an axiom, so
 two cells are the same exactly when their indices are, without `i * n + j`. Each
@@ -1689,8 +1689,13 @@ and a record's `==` (where its fields compare as values: integers, booleans, enu
 - `Ghost<T>` is erased: `Ghost.Of(x)` and `g.Value` are the value.
 
 **Generics.** A type parameter's values are boxes (`Box`); `$box.`*T* and `$unbox.`*T* (each the other's inverse)
-take an integer, a boolean or a reference to a box and back where generic code meets code of a type argument: a
-generic method's arguments and result, a generic data type's fields. A generic data type is one data type for all its
+take an integer, a boolean, a float or a reference to a box and back where generic code meets code of a type argument:
+a generic method's arguments and result, a generic data type's fields. A `decimal` and a `DateTime` are boxed as the
+integers they are kept as, a struct's or a tuple's value as the reference it is. Only a null reference's box is null
+(`x == null` of a `T`). What generic code gives of a `T` that is one of these is taken to be a value of its type (a
+`decimal` in range, a struct's parts in theirs). A `[Pure]` generic member is one function for all its type arguments,
+so a specification can't call one that asks what `T` is (`KernelTypes.AsksItsType`, CSV1902). A library's takes a
+number for each type argument besides its arguments; in generic code that of a `T` is `$openType(k)`, not known. A generic data type is one data type for all its
 instantiations (`List<T>.Cons` of a `List<int>`), and a static generic method (of unconstrained type parameters, or
 of `notnull`, `IEquatable<T>` and `IComparable<T>`) is one procedure.
 
@@ -1699,7 +1704,8 @@ A type parameter's equality and order keep to the laws every implementation must
 equals only null), `GetHashCode` is `$hash($eqk(a))` (equal values hash the same), and `Comparer<T>.Default.Compare`
 and `a.CompareTo(b)` are `$cmp(a, b)`, whose sign is that of `$order(a) - $order(b)` (a total order). An integer's and a
 bool's class of equals is its value, and its order its value, so `Same(1, 2)` is false where `T` is `int`; a
-reference's are not known (a string's or a record's `Equals` is of its contents). `a.Equals(b)`, `a.GetHashCode()` and
+reference's are not known (a string's or a record's `Equals` is of its contents). A float's class of equals is its value, `NaN`'s
+too (`Equals`, unlike `==`), and `0.0` and `-0.0` are of one; its order isn't known. `a.Equals(b)`, `a.GetHashCode()` and
 `a.CompareTo(b)` are of a `T` whose values its constraint says are not null (`notnull`, `IEquatable<T>`,
 `IComparable<T>`); that is trusted, as the nullable annotations of a type argument aren't checked.
 
@@ -2064,7 +2070,8 @@ Also: delegates handed to library members (each element's precondition where the
 elements, Parallel.For's indices, totality otherwise), ref locals, `await foreach` over library streams, library
 awaits with and without stubs, tasks started inline in `Task.WhenAll` and in batches, library objects and tasks in
 fields, classes with an `Equals` of their own (an override of `Equals(object)`, or `IEquatable<C>.Equals(C)`, which
-`EqualityComparer<C>.Default` calls: an unknown equivalence), collections' `[Pure]` members and stubs'
+`EqualityComparer<C>.Default` calls: an unknown equivalence; so for a base class or an interface of one, `object`, and a
+library's classes), collections' `[Pure]` members and stubs'
 `[Model]`s as functions of the models, `Zip`, `GroupJoin`, `RightJoin`, lazy queries kept in a local, explicit
 enumerators, the Spec library's trusted lemmas.
 
