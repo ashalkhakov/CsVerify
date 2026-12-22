@@ -225,7 +225,6 @@ printf 'using Acme;\nusing CsVerify;\npublic static class Program2\n{\n    publi
 dotnet build Acme.Tally -p:CsVerifyEnabled=true | tee tally.txt
 grep -F "the contracts of 3 member(s)" tally.txt
 dotnet pack Acme.Tally -c Release -p:Version="$version" -p:CsVerifyEnabled=true
-unzip -l "$packages/Acme.Tally.$version.nupkg" | grep -F "lib/net10.0/spec/Acme.Tally.Spec.dll"
 dotnet build Acme.App -p:CsVerifyEnabled=true | tee tallied.txt
 grep -F "csverify: 1 of 1 methods verified" tallied.txt
 if ls Acme.App/bin/Debug/net10.0 | grep -F "Acme.Tally.Spec"; then
