@@ -2,6 +2,7 @@
 // with CsVerifyEnabled=true, and the verifier's diagnostics are in the Error List and underlined in the editor.
 
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.ServiceHub.Framework;
 using Microsoft.VisualStudio.Extensibility;
 
 namespace CsVerify.VisualStudio;
@@ -30,6 +31,6 @@ internal class CsVerifyExtension : Extension
     protected override async Task OnInitializedAsync(VisualStudioExtensibility extensibility, CancellationToken cancellationToken)
     {
         await base.OnInitializedAsync(extensibility, cancellationToken);
-        await ServiceProvider.GetRequiredService<Verifier>().StartAsync(extensibility, cancellationToken);
+        await ServiceProvider.GetRequiredService<Verifier>().StartAsync(extensibility, ServiceProvider.GetRequiredService<IServiceBroker>(), cancellationToken);
     }
 }

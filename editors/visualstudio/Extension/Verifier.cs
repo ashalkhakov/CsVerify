@@ -1,8 +1,10 @@
 using System.Threading.Channels;
+using Microsoft.ServiceHub.Framework;
 using Microsoft.VisualStudio.Extensibility;
 using Microsoft.VisualStudio.Extensibility.Documents;
 using Microsoft.VisualStudio.Extensibility.Languages;
 using Microsoft.VisualStudio.Extensibility.Shell;
+using Microsoft.VisualStudio.ProjectSystem.Query;
 using Microsoft.VisualStudio.RpcContracts.DiagnosticManagement;
 using Microsoft.VisualStudio.RpcContracts.Documents;
 using Range = Microsoft.VisualStudio.RpcContracts.Utilities.Range;
@@ -22,6 +24,11 @@ internal sealed class Verifier : IDocumentEventsListener, IDisposable
     private VisualStudioExtensibility _extensibility = null!;
     private DiagnosticsReporter _reporter = null!;
     private IDisposable? _documents;
+    private ProjectQueryableSpace? _space;
+    /// <summary>The solution open (null: none), and how many there were before it. Under _reporting.</summary>
+    private string? _solution;
+    private int _solutions;
+    private bool _closed;
 
     public Verifier() => _runs = new Runs<Outcome>(RunAsync);
 
@@ -29,11 +36,13 @@ internal sealed class Verifier : IDocumentEventsListener, IDisposable
     /// Verifies a file's project when it is saved, from now on. (Not given to the constructor: what takes the extensibility
     /// object there is made anew for each command, and what was reported is one for all.)
     /// </summary>
-    public async Task StartAsync(VisualStudioExtensibility extensibility, CancellationToken cancel)
+    public async Task StartAsync(VisualStudioExtensibility extensibility, IServiceBroker broker, CancellationToken cancel)
     {
         _extensibility = extensibility;
         _reporter = extensibility.Languages().GetDiagnosticsReporter(nameof(CsVerifyExtension));
         _ = Task.Run(WriteLinesAsync, CancellationToken.None);
+        _space = new ProjectQueryableSpace(broker, joinableTaskContext: null);
+        _space.QueryableSpaceChanged += SolutionChangedAsync;
         // (no filter: it would be on the whole address, which may end in ?vs-version=4)
         _documents = await extensibility.Documents().SubscribeAsync(this, filterRegex: null, cancel);
     }
@@ -51,8 +60,37 @@ internal sealed class Verifier : IDocumentEventsListener, IDisposable
         await _reporting.WaitAsync(cancel);
         try
         {
-            foreach (string file in _results.Clear())
-                await _reporter.ClearDiagnosticsAsync(new Uri(file), cancel);
+            await ClearReportedAsync(cancel);
+        }
+        finally
+        {
+            _reporting.Release();
+        }
+    }
+
+    // (under _reporting)
+    private async Task ClearReportedAsync(CancellationToken cancel)
+    {
+        foreach (string file in _results.Clear())
+            await _reporter.ClearDiagnosticsAsync(new Uri(file), cancel);
+    }
+
+    /// <summary>A solution's errors go when it is closed. (Visual Studio 2022 removes them itself, 2026 doesn't.)</summary>
+    private async Task SolutionChangedAsync(ProjectQueryableSpaceChangedEventArgs e)
+    {
+        await _reporting.WaitAsync(_closing.Token);
+        try
+        {
+            // (it is also told of what changes in the same one)
+            if (string.Equals(e.SolutionPath, _solution, StringComparison.OrdinalIgnoreCase))
+                return;
+            if (_solution != null)
+            {
+                _solutions++;
+                await ClearReportedAsync(_closing.Token);
+            }
+            _solution = e.SolutionPath;
+            _closed = _solution == null;
         }
         finally
         {
@@ -112,6 +150,7 @@ internal sealed class Verifier : IDocumentEventsListener, IDisposable
     private async Task<Outcome> VerifyAndReportAsync(string target)
     {
         CancellationToken cancel = _closing.Token;
+        int solution = Volatile.Read(ref _solutions);
         SettingsExtensibility settings = _extensibility.Settings();
         string dotnet = (await settings.ReadEffectiveValueAsync(SettingDefinitions.DotnetPath, cancel)).ValueOrDefault("dotnet");
         string extra = (await settings.ReadEffectiveValueAsync(SettingDefinitions.BuildArguments, cancel)).ValueOrDefault("");
@@ -124,15 +163,18 @@ internal sealed class Verifier : IDocumentEventsListener, IDisposable
         Outcome outcome = Outcome.Of(name, exitCode, output, () => Build.UsesCsVerify(target));
         Write($"({outcome.Text}; exit code {exitCode})");
         if (outcome.Kind == OutcomeKind.Verified)
-            await ReportAsync(target, output, cancel);
+            await ReportAsync(target, output, solution, cancel);
         return outcome;
     }
 
-    private async Task ReportAsync(string target, BuildOutput output, CancellationToken cancel)
+    private async Task ReportAsync(string target, BuildOutput output, int solution, CancellationToken cancel)
     {
         await _reporting.WaitAsync(cancel);
         try
         {
+            // (its solution was closed since the save)
+            if (_closed || solution != _solutions)
+                return;
             foreach (string file in _results.Apply(target, output))
             {
                 var uri = new Uri(file);
@@ -174,6 +216,7 @@ internal sealed class Verifier : IDocumentEventsListener, IDisposable
         // (the build going on is stopped with Visual Studio)
         _closing.Cancel();
         _documents?.Dispose();
+        _space?.Dispose();
         _reporter?.Dispose();
     }
 }
