@@ -1,6 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="71 86 1340 1340" role="img" aria-label="CsVerify">
   <rect x="71" y="86" width="1340" height="1340" fill="#fff"/>
-  <!-- the extensions' icon is vscode/icon.png, made of this: rsvg-convert -w 256 icon.svg -o vscode/icon.png -->
+  <!-- the extensions' icon is vscode/icon.png, made of this: rsvg-convert -w 256 icon.svg -o vscode/icon.png;
+       the README's logo, ../docs/logo.png, is of the same with viewBox="71 436 1340 640" -->
   <!-- C -->
   <path fill="#f00" d="M555 543A262 276 0 1 0 555 939L477 851A146 153.5 0 1 1 477 632Z"/>
   <!-- the sharp, lower than the C -->

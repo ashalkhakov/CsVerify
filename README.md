@@ -1,242 +1,198 @@
+![CsVerify](https://raw.githubusercontent.com/ashalkhakov/CsVerify/master/docs/logo.png)
+
 # CsVerify
 
-An applied type system for C#, written entirely in C#.
-
-CsVerify brings the ideas of ATS (Hongwei Xi's *Applied Type System*) to C#. In the imperative style of Xanadu, ATS's C-like sibling, it gives you:
-
-- static indices,
-- dependent refinements,
-- loop invariants,
-- termination metrics,
-- proof functions,
-- linear *views* of memory.
-
-It adds **no syntax**. There is no preprocessor, desugaring step or compiler fork. Every file you write is ordinary C#: it compiles with the normal compiler and gets full IDE support. The extensions are:
-
-- a small specification library (`CsVerify.Spec`). Its statements are erased from normal builds.
-- Roslyn analyzers that check linearity, ghost hygiene, disposal and taint as you type.
-- a verifier that translates each method and its specifications to Boogie, which proves them with Z3.
-- an optional proof-erasure pass (`dotnet csverify erase`, or `-p:CsVerifyErase=true`). It builds the program with every proof removed and checks that what is left compiles. This is not a language layer: the sources stay plain C#, and a normal build of them is the reference meaning, which erasure must and does preserve.
-- [spec assemblies](docs/library-contracts.md#a-librarys-own-contracts-spec-assemblies): a library's contracts, packed beside its assembly, so that programs that use it are verified against them without its sources.
-
-CsVerify is the proving counterpart of [Tarp](https://github.com/ashalkhakov/Tarp). Tarp measures, by running your tests, which conditions and decisions were exercised (MC/DC). CsVerify proves statically that index bounds, contracts, invariants and termination hold on *every* path. Both work on the same plain C# sources.
+CsVerify helps you prove that C# code does what it should, for every input and not only the ones you test: no index out
+of range, no null dereference, no silent overflow, no broken contract. You say what a method needs and promises in
+ordinary C# calls, and whatever can't be proved is an error at that line.
 
 ```csharp
-public static int BinarySearch(int[] a, int key)
+using CsVerify;
+
+public static class Ranges
 {
-    Spec.Requires(Spec.Forall(0, a.Length, i => Spec.Forall(i, a.Length, j => a[i] <= a[j])));
+    public static int Middle(int low, int high)
+    {
+        Spec.Requires(0 <= low && low <= high);          // what callers must ensure
+        Spec.Ensures<int>(m => low <= m && m <= high);   // what they get back
+        return (low + high) / 2;
+    }
+}
+```
+
+```
+Middle.cs(9,17): error CSV1010: arithmetic 'low + high' might overflow Int32 (boogie)
+```
+
+`Middle(1_500_000_000, 2_000_000_000)` returns -397483648. Tests with small numbers pass, and the .NET SDK's
+analyzers, all turned on, don't mention it. With `low + (high - low) / 2`, both the arithmetic and the promise are
+proved, for every `low` and `high` the method accepts.
+
+A normal build compiles the `Spec` calls away, so they cost nothing at run time.
+
+## Getting started
+
+You need the .NET 10 SDK and the [Z3](https://github.com/Z3Prover/z3) solver on your `PATH`:
+
+- Windows: `winget install Microsoft.Z3`
+- macOS: `brew install z3`
+- Debian, Ubuntu: `sudo apt-get install z3`
+
+In an empty folder named `demo`, make a project, then add the `CsVerify` package (the `Spec` library and its
+analyzers) and the verifier, a .NET tool:
+
+```sh
+dotnet new console
+dotnet add package CsVerify
+dotnet new tool-manifest
+dotnet tool install dotnet-csverify
+```
+
+Save the example above as `Middle.cs`, and verify the project:
+
+```sh
+dotnet csverify demo.csproj
+```
+
+```
+csverify: verifying demo
+/w/demo/Middle.cs(9,17): error CSV1010: arithmetic 'low + high' might overflow Int32 (boogie)
+csverify: 1 of 2 methods verified, 3/4 obligations proved
+```
+
+(The other method is the code in `Program.cs`.) Change the last line to `return low + (high - low) / 2;` and run it again:
+
+```
+csverify: verifying demo
+csverify: 2 of 2 methods verified, 5/5 obligations proved
+```
+
+To verify as part of the build, so that a failed proof fails it:
+
+```sh
+dotnet build -p:CsVerifyEnabled=true
+```
+
+Put `<CsVerifyEnabled>true</CsVerifyEnabled>` in the project file to do so on every build.
+[Running the verifier](https://github.com/ashalkhakov/CsVerify/blob/master/docs/running.md) has the options and every
+error code.
+
+## Editors and CI
+
+- **Visual Studio** 2022 (17.14 or later) and 2026: install
+  [CsVerify](https://marketplace.visualstudio.com/items?itemName=ashalkhakov.CsVerifyVisualStudio)
+  ([guide](https://github.com/ashalkhakov/CsVerify/blob/master/docs/visual-studio.md)).
+- **VS Code**: install [CsVerify](https://marketplace.visualstudio.com/items?itemName=ashalkhakov.csverify)
+  ([guide](https://github.com/ashalkhakov/CsVerify/blob/master/docs/vscode.md)).
+- **CI**: install Z3, then run `dotnet tool restore` and `dotnet build -p:CsVerifyEnabled=true`. There are complete
+  [GitHub Actions and Azure DevOps examples](https://github.com/ashalkhakov/CsVerify/blob/master/docs/ci.md).
+
+Both extensions verify a project when you save one of its files, and underline what isn't proved. They use the
+package, the tool and Z3 installed above.
+
+## What it checks
+
+**Without any specifications**, in the code you already have: array and string indexes, null dereferences (`!`
+included), division by zero, integer overflow, disposables that are never disposed, fields used outside the lock that
+guards them elsewhere, and misuse of the collections and
+[Entity Framework Core](https://github.com/ashalkhakov/CsVerify/blob/master/docs/entity-framework.md).
+
+**With specifications**, what your code is meant to do: preconditions, postconditions, loop and object invariants,
+termination, [locks and deadlocks](https://github.com/ashalkhakov/CsVerify/blob/master/docs/semantics.md#async-and-concurrency),
+and [secrets that must not reach a log](https://github.com/ashalkhakov/CsVerify/blob/master/docs/taint.md).
+
+It complements linters rather than replacing them. In
+[our benchmark](https://github.com/ashalkhakov/CsVerify/blob/master/bench/Linters/README.md) of 40 small bugs, CsVerify
+reports 34, and five linters, the compiler and InferSharp together report 21. Six of theirs it misses: code that runs
+fine but isn't what was meant, such as `d == double.NaN`.
+
+## What it asks of you
+
+Each method is verified on its own, and knows of the methods it calls only what their contracts say. A loop needs an
+invariant: what is true each time round.
+
+```csharp
+public static int IndexOf(int[] a, int key)
+{
     Spec.Ensures<int>(r => -1 <= r && r < a.Length);
     Spec.Ensures<int>(r => r < 0 || a[r] == key);
     Spec.Ensures<int>(r => r >= 0 || Spec.Forall(0, a.Length, i => a[i] != key));
-    int lo = 0, hi = a.Length;
-    while (lo < hi)
+
+    for (int i = 0; i < a.Length; i++)
     {
-        Spec.Invariant(0 <= lo && lo <= hi && hi <= a.Length);
-        Spec.Invariant(Spec.Forall(0, lo, i => a[i] < key));
-        Spec.Invariant(Spec.Forall(hi, a.Length, i => a[i] > key));
-        Spec.Decreases(hi - lo);
-        int mid = lo + (hi - lo) / 2;          // every a[...] below is proved in bounds
-        if (a[mid] < key) lo = mid + 1;
-        else if (a[mid] > key) hi = mid;
-        else return mid;
+        Spec.Invariant(0 <= i && i <= a.Length);
+        Spec.Invariant(Spec.Forall(0, i, j => a[j] != key));   // not found so far
+        if (a[i] == key) return i;
     }
     return -1;
 }
 ```
 
-## What it does
+This verifies. Without the second invariant, the code is still right but the last postcondition is an error: the
+verifier can't tell that -1 means "not there". Expect to write such facts, and more of them as the promises get
+stronger. [Writing specifications](https://github.com/ashalkhakov/CsVerify/blob/master/docs/specifications.md) has the
+rest.
 
-- **Proves your C# correct, with no new syntax.** Preconditions, postconditions, loop invariants, termination
-  measures, lemmas and ghost values are calls to `Spec.*` that a normal build compiles away. The verifier turns them
-  into Boogie procedures, which Boogie proves with Z3, method by method.
-- **Rules out run-time errors.** Array and string indexes are in bounds, nothing null is dereferenced (C#'s nullable
-  annotations become contracts, `null!` included), nothing divides by zero, and integer arithmetic does not overflow
-  silently (it is bounded, as at run time).
-- **Strings and bits, exactly.** A string is its characters: `s[i]`, `foreach`, concatenation and `Substring` can be
-  stated and proved, up to `s.Substring(0, n) + s.Substring(n) == s`. Shifts and bitwise operators are exact, with
-  C#'s own semantics, so a packed word can be proved to come apart again.
-- **Linear views of memory and objects, as in ATS.** Pointers with `PointsTo` views, array views that split and join,
-  owned objects, predicates over linked structures, fractional permissions. Roslyn analyzers check that linear values
-  are used exactly once, in the IDE as you type.
-- **Async code.** `async` methods have contracts on what their tasks give, and an `await` of one is a call. At each
-  `await` the verifier forgets only what other code could change: what the method holds stays (views, permissions, and
-  objects in locals nothing else can reach). Tasks and threads with `Spec.Acc` contracts are proved to stay apart.
-- **Locks and threads.** What a lock guards, by `[GuardedBy]`, is used only under it, so it can't race. Even in code
-  with no specifications, a field written under a lock, or under a `SemaphoreSlim` of count 1, and used elsewhere
-  without it is reported. Lock invariants hold whenever a lock is free, lock levels (`[LockLevel]`) rule out deadlock
-  through calls and callbacks, and `[Atomic]` fields keep a step relation every thread's change respects. Algorithms
-  can also be modeled and proved over every interleaving: a ticket lock's mutual exclusion and progress, and dining
-  philosophers without deadlock. See [Async and concurrency](docs/semantics.md#async-and-concurrency), and
-  [CsVerify and Coyote](docs/coyote.md) for the same code run under a systematic scheduler.
-- **Objects too.** Data types with closed hierarchies, object invariants, heap fields with inferred frames, dynamic
-  frames (`Spec.Modifies`, for fields and arrays, and `Spec.Reads`), virtual members with contracts, exceptions, floating point as IEEE 754.
-  Records compare by their fields, as C#'s synthesized `==` does; structs nest and may be generic; a type parameter's
-  `Equals`, `GetHashCode` and `CompareTo` keep their laws; `decimal` (rounding as .NET's), `DateTime` and `TimeSpan` arithmetic is modeled.
-- **The libraries you use.** `List`, `Dictionary`, `HashSet`, `Stack`, `Queue`, `StringBuilder`, `string` and the
-  collection interfaces have contracts, and LINQ to Objects is read from its definitions, so code over them is proved,
-  not assumed. For any other library, a `[ContractsFor]` stub says what its members do
-  ([Contracts for code without sources](docs/library-contracts.md)). Disposables are checked to be disposed on every normal path.
-- **Entity Framework Core.** Queries on a `DbContext` are read as the database runs them: unique indexes, query filters,
-  joins and `Include`s, rows in no order unless ordered (`First` of an unordered query is reported). The change
-  tracker, transactions, concurrency tokens and one operation at a time are checked: the mistakes EF throws for, or
-  silently writes the wrong rows for. See [Entity Framework Core](docs/entity-framework.md).
-- **Secrets stay out of the logs.** `[Sensitive]` values, and what is computed from them, are followed across the
-  program to loggers, the console, `Debug` and `Trace`, records that print them and exceptions that carry them. A
-  `Sealed<T>` can't be looked inside at all until an `[Unseals]` method's access check, which the verifier proves at
-  every call (after DiskSec's sealed blocks, OSDI '18). See [Secrets and logs](docs/taint.md).
-- **Proofs erased, and checked to be.** `-p:CsVerifyErase=true` builds the program with every proof removed, and
-  checks that what runs never depended on one. `-p:CsVerifyChecked=true` keeps the specifications that can run as
-  run-time checks instead ([the checked build](docs/erasure.md#the-checked-build)).
-- **Adopted a step at a time.** A check profile (`--checks null`) proves one kind of obligation first and assumes the
-  rest; `--library-report` ranks the library members, contracts and loop invariants that would unblock the most
-  proofs. `--only` verifies a few methods and translates only what they reach, and the build keeps the methods it
-  proved, so a rerun proves again only what changed ([Faster runs](docs/running.md#faster-runs)).
-- **Static proof, then dynamic coverage.** With [Tarp](https://github.com/ashalkhakov/Tarp): verify, erase, and run
-  the tests under Tarp's MC/DC instrumentation, on the program that runs.
-- **Used on real code.** [CsLemon](#cslemon), SQLite's parser generator ported to C#, verifies completely (and the
-  proof found a bug in the C original); the [samples](#samples) port proofs from ATS, Dafny and *ACSL by Example*,
-  and prove UTF-8, Base64 and Knuth-Morris-Pratt search correct.
-- **Finds what linters can't, and leaves them what it doesn't look for.** In [a benchmark against C# linters and InferSharp](bench/Linters/README.md),
-  CsVerify reports all 14 bugs hidden behind an alias, a helper or a value that is only sometimes bad, where the
-  other tools together report 4. They report six bugs it doesn't: code that runs fine but isn't what was meant, such
-  as `d == double.NaN`. So it complements them rather than replacing them.
-
-What it does not prove, and why, is listed in [Limitations](docs/limitations.md); what "verified" claims, what it
-rests on, and why each part keeps it, in [Soundness](docs/soundness.md).
-
-## Using it in your project
-
-You need the .NET 10 SDK and [Z3](https://github.com/Z3Prover/z3) on `PATH` (`brew install z3`, `apt install z3`,
-`winget install z3`), or `CSVERIFY_Z3=/path/to/z3`.
-
-Reference the `CsVerify` package (the `Spec` library, the analyzers, and the MSBuild targets) and install the
-verifier, the `dotnet-csverify` tool:
+For **code that already exists**, start with one kind of check. The projects don't need the `CsVerify` package for
+this, only the tool:
 
 ```sh
-dotnet add package CsVerify
-dotnet new tool-manifest            # once per repository
-dotnet tool install dotnet-csverify
+dotnet csverify --checks null MySolution.slnx
 ```
 
-Write specifications (see [Writing specifications](docs/specifications.md)), then verify:
+The other kinds are assumed until you turn them on
+([check profiles](https://github.com/ashalkhakov/CsVerify/blob/master/docs/running.md#check-profiles)).
 
-```sh
-dotnet build -p:CsVerifyEnabled=true     # verifies each project after it builds; failures are build errors, at the code
-dotnet csverify MySolution.slnx          # or from the command line (a solution, a .csproj, a directory, files)
-```
+## Limits, and what you trust
 
-```
-src/MyProject/Orders.cs(12,24): error CSV1003: index in 'a[i]' might be out of range
-csverify: 4 of 5 methods verified, 42/43 obligations proved
-```
+- **"Verified" depends on the verifier being right.** CsVerify translates C# to
+  [Boogie](https://github.com/boogie-org/boogie), which proves it with Z3. The translation is tested, not proved.
+  False proofs have been found and fixed (for example
+  [#160](https://github.com/ashalkhakov/CsVerify/issues/160) and
+  [#163](https://github.com/ashalkhakov/CsVerify/issues/163)), and there may be more. Keep your tests.
+- **It proves what you wrote**, not what you meant. A wrong or missing postcondition is not an error.
+- **Contracts of libraries are trusted**, those for .NET's included. The summary line counts the ones a proof used.
+- **Exceptions you throw are allowed.** A method that throws doesn't have to keep its postconditions, and a guard such
+  as `ArgumentException.ThrowIfNullOrEmpty` is code that may throw, not a precondition.
+- **Not all of C# is supported.** A method that uses something it can't model is reported as not verified, never as
+  proved. Some true facts also need a hint, or can't be proved in time.
 
-Test projects are not verified (set `CsVerifyExclude` to leave out others). A normal build is unaffected: the
-specifications compile away. To build the program with the proofs removed, and test it with Tarp's MC/DC coverage:
-
-```sh
-dotnet build -p:CsVerifyErase=true
-dotnet tool install dotnet-tarp
-dotnet tarp test -p:CsVerifyErase=true
-```
-
-In [VS Code](docs/vscode.md) and [Visual Studio](docs/visual-studio.md), the CsVerify extension verifies a project as you save, and underlines what isn't proved.
-
-[Running the verifier](docs/running.md) has the options and diagnostics; [CI](docs/ci.md) shows it in GitHub
-Actions and Azure DevOps, with Tarp. Until the packages are on nuget.org, take them from a
-[GitHub release](https://github.com/ashalkhakov/CsVerify/releases) (`--add-source <directory>`), or build them
-(below).
-
-## Building from source
-
-```sh
-dotnet build                 # everything
-dotnet test                  # the tests (they need Z3)
-dotnet run --project src/CsVerify.Verifier -- -v samples/Good
-bash samples/e2e.sh          # the packages end to end: verify, erase and test with Tarp a copy of samples/Shop
-bash corpus/report.sh        # the library report on the corpus: what real code's failures come from, ranked
-bash bench/linters.sh        # the linter benchmark: which bugs CsVerify, C# linters and InferSharp each report
-```
-
-```
-src/CsVerify.Spec        Spec, Ghost<T>, attributes, Ptr<T>/PointsTo<T>/Mem, Sealed<T>, the BCL's contracts (Bcl/),
-                         EF Core's model (Ef/)                                 (net10.0, package "CsVerify")
-src/CsVerify.Analyzers   LinearityAnalyzer, GhostAnalyzer, PurityAnalyzer, DisposalAnalyzer, TaintAnalyzer
-                                                                               (netstandard2.0)
-src/CsVerify.Verifier    the verifier: contracts, CFG to Boogie (Boogie/), static checks, erasure, MSBuild targets
-                         (net10.0, tool "dotnet-csverify")
-tests/CsVerify.Tests     xUnit: analyzer rules, erasure, verifier proved/refuted per feature, samples
-tests/CsVerify.EfTests   EF Core's model checked against EF on SQLite and SQL Server
-tests/CsVerify.CoyoteTests  the concurrent samples' checked builds under Coyote's scheduler
-samples/Good, samples/Buggy, samples/Shop, samples/EntityFramework
-docs                     the documentation
-lemon/CsLemon            cslemon: Lemon ported to C# and verified
-lemon/CsLemon.Runtime    the verified LR interpreter and validators, the run time of its C# parsers
-lemon/tests              differential tests against C Lemon and its parsers, grammars
-corpus                   C code ported without specifications (jsmn, picohttpparser): what the library report measures
-bench/Linters            the linter benchmark: bugs linters look for, direct, hidden and harmless (README.md)
-```
-
-`dotnet pack src/CsVerify.Spec` and `dotnet pack src/CsVerify.Verifier` make the two packages. CI and releases are
-in [CI](docs/ci.md#building-and-releasing-csverify).
-
-## Samples
-
-- **`samples/Good`** verifies completely, with no analyzer diagnostics: arrays and searches with full functional
-  specifications, lemmas by induction, ghost indices, data types and their proofs, mutable and owned objects, dynamic
-  frames, views of memory and arrays, exceptions, floating point, null references, strings and bits (UTF-8, Base64,
-  Knuth-Morris-Pratt, number conversions, escaping), and secrets kept out of the logs. Many are ports: from ATS (the
-  INT2PROGINATS book, libatsc, ATS-playground, rtrace), Dafny's tutorial, test suite and standard library,
-  *ACSL by Example*, and dafny-lemon.
-- **`samples/Buggy`** has a planted bug in each method, which the verifier or the analyzers must report: off-by-one
-  indexes, wrong invariants, leaks and double frees, unsound proofs.
-- **`samples/EntityFramework`** has a program over EF Core that verifies, and one with a bug in each method.
-- **`samples/Shop`** is a small solution using CsVerify from its package, as you would: `samples/e2e.sh` verifies
-  it, erases it and runs its tests through Tarp.
-- **`lemon/`** is CsLemon (below).
-
-[Samples](docs/samples.md) describes each one.
-
-## CsLemon
-
-`lemon/` holds a larger example: the LEMON LALR(1) parser generator (SQLite's), ported from C to C# and verified
-completely (no unexpected exceptions or silent overflow, non-null fields, invariants of its data structures; proving
-one found an out-of-bounds write in C Lemon). Its output is byte-identical to C Lemon's on SQLite's grammar and the
-others tested. It comes with an LR(1) interpreter proved sound, and validators for safety and completeness after
-Jourdan, Pottier and Leroy's *Validating LR(1) Parsers*, and can generate C# parsers that run the verified
-interpreter. See [lemon/README.md](lemon/README.md).
+[Limitations](https://github.com/ashalkhakov/CsVerify/blob/master/docs/limitations.md) has the full list, and
+[Soundness](https://github.com/ashalkhakov/CsVerify/blob/master/docs/soundness.md) says exactly what is claimed and on
+what assumptions.
 
 ## Documentation
 
-- [Writing specifications](docs/specifications.md): ATS concepts in C#, the specification library, the rules.
-- [How it works](docs/how-it-works.md): the analyzers, and how the verifier turns code into verification conditions.
-- [The Boogie engine](docs/boogie.md): C# lowered to Boogie, Dafny's and Spec#'s intermediate language, construct by construct.
-- [Data types and objects](docs/objects.md): data types and invariants, mutable and owned objects, predicates,
-  dynamic frames, object-oriented code.
-- [Integers, exceptions, async, floating point and null](docs/semantics.md).
-- [Contracts for code without sources](docs/library-contracts.md): `[ContractsFor]` stubs and `[Model]` functions for
-  the BCL and other assemblies, and the BCL contracts CsVerify ships.
-- [Proof erasure](docs/erasure.md).
-- [Secrets and logs](docs/taint.md): `[Sensitive]` values kept out of the logs, and sealed values unsealed only after an access check the verifier proves.
-- [Running the verifier](docs/running.md): the command line, MSBuild, diagnostics.
-- [CI](docs/ci.md): GitHub Actions, Azure DevOps, with Tarp; building and releasing CsVerify.
-- [VS Code](docs/vscode.md) and [Visual Studio](docs/visual-studio.md): the extensions, which verify a project as you save and underline what isn't proved.
-- [Samples](docs/samples.md).
-- [Limitations](docs/limitations.md).
-- [Soundness](docs/soundness.md): the claim, the trusted base, and the published result behind each mechanism.
-- [Entity Framework Core](docs/entity-framework.md): queries as the database runs them; the change tracker, transactions
-  and one operation at a time, checked.
-- [CsVerify and Coyote](docs/coyote.md): the concurrent samples, checked builds of them, run under Coyote's scheduler; every wait checked to end; what each tool finds.
+Using it:
+
+- [Writing specifications](https://github.com/ashalkhakov/CsVerify/blob/master/docs/specifications.md)
+- [Running the verifier](https://github.com/ashalkhakov/CsVerify/blob/master/docs/running.md): options, MSBuild, error codes
+- [Data types and objects](https://github.com/ashalkhakov/CsVerify/blob/master/docs/objects.md): invariants, ownership, what a method may change
+- [Integers, exceptions, async, floating point and null](https://github.com/ashalkhakov/CsVerify/blob/master/docs/semantics.md)
+- [Library contracts](https://github.com/ashalkhakov/CsVerify/blob/master/docs/library-contracts.md): for libraries you use, and shipping your own library's
+- [Entity Framework Core](https://github.com/ashalkhakov/CsVerify/blob/master/docs/entity-framework.md)
+- [Secrets and logs](https://github.com/ashalkhakov/CsVerify/blob/master/docs/taint.md)
+- [Proof erasure](https://github.com/ashalkhakov/CsVerify/blob/master/docs/erasure.md): builds with every proof removed, or with the specifications checked at run time
+
+Examples:
+
+- [Samples](https://github.com/ashalkhakov/CsVerify/blob/master/docs/samples.md): programs that verify, and programs with a planted bug in each method
+- [CsLemon](https://github.com/ashalkhakov/CsVerify/blob/master/lemon/README.md): SQLite's parser generator ported to C# and verified, which found an out-of-bounds write in the C original
+
+How it works:
+
+- [How it works](https://github.com/ashalkhakov/CsVerify/blob/master/docs/how-it-works.md) and [the Boogie translation](https://github.com/ashalkhakov/CsVerify/blob/master/docs/boogie.md)
+- [CsVerify and Coyote](https://github.com/ashalkhakov/CsVerify/blob/master/docs/coyote.md): the concurrent samples run under a systematic scheduler
+- [Building from source](https://github.com/ashalkhakov/CsVerify/blob/master/docs/building.md)
+
+## Background
+
+CsVerify brings the ideas of Hongwei Xi's [ATS](https://www.cs.bu.edu/~hwxi/atslangweb/) (Applied Type System) to plain
+C#: types refined by values, proofs written as code and erased before it runs, and linear *views* that say which memory
+a method may use. [Writing specifications](https://github.com/ashalkhakov/CsVerify/blob/master/docs/specifications.md)
+maps each to C#. Its sibling [Tarp](https://github.com/ashalkhakov/Tarp) measures what your tests exercise (MC/DC
+coverage), on the same sources.
 
 ## Licence
 
-MIT: see [LICENSE](LICENSE). The ported samples are rewritten, not copied, from the sources named under Samples. Those that carry a licence are MIT or MIT-style (Dafny, *ACSL by Example*, the INT2PROGINATS code, the ATS-CodeBook), and the rest are the author's own ATS repositories.
-
-## References
-
-- H. Xi, *Applied Type System* (extended abstract), TYPES 2003.
-- H. Xi, *Applied Type System: An Approach to Practical Programming with Theorem-Proving*, arXiv:1703.08683.
-- D. Zhu, H. Xi, *Safe Programming with Pointers through Stateful Views*, PADL 2005.
-- H. Xi, *Imperative Programming with Dependent Types* (Xanadu), LICS 2000.
-- H. Xi, F. Pfenning, *Eliminating Array Bound Checking Through Dependent Types*, PLDI 1998.
-- H. Xi, *Introduction to Programming in ATS*, https://ats-lang.github.io (INT2PROGINATS).
-- K. R. M. Leino et al., Dafny tutorial and test suite, https://github.com/dafny-lang/dafny.
+[MIT](https://github.com/ashalkhakov/CsVerify/blob/master/LICENSE).
