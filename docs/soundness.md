@@ -124,8 +124,11 @@ the argument we have, and what would make it stronger.
 **N1. The translation from C#.** The table assumes C# constructs become the right logical ones. There is no formal
 semantics of C# to prove this against (A2). Our argument is per construct, and given where each is documented:
 - `foreach` is the compiler's own lowering (arrays, `List<T>` over its model, the enumerator pattern otherwise);
-- `ref` locals name a location fixed at binding; array cells and shared variables by reference are copy-in/copy-out,
-  sound under the stated restriction, checked at each call, that the callee cannot see the cell any other way;
+- operands are evaluated left to right, and a place (what is assigned, or given by reference) has its operands
+  evaluated once, before what follows it, as C# 12.4.1 and 12.21.2 say ([boogie.md](boogie.md#the-passes));
+- `ref` locals name a location fixed at binding; places by reference are copy-in/copy-out, which is the same as a
+  reference in the absence of aliasing: checked at each call, that the callee has the place in no other way (another
+  parameter, `this`, a lambda's variable, a field, an array);
 - mutable structs have value semantics: a write makes a new value and writes it back;
 - spans are a base and an offset into the same heap rows as arrays.
 

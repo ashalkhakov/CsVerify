@@ -850,8 +850,8 @@ namespace CsVerify.Verifier.Boogie
         public bool NotAssumedAfter;
         /// <summary>Of an inferred fact (Id Checks.Candidate) other procedures use (KFactUse): which.</summary>
         public Fact Key;
-        /// <summary>It holds unless this callee may read or write this map, a shared variable's (decided once the program is).</summary>
-        public (IMethodSymbol callee, string map)? UnlessTouches;
+        /// <summary>It holds unless this callee may read or write this map, or write it (decided once the program is): what is in it is lent to the callee by reference.</summary>
+        public (IMethodSymbol callee, string map, bool writes)? UnlessTouches;
 
         public static KCheck Of(KExpr cond, string id, SyntaxNode at, string message, bool notAssumedAfter = false) => new KCheck
         {

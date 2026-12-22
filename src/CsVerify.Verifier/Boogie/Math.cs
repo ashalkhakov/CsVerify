@@ -770,8 +770,9 @@ namespace CsVerify.Verifier.Boogie
         public IMethodSymbol UnlessWritesArrays;
         /// <summary>What the callee must write for it to stand: "arrays" (the default), "fields" (fields but no arrays), "any".</summary>
         public string UnlessKind;
-        /// <summary>Holds unless that callee may read or write this map (a shared variable's, lent to it by reference).</summary>
+        /// <summary>Holds unless that callee may read or write this map (what is in it is lent to it by reference), or, UnlessWrites, may write it.</summary>
         public string UnlessMap;
+        public bool UnlessWrites;
         /// <summary>Not assumed after it ({:subsumption 0}).</summary>
         public bool NotAssumedAfter;
 

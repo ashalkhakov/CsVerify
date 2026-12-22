@@ -98,8 +98,30 @@ the method while the lambda is suspended at an `await`. A frame (`Spec.Modifies`
 may run others: a variable that only its own method writes is as it was, for that method; and one of a
 non-nullable type is not null, if it wasn't before.
 
-A shared variable passed by reference is copied to a variable for the callee and back after the call. That is right
-where the callee reaches it no other way, so a callee that may touch the cell is CSV1901, as for an array's cell.
+A shared variable passed by reference is a place lent to the call, as below.
+
+**Evaluation order and places** (`Lowering.Places.cs`). C# evaluates operands left to right, each once (C# 12.4.1). An
+expression here is a term, read where the statement that holds it is, so a value a later operand may change is kept in
+a temporary where C# reads it:
+- a variable that another part of the same expression writes, `x + (x = 5)`, and a shared one;
+- any term that isn't a variable, once a later operand is a statement of its own (a call, an assignment);
+- a call's arguments in the order they are written, whatever their parameters' (`F(b: x = 5, a: x)`).
+
+A **place** is what an assignment writes, or a call has by reference (`ref`, `out`, `in`, and the struct a method is
+called on). It is its operands' values, an array and an index or an object, taken once, in order. After that it is read
+and written through them: in `a[i] = (i = 1)` the cell is the one `i` named before. The same holds where the flow graph
+captures a place because what follows it branches.
+
+A callee's `ref` parameter is a variable of its own. So at the call, all its arguments evaluated, each place's value is
+copied in, and what the callee leaves is copied back after. A plain variable is given itself. That is what a reference
+does where the callee reaches the place in no other way, which is checked at the call:
+- not by another of the call's places, one the same as the other or a part of it, where either is written (CSV1020). Two
+  variables are compared by name, two cells by array and index, two members of a struct by the path to each;
+- not in memory (CSV1901): a shared variable's cell or a field, that the callee neither reads nor writes it; an array's
+  cell, that it uses no arrays, or, if it only reads the place, that it doesn't write such cells.
+
+A struct's method that writes `this`, called on a readonly place (a `readonly` field, an `in` parameter, a `foreach`
+variable) or on a property's value, is called on a copy, as in C#.
 
 **Heap** gives memory Dafny's encoding: an array write is an update of its element type's map, a field write an
 update of the heap at the object and the field (`KMapUpdate`); an array allocation is a reference not allocated before, of the length, then

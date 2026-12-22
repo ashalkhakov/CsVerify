@@ -389,6 +389,21 @@ namespace CsVerify.Verifier.Boogie
             return body.ToDictionary(b => b, b => into[b] ?? new HashSet<string>());
         }
 
+        /// <summary>A variable, and those of the procedure's that may hold the object it holds, copied from it or from one of them.</summary>
+        private static HashSet<string> Copies(MProcedure p, string variable)
+        {
+            var copies = new HashSet<string> { variable };
+            var assigns = p.Blocks.SelectMany(b => b.Stmts).OfType<MAssign>().ToList();
+            while (assigns.Any(a => Holds(a.Value, copies) && copies.Add(a.Var)))
+            {
+            }
+            return copies;
+        }
+
+        /// <summary>May this be what one of these variables holds: it, or a choice of it?</summary>
+        private static bool Holds(MExpr e, HashSet<string> copies) =>
+            e is MVar v && copies.Contains(v.Name) || e is MOp { Op: "ite" } choice && choice.Args.Skip(1).Any(x => Holds(x, copies));
+
         /// <summary>
         /// Each loop's frame at its head, and a snapshot on each way in (HLoopFrame). What a loop writes is read from
         /// level 2's blocks (its stores, allocations, calls); the frames go into level 3's, first in its head and last in
@@ -492,25 +507,28 @@ namespace CsVerify.Verifier.Boogie
                     {
                         cf.Locals[c] = new HashSet<string>();
                     }
-                    foreach (var st in body.SelectMany(b => b.Stmts))
+                    // (written through it, or through a copy of it, as a ref local's array is)
+                    foreach (var c in confined)
                     {
-                        switch (st)
+                        var copies = Copies(p, c);
+                        foreach (var (map, at) in frame.Stores)
                         {
-                            case MStore ks when ks.Array is MVar kv && cf.Locals.ContainsKey(kv.Name):
-                                cf.Locals[kv.Name].Add(ks.Map);
+                            if (at == null || Holds(at, copies))
+                            {
+                                cf.Locals[c].Add(map);
+                            }
+                        }
+                        foreach (var call in body.SelectMany(b => b.Stmts).OfType<MCall>())
+                        {
+                            if (Holds(call.Receiver, copies))
+                            {
+                                cf.Locals[c].Add(AnyModel);
+                            }
+                            if (call.Args.Any(a => Holds(a, copies)))
+                            {
+                                cf.RemoveLocal(c);
                                 break;
-                            case MFieldStore kf when kf.Instance is MVar fv && cf.Locals.ContainsKey(fv.Name):
-                                cf.Locals[fv.Name].Add(FieldMap(kf.Field));
-                                break;
-                            case MCall kc when kc.Receiver is MVar rv && cf.Locals.ContainsKey(rv.Name):
-                                cf.Locals[rv.Name].Add(AnyModel);
-                                break;
-                            case MCall kc2:
-                                foreach (var a in kc2.Args.OfType<MVar>().Where(a => cf.Locals.ContainsKey(a.Name)))
-                                {
-                                    cf.RemoveLocal(a.Name);
-                                }
-                                break;
+                            }
                         }
                     }
                     if (cf.Locals.Count > 0)

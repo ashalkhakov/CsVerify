@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Linq;
 using CsVerify.Analyzers;
 using Microsoft.CodeAnalysis;
@@ -241,40 +242,6 @@ namespace CsVerify.Verifier.Boogie
             return name == "Items" ? FromRow(Sel(model.Name, of), collection.TypeArguments[0]) : Sel(model.Name, of);
         }
 
-        /// <summary>A value of locals, parameters, constants and array elements, whose locals and parameters the expression doesn't write.</summary>
-        private static bool Steady(IOperation op, ExpressionSyntax during)
-        {
-            var names = new HashSet<string>();
-            if (!IsSimple(op, names))
-            {
-                return false;
-            }
-            return !during.DescendantNodesAndSelf().OfType<AssignmentExpressionSyntax>().Any(a => NamesOneOf(a.Left, names)) &&
-                   !during.DescendantNodesAndSelf().OfType<PostfixUnaryExpressionSyntax>().Any(u => NamesOneOf(u.Operand, names)) &&
-                   !during.DescendantNodesAndSelf().OfType<PrefixUnaryExpressionSyntax>().Any(u => NamesOneOf(u.Operand, names)) &&
-                   !during.DescendantNodesAndSelf().OfType<ArgumentSyntax>().Any(a => !a.RefKindKeyword.IsKind(SyntaxKind.None) && NamesOneOf(a.Expression, names));
-        }
-
-        private static bool NamesOneOf(ExpressionSyntax e, HashSet<string> names) => e is IdentifierNameSyntax n && names.Contains(n.Identifier.Text);
-
-        private static bool IsSimple(IOperation o, HashSet<string> names)
-        {
-            switch (o)
-            {
-                case IConversionOperation { IsImplicit: true } c: return IsSimple(c.Operand, names);
-                case ILocalReferenceOperation l:
-                    names.Add(l.Local.Name);
-                    return true;
-                case IParameterReferenceOperation pr:
-                    names.Add(pr.Parameter.Name);
-                    return true;
-                case IInstanceReferenceOperation _: return true;
-                case IFieldReferenceOperation { Field.IsReadOnly: true } f: return f.Instance == null || IsSimple(f.Instance, names);
-                case IArrayElementReferenceOperation ae: return IsSimple(ae.ArrayReference, names) && ae.Indices.All(o => IsSimple(o, names));
-                default: return o.ConstantValue.HasValue;
-            }
-        }
-
         private string Capture(CaptureId id, ITypeSymbol type)
         {
             if (type == null || !InSubset(type))
@@ -354,15 +321,17 @@ namespace CsVerify.Verifier.Boogie
         {
             var values = new KExpr[ops.Length];
             var after = new int[ops.Length];
-            for (int k = 0; k < ops.Length; k++)
+            var order = Evaluated(ops);
+            foreach (int k in order)
             {
                 values[k] = Expr(ops[k]);
                 after[k] = _block.Stmts.Count;
             }
             int end = _block.Stmts.Count;
-            for (int k = ops.Length - 2; k >= 0; k--)
+            foreach (int k in order.Reverse().Skip(1))
             {
-                if (after[k] == end || values[k] is KLit || values[k] is KVar || !InSubset(ops[k].Type))
+                // (a struct's this is written by a call that doesn't name it, F(this, Next()))
+                if (after[k] == end || values[k] is KLit || values[k] is KVar { Name: var name } && !(name == "this" && _p.StructThis) || !InSubset(ops[k].Type))
                 {
                     continue;
                 }
@@ -371,6 +340,20 @@ namespace CsVerify.Verifier.Boogie
                 values[k] = new KVar(t);
             }
             return values;
+        }
+
+        /// <summary>The order operands are evaluated in: a call's arguments as written, whatever their parameters' (F(b: x, a: y)).</summary>
+        private static int[] Evaluated(IOperation[] ops)
+        {
+            var call = ops.Select(o => (o?.Parent as IArgumentOperation)?.Parent).FirstOrDefault(p => p != null);
+            var given = call switch
+            {
+                IInvocationOperation i => i.Arguments,
+                IObjectCreationOperation o => o.Arguments,
+                IPropertyReferenceOperation p => p.Arguments,
+                _ => ImmutableArray<IArgumentOperation>.Empty,
+            };
+            return Enumerable.Range(0, ops.Length).OrderBy(k => ops[k]?.Parent is IArgumentOperation a ? given.IndexOf(a) : -1).ToArray();
         }
 
         /// <summary>
@@ -396,6 +379,13 @@ namespace CsVerify.Verifier.Boogie
             var t = Declare("t$" + _temps++, type);
             Emit(KAssign.Of(t, value));
             return new KVar(t);
+        }
+
+        /// <summary>A value kept in this variable.</summary>
+        private KVar Once(string variable, KExpr value)
+        {
+            Emit(KAssign.Of(variable, value));
+            return new KVar(variable);
         }
 
         private KExpr Arith(string op, KExpr l, KExpr r, ITypeSymbol type, SyntaxNode at, bool isChecked)
@@ -443,6 +433,14 @@ namespace CsVerify.Verifier.Boogie
 
         private KExpr Expr(IOperation e)
         {
+            if (e != null && _operandOf.TryGetValue(e, out var taken))
+            {
+                return taken;
+            }
+            if (e != null && _lending.TryGetValue(e, out var lent))
+            {
+                return LentHere(lent);
+            }
             // (a data value's, a span's: Lowering.Data's and Lowering.Spans')
             if (DataExpr(e, LowerMode.Code) is KExpr data)
             {
@@ -1023,11 +1021,11 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                 case ILocalReferenceOperation lazy when _lazyQueries.TryGetValue(lazy.Local, out var kept) && kept is IInvocationOperation query && IsSequence(lazy.Local.Type) &&
                                                         QueryAsValue(query, lazy.Local.Type) is KExpr asValue:
                     return asValue;
-                case ILocalReferenceOperation l when InSubset(l.Local.Type) && l.Local.RefKind == RefKind.None: return Now(Declare(l.Local, l.Local.Type), l.Local.Type);
+                case ILocalReferenceOperation l when InSubset(l.Local.Type) && l.Local.RefKind == RefKind.None: return Now(Declare(l.Local, l.Local.Type), l.Local.Type, l.Syntax);
                 case ILocalReferenceOperation rr when _refAlias.TryGetValue(rr.Local, out var ra):
                     if (ra.Var != null)
                     {
-                        return Now(ra.Var, rr.Local.Type);
+                        return Now(ra.Var, rr.Local.Type, rr.Syntax);
                     }
                     HeldCell(ra.Array, rr.Syntax, write: false);
                     var alongside = InSpec(rr.Syntax) ? null : Concurrent ? KLit.True : Running();
@@ -1043,12 +1041,12 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             {
                 // (a source helper's parameter: what its call gives it)
                 case IParameterReferenceOperation hp when _helperArguments.TryGetValue(hp.Parameter.OriginalDefinition, out var ha): return Expr(ha);
-                case IParameterReferenceOperation ap when _assigned.TryGetValue(ap.Parameter, out var apLocal): return Now(apLocal, ap.Parameter.Type);
+                case IParameterReferenceOperation ap when _assigned.TryGetValue(ap.Parameter, out var apLocal): return Now(apLocal, ap.Parameter.Type, ap.Syntax);
                 // (a compiled query's lambda's, where it's called: its argument)
                 case IParameterReferenceOperation cq when _compiledParams.Contains(cq.Parameter): return new KVar("q$" + cq.Parameter.Name);
                 case IParameterReferenceOperation pc when IsPrimaryParameter(pc.Parameter) && !_p.IsCtor: return PrimaryRead(pc.Parameter);
                 case IParameterReferenceOperation p when InSubset(p.Parameter.Type) && (p.Parameter.RefKind is RefKind.None or RefKind.Ref or RefKind.Out || p.Parameter.RefKind == RefKind.In && (IsMemView(p.Parameter.Type) || InValue(p.Parameter))):
-                    return new KVar(Local(p.Parameter));
+                    return Now(Local(p.Parameter), p.Parameter.Type, p.Syntax);
                 default: return ExprOther(e);
             }
         }
@@ -1694,12 +1692,15 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
         private KExpr IncrementValue(IIncrementOrDecrementOperation iv)
         {
             var before = Declare("t$" + _temps++, iv.Type);
-            Emit(KAssign.Of(before, Expr(iv.Target)));
             var after = Declare("t$" + _temps++, iv.Type);
-            Emit(KAssign.Of(
-                after,
-                Arith(iv.Kind == OperationKind.Increment ? "+" : "-", new KVar(before), KLit.One, iv.Type, iv.Syntax, iv.IsChecked)));
-            Assign(iv.Target, new KVar(after));
+            AssignTo(iv.Target, () =>
+            {
+                Emit(KAssign.Of(before, Expr(iv.Target)));
+                Emit(KAssign.Of(
+                    after,
+                    Arith(iv.Kind == OperationKind.Increment ? "+" : "-", new KVar(before), KLit.One, iv.Type, iv.Syntax, iv.IsChecked)));
+                return new KVar(after);
+            });
             return new KVar(iv.IsPostfix ? before : after);
         }
 
@@ -1806,16 +1807,14 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
         private KExpr AssignmentValue(ICompoundAssignmentOperation ca)
         {
             var t = Declare("t$" + _temps++, ca.Type);
-            Emit(KAssign.Of(t, Application(ca)));
-            Assign(ca.Target, new KVar(t));
+            AssignTo(ca.Target, () => Once(t, Application(ca)));
             return new KVar(t);
         }
 
         private KExpr AssignmentValue(ISimpleAssignmentOperation sa)
         {
             var t = Declare("t$" + _temps++, sa.Type);
-            Emit(KAssign.Of(t, Expr(sa.Value)));
-            Assign(sa.Target, new KVar(t));
+            AssignTo(sa.Target, () => Once(t, Expr(sa.Value)));
             return new KVar(t);
         }
 

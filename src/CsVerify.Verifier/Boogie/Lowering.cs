@@ -361,8 +361,7 @@ namespace CsVerify.Verifier.Boogie
             }
             _cfg = cfg;
             // (a capture written on more than one path, a ?? b, c ? a : b: a variable, and no name for what one path gave it)
-            _branched = cfg.Blocks.SelectMany(b => b.Operations).SelectMany(o => o.DescendantsAndSelf()).OfType<IFlowCaptureOperation>()
-                .GroupBy(c => c.Id).Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet();
+            ReadCaptures(cfg);
             if (SpecSymbols.IsOpaque(_m) && !_isFunction(_m))
             {
                 throw new NotTranslated("[Opaque] on other than a [Pure] or [GhostFunction] function");
@@ -776,9 +775,6 @@ namespace CsVerify.Verifier.Boogie
         private readonly Dictionary<ISymbol, Closures.Sharing> _shared = new Dictionary<ISymbol, Closures.Sharing>(SymbolEqualityComparer.Default);
 
         private Closures.Sharing Shared(ISymbol variable) => _shared.TryGetValue(variable, out var s) ? s : _shared[variable] = Closures.Of(variable);
-
-        /// <summary>A variable's value here: a shared one's, which what runs next may change, kept as it is now.</summary>
-        private KExpr Now(string variable, ITypeSymbol type) => _p.Cells.ContainsKey(variable) && _lift.Count == 0 ? Kept(variable, type) : new KVar(variable);
 
         private KVar Kept(string variable, ITypeSymbol type)
         {

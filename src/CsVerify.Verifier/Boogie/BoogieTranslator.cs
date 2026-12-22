@@ -1048,12 +1048,19 @@ namespace CsVerify.Verifier.Boogie
                     }
                 }
             }
-            // (the shared variables each may read or write: those it names, or anything where it runs code unknown)
-            var touches = Closed(p => p.Source.CallsDelegates ? new HashSet<string>(_allMaps) : p.Source.Cells.Values.Select(c => CellMap(c.variable).Name).ToHashSet());
+            // (the shared variables and fields each may read or write: those it names, or anything where it runs code unknown;
+            // of a body not translated, any but another method's variables)
+            // (a library's member has no name of the program's fields, unless it runs the program's code)
+            bool Unseen(KProcedure p) => p.Opaque && (p.Method.DeclaringSyntaxReferences.Length > 0 || KernelTypes.RunsUserCode?.Invoke(p.Method) != false);
+            var touches = Closed(p => p.Source.CallsDelegates ? new HashSet<string>(_allMaps)
+                : p.Source.Cells.Values.Select(c => CellMap(c.variable).Name).Concat(p.Source.Fields.Select(FieldMap)).Concat(Unseen(p.Source) ? _allMaps.Where(x => !Closures.IsCell(x)) : new string[0]).ToHashSet());
             foreach (var a in _pending.SelectMany(p => p.Blocks).SelectMany(b => b.Stmts).OfType<MAssert>().Where(a => a.UnlessMap != null))
             {
                 var callee = a.UnlessWritesArrays;
-                if (!(touches.TryGetValue(callee, out var touched) || touches.TryGetValue(callee.OriginalDefinition, out touched)
+                var reached = a.UnlessWrites ? any : touches;
+                // (one that writes only arrays it makes, as the Engine's MayWriteHeap infers it: none of ours)
+                bool itsOwn = a.UnlessWrites && (IsElementMap(a.UnlessMap) || a.UnlessMap == BoxItems) && callee.DeclaringSyntaxReferences.Length > 0 && KernelTypes.MayWriteHeap?.Invoke(callee) == false;
+                if (itsOwn || !(reached.TryGetValue(callee, out var touched) || reached.TryGetValue(callee.OriginalDefinition, out touched)
                     ? touched.Contains(a.UnlessMap)
                     : callee.DeclaringSyntaxReferences.Length > 0 || KernelTypes.RunsUserCode?.Invoke(callee) != false))
                 {
