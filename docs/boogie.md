@@ -36,15 +36,16 @@ CSVERIFY_BOOGIE_OUT=out.bpl dotnet test ...   # the Boogie program of a run that
 
 ## The passes
 
-The translation is four passes over a small kernel language (`Boogie/Kernel.cs`), so that each concern is in one
-place: Roslyn's lowering in the first, what C# means in the second, how memory is encoded in the third, Boogie's
-syntax in the last. The kernel is Boogie's own shape (blocks of statements, each ending in a jump), with a few nodes
+The translation is five passes over a small kernel language (`Boogie/Kernel.cs`), so that each concern is in one
+place: Roslyn's lowering in the first, what C# means in the second, which variables are memory in the third, how
+memory is encoded in the fourth, Boogie's syntax in the last. The kernel is Boogie's own shape (blocks of statements, each ending in a jump), with a few nodes
 that carry C#'s meaning until the pass that gives it.
 
 | Pass | File | In | Out |
 |---|---|---|---|
 | Lowering | `Lowering.cs` | a method's control-flow graph and its contract | a kernel procedure: blocks, typed nodes, unchecked |
 | Checks | `Checks.cs` | that | mathematics, and each obligation an `assert` |
+| Closures | `Closures.cs` | that | no variable shared between methods: each is in a cell |
 | Heap | `Heap.cs` | that | arrays as element maps and allocation; what it modifies |
 | Printer | `BoogiePrinter.cs` | that | Boogie text, and the table from line to check |
 
@@ -76,6 +77,29 @@ It also places the contract: the preconditions well-defined at entry; at each lo
 CSV1006) and the measure's value; on each edge back to a head, the measure gone down (CSV1007); at each return, the
 result not null and each postcondition well-defined and holding (CSV1002). A callee's requires and measure are its
 contract lowered over its parameters, given the arguments.
+
+**Closures** is closure conversion. After Checks a procedure is of a small core: assignment to a variable of its own,
+allocation, a read or write of the heap at an object, calls, assertions and assumptions, jumps. One thing in it is not
+yet what it seems: a variable that a lambda, a local function or a query captures is not the procedure's own. The pass
+puts it in an object, its **cell**, as the C# compiler does (and as Guha et al.'s λJS makes every variable a
+reference). Each such variable is a map of its own, from cells to values (`$F.$cell.<method>.<variable>$<position>`),
+beside `$Heap` as a collection's model is:
+- a captured variable written anywhere but where it is declared is *shared*. Its cell is allocated where its scope is
+  entered, so each iteration of a loop has its own;
+- a read of it is a read of that map at the cell, a write a store there, in code and in specifications (`old(x)` is
+  the map's old value);
+- what captures it takes the cell as its input, not a value;
+- a captured variable never written after it has its value stays a value, given to each.
+
+So nothing asks which lambda may run where: what may change a shared variable is what may write its map, found by
+Heap and the closure over calls as for any map, whether the writer is the lambda itself, another one beside it, or
+the method while the lambda is suspended at an `await`. A frame (`Spec.Modifies`, a default frame, a delegate's
+`Spec.Changes`) names objects a contract can name, so it says nothing of cells. Two facts are assumed after code that
+may run others: a variable that only its own method writes is as it was, for that method; and one of a
+non-nullable type is not null, if it wasn't before.
+
+A shared variable passed by reference is copied to a variable for the callee and back after the call. That is right
+where the callee reaches it no other way, so a callee that may touch the cell is CSV1901, as for an array's cell.
 
 **Heap** gives memory Dafny's encoding: an array write is an update of its element type's map, a field write an
 update of the heap at the object and the field (`KMapUpdate`); an array allocation is a reference not allocated before, of the length, then
@@ -1966,18 +1990,17 @@ predicate.
 
 **Lambdas and local functions** are units of their own: a procedure each
 (`C.nested$<position>$<parameter types>`), which nothing calls; a call of the delegate is of its contract. What one
-captures of the methods it's in, parameters and locals, comes in as an input of its own (`p$x$c`, `l$y$<n>$c`), so
-its contract (`Spec.Requires`, `Spec.Ensures`, `Spec.Reads`) can name it. Each is some value of its type, since it
+captures of the methods it's in, parameters and locals, comes in as an input of its own (`p$x$c`, `l$y$<n>$c`; the
+cell of one that is written, `l$y$<n>$cell`: Closures, above), so its contract (`Spec.Requires`, `Spec.Ensures`, `Spec.Reads`) can name it. Each is some value of its type, since it
 may run at any time: in range, allocated, not null where its type says so; a local with one value all along (a
 `foreach`'s, or one assigned only where it's declared) that the compiler's flow analysis has as not null is not
 null. A query clause's own parameter (the object its previous clause made, a group) is never null. The lambda
 knows what its method requires of what never changes: that a delegate it captures is steady, and `Spec.Pre` and
-`Spec.Total` of it. A captured variable the lambda writes is, in its precondition, its value at entry, and in its
-postconditions its value at each return, as for a parameter the body assigns (callers don't assume those). An
-exception in a lambda leaves it: the method's `try` and `finally` around it are not the lambda's. `this` is the
+`Spec.Total` of it. A shared variable is, in its precondition, its value at entry, and in its postconditions its value
+at each return, as a field is. An exception in a lambda leaves it: the method's `try` and `finally` around it are not the lambda's. `this` is the
 method's, where it has one. A local function is called as a procedure is: its captured inputs passed after its
-arguments, as they are where it's called (the method's variables, or what a lambda calling it captures in turn); a
-local it writes is forgotten after the call, as after any call that may run it. A variable passed by `ref` that
+arguments, as they are where it's called (the method's variables, or what a lambda calling it captures in turn). A
+variable passed by `ref` that
 the flow graph captured before an argument after it branches (`Add(ref x, c ? 2 : 3)`, `Add(ref x, (x = 10) > 5 ?
 ...)`) is the variable itself, as it is at the call; an assignment as an expression is written, then its value.
 

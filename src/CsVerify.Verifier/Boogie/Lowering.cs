@@ -119,6 +119,12 @@ namespace CsVerify.Verifier.Boogie
             foreach (var sym in sig.CapturedSymbols)
             {
                 bool own = SymbolEqualityComparer.Default.Equals(sym.ContainingSymbol, _m);
+                // (a shared variable's: its cell)
+                if (Shared(sym) != Closures.Sharing.None && (own || _captures.Contains(sym)))
+                {
+                    values.Add(new KVar(_p.Cells[Declare(sym, Closures.TypeOf(sym))].cell));
+                    continue;
+                }
                 if (!own && !_capturedIn.ContainsKey(sym))
                 {
                     throw new NotTranslated("a call of a local function that captures what this doesn't");
@@ -157,15 +163,26 @@ namespace CsVerify.Verifier.Boogie
                 {
                     continue;
                 }
+                if (Shared(sym) != Closures.Sharing.None)
+                {
+                    var variable = Declare(sym, type);
+                    var cell = _p.Cells[variable].cell;
+                    _p.Locals.RemoveAll(l => l.Name == cell);
+                    _p.AddCaptured((cell, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Object), true));
+                    _p.AddCapturedSymbol(sym);
+                    _captures.Add(sym);
+                    if (sym is IParameterSymbol shared)
+                    {
+                        _capturedParams.Add(shared);
+                        _assigned[shared] = variable;
+                    }
+                    continue;
+                }
                 var input = Local(sym) + "$c";
                 _capturedIn[sym] = input;
                 if (sym is IParameterSymbol cp)
                 {
                     _capturedParams.Add(cp);
-                }
-                if (!NeverWrittenIn(decl, sym))
-                {
-                    _capturedWritten.Add(sym);
                 }
                 // (one with one value all along, a foreach's or one assigned only where it's declared, that the
                 // compiler's flow analysis has as not null: not null)
@@ -191,12 +208,6 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>The captured variables: each one's input.</summary>
         private readonly Dictionary<ISymbol, string> _capturedIn = new Dictionary<ISymbol, string>(SymbolEqualityComparer.Default);
-
-        /// <summary>
-        /// Those the lambda writes: a precondition reads one's value at entry (its input), a postcondition its value at
-        /// each return, as for a parameter the body assigns (callers don't assume it).
-        /// </summary>
-        private readonly HashSet<ISymbol> _capturedWritten = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
 
         private KExpr CapturedInSpec(ISymbol s) => new KVar(_capturedIn[s]);
 
@@ -403,23 +414,17 @@ namespace CsVerify.Verifier.Boogie
             }
             // (a parameter the body assigns is a local of it, which starts as the parameter: Boogie's parameters are
             // constants; the contract was read of the parameter already, and a postcondition is checked of the local)
-            // (a parameter of the enclosing method's this lambda writes: a local of its own, from its input)
             foreach (var ap in AssignedParameters())
             {
                 if (IsPrimaryParameter(ap) && !_p.IsCtor)
                 {
                     throw new NotTranslated($"'{ap.Name}', a primary constructor's parameter assigned after construction");
                 }
-                var v = Declare(_assigned[ap] = Local(ap) + "$v", ap.Type, ap);
+                var v = _assigned[ap] = Declare(ap, ap.Type);
                 if (!_capturedParams.Contains(ap))
                 {
                     _p.AssignedParams[Local(ap)] = v;
                 }
-            }
-            // (a captured variable this lambda writes: at a return, its value then)
-            foreach (var cw in _capturedWritten.Where(_capturedIn.ContainsKey))
-            {
-                _p.AssignedParams[_capturedIn[cw]] = cw is IParameterSymbol cwp && _assigned.TryGetValue(cwp, out var cwv) ? cwv : Declare(cw, ((ILocalSymbol)cw).Type);
             }
             // (what it captures: a variable of it, which starts as what came in)
             foreach (var (sym, input) in _capturedIn)
@@ -457,10 +462,11 @@ namespace CsVerify.Verifier.Boogie
                 _block = KBlock.Of(KBlock.Start(b.Ordinal), b.Ordinal);
                 _p.AddBlock(_block);
                 _cfgBlock = b;
+                NewCells(b);
                 // (its data values are valid: their invariants hold)
                 if (b.Ordinal == 0)
                 {
-                    foreach (var (param, local) in _assigned)
+                    foreach (var (param, local) in _assigned.Where(a => !_captures.Contains(a.Key)))
                     {
                         Emit(KAssign.Of(local, new KVar(_capturedIn.TryGetValue(param, out var cin) ? cin : Local(param))));
                     }
@@ -592,6 +598,8 @@ namespace CsVerify.Verifier.Boogie
             {
                 _p.Confined = Confined().Select(l => Declare(l, l.Type)).ToList();
             }
+            NewCellsOnEntry();
+            SharedAtHeads();
             // (a loop fact's value on the loop's entry, taken on each way in)
             foreach (var (h, var, value) in _entryValues)
             {
@@ -722,11 +730,12 @@ namespace CsVerify.Verifier.Boogie
             {
                 throw new NotTranslated("LINQ: a statement of each element of a comprehension");
             }
+            var known = _p.Cells.Count > 0 && RunsOtherCode(s) ? StillKnown().Select(c => (c.variable, c.same, was: Kept(c.variable, c.type))).ToList() : null;
             _block.AddStmt(s);
             Track(s);
-            if (RunsOtherCode(s))
+            foreach (var (variable, same, was) in known ?? Enumerable.Empty<(string, bool, KVar)>().ToList())
             {
-                ForgetCaptured();
+                _block.AddStmt(KAssume.Of(Still(variable, was, same)));
             }
         }
 
@@ -745,7 +754,114 @@ namespace CsVerify.Verifier.Boogie
         }
 
         /// <summary>A variable of the program's.</summary>
-        private string Declare(ISymbol variable, ITypeSymbol type) => Declare(Local(variable), type, variable);
+        private string Declare(ISymbol variable, ITypeSymbol type)
+        {
+            var name = variable is IParameterSymbol p ? AssignedName(p) : Local(variable);
+            if (Shared(variable) != Closures.Sharing.None && !_p.Cells.ContainsKey(name))
+            {
+                if (!InSubset(type) || IsView(type) || IsShare(type) || IsPackage(type) || IsMemView(type))
+                {
+                    throw new NotTranslated("a lambda that shares a variable of " + type);
+                }
+                _p.Cells[name] = (variable, name + "$cell");
+                _p.Models[CellMap(variable).Name] = CellMap(variable);
+                Declare(name + "$cell", KernelTypes.Compilation.GetSpecialType(SpecialType.System_Object));
+            }
+            return Declare(name, type, variable);
+        }
+
+        /// <summary>The variable a parameter the body writes is in: the same in the method and in what captures it, where they share it.</summary>
+        private string AssignedName(IParameterSymbol p) => Local(p) + "$v" + (Shared(p) == Closures.Sharing.None ? "" : Closures.Position(p));
+
+        private readonly Dictionary<ISymbol, Closures.Sharing> _shared = new Dictionary<ISymbol, Closures.Sharing>(SymbolEqualityComparer.Default);
+
+        private Closures.Sharing Shared(ISymbol variable) => _shared.TryGetValue(variable, out var s) ? s : _shared[variable] = Closures.Of(variable);
+
+        /// <summary>A variable's value here: a shared one's, which what runs next may change, kept as it is now.</summary>
+        private KExpr Now(string variable, ITypeSymbol type) => _p.Cells.ContainsKey(variable) && _lift.Count == 0 ? Kept(variable, type) : new KVar(variable);
+
+        private KVar Kept(string variable, ITypeSymbol type)
+        {
+            var t = Declare("t$" + _temps++, type);
+            _block.AddStmt(KAssign.Of(t, new KVar(variable)));
+            Track(KAssign.Of(t, new KVar(variable)));
+            return new KVar(t);
+        }
+
+        /// <summary>A cell for each shared variable of the scopes this block enters (and, at the method's entry, its parameters).</summary>
+        private void NewCells(BasicBlock b)
+        {
+            void New(ISymbol variable, ITypeSymbol type) => Emit(KNewCollection.Of(_p.Cells[Declare(variable, type)].cell));
+            if (b.Ordinal == 0)
+            {
+                foreach (var p in _assigned.Keys.Where(p => Shared(p) != Closures.Sharing.None && !_capturedParams.Contains(p)).ToList())
+                {
+                    New(p, p.Type);
+                }
+            }
+            for (var r = b.EnclosingRegion; r != null && r.FirstBlockOrdinal == b.Ordinal; r = r.EnclosingRegion)
+            {
+                foreach (var l in r.Locals.Where(l => Shared(l) != Closures.Sharing.None && InSubset(l.Type)))
+                {
+                    // (a first block jumped to from within the scope, a loop's head: made on each way into the scope instead)
+                    if (b.Predecessors.Any(p => p.Source.Ordinal >= r.FirstBlockOrdinal && p.Source.Ordinal <= r.LastBlockOrdinal))
+                    {
+                        _madeOnEntry.Add((r, _p.Cells[Declare(l, l.Type)].cell));
+                        continue;
+                    }
+                    New(l, l.Type);
+                }
+            }
+        }
+
+        private readonly List<(ControlFlowRegion scope, string cell)> _madeOnEntry = new List<(ControlFlowRegion, string)>();
+
+        private void NewCellsOnEntry()
+        {
+            foreach (var (r, cell) in _madeOnEntry)
+            {
+                foreach (var into in _p.Blocks.Where(x => (x.Ordinal < r.FirstBlockOrdinal || x.Ordinal > r.LastBlockOrdinal) && x.Jump is KGoto g && g.Targets.Contains(KBlock.Start(r.FirstBlockOrdinal))))
+                {
+                    into.AddStmt(KNewCollection.Of(cell));
+                }
+            }
+        }
+
+        /// <summary>
+        /// What still holds of the shared variables after other code ran, given what each was before: one only its own
+        /// method writes is as it was, for that method (another activation's is another cell); one of a type that isn't
+        /// nullable isn't null, as each write of it is checked, unless it had no value yet.
+        /// </summary>
+        private IEnumerable<(string variable, ITypeSymbol type, bool same)> StillKnown() =>
+            _p.Cells.Select(c => (c.Key, Closures.TypeOf(c.Value.variable), Shared(c.Value.variable) == Closures.Sharing.OwnersWrites && !_captures.Contains(c.Value.variable)))
+                .Where(c => c.Item3 || IsNullable(c.Item2) && NotNullable(c.Item2)).ToList();
+
+        private static KExpr Still(string variable, KExpr was, bool same) =>
+            same ? Eq(new KVar(variable), was) : OrElse(NotNull(new KVar(variable)), Eq(new KVar(variable), was));
+
+        /// <summary>The same at each loop's head, given what each was where the loop was entered: of one the loop doesn't write, for the first.</summary>
+        private void SharedAtHeads()
+        {
+            foreach (var (h, last) in _p.LoopBodies)
+            {
+                var head = _p.Blocks.FirstOrDefault(b => b.Label == KBlock.Start(h));
+                var written = _p.Blocks.Where(b => b.Ordinal >= h && b.Ordinal <= last).SelectMany(b => b.Stmts)
+                    .Select(s => s is KAssign a ? a.Var : s is KHavoc v ? v.Var : s is KNewCollection n ? n.Var : null).Where(v => v != null).ToHashSet();
+                foreach (var (variable, type, same) in StillKnown().Where(c => head != null && !written.Contains(_p.Cells[c.variable].cell)))
+                {
+                    if (same && written.Contains(variable) && !(IsNullable(type) && NotNullable(type)))
+                    {
+                        continue;
+                    }
+                    var was = Declare($"lf${h}${variable}", type);
+                    _entryValues.Add((h, was, new KVar(variable)));
+                    head.InsertStmt(0, KAssume.Of(Still(variable, new KVar(was), same && !written.Contains(variable))));
+                }
+            }
+        }
+
+        /// <summary>The shared variables this lambda or local function captures (the others are its own).</summary>
+        private readonly HashSet<ISymbol> _captures = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
 
         private static IOperation Unconverted(IOperation op)
         {

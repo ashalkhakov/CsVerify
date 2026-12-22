@@ -417,7 +417,7 @@ namespace CsVerify.Verifier.Boogie
     }
 
     /// <summary>A statement of level 2 (Checks'): those Heap rewrites (stores, allocations) are level 2's alone.</summary>
-    internal abstract class MStmt { }
+    internal abstract partial class MStmt { }
 
     /// <summary>
     /// A statement of level 3 (Heap's, what the printer reads): level 2's but the stores and allocations, and the loop
@@ -770,6 +770,8 @@ namespace CsVerify.Verifier.Boogie
         public IMethodSymbol UnlessWritesArrays;
         /// <summary>What the callee must write for it to stand: "arrays" (the default), "fields" (fields but no arrays), "any".</summary>
         public string UnlessKind;
+        /// <summary>Holds unless that callee may read or write this map (a shared variable's, lent to it by reference).</summary>
+        public string UnlessMap;
         /// <summary>Not assumed after it ({:subsumption 0}).</summary>
         public bool NotAssumedAfter;
 

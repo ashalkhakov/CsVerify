@@ -174,6 +174,47 @@ namespace CsVerify.Verifier.Boogie
 
         private string RefVariable(IArgumentOperation a) => _refVariables[a] = RefVariableOf(a);
 
+        /// <summary>The shared variable a place lent by reference is, or is a member of (a struct's); else null.</summary>
+        private string SharedRoot(IOperation place)
+        {
+            place = Unconverted(place);
+            if (place is IFlowCaptureReferenceOperation fc && _captured.TryGetValue(fc.Id, out var kept))
+            {
+                place = kept;
+            }
+            if (StructMember(place) is (IOperation whole, int _))
+            {
+                return SharedRoot(whole);
+            }
+            var name = place switch
+            {
+                ILocalReferenceOperation l => _refAlias.TryGetValue(l.Local, out var alias) ? alias.Var : Local(l.Local),
+                IParameterReferenceOperation p => _assigned.TryGetValue(p.Parameter, out var v) ? v : null,
+                _ => null,
+            };
+            return name != null && _p.Cells.ContainsKey(name) ? name : null;
+        }
+
+        /// <summary>
+        /// A shared variable lent to a call by reference: the callee has it as a variable of its own, so it must not reach
+        /// it by another way too, code that captures it (CSV1901, decided once what the program's methods touch is known).
+        /// </summary>
+        private void SharedLent(IOperation place, string how, IMethodSymbol callee, SyntaxNode at)
+        {
+            if (place != null && SharedRoot(place) is string shared)
+            {
+                Emit(new KCheck
+                {
+                    Cond = KLit.False,
+                    Id = "CSV1901",
+                    At = at,
+                    NotAssumedAfter = true,
+                    UnlessTouches = (callee, CellMap(_p.Cells[shared].variable).Name),
+                    Message = $"passing '{place.Syntax}' by {how} to '{callee.Name}', which may also reach it through a lambda or a local function that captures it, is not supported",
+                });
+            }
+        }
+
         private string RefVariableOf(IArgumentOperation a)
         {
             var v = a.Value is IDeclarationExpressionOperation d ? d.Expression : a.Value;

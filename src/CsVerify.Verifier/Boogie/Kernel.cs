@@ -850,6 +850,8 @@ namespace CsVerify.Verifier.Boogie
         public bool NotAssumedAfter;
         /// <summary>Of an inferred fact (Id Checks.Candidate) other procedures use (KFactUse): which.</summary>
         public Fact Key;
+        /// <summary>It holds unless this callee may read or write this map, a shared variable's (decided once the program is).</summary>
+        public (IMethodSymbol callee, string map)? UnlessTouches;
 
         public static KCheck Of(KExpr cond, string id, SyntaxNode at, string message, bool notAssumedAfter = false) => new KCheck
         {
@@ -1251,6 +1253,8 @@ namespace CsVerify.Verifier.Boogie
         public readonly List<(string input, ITypeSymbol type, bool notNull)> Captured = new List<(string, ITypeSymbol, bool)>();
         /// <summary>Their symbols, in the same order (a call of a local function passes their values).</summary>
         public readonly List<ISymbol> CapturedSymbols = new List<ISymbol>();
+        /// <summary>The shared variables it names (Closures), each with the variable that holds its cell: gone after Closures.Run.</summary>
+        public readonly Dictionary<string, (ISymbol variable, string cell)> Cells = new Dictionary<string, (ISymbol, string)>();
         /// <summary>The confined locals (their Boogie names): only ever objects the method made, never handed on.</summary>
         public List<string> Confined = new List<string>();
         /// <summary>Each loop head's invariants and measure (by the head's ordinal).</summary>

@@ -430,3 +430,201 @@ z
 bool x = Through<int>(); bool y = Through<string>(); bool z = x == y;
 ---
 z
+=== captured: a sibling local function's write
+
+---
+bool z = true; int x = 0; void Inc() { x = 7; } void Test() { int a = x; Inc(); z = x == a; } Test();
+---
+z
+=== captured: a sibling lambda's write
+
+---
+bool z = true; int x = 0; Action inc = () => { x = 7; }; Action test = () => { int a = x; inc(); z = x == a; }; test();
+---
+z
+=== captured: a sibling's write, in a loop
+
+---
+bool z = true; int x = 0; void Inc() { x = 7; } void Test() { int a = x; for (int i = 0; i < 1; i++) { Inc(); } z = x == a; } Test();
+---
+z
+=== captured: a sibling's write, asserted there
+
+---
+int x = 0; void Inc() { x = 7; } int Test() { int a = x; Inc(); return x == a ? 1 : 2; } int r = Test();
+---
+r
+=== async captured: the owner's write while suspended
+
+---
+bool z = true; int x = 0; Func<Task> f = async () => { int a = x; await Task.Yield(); z = x == a; }; var t = f(); x = 2; await t;
+---
+z
+=== async captured: the owner's write while a local function is suspended
+
+---
+bool z = true; int x = 0; async Task F() { int a = x; await Task.Yield(); z = x == a; } var t = F(); x = 2; await t;
+---
+z
+=== captured: by reference, and by a lambda given with it
+static int M(ref int p, Action a) { p = 5; a(); return p; }
+---
+int x = 0; int r = M(ref x, () => { x = 9; });
+---
+r
+=== captured: by reference, and by a local function called
+
+---
+int x = 0; void Set() { x = 9; } int M(ref int p) { p = 5; Set(); return p; } int r = M(ref x);
+---
+r
+=== captured: out, and by a lambda given with it
+static void M(out int p, Action a) { p = 5; a(); }
+---
+int x; x = 1; M(out x, () => { x = 9; });
+---
+x
+=== captured: a parameter
+static int M(int p) { void Inc() { p = 7; } int Test() { int a = p; Inc(); return p == a ? 1 : 2; } return Test(); }
+---
+int r = M(0);
+---
+r
+=== captured: a new variable each iteration
+
+---
+var all = new List<Func<int>>(); for (int i = 0; i < 2; i++) { int x = 0; x = i; all.Add(() => x); x = x + 1; } int r = all[0]();
+---
+r
+=== captured: a for's variable, one for all iterations
+
+---
+Func<int> f = () => 0; for (int i = 0; i < 2; i++) { if (i == 0) { f = () => i; } } int r = f();
+---
+r
+=== captured: written before a throw
+
+---
+int x = 0; Action a = () => { x = 1; throw new InvalidOperationException(); }; try { a(); } catch (InvalidOperationException) { }
+---
+x
+=== captured: by reference, written before a throw
+static void M(ref int p) { p = 1; throw new InvalidOperationException(); }
+---
+int x = 0; Func<int> g = () => x; try { M(ref x); } catch (InvalidOperationException) { } int r = g();
+---
+r
+=== captured: read by a query run later
+
+---
+int x = 1; var xs = new int[] { 1, 2, 3 }; var q = from y in xs where y > x select y; x = 2; int r = q.Count();
+---
+r
+=== captured: read earlier in the same expression
+
+---
+int x = 1; int Inc() { x = 5; return 1; } int r = x + Inc();
+---
+r
+=== captured: two levels in
+
+---
+int x = 0; void Outer() { void Inner() { x = 3; } int a = x; Inner(); x = x == a ? 8 : 9; } Outer();
+---
+x
+=== captured: a struct's member written
+public struct S9 { public int N; public void Go() { N = 4; } }
+---
+var s = new S9(); Action go = () => { s.Go(); }; int a = s.N; go(); bool z = a == s.N;
+---
+z
+=== captured: another activation's variable
+static Func<int> Make(int n, out Action inc) { int x = n; inc = () => { x = x + 1; }; return () => x; }
+---
+var f = Make(1, out Action i); var g = Make(1, out Action j); i(); int r = f() * 10 + g();
+---
+r
+=== query: a nested initializer of what is there
+public class P9 { public int X; } public class C9 { public P9 P; public C9(P9 p) { P = p; } }
+---
+var p = new P9(); p.X = 5; var xs = new int[] { 1 }; var l = xs.Select(i => new C9(p) { P = { X = i } }).ToList();
+---
+p.X
+=== captured: by reference, and read by a local function given it
+
+---
+int x = 0; x = 1; int M(ref int p) { Spec.Ensures(Spec.Result<int>() == Spec.Old(x)); p = 5; return x; } int r = M(ref x);
+---
+r
+=== captured: by reference, and read by a lambda given with it
+static int M(ref int p, Func<int> g) { p = 5; return g(); }
+---
+int x = 0; int r = M(ref x, () => x);
+---
+r
+=== captured: in, and written by a lambda given with it
+static int M(in int p, Action a) { Spec.Ensures(Spec.Result<int>() == Spec.Old(p)); a(); return p; }
+---
+int x = 0; int r = M(in x, () => { x = 9; });
+---
+r
+=== captured: a struct's this, and written by a lambda given to it
+public struct S8 { public int N; public int Get(Action a) { Spec.Ensures(Spec.Result<int>() == Spec.Old(N)); a(); return N; } }
+---
+var s = new S8(); int r = s.Get(() => { s.N = 9; });
+---
+r
+=== captured: a struct's member by reference, and written by a lambda given with it
+public struct S7 { public int N; } static int M(ref int p, Action a) { p = 5; a(); return p; }
+---
+var s = new S7(); int r = M(ref s.N, () => { s.N = 9; });
+---
+r
+=== captured: by reference, another argument writing it
+static int M(ref int p, int q) { return p + q; }
+---
+int x = 0; int Inc() { x = 5; return 1; } int r = M(ref x, Inc());
+---
+r
+=== by reference to a type parameter's, another argument writing it
+static T M<T>(ref T p, int q) => p;
+---
+int x = 0; int r = M(ref x, x = 5);
+---
+r
+=== captured: by reference twice
+static int M(ref int p, ref int q) { p = 1; q = 2; return p; }
+---
+int x = 0; Func<int> g = () => x; int r = M(ref x, ref x);
+---
+r
+=== captured: declared without a value just before a loop
+
+---
+int r = 9; Func<int> f = () => 0; { int x; for (int i = 0; i < 2; i++) { x = i; if (i == 0) { f = () => x; } } } r = f();
+---
+r
+=== captured: declared without a value, the loop's first block its scope's
+
+---
+int r = 9; Func<int> f = () => 0; int i = 0; { int x; while (i < 2) { x = i; if (i == 0) { f = () => x; } i = i + 1; } } r = f();
+---
+r
+=== captured: a lambda's own variable, by one inside it
+
+---
+bool z = true; Action o = () => { int x = 0; Action inc = () => { x = 3; }; int a = x; inc(); z = x == a; }; o();
+---
+z
+=== captured: an out variable's declaration
+static void Get(out int p) { p = 1; }
+---
+Get(out int x); void Inc() { x = 7; } int a = x; Inc(); bool z = x == a;
+---
+z
+=== captured: a pattern's variable
+
+---
+object o = 1; bool z = true; if (o is int x) { void Inc() { x = 7; } int a = x; Inc(); z = x == a; }
+---
+z

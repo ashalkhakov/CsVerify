@@ -1367,7 +1367,7 @@ namespace CsVerify.Verifier.Boogie
             }
             var roots = new List<SyntaxNode> { _decl };
             var locals = roots.SelectMany(r => r.DescendantNodes()).OfType<VariableDeclaratorSyntax>().Select(d => DeclaredAt(d) as ILocalSymbol).Where(l => l != null).ToList();
-            foreach (var l in locals.Where(l => IsClass(l.Type) || IsArray(l.Type) || IsCollection(l.Type)))
+            foreach (var l in locals.Where(l => Shared(l) == Closures.Sharing.None).Where(l => IsClass(l.Type) || IsArray(l.Type) || IsCollection(l.Type)))
             {
                 bool ok = true;
                 foreach (var d in l.DeclaringSyntaxReferences.Select(r => r.GetSyntax()).OfType<VariableDeclaratorSyntax>())

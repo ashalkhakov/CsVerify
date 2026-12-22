@@ -1900,6 +1900,20 @@ namespace CsVerify.Verifier.Boogie
             }
             // (a variable given by reference to a parameter of a type parameter's: the callee has a box, the variable's
             // value boxed going in and what the callee left unboxed coming back)
+            // (a shared variable's: a copy, written back after the call. Each copy is made when the call is, its other
+            // arguments evaluated)
+            var lentShared = new List<(string shared, string copy)>();
+            for (int i = 0; i < refOuts.Count; i++)
+            {
+                var (ordinal, variable) = refOuts[i];
+                if (_p.Cells.TryGetValue(variable, out var cell))
+                {
+                    var copy = Declare("t$" + _temps++, Closures.TypeOf(cell.variable));
+                    lentShared.Add((variable, copy));
+                    refOuts[i] = (ordinal, copy);
+                    _refVariables[ordered.First(o => o.Parameter.Ordinal == ordinal)] = copy;
+                }
+            }
             var boxed = new List<(string variable, string box, ITypeSymbol taken, ITypeSymbol given)>();
             for (int i = 0; i < refOuts.Count && !list; i++)
             {
@@ -1908,10 +1922,6 @@ namespace CsVerify.Verifier.Boogie
                 if (IsTypeParameter(taken) && !IsTypeParameter(given))
                 {
                     var box = Declare("t$" + _temps++, taken);
-                    if (callee.Parameters[ordinal].RefKind == RefKind.Ref)
-                    {
-                        Emit(KAssign.Of(box, Box(new KVar(variable), taken, given)));
-                    }
                     boxed.Add((variable, box, taken, given));
                     refOuts[i] = (ordinal, box);
                 }
@@ -2107,6 +2117,30 @@ namespace CsVerify.Verifier.Boogie
                     }
                 }
             }
+            foreach (var (shared, copy) in lentShared)
+            {
+                Emit(KAssign.Of(copy, new KVar(shared)));
+            }
+            foreach (var (variable, box, taken, given) in boxed.Where(b => refOuts.Any(r => r.Item2 == b.box && callee.Parameters[r.Ordinal].RefKind == RefKind.Ref)))
+            {
+                Emit(KAssign.Of(box, Box(new KVar(variable), taken, given)));
+            }
+            foreach (var a in ordered.Where(a => a.Parameter.RefKind != RefKind.None))
+            {
+                SharedLent(a.Value, "reference", callee, a.Syntax);
+            }
+            if (!callee.IsStatic && callee.ContainingType.IsValueType && callee.MethodKind != MethodKind.Constructor)
+            {
+                SharedLent(call.Instance, "reference", callee, call.Syntax);
+            }
+            // (where the call throws, its copy isn't written back: what it had written by then isn't known)
+            if (throwsTo != null)
+            {
+                foreach (var (shared, _) in lentShared)
+                {
+                    Emit(KHavoc.Of(shared));
+                }
+            }
             Emit(new KCall
             {
                 Callee = callee,
@@ -2150,6 +2184,10 @@ namespace CsVerify.Verifier.Boogie
             {
                 Assign(target, new KVar(var));
             }
+            foreach (var (shared, copy) in lentShared)
+            {
+                Emit(KAssign.Of(shared, new KVar(copy)));
+            }
             if (keepers.Count > 0)
             {
                 Emit(new KKeep
@@ -2158,11 +2196,6 @@ namespace CsVerify.Verifier.Boogie
                     After = true,
                     Keep = keepers,
                 });
-            }
-            // (one lent by reference, which a lambda the call ran may have written too: not what it gave back)
-            if (writeBacks.Count > 0 && !(_contractOf?.Invoke(callee) is Contract pc && (pc.IsPure || pc.IsLemma)))
-            {
-                ForgetCaptured();
             }
             // (a member that computes a list: what is inferred of its result's count, Lowering.HelperFacts)
             if (!list && _phase == 0)
