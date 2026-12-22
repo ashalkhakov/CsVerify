@@ -16,7 +16,7 @@ namespace CsVerify.Tests
         // (a try's raises are merged at its handler: each call in a try may raise, and followed one by one, each
         // ran the handler and the rest of the method again)
         private const string Raising = @"
-    static int F(int x) { Spec.Requires(0 <= x && x <= 1000); Spec.Ensures((int r) => r == x); return x; }";
+    static int F(int x) { Spec.Requires(0 <= x && x <= 1000); Spec.Ensures((int r) => r == x); if (x > 900) throw new System.InvalidOperationException(); return x; }";
 
         [Fact]
         public void Raises_AreMergedAtTheHandler_Exactly()

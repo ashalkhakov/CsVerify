@@ -304,6 +304,8 @@ namespace CsVerify.Verifier.Boogie
         public ITypeSymbol From, To;
         public KMode Mode;
         public SyntaxNode At;
+        /// <summary>Checked, and it doesn't fit: where the OverflowException goes (as KArith's).</summary>
+        public string ThrowsTo;
     }
 
     /// <summary>
@@ -590,6 +592,8 @@ namespace CsVerify.Verifier.Boogie
         public HashSet<ISymbol> Given;
         /// <summary>An initializer follows, which sets members of it: its invariant is proved once that has run (KConstructed), and not assumed here.</summary>
         public bool Initialized;
+        /// <summary>Where an exception its constructor throws goes, where exceptions are seen (as KCall's).</summary>
+        public string ThrowsTo;
     }
 
     /// <summary>
@@ -850,6 +854,8 @@ namespace CsVerify.Verifier.Boogie
         public bool NotAssumedAfter;
         /// <summary>Of an inferred fact (Id Checks.Candidate) other procedures use (KFactUse): which.</summary>
         public Fact Key;
+        /// <summary>It holds unless this callee may read or write this map, or write it (decided once the program is): what is in it is lent to the callee by reference.</summary>
+        public (IMethodSymbol callee, string map, bool writes)? UnlessTouches;
 
         public static KCheck Of(KExpr cond, string id, SyntaxNode at, string message, bool notAssumedAfter = false) => new KCheck
         {
@@ -1251,6 +1257,8 @@ namespace CsVerify.Verifier.Boogie
         public readonly List<(string input, ITypeSymbol type, bool notNull)> Captured = new List<(string, ITypeSymbol, bool)>();
         /// <summary>Their symbols, in the same order (a call of a local function passes their values).</summary>
         public readonly List<ISymbol> CapturedSymbols = new List<ISymbol>();
+        /// <summary>The shared variables it names (Closures), each with the variable that holds its cell: gone after Closures.Run.</summary>
+        public readonly Dictionary<string, (ISymbol variable, string cell)> Cells = new Dictionary<string, (ISymbol, string)>();
         /// <summary>The confined locals (their Boogie names): only ever objects the method made, never handed on.</summary>
         public List<string> Confined = new List<string>();
         /// <summary>Each loop head's invariants and measure (by the head's ordinal).</summary>

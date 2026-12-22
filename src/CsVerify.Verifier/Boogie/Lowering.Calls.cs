@@ -420,6 +420,7 @@ namespace CsVerify.Verifier.Boogie
                 _p.CallsDelegates = true;
                 Emit(new KHavocAll { Unless = new KOp("$nochange", d) });
             }
+            ThrownBy(lambda, quiet);
             if (call.Type == null || call.Type.SpecialType == SpecialType.System_Void || !InSubset(call.Type))
             {
                 return null;
@@ -600,20 +601,16 @@ namespace CsVerify.Verifier.Boogie
             }
             if (m.Name == "Resize" && ordered.Count == 2 && ordered[0].Parameter.RefKind == RefKind.Ref && m.IsGenericMethod && IsArray(ordered[0].Value.Type))
             {
-                var n = Expr(ordered[1].Value);
+                var resized = LentOf(ordered[0].Value, receiver: false) is Lent place ? Lend(ordered[0].Value, place, written: true) : throw new NotTranslated("Array.Resize of what isn't a variable or an array's cell");
+                var n = Operands(ordered[0].Value, ordered[1].Value)[1];
+                _lending.Remove(ordered[0].Value);
                 CheckPrecondition(Ge(n, KLit.Zero), "newSize >= 0", call.Syntax, m.Name);
-                var target = RefVariable(ordered[0]);
                 var t = Declare("t$" + _temps++, ordered[0].Value.Type);
                 Emit(KNew.Of(t, ordered[0].Value.Type, n));
                 var map = Elements(ordered[0].Value.Type);
                 Emit(KRow.Of(map, new KVar(t), new KVar(LinqMap("[int]" + ElementValue(map)))));
-                Emit(KAssign.Of(target, new KVar(t)));
-                var writeBacks = _writeBacks.ToList();
-                _writeBacks.Clear();
-                foreach (var (wt, wv) in writeBacks)
-                {
-                    Assign(wt, new KVar(wv));
-                }
+                Emit(KAssign.Of(resized.Given, new KVar(t)));
+                CopyBack(new List<Lent> { resized });
                 return (true, null);
             }
             return (false, null);
@@ -801,14 +798,30 @@ namespace CsVerify.Verifier.Boogie
             }
             // (an argument boxed or cast up to object for it: what it is, since the library's use of it isn't modeled)
             var delegates = new List<(IArgumentOperation arg, KExpr value)>();
-            foreach (var a in call.Arguments.OrderBy(a => a.Parameter.Ordinal).Where(a => a.ArgumentKind == ArgumentKind.Explicit && a.Parameter.RefKind != RefKind.Out && !IsQuoted(a.Value) &&
-                                                                                       (InSubset(a.Value.Type) || a.Value is IConversionOperation { IsImplicit: true } ac && IsArray(ac.Operand.Type))))
+            // (what it has by reference: a place, whose value it may leave another)
+            var lent = new Dictionary<IArgumentOperation, Lent>();
+            foreach (var a in call.Arguments)
             {
+                if (a.Parameter.RefKind is RefKind.Ref or RefKind.Out && LentOf(a.Value is IDeclarationExpressionOperation declared ? declared.Expression : a.Value, receiver: false) is Lent place)
+                {
+                    lent[a] = Lend(a.Value, place, written: true);
+                    LentHere(place);
+                    _lending.Remove(a.Value);
+                    if (a.Parameter.RefKind == RefKind.Ref)
+                    {
+                        CopyIn(new List<Lent> { place });
+                    }
+                }
+                if (!(a.ArgumentKind == ArgumentKind.Explicit && a.Parameter.RefKind != RefKind.Out && !IsQuoted(a.Value) &&
+                                                                                       (InSubset(a.Value.Type) || a.Value is IConversionOperation { IsImplicit: true } ac && IsArray(ac.Operand.Type))))
+                {
+                    continue;
+                }
                 // (an array as System.Array: the array)
                 var taken = a.Value is IConversionOperation { IsImplicit: true } box && (box.Type.SpecialType == SpecialType.System_Object && InSubset(box.Operand.Type) || IsArray(box.Operand.Type) && !InSubset(box.Type)) ? box.Operand : a.Value;
                 // (evaluated, once, whether or not anything below reads it: in a[i] i must be in range, though what the
                 // library does with the element isn't known)
-                var av = Once(Expr(taken), taken.Type);
+                var av = lent.TryGetValue(a, out var by) ? new KVar(by.Given) : Once(Expr(taken), taken.Type);
                 if (handed.Contains(a))
                 {
                     delegates.Add((a, av));
@@ -867,6 +880,7 @@ namespace CsVerify.Verifier.Boogie
                     _p.CallsDelegates = true;
                     Emit(new KHavocAll { Unless = new KOp("$nochange", dv) });
                 }
+                ThrownBy(lambda, quiet);
             }
             ReentryUnderLock(m, call.Syntax);
             bool arrays = KernelTypes.MayWriteHeap(m), fields = KernelTypes.WritesFieldsAt(call);
@@ -934,7 +948,7 @@ namespace CsVerify.Verifier.Boogie
             var whenNotNull = new List<(KExpr value, bool when)>();
             foreach (var a in call.Arguments.Where(a => a.Parameter.RefKind is RefKind.Ref or RefKind.Out))
             {
-                var v = RefVariable(a);
+                var v = lent.TryGetValue(a, out var place) ? place.Given : RefVariable(a);
                 Emit(KHavoc.Of(v));
                 if (StaticChecks.IsNonNullable(a.Parameter) && IsNullable(a.Parameter.Type))
                 {
@@ -945,6 +959,7 @@ namespace CsVerify.Verifier.Boogie
                     whenNotNull.Add((new KVar(v), when));
                 }
             }
+            CopyBack(lent.Values.ToList());
             foreach (var a in call.Arguments.Where(a => a.Parameter != null && a.Parameter.RefKind == RefKind.None && IsNullable(a.Value.Type) && Unconverted(a.Value) is ILocalReferenceOperation or IParameterReferenceOperation))
             {
                 foreach (var attr in a.Parameter.OriginalDefinition.GetAttributes())
@@ -1562,10 +1577,6 @@ namespace CsVerify.Verifier.Boogie
                 IsClass(Unconverted(call.Instance).Type))
             {
                 DelegatesHere("a call of Dispose");
-                if (_cfgBlock != null && ThrowTarget(_cfgBlock.EnclosingRegion) != null)
-                {
-                    throw new NotTranslated("a call of Dispose where exceptions are seen");
-                }
                 Evaluate(Unconverted(call.Instance));
                 _p.HavocsAll = true;
                 _p.CallsDelegates = true;
@@ -1861,95 +1872,49 @@ namespace CsVerify.Verifier.Boogie
             }
             var call = (Instance: instance, Syntax: at);
             bool onThis = call.Instance is IInstanceReferenceOperation { ReferenceKind: not InstanceReferenceKind.PatternInput } || localThis;
-            // (a ref or out argument is a variable, which gets what the callee gives back; an out one isn't read)
-            var refOuts = ordered.Where(a => a.Parameter.RefKind is RefKind.Ref or RefKind.Out).Select(a => (a.Parameter.Ordinal, RefVariable(a))).ToList();
-            // (two arguments by reference, one written, must not be the same: the callee's parameters are variables of their
-            // own (CSV1020); a linear value given twice is the analyzer's, CSV0007)
-            for (int i = 0; i < refOuts.Count; i++)
+            // (what it has by reference: places, lent to it; the rest of a ref or out argument, a discard, is a variable)
+            var lent = new List<Lent>();
+            Lent receives = null;
+            bool writesThis = WritesStructThis(callee);
+            if (call.Instance != null && !callee.IsStatic && callee.ContainingType.IsValueType && callee.MethodKind != MethodKind.Constructor && !Copied(call.Instance, callee) && LentOf(call.Instance, receiver: true) is Lent self)
             {
-                for (int j = i + 1; j < refOuts.Count; j++)
-                {
-                    var (x, y) = (ordered.First(o => o.Parameter.Ordinal == refOuts[i].Ordinal), ordered.First(o => o.Parameter.Ordinal == refOuts[j].Ordinal));
-                    if (x.Value is IDiscardOperation || y.Value is IDiscardOperation)
-                    {
-                        continue;
-                    }
-                    var message = $"'{x.Value.Syntax}' and '{y.Value.Syntax}' might be the same {{0}}, passed by reference to two parameters of '{callee.Name}'";
-                    if (_lentCells.TryGetValue(refOuts[i].Item2, out var cx) && _lentCells.TryGetValue(refOuts[j].Item2, out var cy))
-                    {
-                        Emit(KCheck.Of(OrElse(Ne(cx.array, cy.array), Ne(cx.index, cy.index)), "CSV1020", at, string.Format(message, "array cell")));
-                    }
-                    else if (refOuts[i].Item2 == refOuts[j].Item2)
-                    {
-                        // (a view, or a package of them, given twice: the analyzer's linearity error (CSV0007); its permissions
-                        // twice, nothing to go on with)
-                        if (IsView(x.Parameter.Type) || IsMemView(x.Parameter.Type) || IsPackage(x.Parameter.Type))
-                        {
-                            Emit(KAssume.Of(KLit.False));
-                        }
-                        else
-                        {
-                            Emit(KCheck.Of(KLit.False, "CSV1020", at, string.Format(message, "variable"), notAssumedAfter: true));
-                        }
-                        // (a copy for the second, as Boogie can't give one variable twice)
-                        var copy = Declare("t$" + _temps++, y.Parameter.Type);
-                        Emit(KAssign.Of(copy, new KVar(refOuts[j].Item2)));
-                        refOuts[j] = (refOuts[j].Ordinal, copy);
-                    }
-                }
+                lent.Add(receives = Lend(call.Instance, self, writesThis));
             }
-            // (a variable given by reference to a parameter of a type parameter's: the callee has a box, the variable's
-            // value boxed going in and what the callee left unboxed coming back)
-            var boxed = new List<(string variable, string box, ITypeSymbol taken, ITypeSymbol given)>();
-            for (int i = 0; i < refOuts.Count && !list; i++)
+            else if (writesThis && call.Instance is IPropertyReferenceOperation { Property.RefKind: RefKind.Ref } or IInvocationOperation { TargetMethod.RefKind: RefKind.Ref })
             {
-                var (ordinal, variable) = refOuts[i];
-                var (taken, given) = (callee.Parameters[ordinal].Type, constructed.Parameters[ordinal].Type);
-                if (IsTypeParameter(taken) && !IsTypeParameter(given))
+                throw new NotTranslated($"a call of {callee.Name}, which writes this, on what a member gives by reference");
+            }
+            var lentArguments = new Dictionary<IArgumentOperation, Lent>();
+            var refOuts = new List<(int Ordinal, string Item2)>();
+            foreach (var a in ordered.Where(a => a.Parameter.RefKind is RefKind.Ref or RefKind.Out || a.Parameter.RefKind == RefKind.In && InValue(a.Parameter) && a.ArgumentKind == ArgumentKind.Explicit))
+            {
+                bool written = a.Parameter.RefKind != RefKind.In;
+                if (LentOf(a.Value is IDeclarationExpressionOperation declared ? declared.Expression : a.Value, receiver: false) is Lent place)
                 {
-                    var box = Declare("t$" + _temps++, taken);
-                    if (callee.Parameters[ordinal].RefKind == RefKind.Ref)
-                    {
-                        Emit(KAssign.Of(box, Box(new KVar(variable), taken, given)));
-                    }
-                    boxed.Add((variable, box, taken, given));
-                    refOuts[i] = (ordinal, box);
+                    lent.Add(lentArguments[a] = Lend(a.Value, place, written));
+                    _refVariables[a] = place.Given;
+                }
+                if (written)
+                {
+                    refOuts.Add((a.Parameter.Ordinal, lentArguments.TryGetValue(a, out var l) ? l.Given : RefVariable(a)));
                 }
             }
             var ins = ordered.Where(a => a.Parameter.RefKind != RefKind.Out).ToList();
-            // (an in argument of a value: its value; of a cell the callee may write, not translated)
-            // (a local, a parameter, or an array's cell the callee doesn't touch arrays besides; a
-            // struct's member isn't translated; anything else is not supported, CSV1901)
-            bool cellReported = false;
-            foreach (var ia in ins.Where(a => a.Parameter.RefKind == RefKind.In && InValue(a.Parameter) && a.ArgumentKind == ArgumentKind.Explicit))
+            // (by in, a value that is no place, a conversion's: the value; a field isn't supported, CSV1901)
+            foreach (var ia in ins.Where(a => a.Parameter.RefKind == RefKind.In && InValue(a.Parameter) && a.ArgumentKind == ArgumentKind.Explicit && !lentArguments.ContainsKey(a)))
             {
-                switch (Unconverted(ia.Value))
+                if (!(Unconverted(ia.Value) is ILocalReferenceOperation or IParameterReferenceOperation))
                 {
-                    case ILocalReferenceOperation or IParameterReferenceOperation: break;
-                    case IArrayElementReferenceOperation:
-                        if (!cellReported && (KernelTypes.MayWriteHeap == null || KernelTypes.MayWriteHeap(callee.OriginalDefinition)))
-                        {
-                            Emit(KCheck.Of(
-                                KLit.False,
-                                "CSV1901",
-                                ia.Syntax,
-                                notAssumedAfter: true,
-                                message: $"passing '{ia.Value.Syntax}' by reference to '{callee.Name}', which may write array contents itself, is not supported: the cell and the parameter would disagree (copy the element into a local)"));
-                        }
-                        cellReported = true;
-                        break;
-                    case var other when StructMember(other) is not null: throw new NotTranslated("a struct's member given by in");
-                    default:
-                        Emit(KCheck.Of(
-                            KLit.False,
-                            "CSV1901",
-                            ia.Syntax,
-                            notAssumedAfter: true,
-                            message: $"passing '{ia.Value.Syntax}' by in is not supported: only locals, parameters, array elements and their structs' members"));
-                        break;
+                    Emit(KCheck.Of(
+                        KLit.False,
+                        "CSV1901",
+                        ia.Syntax,
+                        notAssumedAfter: true,
+                        message: $"passing '{ia.Value.Syntax}' by in is not supported: only locals, parameters, array elements and their structs' members"));
                 }
             }
-            var operands = (call.Instance == null || onThis ? Enumerable.Empty<IOperation>() : new[] { call.Instance }).Concat(ins.Select(a => a.Value)).ToArray();
+            var operands = (call.Instance == null || onThis ? Enumerable.Empty<IOperation>() : new[] { call.Instance }).Concat(ins.Select(a => a.Value))
+                .Concat(lentArguments.Keys.Where(a => a.Parameter.RefKind == RefKind.Out).Select(a => a.Value)).ToArray();
             // (a list handed to generic code: its boxes' view first, before the other arguments are made, where it is a
             // variable no argument writes, so that a lambda made for the call is made in the state the call is in)
             var viewed = new HashSet<int>();
@@ -1965,6 +1930,35 @@ namespace CsVerify.Verifier.Boogie
                 }
             }
             var values = Operands(operands);
+            // (its arguments evaluated, the places lent are read, and are the call's until it returns)
+            foreach (var l in _lending.Where(l => lent.Contains(l.Value)).Select(l => l.Key).ToList())
+            {
+                _lending.Remove(l);
+            }
+            LentApart(lent, callee, at);
+            for (int k = 0; k < refOuts.Count; k++)
+            {
+                if (lentArguments.FirstOrDefault(l => l.Key.Parameter.Ordinal == refOuts[k].Ordinal) is { Key: { } a, Value: { } given })
+                {
+                    refOuts[k] = (refOuts[k].Ordinal, given.Given);
+                    _refVariables[a] = given.Given;
+                }
+            }
+            // (a variable given by reference to a parameter of a type parameter's: the callee has a box, the variable's
+            // value boxed going in and what the callee left unboxed coming back)
+            var boxed = new List<(string variable, string box, ITypeSymbol taken, ITypeSymbol given)>();
+            for (int i = 0; i < refOuts.Count && !list; i++)
+            {
+                var (ordinal, variable) = refOuts[i];
+                var (taken, given) = (callee.Parameters[ordinal].Type, constructed.Parameters[ordinal].Type);
+                if (IsTypeParameter(taken) && !IsTypeParameter(given))
+                {
+                    var box = Declare("t$" + _temps++, taken);
+                    boxed.Add((variable, box, taken, given));
+                    refOuts[i] = (ordinal, box);
+                }
+            }
+            CopyIn(lent);
             var receiver = localThis ? new KVar("this") : call.Instance == null ? null : onThis ? Expr(call.Instance) : values[0];
             var inValues = call.Instance == null || onThis ? values : values.Skip(1).ToArray();
             var args = new KExpr[ordered.Count + (value == null ? 0 : 1)];
@@ -2009,15 +2003,6 @@ namespace CsVerify.Verifier.Boogie
                     }
                 }
             }
-            // (a variable the flow graph captured: its value at the call, which an argument after it may have changed)
-            foreach (var (ordinal, v) in refOuts)
-            {
-                if (ordered.First(a => a.Parameter.Ordinal == ordinal).Value is IFlowCaptureReferenceOperation rc && _captured.TryGetValue(rc.Id, out var rcv) &&
-                    rcv is ILocalReferenceOperation or IParameterReferenceOperation)
-                {
-                    args[ordinal] = new KVar(v);
-                }
-            }
             if (lib)
             {
                 if (MakesLibraryObject(callee))
@@ -2058,7 +2043,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 throw new NotTranslated($"a read of '{callee.AssociatedSymbol?.Name ?? callee.Name}', which may throw, where nothing may (a lemma, ghost code, a [Pure] member that isn't its expression)");
             }
-            var throwsTo = _cfgBlock == null || !partial && _contractOf?.Invoke(callee) is Contract cc && (cc.IsPure || cc.IsLemma) ? null : ThrowTarget(_cfgBlock.EnclosingRegion);
+            var throwsTo = ThrownTo(callee);
             SteadyArguments(callee, args, call.Syntax);
             // (an async callee's awaits let other code run, which can't reach this method's confined objects)
             var keepers = IsTaskMethod(constructed) && !list ? Confined().Select(l => Declare(l, l.Type)).ToList() : new List<string>();
@@ -2073,8 +2058,7 @@ namespace CsVerify.Verifier.Boogie
             }
             // (a struct's method that writes this: the receiver's new value, written back where it is; on this, this)
             string thisOut = null;
-            KStmt keptValue = null;
-            if (WritesStructThis(callee))
+            if (writesThis)
             {
                 if (_phase != 0)
                 {
@@ -2084,27 +2068,23 @@ namespace CsVerify.Verifier.Boogie
                 {
                     throw new NotTranslated("a struct's method that writes this, called on this where this isn't written");
                 }
-                if (onThis)
+                // (of a value that is no place, or that isn't writable here: on a copy of it, as C# calls it)
+                thisOut = onThis ? "this" : receives?.Given ?? Declare("t$" + _temps++, call.Instance.Type);
+            }
+            foreach (var (variable, box, taken, given) in boxed.Where(b => refOuts.Any(r => r.Item2 == b.box && callee.Parameters[r.Ordinal].RefKind == RefKind.Ref)))
+            {
+                Emit(KAssign.Of(box, Box(new KVar(variable), taken, given)));
+            }
+            foreach (var l in lent)
+            {
+                OnlyLent(l, callee);
+            }
+            // (where the call throws, a copy isn't written back: what it had written by then of a shared variable isn't known)
+            if (throwsTo != null)
+            {
+                foreach (var l in lent.Where(l => l.Written && l.Copied && l.Variable != null && _p.Cells.ContainsKey(l.Variable)))
                 {
-                    thisOut = "this";
-                }
-                else
-                {
-                    thisOut = Declare("t$" + _temps++, call.Instance.Type);
-                    var where = Unconverted(call.Instance) is IFlowCaptureReferenceOperation ic && _captured.TryGetValue(ic.Id, out var icv) ? icv : call.Instance;
-                    // (one read only, a readonly field out of its constructor or an in parameter: C# calls it on a copy)
-                    // (a value made here, as an object initializer's is: the variable it is kept in)
-                    if (Unconverted(call.Instance) is IFlowCaptureReferenceOperation valueMade && !(where is ILocalReferenceOperation or IParameterReferenceOperation or IFieldReferenceOperation or IArrayElementReferenceOperation || StructMember(where) != null))
-                    {
-                        keptValue = KAssign.Of(Capture(valueMade.Id, valueMade.Type), new KVar(thisOut));
-                    }
-                    else if (where is IFieldReferenceOperation { Field.IsReadOnly: true } && !(_p.IsCtor || _p.StructThis) || where is IParameterReferenceOperation { Parameter.RefKind: RefKind.In or RefKind.RefReadOnlyParameter })
-                    {
-                    }
-                    else if (where is ILocalReferenceOperation or IParameterReferenceOperation or IFieldReferenceOperation or IArrayElementReferenceOperation || StructMember(where) != null)
-                    {
-                        _writeBacks.Add((where, thisOut));
-                    }
+                    Emit(KHavoc.Of(l.Variable));
                 }
             }
             Emit(new KCall
@@ -2133,23 +2113,20 @@ namespace CsVerify.Verifier.Boogie
             }
             // (a collection that compares its elements with an Equals of the program's, or hashes them: that code runs, and
             // may change anything, unless the effects analysis finds it changes nothing)
-            if (list && RunsEquals(callee) && KernelTypes.RunsUserCode?.Invoke(callee) != false)
+            if (list && RunsEquals(callee))
             {
-                _p.HavocsAll = true;
-                _p.CallsDelegates = true;
-                Emit(new KHavocAll { ProgramState = true });
+                if (KernelTypes.RunsUserCode?.Invoke(callee) != false)
+                {
+                    _p.HavocsAll = true;
+                    _p.CallsDelegates = true;
+                    Emit(new KHavocAll { ProgramState = true });
+                }
+                else
+                {
+                    MayThrow();
+                }
             }
-            if (keptValue != null)
-            {
-                Emit(keptValue);
-            }
-            // (the cells and struct members lent: what the callee gave back, written where they are)
-            var writeBacks = _writeBacks.ToList();
-            _writeBacks.Clear();
-            foreach (var (target, var) in writeBacks)
-            {
-                Assign(target, new KVar(var));
-            }
+            CopyBack(lent);
             if (keepers.Count > 0)
             {
                 Emit(new KKeep
@@ -2158,11 +2135,6 @@ namespace CsVerify.Verifier.Boogie
                     After = true,
                     Keep = keepers,
                 });
-            }
-            // (one lent by reference, which a lambda the call ran may have written too: not what it gave back)
-            if (writeBacks.Count > 0 && !(_contractOf?.Invoke(callee) is Contract pc && (pc.IsPure || pc.IsLemma)))
-            {
-                ForgetCaptured();
             }
             // (a member that computes a list: what is inferred of its result's count, Lowering.HelperFacts)
             if (!list && _phase == 0)

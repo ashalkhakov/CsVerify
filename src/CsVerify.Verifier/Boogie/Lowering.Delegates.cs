@@ -17,31 +17,9 @@ namespace CsVerify.Verifier.Boogie
         private static AnonymousFunctionExpressionSyntax LambdaSyntax(IArgumentOperation a) =>
             (a.Syntax as ArgumentSyntax)?.Expression as AnonymousFunctionExpressionSyntax ?? a.Value.Syntax as AnonymousFunctionExpressionSyntax;
 
-        /// <summary>Locals that lambdas and local functions here write: unknown after every call that may run one.</summary>
-        private HashSet<ISymbol> _capturedWrites;
-
-        private HashSet<ISymbol> CapturedWrites()
-        {
-            if (_capturedWrites != null)
-            {
-                return _capturedWrites;
-            }
-            _capturedWrites = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
-            // (each outermost one, with those inside it; a query's clauses are lambdas too)
-            foreach (var fn in _decl?.DescendantNodes(n => n == _decl || !RunsLater(n)).Where(RunsLater) ?? Enumerable.Empty<SyntaxNode>())
-            {
-                _capturedWrites.UnionWith(Writes.Outside(fn, KernelTypes.Compilation.ModelOf(fn.SyntaxTree))
-                    .Where(s => s is ILocalSymbol or IParameterSymbol { RefKind: RefKind.None } && (s is ILocalSymbol || SymbolEqualityComparer.Default.Equals(s.ContainingSymbol, _m) || Encloses(s.ContainingSymbol))));
-            }
-            return _capturedWrites;
-        }
-
-        /// <summary>Code that runs when something calls it, not where it stands: a lambda, a local function, a query's clauses.</summary>
-        private static bool RunsLater(SyntaxNode n) => n is AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax or QueryExpressionSyntax;
-
         /// <summary>
         /// May the statement run code of the program's that isn't here (a call, a constructor, a delegate, what anything may
-        /// do)? A lambda that writes this method's variables may be run by it, however it got there: they are unknown after.
+        /// do)? What is known of the shared variables across it is said after it (StillKnown); what else it changes, its effects say.
         /// </summary>
         private bool RunsOtherCode(KStmt s) => s switch
         {
@@ -49,20 +27,6 @@ namespace CsVerify.Verifier.Boogie
             KNewObj { Ctor: not null } or KInvoke or KHavocAll or KAwait => true,
             _ => false,
         };
-
-        /// <summary>After a call that may run a lambda that writes locals: those locals are unknown.</summary>
-        private void ForgetCaptured()
-        {
-            foreach (var s in CapturedWrites())
-            {
-                var type = s is IParameterSymbol ps ? ps.Type : ((ILocalSymbol)s).Type;
-                if (!InSubset(type))
-                {
-                    throw new NotTranslated("a lambda that writes a variable of " + type);
-                }
-                Emit(KHavoc.Of(s is IParameterSymbol p ? _assigned[p] : Declare(s, type)));
-            }
-        }
 
         /// <summary>A lambda, as written (the control-flow graph has its own operation for it).</summary>
         private IAnonymousFunctionOperation LambdaOf(IOperation target) => target switch

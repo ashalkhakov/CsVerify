@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Linq;
 using CsVerify.Analyzers;
 using Microsoft.CodeAnalysis;
@@ -241,40 +242,6 @@ namespace CsVerify.Verifier.Boogie
             return name == "Items" ? FromRow(Sel(model.Name, of), collection.TypeArguments[0]) : Sel(model.Name, of);
         }
 
-        /// <summary>A value of locals, parameters, constants and array elements, whose locals and parameters the expression doesn't write.</summary>
-        private static bool Steady(IOperation op, ExpressionSyntax during)
-        {
-            var names = new HashSet<string>();
-            if (!IsSimple(op, names))
-            {
-                return false;
-            }
-            return !during.DescendantNodesAndSelf().OfType<AssignmentExpressionSyntax>().Any(a => NamesOneOf(a.Left, names)) &&
-                   !during.DescendantNodesAndSelf().OfType<PostfixUnaryExpressionSyntax>().Any(u => NamesOneOf(u.Operand, names)) &&
-                   !during.DescendantNodesAndSelf().OfType<PrefixUnaryExpressionSyntax>().Any(u => NamesOneOf(u.Operand, names)) &&
-                   !during.DescendantNodesAndSelf().OfType<ArgumentSyntax>().Any(a => !a.RefKindKeyword.IsKind(SyntaxKind.None) && NamesOneOf(a.Expression, names));
-        }
-
-        private static bool NamesOneOf(ExpressionSyntax e, HashSet<string> names) => e is IdentifierNameSyntax n && names.Contains(n.Identifier.Text);
-
-        private static bool IsSimple(IOperation o, HashSet<string> names)
-        {
-            switch (o)
-            {
-                case IConversionOperation { IsImplicit: true } c: return IsSimple(c.Operand, names);
-                case ILocalReferenceOperation l:
-                    names.Add(l.Local.Name);
-                    return true;
-                case IParameterReferenceOperation pr:
-                    names.Add(pr.Parameter.Name);
-                    return true;
-                case IInstanceReferenceOperation _: return true;
-                case IFieldReferenceOperation { Field.IsReadOnly: true } f: return f.Instance == null || IsSimple(f.Instance, names);
-                case IArrayElementReferenceOperation ae: return IsSimple(ae.ArrayReference, names) && ae.Indices.All(o => IsSimple(o, names));
-                default: return o.ConstantValue.HasValue;
-            }
-        }
-
         private string Capture(CaptureId id, ITypeSymbol type)
         {
             if (type == null || !InSubset(type))
@@ -354,15 +321,17 @@ namespace CsVerify.Verifier.Boogie
         {
             var values = new KExpr[ops.Length];
             var after = new int[ops.Length];
-            for (int k = 0; k < ops.Length; k++)
+            var order = Evaluated(ops);
+            foreach (int k in order)
             {
                 values[k] = Expr(ops[k]);
                 after[k] = _block.Stmts.Count;
             }
             int end = _block.Stmts.Count;
-            for (int k = ops.Length - 2; k >= 0; k--)
+            foreach (int k in order.Reverse().Skip(1))
             {
-                if (after[k] == end || values[k] is KLit || values[k] is KVar || !InSubset(ops[k].Type))
+                // (a struct's this is written by a call that doesn't name it, F(this, Next()))
+                if (after[k] == end || values[k] is KLit || values[k] is KVar { Name: var name } && !(name == "this" && _p.StructThis) || !InSubset(ops[k].Type))
                 {
                     continue;
                 }
@@ -371,6 +340,20 @@ namespace CsVerify.Verifier.Boogie
                 values[k] = new KVar(t);
             }
             return values;
+        }
+
+        /// <summary>The order operands are evaluated in: a call's arguments as written, whatever their parameters' (F(b: x, a: y)).</summary>
+        private static int[] Evaluated(IOperation[] ops)
+        {
+            var call = ops.Select(o => (o?.Parent as IArgumentOperation)?.Parent).FirstOrDefault(p => p != null);
+            var given = call switch
+            {
+                IInvocationOperation i => i.Arguments,
+                IObjectCreationOperation o => o.Arguments,
+                IPropertyReferenceOperation p => p.Arguments,
+                _ => ImmutableArray<IArgumentOperation>.Empty,
+            };
+            return Enumerable.Range(0, ops.Length).OrderBy(k => ops[k]?.Parent is IArgumentOperation a ? given.IndexOf(a) : -1).ToArray();
         }
 
         /// <summary>
@@ -398,6 +381,34 @@ namespace CsVerify.Verifier.Boogie
             return new KVar(t);
         }
 
+        /// <summary>A value kept in this variable.</summary>
+        private KVar Once(string variable, KExpr value)
+        {
+            Emit(KAssign.Of(variable, value));
+            return new KVar(variable);
+        }
+
+        /// <summary>Where an OverflowException thrown here goes, if exceptions are seen here.</summary>
+        private string OverflowTarget()
+        {
+            var to = _cfgBlock != null && !_codeArith ? ThrowTarget(_cfgBlock.EnclosingRegion) : null;
+            if (to != null)
+            {
+                _p.AddExceptionType(_model.Compilation.GetTypeByMetadataName("System.OverflowException"));
+            }
+            return to;
+        }
+
+        /// <summary>A value of an integral type made one of another, by the context's mode.</summary>
+        private KConv Converted(KExpr value, ITypeSymbol from, ITypeSymbol to, SyntaxNode at, bool isChecked)
+        {
+            var mode = Mode(at, isChecked);
+            return new KConv { Value = value, From = from, To = to, Mode = mode, At = at, ThrowsTo = mode == KMode.Checked && !Widens(from, to) ? OverflowTarget() : null };
+        }
+
+        /// <summary>Is every value of an integral type one of another?</summary>
+        internal static bool Widens(ITypeSymbol from, ITypeSymbol to) => Range(from).lo >= Range(to).lo && Range(from).hi <= Range(to).hi;
+
         private KExpr Arith(string op, KExpr l, KExpr r, ITypeSymbol type, SyntaxNode at, bool isChecked)
         {
             // (x += y, x++ of floats: rounded, never an overflow)
@@ -415,11 +426,7 @@ namespace CsVerify.Verifier.Boogie
             }
             var mode = Mode(at, isChecked);
             // (checked overflow, and MinValue / -1, throw an OverflowException: where exceptions are seen, to the handlers)
-            var throwsTo = _cfgBlock != null && (mode == KMode.Checked || op is "/" or "%") && !_codeArith ? ThrowTarget(_cfgBlock.EnclosingRegion) : null;
-            if (throwsTo != null)
-            {
-                _p.AddExceptionType(_model.Compilation.GetTypeByMetadataName("System.OverflowException"));
-            }
+            var throwsTo = mode == KMode.Checked || op is "/" or "%" ? OverflowTarget() : null;
             return new KArith
             {
                 Op = op,
@@ -443,6 +450,14 @@ namespace CsVerify.Verifier.Boogie
 
         private KExpr Expr(IOperation e)
         {
+            if (e != null && _operandOf.TryGetValue(e, out var taken))
+            {
+                return taken;
+            }
+            if (e != null && _lending.TryGetValue(e, out var lent))
+            {
+                return LentHere(lent);
+            }
             // (a data value's, a span's: Lowering.Data's and Lowering.Spans')
             if (DataExpr(e, LowerMode.Code) is KExpr data)
             {
@@ -730,7 +745,6 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             _p.HavocsAll = true;
             _p.CallsDelegates = true;
             Emit(new KHavocAll());
-            MayThrow();
             var t = Unknown(null, made.Type, notNull: false);
             if (IsRefParameter(made.Type))
             {
@@ -786,7 +800,6 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                             _p.HavocsAll = true;
                             _p.CallsDelegates = true;
                             Emit(new KHavocAll());
-                            MayThrow();
                         }
                     }
                     var size = Unknown(_model.Compilation.GetSpecialType(SpecialType.System_Int32));
@@ -929,14 +942,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                 case IConversionOperation cc when Unconverted(cc) is IPropertyReferenceOperation { Property.Name: "Current", Instance: IFlowCaptureReferenceOperation cr } && _forEach.TryGetValue(cr.Id, out var fcur):
                 {
                     var el = Current(fcur);
-                    return SymbolEqualityComparer.Default.Equals(cc.Type, fcur.Element) ? el : new KConv
-                    {
-                        Value = el,
-                        From = fcur.Element,
-                        To = cc.Type,
-                        Mode = KMode.Default,
-                        At = cc.Syntax,
-                    };
+                    return SymbolEqualityComparer.Default.Equals(cc.Type, fcur.Element) ? el : Converted(el, fcur.Element, cc.Type, cc.Syntax, cc.IsChecked);
                 }
                 case IConversionOperation conv when conv.Conversion.IsIdentity || conv.IsImplicit && IsIntegral(conv.Type) && IsIntegral(conv.Operand.Type) && conv.Conversion.IsNumeric:
                     return Expr(conv.Operand);
@@ -966,14 +972,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                     return Expr(tt.Operand);
                 // (and an enum's: an integer of its underlying type)
                 case IConversionOperation conv when IsIntegral(conv.Type) && IsIntegral(conv.Operand.Type) && (conv.Conversion.IsNumeric || conv.Type.TypeKind == TypeKind.Enum || conv.Operand.Type.TypeKind == TypeKind.Enum):
-                    return new KConv
-                    {
-                        Value = Expr(conv.Operand),
-                        From = conv.Operand.Type,
-                        To = conv.Type,
-                        Mode = Mode(conv.Syntax, conv.IsChecked),
-                        At = conv.Syntax,
-                    };
+                    return Converted(Expr(conv.Operand), conv.Operand.Type, conv.Type, conv.Syntax, conv.IsChecked);
                 // ((T[])a.Clone(): a new array of a's length, its elements a's)
                 case IConversionOperation { Operand: IInvocationOperation { TargetMethod.Name: "Clone", Arguments.Length: 0, Instance: { } ci } } cc
                     when IsArray(cc.Type) && IsArray(ci.Type) && SymbolEqualityComparer.Default.Equals(cc.Type, ci.Type) && !_p.MemViews:
@@ -1023,11 +1022,11 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                 case ILocalReferenceOperation lazy when _lazyQueries.TryGetValue(lazy.Local, out var kept) && kept is IInvocationOperation query && IsSequence(lazy.Local.Type) &&
                                                         QueryAsValue(query, lazy.Local.Type) is KExpr asValue:
                     return asValue;
-                case ILocalReferenceOperation l when InSubset(l.Local.Type) && l.Local.RefKind == RefKind.None: return new KVar(Declare(l.Local, l.Local.Type));
+                case ILocalReferenceOperation l when InSubset(l.Local.Type) && l.Local.RefKind == RefKind.None: return Now(Declare(l.Local, l.Local.Type), l.Local.Type, l.Syntax);
                 case ILocalReferenceOperation rr when _refAlias.TryGetValue(rr.Local, out var ra):
                     if (ra.Var != null)
                     {
-                        return new KVar(ra.Var);
+                        return Now(ra.Var, rr.Local.Type, rr.Syntax);
                     }
                     HeldCell(ra.Array, rr.Syntax, write: false);
                     var alongside = InSpec(rr.Syntax) ? null : Concurrent ? KLit.True : Running();
@@ -1043,12 +1042,12 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             {
                 // (a source helper's parameter: what its call gives it)
                 case IParameterReferenceOperation hp when _helperArguments.TryGetValue(hp.Parameter.OriginalDefinition, out var ha): return Expr(ha);
-                case IParameterReferenceOperation ap when _assigned.TryGetValue(ap.Parameter, out var apLocal): return new KVar(apLocal);
+                case IParameterReferenceOperation ap when _assigned.TryGetValue(ap.Parameter, out var apLocal): return Now(apLocal, ap.Parameter.Type, ap.Syntax);
                 // (a compiled query's lambda's, where it's called: its argument)
                 case IParameterReferenceOperation cq when _compiledParams.Contains(cq.Parameter): return new KVar("q$" + cq.Parameter.Name);
                 case IParameterReferenceOperation pc when IsPrimaryParameter(pc.Parameter) && !_p.IsCtor: return PrimaryRead(pc.Parameter);
                 case IParameterReferenceOperation p when InSubset(p.Parameter.Type) && (p.Parameter.RefKind is RefKind.None or RefKind.Ref or RefKind.Out || p.Parameter.RefKind == RefKind.In && (IsMemView(p.Parameter.Type) || InValue(p.Parameter))):
-                    return new KVar(Local(p.Parameter));
+                    return Now(Local(p.Parameter), p.Parameter.Type, p.Syntax);
                 default: return ExprOther(e);
             }
         }
@@ -1536,6 +1535,11 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             {
                 Emit(KAssign.Of(Declare("t$" + _temps++, a.Value.Type), Expr(a.Value)));
             }
+            // (a library's code, where there is any: DateTime(2000, 13, 1))
+            if (ov.Constructor?.IsImplicitlyDeclared == false)
+            {
+                MayThrow();
+            }
             var made = Declare("t$" + _temps++, ov.Type);
             Emit(KHavoc.Of(made));
             return new KVar(made);
@@ -1604,6 +1608,11 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             var size = v[0];
             var elements = ac.Initializer == null ? null : v.Skip(1).ToArray();
             var t = Declare("t$" + _temps++, ac.Type);
+            // (a negative size throws an OverflowException)
+            if (ac.DimensionSizes[0].ConstantValue is not { HasValue: true, Value: >= 0 } && OverflowTarget() is string to)
+            {
+                Emit(new KFork { Overflow = Le(KLit.Zero, size), Target = to });
+            }
             Emit(KNew.Of(t, ac.Type, size, elements: elements));
             if (elements != null)
             {
@@ -1663,9 +1672,13 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             return RelationalStrings(sb, StringBinary(sb.OperatorKind, v[0], v[1]), v[0], v[1]);
         }
 
-        /// <summary>A value made a string runs its ToString: one of the program's that may write is a call that may change anything.</summary>
+        /// <summary>A value made a string runs its ToString: one that may be the program's may throw, and where it may write is a call that may change anything.</summary>
         private void MadeString(IOperation value)
         {
+            if (Unconverted(value).Type is { SpecialType: SpecialType.None or SpecialType.System_Object } shown && !(shown.IsValueType && shown.DeclaringSyntaxReferences.Length == 0) && shown.TypeKind != TypeKind.Enum)
+            {
+                MayThrow();
+            }
             if (KernelTypes.StringOfWrites?.Invoke(Unconverted(value).Type) == true && !_p.Ghost && !_contract.IsPure && !_contract.IsLemma)
             {
                 _p.HavocsAll = true;
@@ -1694,12 +1707,15 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
         private KExpr IncrementValue(IIncrementOrDecrementOperation iv)
         {
             var before = Declare("t$" + _temps++, iv.Type);
-            Emit(KAssign.Of(before, Expr(iv.Target)));
             var after = Declare("t$" + _temps++, iv.Type);
-            Emit(KAssign.Of(
-                after,
-                Arith(iv.Kind == OperationKind.Increment ? "+" : "-", new KVar(before), KLit.One, iv.Type, iv.Syntax, iv.IsChecked)));
-            Assign(iv.Target, new KVar(after));
+            AssignTo(iv.Target, () =>
+            {
+                Emit(KAssign.Of(before, Expr(iv.Target)));
+                Emit(KAssign.Of(
+                    after,
+                    Arith(iv.Kind == OperationKind.Increment ? "+" : "-", new KVar(before), KLit.One, iv.Type, iv.Syntax, iv.IsChecked)));
+                return new KVar(after);
+            });
             return new KVar(iv.IsPostfix ? before : after);
         }
 
@@ -1806,16 +1822,14 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
         private KExpr AssignmentValue(ICompoundAssignmentOperation ca)
         {
             var t = Declare("t$" + _temps++, ca.Type);
-            Emit(KAssign.Of(t, Application(ca)));
-            Assign(ca.Target, new KVar(t));
+            AssignTo(ca.Target, () => Once(t, Application(ca)));
             return new KVar(t);
         }
 
         private KExpr AssignmentValue(ISimpleAssignmentOperation sa)
         {
             var t = Declare("t$" + _temps++, sa.Type);
-            Emit(KAssign.Of(t, Expr(sa.Value)));
-            Assign(sa.Target, new KVar(t));
+            AssignTo(sa.Target, () => Once(t, Expr(sa.Value)));
             return new KVar(t);
         }
 
@@ -1864,6 +1878,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                 At = oc.Syntax,
                 Given = inline ? new HashSet<ISymbol>(InstanceFields(oc.Type), SymbolEqualityComparer.Default) : null,
                 Initialized = initialized,
+                ThrowsTo = isImplicit ? null : ThrownTo(ctor),
             });
             if (inline)
             {
@@ -2044,6 +2059,11 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                 {
                     StoredInLibrary(lob.Constructor, x, xv);
                 }
+            }
+            // (a library's code, as a call of it; object's own does nothing)
+            if (lob.Type.SpecialType != SpecialType.System_Object)
+            {
+                MayThrow();
             }
             var t = Declare("t$" + _temps++, lob.Type);
             if (IsLibraryStruct(lob.Type))
@@ -2266,6 +2286,19 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             var (l, r) = (v[0], v[1]);
             switch (b.OperatorKind)
             {
+                // (x op= y of a type smaller than int is (T)(x op y), of ints: it might not fit, or fit where the type's own
+                // operator would not. A sum, a difference and a product fit where that does; so do &, |, ^ and >>)
+                case BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder or BinaryOperatorKind.LeftShift or BinaryOperatorKind.UnsignedRightShift
+                    when IsIntegral(b.Type) && WidthOf(b.Type).width < 32:
+                {
+                    var wide = _model.Compilation.GetSpecialType(SpecialType.System_Int32);
+                    return Converted(
+                        IsBitwise(b.OperatorKind) ? Bitwise(b.OperatorKind, l, r, wide, inSpec: false) : Arith(Op(b.OperatorKind), l, r, wide, b.Syntax, b.IsChecked),
+                        wide,
+                        b.Type,
+                        b.Syntax,
+                        b.IsChecked);
+                }
                 case BinaryOperatorKind.Add: case BinaryOperatorKind.Subtract: case BinaryOperatorKind.Multiply:
                 case BinaryOperatorKind.Divide: case BinaryOperatorKind.Remainder:
                     return Arith(Op(b.OperatorKind), l, r, b.Type, b.Syntax, b.IsChecked);

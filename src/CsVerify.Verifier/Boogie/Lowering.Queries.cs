@@ -427,7 +427,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     var body = ((IReturnOperation)maker.Body.Operations[0]).ReturnedValue;
                     _makers[body] = (made, members, through);
-                    if (!nested && (members.Any(m => HasQuietCalls(m.value, 0)) || through != null && HasQuietCalls(through, 0)))
+                    if (!nested && (members.Any(m => Throws(m.value)) || through != null && Throws(through)))
                     {
                         MayThrow();
                     }
@@ -506,8 +506,8 @@ namespace CsVerify.Verifier.Boogie
             {
                 Console.Error.WriteLine($"[definition] {definition.Name}/{definition.Parameters.Length}: {call.Syntax}");
             }
-            // (a library's call in a lambda may throw, where the elements are read)
-            if (!nested && lambdas.Values.Any(l => HasQuietCalls(l.body, 0)))
+            // (what a lambda does may throw, where the elements are read, and so may a sum of decimals)
+            if (!nested && (lambdas.Values.Any(l => Throws(l.body)) || Overflows(BodyOf(definition), new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default))))
             {
                 MayThrow();
             }

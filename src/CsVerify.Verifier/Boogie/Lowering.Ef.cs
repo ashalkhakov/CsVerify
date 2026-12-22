@@ -1005,7 +1005,7 @@ namespace CsVerify.Verifier.Boogie
                 _p.AddField(p);
             }
             var maps = columns.Select(p => (FieldMap(p), "[Ref]" + TypeOf(FieldType(p)))).ToList();
-            var lists = _p.Models.Values.Where(m => m.Kind != MapKind.Tracker).ToList();
+            var lists = _p.Models.Values.Where(m => m.Kind is not (MapKind.Tracker or MapKind.Cell)).ToList();
             foreach (var m in lists)
             {
                 maps.Add((m.Name, m.Type));

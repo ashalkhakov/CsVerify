@@ -124,16 +124,20 @@ the argument we have, and what would make it stronger.
 **N1. The translation from C#.** The table assumes C# constructs become the right logical ones. There is no formal
 semantics of C# to prove this against (A2). Our argument is per construct, and given where each is documented:
 - `foreach` is the compiler's own lowering (arrays, `List<T>` over its model, the enumerator pattern otherwise);
-- `ref` locals name a location fixed at binding; array cells by reference are copy-in/copy-out, sound under the
-  stated restriction that the callee cannot see the cell any other way;
+- operands are evaluated left to right, and a place (what is assigned, or given by reference) has its operands
+  evaluated once, before what follows it, as C# 12.4.1 and 12.21.2 say ([boogie.md](boogie.md#the-passes));
+- `ref` locals name a location fixed at binding; places by reference are copy-in/copy-out, which is the same as a
+  reference in the absence of aliasing: checked at each call, that the callee has the place in no other way (another
+  parameter, `this`, a lambda's variable, a field, an array);
 - mutable structs have value semantics: a write makes a new value and writes it back;
 - spans are a base and an offset into the same heap rows as arrays.
 
 What code *writes* is asked by many analyses (what a lambda changes of what it captures, a method's frame, whether a
 variable keeps its value), and most false proofs so far were a form of a write that one of them didn't know. It has one
 definition, `Verifier/Writes.cs`: of variables, the C# compiler's own data-flow analysis; of a place an expression names,
-`Writes.At`, which `WritesTests` holds to the compiler's answer form by form. What a lambda writes is forgotten where a
-statement that may run other code is emitted (`Lowering.Emit`), not by each kind of call. What a call reaches is a
+`Writes.At`, which `WritesTests` holds to the compiler's answer form by form. A captured variable that is written is a
+cell of the heap (closure conversion, `Closures.cs`), so what a lambda changes of it is a store like any other, and no
+analysis of lambdas is needed to know who may see it. What a call reaches is a
 closure over the call graph, so that methods that call each other are answered alike whichever is asked first.
 
 What would make it stronger: a core calculus with a semantics, and a proof that each construct's lowering simulates

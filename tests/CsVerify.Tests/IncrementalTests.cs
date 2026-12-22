@@ -238,6 +238,28 @@ public sealed class Route
         }
 
         [Fact]
+        public void Cache_ProvesACallerAgain_WhenItsCalleeMayThrow()
+        {
+            const string Source = @"
+public static class Caller
+{
+    static int Same(int x) { return x; }
+    static void Run() { int r = 0; try { int q = Same(9); r = 1; } catch (System.Exception) { r = 2; } Spec.Assert(r == 1); }
+}";
+            var cache = Path.GetTempFileName();
+            File.Delete(cache);
+            try
+            {
+                Assert.Empty(Run(Source, cache).Errors("Run"));
+                Assert.Equal(new[] { "CSV1004" }, Run(Source.Replace("return x;", "if (x > 5) throw new System.InvalidOperationException(); return x;"), cache).Errors("Run"));
+            }
+            finally
+            {
+                File.Delete(cache);
+            }
+        }
+
+        [Fact]
         public void Cache_ProvesAgainOnlyWhatChanged()
         {
             var cache = Path.GetTempFileName();

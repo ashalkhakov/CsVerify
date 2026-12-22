@@ -128,6 +128,7 @@ namespace CsVerify.Verifier.Boogie
                 To = c.To,
                 Mode = c.Mode,
                 At = c.At,
+                ThrowsTo = c.ThrowsTo,
             },
             KIfc i => new KIfc
             {

@@ -1843,7 +1843,8 @@ namespace CsVerify.Verifier.Boogie
                 Line($"  free ensures $postS.{key}(d, old({State}){use}{(res == null ? "" : ", res")});");
                 // (only what's in its frame changes, of what was allocated: said of an object where the map is read
                 // of it after the call, not of every object known to be allocated, of every map)
-                foreach (var m in _stateMaps.Where(m => modifies.Contains(m.Name)))
+                // (a shared variable's cell is no object a frame can name)
+                foreach (var m in _stateMaps.Where(m => modifies.Contains(m.Name) && m.Kind != MapKind.Cell))
                 {
                     Line($"  free ensures (forall o: Ref :: {{ {RowOf(m, m.Name, "o")} }} old($Alloc[o]) && !$frame.{key}(d{use})[o] ==> {RowOf(m, m.Name, "o")} == old({RowOf(m, m.Name, "o")}));");
                 }
@@ -2254,6 +2255,10 @@ namespace CsVerify.Verifier.Boogie
                 }
                 // (what an allocated collection holds is there, where the program makes new Guids: a Guid, a member
                 // or a key that is one, and a reference, which a struct's value is)
+                if (m.Kind == MapKind.Cell && CellFacts(m) is { Count: > 0 } facts)
+                {
+                    where = $" where (forall o: Ref :: {{ {m.Name}[o] }} {string.Join(" && ", facts)})";
+                }
                 if (KernelTypes.FreshGuids && m.Kind == MapKind.Model && m.Keys.Length == 1 && There(m) is string there)
                 {
                     _applied.Add(GuidObject);
@@ -2288,6 +2293,33 @@ namespace CsVerify.Verifier.Boogie
                     Line($"axiom (forall p: Ref :: {{ $kvp.Value.{v}(p) }} {b});");
                 }
             }
+        }
+
+        /// <summary>What a shared variable's cell holds is of its type, as a field's value is: in range, one of its cases, of its kind, allocated.</summary>
+        private List<string> CellFacts(HeapMap m)
+        {
+            var type = Closures.TypeOf(m.Field);
+            var at = Sel(m.Name, new MVar("o"));
+            var value = $"{m.Name}[o]";
+            var facts = IsGhost(type) ? new List<string>() : Ranges(at, type, InProcedure, instance: false).ToList();
+            if (IsData(type) && !type.IsValueType && !KernelTypes.Data.IsOpen(DataTypes.Def(type)))
+            {
+                facts.Add($"({value} == null || {E(MathTypes.IsCase(at, type), InProcedure)})");
+            }
+            if (Kind(type) is string kind)
+            {
+                facts.Add($"({value} == null || {Apply(kind, value)})");
+            }
+            if (IsRef(type) && !IsTypeParameter(type))
+            {
+                facts.Add($"($Alloc[o] ==> {value} == null || $Alloc[{value}])");
+            }
+            if (KernelTypes.FreshGuids && !IsTypeParameter(type) && GuidsThere(KOp.Sel(m.Name, new KVar("o")), type).ToList() is { Count: > 0 } there)
+            {
+                _applied.Add(GuidObject);
+                facts.Add($"($Alloc[o] ==> {E(MathTerms.Math(KOp.AndAll(there)), InProcedure)})");
+            }
+            return facts;
         }
 
         /// <summary>
@@ -2761,6 +2793,16 @@ namespace CsVerify.Verifier.Boogie
             {
                 return (true, null, p.Source.IsCtor);
             }
+            // (a frame is of objects a contract can name: it says nothing of the variables its callers' lambdas share)
+            if (Closures.IsCell(map))
+            {
+                return (false, null, false);
+            }
+            // (what a context outside the frame tracks may change too: an entity in the frame is modified there)
+            if (map is TrackerState or TrackerUnsaved)
+            {
+                return (false, null, false);
+            }
             // (a default frame says nothing of what an operation of EF's writes)
             if (p.Source.FrameIsDefault && Lowering.WrittenByEf(map))
             {
@@ -3080,7 +3122,7 @@ namespace CsVerify.Verifier.Boogie
                         continue;
                     }
                     // (a default frame says nothing of what an operation of EF's writes: a body that may answer the call may run any)
-                    if (p.Source.FrameIsDefault && Lowering.WrittenByEf(map))
+                    if (Closures.IsCell(map) || p.Source.FrameIsDefault && Lowering.WrittenByEf(map))
                     {
                         continue;
                     }

@@ -386,6 +386,8 @@ public static class C
             Assert.Empty(Errors("M", "public static void M() { using var db = new Depot(); " + twice + "p.Send(\"a\", 1); db.SaveChanges(); tx.Commit(); }"));
             // in a loop
             Assert.Equal(new[] { "CSV1015" }, Errors("M", "public static void M(int n) { using var db = new Depot(); " + twice + "for (int i = 0; i < n; i++) { p.Tear(); } db.SaveChanges(); tx.Commit(); }"));
+            // (and where nothing sees an exception, no way out of the call says less than the call)
+            Assert.Equal(new[] { "CSV1004" }, Errors("M", "public static void M(int n) { var db = new Depot(); var p = new Parcel(); db.Parcels.Add(p); db.SaveChanges(); for (int i = 0; i < n; i++) { p.Tear(); } Spec.Assert(db.Entry(p).State == EntityState.Unchanged); }"));
             Assert.Equal(new[] { "CSV1004" }, Errors("M", "public static void M() { using var db = new Depot(); " + twice + "p.Recall(); Spec.Assert(db.Entry(p).State == EntityState.Unchanged); db.SaveChanges(); tx.Commit(); }"));
             // (a method with a context or a query in its hands is no such method: it may have tracked what it read)
             Assert.Contains("CSV1004", Errors("M", "public static int First(Depot db) { var p = db.Parcels.FirstOrDefault(); return p == null ? 0 : p.Id; } " +
