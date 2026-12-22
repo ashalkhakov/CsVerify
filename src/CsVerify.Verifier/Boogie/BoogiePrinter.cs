@@ -489,12 +489,14 @@ namespace CsVerify.Verifier.Boogie
 
         private static string MapParams => string.Join(", ", ElementTypes.Select(t => $"h{ElementMap(t)}: [Ref][int]{ElementValue(t)}"));
 
+        private static readonly string[] FloatBoxes = { "float24e8", "float53e11" };
+
         /// <summary>What every program has: C#'s division, fuel, and the heap of arrays (Dafny's encoding).</summary>
         public void Prelude()
         {
             // (a type parameter's values, Dafny's boxes)
             Line("type Box;");
-            foreach (var t in new[] { "int", "bool", "Ref" })
+            foreach (var t in new[] { "int", "bool", "Ref" }.Concat(FloatBoxes))
             {
                 Line($"function $box.{t}(x: {t}): Box;");
                 Line($"function $unbox.{t}(b: Box): {t};");
@@ -506,6 +508,10 @@ namespace CsVerify.Verifier.Boogie
             // (nor is it a null reference's: an int is never null)
             Line("axiom (forall x: int :: { $box.int(x) } $box.int(x) != $box.Ref(null));");
             Line("axiom (forall x: bool :: { $box.bool(x) } $box.bool(x) != $box.Ref(null));");
+            foreach (var t in FloatBoxes)
+            {
+                Line($"axiom (forall x: {t} :: {{ $box.{t}(x) }} $unbox.Ref($box.{t}(x)) == null && $box.{t}(x) != $box.Ref(null));");
+            }
             // (a box read as an integer type's value: within the type's range, and the value itself of a box of one)
             foreach (var t in Widths.Keys)
             {
@@ -517,13 +523,13 @@ namespace CsVerify.Verifier.Boogie
             }
             // (a collection's row of boxes as its element type's values, and a row of those as boxes: at each index)
             foreach (var (name, of, unbox) in Widths.Keys.Select(NameOf).Select(n => (n, "int", "$unbox." + n))
-                         .Append(("bool", "bool", "$unbox.bool")).Append(("Ref", "Ref", "$unbox.Ref")))
+                         .Append(("bool", "bool", "$unbox.bool")).Append(("Ref", "Ref", "$unbox.Ref")).Append(("int", "int", "$unbox.int")).Concat(FloatBoxes.Select(f => (f, f, "$unbox." + f))))
             {
                 Optional($"$unrow.{name}", $"function $unrow.{name}(r: [int]Box): [int]{of};");
                 Optional($"$unrow.{name}", $"axiom (forall r: [int]Box, i: int :: {{ $unrow.{name}(r)[i] }} {{ {unbox}(r[i]) }} $unrow.{name}(r)[i] == {unbox}(r[i]));");
                 Optional($"$unrow.{name}", $"axiom (forall r: [int]Box, i: int, b: Box :: {{ $unrow.{name}(r[i := b]) }} $unrow.{name}(r[i := b]) == $unrow.{name}(r)[i := {unbox}(b)]);");
             }
-            foreach (var of in new[] { "int", "bool", "Ref" })
+            foreach (var of in new[] { "int", "bool", "Ref" }.Concat(FloatBoxes))
             {
                 Optional($"$row.{of}", $"function $row.{of}(r: [int]{of}): [int]Box;");
                 Optional($"$row.{of}", $"axiom (forall r: [int]{of}, i: int :: {{ $row.{of}(r)[i] }} $row.{of}(r)[i] == $box.{of}(r[i]));");
@@ -583,6 +589,9 @@ namespace CsVerify.Verifier.Boogie
             Line("type LayerType;");
             Line("const $LZ: LayerType;");
             Line("function $LS(ly: LayerType): LayerType;");
+            Optional("$defaultOf", "function $defaultOf(k: int): Ref; // a library struct's default value: one of its own");
+            Optional("$defaultOf", "axiom (forall k: int :: { $defaultOf(k) } $defaultOf(k) != null);");
+            Optional("$openType", "function $openType(k: int): int; // a type parameter's type argument: not known");
             Optional("$canBeCanceled", "function $canBeCanceled(t: Ref): bool; // a cancellation token's, which never changes");
             Optional(GuidObject, "function $guid.obj(g: int): Ref; // a Guid's id as an object: allocated where there is such a Guid (Guid.NewGuid allocates a new one's)");
             Optional(GuidObject, "function $guid.id(o: Ref): int;");
@@ -607,6 +616,12 @@ namespace CsVerify.Verifier.Boogie
             Optional("$eqk", "axiom (forall x: bool :: { $eqk($box.bool(x)) } $eqk($box.bool(x)) == $box.bool(x));");
             // (a reference's class is its box's: what a class's own Equals says of it, a string its own)
             Optional("$eqk", "axiom (forall r: Ref :: { $eqk($box.Ref(r)) } $eqk($box.Ref(r)) == $box.Ref($eqc(r)));");
+            // (a float's is its value's, NaN's too, but that 0.0 and -0.0 are one)
+            foreach (var t in FloatBoxes)
+            {
+                var zero = $"0x0.0e0f{t.Substring("float".Length)}";
+                Optional("$eqk", $"axiom (forall x: {t} :: {{ $eqk($box.{t}(x)) }} $eqk($box.{t}(x)) == (if x == {zero} || x == -{zero} then $box.{t}({zero}) else $box.{t}(x)));");
+            }
             Optional("$eqk", "axiom (forall b: Box :: { $eqk($eqk(b)) } $eqk($eqk(b)) == $eqk(b));");
             Optional("$eqk", "axiom (forall s: Ref :: { $keyed(s) } $eqc(s) == s);");
             // (and only an integer's box is of an integer's class: a reference's class is never one)

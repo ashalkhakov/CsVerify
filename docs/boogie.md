@@ -1689,8 +1689,13 @@ and a record's `==` (where its fields compare as values: integers, booleans, enu
 - `Ghost<T>` is erased: `Ghost.Of(x)` and `g.Value` are the value.
 
 **Generics.** A type parameter's values are boxes (`Box`); `$box.`*T* and `$unbox.`*T* (each the other's inverse)
-take an integer, a boolean or a reference to a box and back where generic code meets code of a type argument: a
-generic method's arguments and result, a generic data type's fields. A generic data type is one data type for all its
+take an integer, a boolean, a float or a reference to a box and back where generic code meets code of a type argument:
+a generic method's arguments and result, a generic data type's fields. A `decimal` and a `DateTime` are boxed as the
+integers they are kept as, a struct's or a tuple's value as the reference it is. Only a null reference's box is null
+(`x == null` of a `T`). What generic code gives of a `T` that is one of these is taken to be a value of its type (a
+`decimal` in range, a struct's parts in theirs). A `[Pure]` generic member is one function for all its type arguments,
+so a specification can't call one that asks what `T` is (`KernelTypes.AsksItsType`, CSV1902). A library's takes a
+number for each type argument besides its arguments; in generic code that of a `T` is `$openType(k)`, not known. A generic data type is one data type for all its
 instantiations (`List<T>.Cons` of a `List<int>`), and a static generic method (of unconstrained type parameters, or
 of `notnull`, `IEquatable<T>` and `IComparable<T>`) is one procedure.
 
@@ -1699,7 +1704,8 @@ A type parameter's equality and order keep to the laws every implementation must
 equals only null), `GetHashCode` is `$hash($eqk(a))` (equal values hash the same), and `Comparer<T>.Default.Compare`
 and `a.CompareTo(b)` are `$cmp(a, b)`, whose sign is that of `$order(a) - $order(b)` (a total order). An integer's and a
 bool's class of equals is its value, and its order its value, so `Same(1, 2)` is false where `T` is `int`; a
-reference's are not known (a string's or a record's `Equals` is of its contents). `a.Equals(b)`, `a.GetHashCode()` and
+reference's are not known (a string's or a record's `Equals` is of its contents). A float's class of equals is its value, `NaN`'s
+too (`Equals`, unlike `==`), and `0.0` and `-0.0` are of one; its order isn't known. `a.Equals(b)`, `a.GetHashCode()` and
 `a.CompareTo(b)` are of a `T` whose values its constraint says are not null (`notnull`, `IEquatable<T>`,
 `IComparable<T>`); that is trusted, as the nullable annotations of a type argument aren't checked.
 

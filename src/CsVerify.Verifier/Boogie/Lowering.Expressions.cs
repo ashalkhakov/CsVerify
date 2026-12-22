@@ -2014,7 +2014,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             // (a struct made without a constructor of its own: its default value)
             if (IsLibraryStruct(lob.Type) && lob.Constructor.IsImplicitlyDeclared && lob.Arguments.Length == 0)
             {
-                return KLit.Null;
+                return LibraryStructDefault(lob.Type);
             }
             // (by its stub's contract, as a collection's: a constructor outside what the kernel takes a stub of is not
             // translated, and never passed over)

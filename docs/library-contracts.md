@@ -216,7 +216,7 @@ parameters) makes an object of which nothing is known. A stub the verifier can't
 ### A generic class with state
 
 A generic class's stubs and models have its type parameters. A model is of the class constructed with the model's own
-type parameters (`Box<T>`, not `Box<int>`), and gives a `T`, or a type that has no type parameter in it:
+type parameters (`Box<T>`, not `Box<int>`), and gives a `T`, a `Seq<T>`, or a type that has no type parameter in it:
 
 ```csharp
 public static class BoxModels

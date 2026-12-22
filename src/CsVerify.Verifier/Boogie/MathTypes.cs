@@ -16,7 +16,7 @@ namespace CsVerify.Verifier.Boogie
         public static MExpr Number(BigInteger n) => MLit.Of(n);
 
         public static MExpr Default(ITypeSymbol t) =>
-            IsGhost(t) ? Default(GhostOf(t)) : IsStruct(t) ? StructDefault(t) : IsObjSet(t) ? MLit.NoObjects : IsFloating(t) ? FloatLiteral(0.0, t)
+            IsGhost(t) ? Default(GhostOf(t)) : IsStruct(t) ? StructDefault(t) : IsLibraryStruct(t) ? MathTerms.Math(LibraryStructDefault(t)) : IsObjSet(t) ? MLit.NoObjects : IsFloating(t) ? FloatLiteral(0.0, t)
             : IsNullable(t) || TypeOf(t) == "Ref" ? MLit.Null : t.SpecialType == SpecialType.System_Boolean ? MLit.False : MLit.Zero;
 
         /// <summary>A struct's default value: each element its type's.</summary>

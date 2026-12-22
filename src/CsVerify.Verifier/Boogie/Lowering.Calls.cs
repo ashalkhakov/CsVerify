@@ -143,8 +143,13 @@ namespace CsVerify.Verifier.Boogie
                 At = at,
                 Stub = true,
             }, m.ReturnType, called.ReturnType);
+            if (!mode.InSpec && value is KOp && IsTypeParameter(m.ReturnType) && !Scalar(called.ReturnType) && !IsTypeParameter(called.ReturnType))
+            {
+                value = Hoisted(value, called.ReturnType);
+                OfItsType(value, m.ReturnType, called.ReturnType);
+            }
             // (a T that the type says is never null)
-            if (!mode.InSpec && value is KOp && IsNullable(called.ReturnType) && NotNullResult(called))
+            if (!mode.InSpec && value is KOp or KVar && IsNullable(called.ReturnType) && NotNullResult(called))
             {
                 value = Hoisted(value, called.ReturnType);
                 Emit(KAssume.Of(NotNull(value)));
@@ -1038,11 +1043,20 @@ namespace CsVerify.Verifier.Boogie
             return _contractOf?.Invoke(m) is Contract c && c.IsStub && c.IsPure && c.Stub != null ? m : null;
         }
 
+        /// <summary>
+        /// Is this read by the method's own code alone (its statements, what it asserts, a loop's invariant), and not by
+        /// its callers: not a contract, a [Pure] member's body, or a lambda's, whose value goes where it goes?
+        /// </summary>
+        private bool StaysHere(SyntaxNode at, LowerMode mode) =>
+            _phase == 0 && !_p.Ghost && !_contract.IsPure && !_contract.IsLemma && !_contract.IsStub && _m.MethodKind is not (MethodKind.AnonymousFunction or MethodKind.LocalFunction) && !_isFunction(_m.OriginalDefinition) &&
+            !at.Ancestors().Any(a => a is AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax or QueryExpressionSyntax) &&
+            (!mode.InSpec || at.Ancestors().OfType<InvocationExpressionSyntax>().Any(i => IsSpecCall(i, "Assert", "Assume", "Invariant")));
+
         private KExpr StubCall(IInvocationOperation call, LowerMode mode)
         {
             var called = call.TargetMethod;
             var definition = called.OriginalDefinition;
-            var tags = TypeTags(called);
+            var tags = TypeTags(called, openTypes: StaysHere(call.Syntax, mode));
             if (!TypeParametersOf(called).Zip(called.ContainingType.TypeArguments.Concat(called.TypeArguments)).All(x => Instantiates(x.First, x.Second)))
             {
                 throw new NotTranslated("a call of " + called.Name + " with its type arguments");
@@ -1076,7 +1090,12 @@ namespace CsVerify.Verifier.Boogie
                 At = call.Syntax,
                 Stub = true,
             }, definition.ReturnType, called.ReturnType);
-            if (!mode.InSpec && value is KOp && IsNullable(called.ReturnType) && NotNullResult(called))
+            if (!mode.InSpec && value is KOp && IsTypeParameter(definition.ReturnType) && !Scalar(called.ReturnType) && !IsTypeParameter(called.ReturnType))
+            {
+                value = Hoisted(value, called.ReturnType);
+                OfItsType(value, definition.ReturnType, called.ReturnType);
+            }
+            if (!mode.InSpec && value is KOp or KVar && IsNullable(called.ReturnType) && NotNullResult(called))
             {
                 value = Hoisted(value, called.ReturnType);
                 Emit(KAssume.Of(NotNull(value)));
@@ -1182,6 +1201,10 @@ namespace CsVerify.Verifier.Boogie
         private void ItemsAs(KExpr list, ITypeSymbol known, ITypeSymbol generic, bool boxes, SyntaxNode at, bool returned = false)
         {
             var element = KnownElement(known);
+            if (IsDecimal(element) || IsFloating(element) && !(known is IArrayTypeSymbol))
+            {
+                throw new NotTranslated($"a collection of {element.ToDisplayString()} handed to generic code");
+            }
             var parameter = generic is IArrayTypeSymbol ga ? ga.ElementType : ((INamedTypeSymbol)generic).TypeArguments[0];
             // (of a shared kind: one storage for both, nothing to hand over. What the code that knows the type says of
             // it on the way in: each of its elements is a box of the type's value, as a collection of them holds)
@@ -2020,6 +2043,7 @@ namespace CsVerify.Verifier.Boogie
             }
             // (a struct's method that writes this: the receiver's new value, written back where it is; on this, this)
             string thisOut = null;
+            KStmt keptValue = null;
             if (WritesStructThis(callee))
             {
                 if (_phase != 0)
@@ -2039,7 +2063,12 @@ namespace CsVerify.Verifier.Boogie
                     thisOut = Declare("t$" + _temps++, call.Instance.Type);
                     var where = Unconverted(call.Instance) is IFlowCaptureReferenceOperation ic && _captured.TryGetValue(ic.Id, out var icv) ? icv : call.Instance;
                     // (one read only, a readonly field out of its constructor or an in parameter: C# calls it on a copy)
-                    if (where is IFieldReferenceOperation { Field.IsReadOnly: true } && !(_p.IsCtor || _p.StructThis) || where is IParameterReferenceOperation { Parameter.RefKind: RefKind.In or RefKind.RefReadOnlyParameter })
+                    // (a value made here, as an object initializer's is: the variable it is kept in)
+                    if (Unconverted(call.Instance) is IFlowCaptureReferenceOperation valueMade && !(where is ILocalReferenceOperation or IParameterReferenceOperation or IFieldReferenceOperation or IArrayElementReferenceOperation || StructMember(where) != null))
+                    {
+                        keptValue = KAssign.Of(Capture(valueMade.Id, valueMade.Type), new KVar(thisOut));
+                    }
+                    else if (where is IFieldReferenceOperation { Field.IsReadOnly: true } && !(_p.IsCtor || _p.StructThis) || where is IParameterReferenceOperation { Parameter.RefKind: RefKind.In or RefKind.RefReadOnlyParameter })
                     {
                     }
                     else if (where is ILocalReferenceOperation or IParameterReferenceOperation or IFieldReferenceOperation or IArrayElementReferenceOperation || StructMember(where) != null)
@@ -2079,6 +2108,10 @@ namespace CsVerify.Verifier.Boogie
                 _p.HavocsAll = true;
                 _p.CallsDelegates = true;
                 Emit(new KHavocAll { ProgramState = true });
+            }
+            if (keptValue != null)
+            {
+                Emit(keptValue);
             }
             // (the cells and struct members lent: what the callee gave back, written where they are)
             var writeBacks = _writeBacks.ToList();
@@ -2170,7 +2203,38 @@ namespace CsVerify.Verifier.Boogie
             {
                 Emit(KAssume.Of(Eq(new KVar(result), Box(Unbox(new KVar(result), Returns(callee), gives), Returns(callee), gives))));
             }
-            return list || gives == null ? new KVar(result) : Unbox(new KVar(result), Returns(callee), gives);
+            if (list || gives == null)
+            {
+                return new KVar(result);
+            }
+            var given0 = Unbox(new KVar(result), Returns(callee), gives);
+            OfItsType(given0, Returns(callee), gives);
+            return given0;
+        }
+
+        /// <summary>
+        /// A T that generic code gives, where the code here knows the type: a value of it (a decimal within its range, a
+        /// struct's parts each within theirs, a struct never null), as a box of the type's holds.
+        /// </summary>
+        private void OfItsType(KExpr value, ITypeSymbol taken, ITypeSymbol given)
+        {
+            if (!IsTypeParameter(taken) || IsTypeParameter(given) || !(IsDecimal(given) || IsOpaqueElement(given) || IsStruct(given) || IsLibraryStruct(given) || IsTuple(given)))
+            {
+                return;
+            }
+            var facts = MathTypes.PartsWithin(MathTerms.Math(value), given).Select(KernelTerms.Of).ToList();
+            if (MathTypes.OfType(MathTerms.Math(value), given) is MExpr whole)
+            {
+                facts.Add(KernelTerms.Of(whole));
+            }
+            if (TypeOf(given) == "Ref")
+            {
+                facts.Add(NotNull(value));
+            }
+            foreach (var fact in facts)
+            {
+                Emit(KAssume.Of(fact));
+            }
         }
 
         /// <summary>

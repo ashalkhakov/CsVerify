@@ -281,7 +281,7 @@ public static class C
                 new[] { "C.GuardsBroken", "C.ElementBroken" });
             // (what a parameter by ref is given back isn't taken from a stub, generic or not)
             Assert.Contains(r["C.Exchanged"].Diagnostics, d => d.Id == "CSV1902");
-            Assert.False(r["C.Asks"].Verified);
+            Assert.True(r["C.Asks"].Verified, r.Explain("C.Asks"));
             Assert.False(r["C.AsksBoth"].Verified);
         }
 

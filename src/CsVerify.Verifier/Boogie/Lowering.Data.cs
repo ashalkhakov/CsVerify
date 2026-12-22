@@ -413,7 +413,7 @@ namespace CsVerify.Verifier.Boogie
                     return StructDefault(sd.Type);
                 // (a library's: a value like any other, the same each time)
                 case IDefaultValueOperation ld when IsLibraryStruct(ld.Type):
-                    return KLit.Null;
+                    return LibraryStructDefault(ld.Type);
                 // (default(Guid): Guid.Empty, the id 0)
                 case IDefaultValueOperation gd when IsOpaqueId(gd.Type):
                     return KLit.Zero;

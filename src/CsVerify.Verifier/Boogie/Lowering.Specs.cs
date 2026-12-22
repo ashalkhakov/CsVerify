@@ -308,6 +308,7 @@ namespace CsVerify.Verifier.Boogie
                     }
                     return StateFunctionCall(fg, fp.Instance, fp.Arguments.OrderBy(a => a.Parameter.Ordinal).Select(a => a.Value), fp.Syntax, LowerMode.Spec(result));
                 case IPropertyReferenceOperation cp when Specified(cp.Property) is IPropertySymbol sp && IsComputed(sp) && sp.GetMethod != null && _isFunction(sp.GetMethod):
+                    OneForAllTypes(sp.GetMethod);
                     return Unbox(new KFnCall
                     {
                         Callee = OnThis(Specified(cp.Property).GetMethod, cp.Instance),
@@ -1131,9 +1132,19 @@ namespace CsVerify.Verifier.Boogie
             return Ite(NotNull(v), IsNullableValue(co.Value.Type) ? NullableValue(v, co.Value.Type) : v, w);
         }
 
+        /// <summary>A [Pure] generic member's function is one for all its type arguments: refused where what it gives may not be.</summary>
+        private static void OneForAllTypes(IMethodSymbol m)
+        {
+            if (AsksItsType(m, SpecSymbols.IsTrusted(m.OriginalDefinition)))
+            {
+                throw new NotTranslated($"in a specification: '{m.Name}', whose value may depend on its type arguments themselves, not only on its arguments");
+            }
+        }
+
         private KExpr SpecFunctionCall(IInvocationOperation fn, IParameterSymbol result)
         {
             bool onThis = fn.Instance is IInstanceReferenceOperation;
+            OneForAllTypes(fn.TargetMethod);
             var call = new KFnCall
             {
                 Callee = fn.TargetMethod.OriginalDefinition,
@@ -1233,14 +1244,20 @@ namespace CsVerify.Verifier.Boogie
                     var app = $"{name}({string.Join(", ", ps.Select((_, k) => "x" + k))})";
                     _p.AddFunction($"axiom (forall {string.Join(", ", ps)} :: {{ {app} }} {lo} <= {app} && {app} <= {hi});");
                 }
-                return Unbox(new KOp(name, ordered.Select(a => Box(Spec(a.Value, result), definition.Parameters[a.Parameter.Ordinal].Type, a.Parameter.Type)).ToArray()), definition.ReturnType, um.TargetMethod.ReturnType);
+                return ModelValue(new KOp(name, ordered.Select(a => Box(Spec(a.Value, result), definition.Parameters[a.Parameter.Ordinal].Type, a.Parameter.Type)).ToArray()), definition.ReturnType, um.TargetMethod.ReturnType);
             }
             var model = UserModel(um.TargetMethod.OriginalDefinition);
             _p.Models[model.Name] = model;
             var args = new[] { new KVar(model.Name), Spec(Unconverted(ordered[0].Value), result) }
                 .Concat(ordered.Skip(1).Select(a => Box(Spec(a.Value, result), um.TargetMethod.OriginalDefinition.Parameters[a.Parameter.Ordinal].Type, a.Parameter.Type))).ToArray();
-            return Unbox(new KOp("sel", args), um.TargetMethod.OriginalDefinition.ReturnType, um.TargetMethod.ReturnType);
+            return ModelValue(new KOp("sel", args), um.TargetMethod.OriginalDefinition.ReturnType, um.TargetMethod.ReturnType);
         }
+
+        /// <summary>A model's value, as the code that reads it has its type: a T's unboxed, and a Seq&lt;T&gt;'s row.</summary>
+        private static KExpr ModelValue(KExpr stored, ITypeSymbol of, ITypeSymbol read) =>
+            SpecSymbols.IsCsVerifyType(of, "Seq`1") && IsBoxElement(((INamedTypeSymbol)of).TypeArguments[0])
+                ? ((INamedTypeSymbol)read).TypeArguments[0] is var element && IsBoxElement(element) ? stored : new KOp("$unrow." + UnboxKind(element), stored)
+                : Unbox(stored, of, read);
 
         private KExpr SpecIntegerMath(IInvocationOperation sm, IParameterSymbol result)
         {

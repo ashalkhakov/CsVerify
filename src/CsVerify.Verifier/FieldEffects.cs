@@ -935,6 +935,11 @@ namespace CsVerify.Verifier
             {
                 return true;
             }
+            // (a struct of the program's: its Equals, its interfaces' members, or its fields' Equals)
+            if (t is INamedTypeSymbol { TypeKind: TypeKind.Struct } own && own.DeclaringSyntaxReferences.Length > 0 && !ChangesNothing(own))
+            {
+                return true;
+            }
             if (t.TypeKind != TypeKind.Class)
             {
                 return t is INamedTypeSymbol v && v.TypeArguments.Any(HandsOver); // a struct holding them
@@ -970,11 +975,12 @@ namespace CsVerify.Verifier
             bool Judge()
             {
                 var run = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
-                for (var b = s; b != null && b.SpecialType != SpecialType.System_Object; b = b.BaseType)
+                for (var b = s; b != null && b.SpecialType is not (SpecialType.System_Object or SpecialType.System_ValueType); b = b.BaseType)
                 {
-                    // (a library's class: its own code calls what the program overrides)
+                    // (a library's class: its own code calls what the program overrides; a struct's Equals, where it has none
+                    // of its own, calls its fields')
                     if (b.DeclaringSyntaxReferences.Length == 0 ||
-                        b.IsRecord && b.GetMembers().OfType<IFieldSymbol>().Any(f => !f.IsStatic && HandsOver(f.Type)))
+                        (b.IsRecord || b.TypeKind == TypeKind.Struct) && b.GetMembers().OfType<IFieldSymbol>().Any(f => !f.IsStatic && HandsOver(f.Type)))
                     {
                         return false;
                     }
