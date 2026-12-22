@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    The Visual Studio extension (docs/visual-studio.md), of the VisualStudio.Extensibility model: it runs in a process of
+    its own, on Visual Studio's .NET. Built on Windows (its .vsix is in bin/<configuration>/); the 17.14 SDK is for Visual
+    Studio 2022 17.14 and later, Visual Studio 2026 too.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows8.0</TargetFramework>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <AssemblyName>CsVerify.VisualStudio</AssemblyName>
+    <RootNamespace>CsVerify.VisualStudio</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <NeutralLanguage>en-US</NeutralLanguage>
+    <IsPackable>false</IsPackable>
+    <!-- (the settings and the output pane's APIs are marked as previews in the 17.14 SDK; the texts are in English only,
+         as the verifier's are; and VSTHRD's rules are for code on Visual Studio's main thread, which this never is) -->
+    <NoWarn>$(NoWarn);VSEXTPREVIEW_SETTINGS;VSEXTPREVIEW_OUTPUTWINDOW;CEE0027;VSTHRD003;VSTHRD103</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.VisualStudio.Extensibility.Sdk" Version="17.14.40608" />
+    <PackageReference Include="Microsoft.VisualStudio.Extensibility.Build" Version="17.14.40608" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="../Core/*.cs" LinkBase="Core" />
+  </ItemGroup>
+</Project>

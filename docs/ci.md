@@ -157,6 +157,8 @@ This repository's workflows, in [`.github/workflows`](../.github/workflows):
     against EF on SQLite and on SQL Server (in a container; see [Entity Framework Core](entity-framework.md));
   - `vscode`: builds the [VS Code extension](vscode.md), runs its unit tests, and its integration test in VS Code
     (on Linux and Windows), and packs it;
+  - `visual-studio`: builds the [Visual Studio extension](visual-studio.md), runs its unit tests, and its integration
+    test in Visual Studio 2022 and 2026;
   - `coyote`: runs `tests/CsVerify.CoyoteTests`, what is proved of the concurrent samples checked under Coyote over
     10,000 schedules each, on a checked build of them, with every wait checked to end (see
     [CsVerify and Coyote](coyote.md));
@@ -169,6 +171,7 @@ This repository's workflows, in [`.github/workflows`](../.github/workflows):
   folder). It packs the [VS Code extension](vscode.md) of the same version too, attached to the GitHub release,
   and a job of its own, in the `production` environment, publishes it to the Visual Studio Marketplace by trusted
   publishing (the publisher's policy names this repository, `release.yml` and that environment; no token is kept).
+  The [Visual Studio extension](visual-studio.md), built on Windows, is attached to the GitHub release only.
 
 To release, push a tag:
 

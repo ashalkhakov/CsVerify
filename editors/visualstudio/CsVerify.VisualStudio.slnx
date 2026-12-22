@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="Extension/CsVerify.VisualStudio.csproj" />
+  <Project Path="Tests/CsVerify.VisualStudio.Tests.csproj" />
+</Solution>
