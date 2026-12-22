@@ -139,7 +139,7 @@ namespace CsVerify.Tests
         [InlineData("void M(int a) { lock (_l) { _b = a; } }")]
         [InlineData("void M() { lock (_l) { _b = -1; Other(); _b = 1; } }")]
         [InlineData("void M(bool c) { lock (_l) { _b = -1; if (c) throw new InvalidOperationException(); _b = 1; } }")]
-        [InlineData("[GuardedBy(nameof(_l))] void F() { Spec.Ensures(_b == 1); _b = 1; } void M() { lock (_l) { F(); } }")]
+        [InlineData("[GuardedBy(nameof(_l))] void F() { Spec.Ensures(_b == 1); if (_b > 5) { _b = -1; throw new InvalidOperationException(); } _b = 1; } void M() { lock (_l) { F(); } }")]
         public void Invariant_Broken_IsReported(string m) => Assert.Contains(Invariant, Errors(Valid + m));
 
         /// <summary>The call itself is what is reported, not just the release if it throws.</summary>
