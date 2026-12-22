@@ -251,6 +251,19 @@ namespace CsVerify
     }
 
     /// <summary>
+    /// Marks a spec assembly: a library's contracts, as [ContractsFor] stubs, in an assembly of their own that
+    /// <c>csverify spec</c> writes from the library's specifications (Acme.Ranges.Spec.dll, for Acme.Ranges.dll). A
+    /// project that references it has the stubs as if it had written them; one it did write, for the same member, wins.
+    /// </summary>
+    [AttributeUsage(AttributeTargets.Assembly)]
+    public sealed class SpecAssemblyAttribute : Attribute
+    {
+        public SpecAssemblyAttribute(string library) { Library = library; }
+        /// <summary>The library's assembly name.</summary>
+        public string Library { get; }
+    }
+
+    /// <summary>
     /// On a [ContractsFor] class: its methods define their members as comprehensions (<see cref="Q"/>) rather than
     /// specify them with contracts. The verifier reads each body as the member's meaning: a member returning a
     /// sequence is a query, read when it is enumerated; any other's value is its body's, where its Spec.Requires hold

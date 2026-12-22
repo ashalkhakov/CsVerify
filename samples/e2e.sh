@@ -180,6 +180,67 @@ if dotnet build Prices.Use -p:CsVerifyEnabled=true -p:PricesVersion="2.0.0-$pric
 fi
 grep -F "error CSV1002" prices2.txt
 
+# a library's spec assembly (CsVerifySpecAssembly), packed beside its assembly: a program that references the package is
+# verified against its contracts, with no source of them, and carries none of it in its output
+mkdir -p "$work/Shop/Acme.Tally" "$work/Shop/Acme.App"
+cat > Acme.Tally/Acme.Tally.csproj <<PROJECT
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <PackageId>Acme.Tally</PackageId>
+    <PackageOutputPath>$packages</PackageOutputPath>
+    <CsVerifySpecAssembly>true</CsVerifySpecAssembly>
+  </PropertyGroup>
+  <ItemGroup><PackageReference Include="CsVerify" Version="$version" /></ItemGroup>
+</Project>
+PROJECT
+cat > Acme.Tally/Tally.cs <<'SOURCE'
+using CsVerify;
+namespace Acme;
+public sealed class Tally
+{
+    private int _count;
+    public int Count => _count;
+    public Tally() { Spec.Ensures(_count == 0); }
+    public void Add(int n)
+    {
+        Spec.Requires(n > 0 && _count <= 1000 && n <= 1000);
+        Spec.Modifies(ObjSet.Of(this));
+        Spec.Ensures(_count == Spec.Old(_count) + n);
+        _count += n;
+    }
+}
+SOURCE
+cat > Acme.App/Acme.App.csproj <<PROJECT
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><TargetFramework>net10.0</TargetFramework><Nullable>enable</Nullable></PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="CsVerify" Version="$version" />
+    <PackageReference Include="Acme.Tally" Version="$version" />
+  </ItemGroup>
+</Project>
+PROJECT
+printf 'using Acme;\nusing CsVerify;\npublic static class Program2\n{\n    public static int Three() { Spec.Ensures<int>(r => r == 3); var t = new Tally(); t.Add(3); return t.Count; }\n}\n' > Acme.App/Program2.cs
+dotnet build Acme.Tally -p:CsVerifyEnabled=true | tee tally.txt
+grep -F "the contracts of 3 member(s)" tally.txt
+dotnet pack Acme.Tally -c Release -p:Version="$version" -p:CsVerifyEnabled=true
+unzip -l "$packages/Acme.Tally.$version.nupkg" | grep -F "lib/net10.0/spec/Acme.Tally.Spec.dll"
+dotnet build Acme.App -p:CsVerifyEnabled=true | tee tallied.txt
+grep -F "csverify: 1 of 1 methods verified" tallied.txt
+if ls Acme.App/bin/Debug/net10.0 | grep -F "Acme.Tally.Spec"; then
+    echo "error: the spec assembly is in the program's output" >&2
+    exit 1
+fi
+# (a call that breaks a contract is an error; and the same from the command line)
+printf 'public static class Broken { public static void None(Acme.Tally t) { t.Add(0); } }\n' > Acme.App/Broken.cs
+if dotnet csverify Acme.App > untallied.txt 2>&1; then
+    echo "error: a call that breaks a packed contract verifies" >&2
+    exit 1
+fi
+grep -F "CSV1001" untallied.txt
+rm -r Acme.Tally Acme.App
+
 # a layered solution (samples/Layered): a domain project and a data project, excluded, and the application, verified,
 # with the others as projects of their own that its compilation references. Every method of it verifies. (Under
 # Shop, for its NuGet.config, its CsVerify version and its tools)

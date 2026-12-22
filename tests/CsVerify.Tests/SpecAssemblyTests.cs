@@ -1,0 +1,447 @@
+using System;
+using System.IO;
+using System.Linq;
+using CsVerify.Analyzers;
+using CsVerify.Verifier;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Xunit;
+
+namespace CsVerify.Tests
+{
+    /// <summary>
+    /// Spec assemblies (csverify spec): a library's public contracts, written as stubs from its sources, are what a
+    /// program that references its assembly and the spec assembly is verified with.
+    /// </summary>
+    public class SpecAssemblyTests
+    {
+        /// <summary>A library built, its spec assembly written, and a program that references both verified.</summary>
+        private static (SpecAssemblyResult spec, VerificationResult program) Use(string library, string program, NullableContextOptions nullable = NullableContextOptions.Enable)
+        {
+            var name = "Lib" + Guid.NewGuid().ToString("N");
+            var dir = Path.Combine(Path.GetTempPath(), "CsVerifySpec" + name);
+            Directory.CreateDirectory(dir);
+            try
+            {
+                var csverify = typeof(CsVerify.Spec).Assembly.Location;
+                var dll = Path.Combine(dir, name + ".dll");
+                var emitted = CSharpCompilation.Create(name, new[] { CSharpSyntaxTree.ParseText(library) }, Engine.FrameworkReferences().Append(MetadataReference.CreateFromFile(csverify)),
+                    new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: nullable)).Emit(dll);
+                Assert.True(emitted.Success, string.Join("\n", emitted.Diagnostics));
+                var path = Path.Combine(dir, name + ".Spec.dll");
+                var spec = Engine.WriteSpecAssembly(new[] { ("Library.cs", library) }, new VerifierOptions { AssemblyName = name, Nullable = nullable }, dll, csverify, path);
+                Assert.True(spec.Errors.Count == 0, string.Join("\n", spec.Errors));
+                if (program == null)
+                {
+                    return (spec, null);
+                }
+                var options = new VerifierOptions();
+                options.References.Add(dll);
+                options.References.Add(path);
+                var result = Engine.VerifySources(new[] { ("Test.cs", "using System;\nusing System.Collections.Generic;\nusing CsVerify;\nusing CsVerify.Bcl;\n" + program) }, options);
+                Assert.True(result.CompilationErrors.Count == 0, string.Join("\n", result.CompilationErrors) + "\n" + spec.Source);
+                return (spec, result);
+            }
+            finally { try { Directory.Delete(dir, true); } catch (IOException) { } catch (UnauthorizedAccessException) { } }
+        }
+
+        private static void Check((SpecAssemblyResult spec, VerificationResult program) r, params (string method, string errors)[] expected)
+        {
+            foreach (var (method, errors) in expected)
+                Assert.True(string.Join(",", r.program.Errors(method).Distinct()) == errors, r.program.Explain(method) + "\n" + r.spec.Source + "\n" + string.Join("\n", r.spec.LeftOut));
+        }
+
+        [Fact]
+        public void StaticMethods_AreCalledByTheirContracts()
+        {
+            var r = Use(@"using CsVerify;
+namespace Acme
+{
+    public static class Ranges
+    {
+        private const int Most = 1000;
+        public const int Least = -5;
+        public enum Side { Low, High }
+        // (a constant is its value, a function that isn't public its definition)
+        private static bool Within(int x, int low, int high) => low <= x && x <= high;
+        [Pure] public static bool Valid(int low, int high) => low <= high && high <= Most;
+        public static int Clamp(int value, int low, int high)
+        {
+            Spec.Requires(Valid(low, high) && low >= Least);
+            Spec.Ensures<int>(r => Within(r, low, high));
+            return value < low ? low : value > high ? high : value;
+        }
+        public static int Pick(int low, int high, Side side)
+        {
+            Spec.Ensures<int>(r => side == Side.Low ? r == low : r == high);
+            return side == Side.Low ? low : high;
+        }
+        public static int NoContract(int x) => x;
+        internal static int Hidden(int x) { Spec.Requires(x > 0); return x; }
+        public static bool TryHalf(int x, out int half) { half = 0; Spec.Ensures(!Spec.Result<bool>() || half * 2 == x); half = x / 2; return half * 2 == x; }
+        public static int Fill(int[] a, int v)
+        {
+            Spec.Modifies(ObjSet.Of(a));
+            Spec.Ensures<int>(r => Spec.Forall(0, a.Length, i => a[i] == v));
+            for (int i = 0; i < a.Length; i++) { Spec.Invariant(0 <= i && i <= a.Length && Spec.Forall(0, i, j => a[j] == v)); a[i] = v; }
+            return a.Length;
+        }
+    }
+}", @"using Acme;
+public static class C
+{
+    public static int Volume(int v) { Spec.Ensures<int>(r => 0 <= r && r <= 100); return Ranges.Clamp(v, 0, 100); }
+    public static int BelowHundred(int v) { Spec.Ensures<int>(r => r < 100); return Ranges.Clamp(v, 0, 100); }
+    public static int Swapped(int v) => Ranges.Clamp(v, 100, 0);
+    public static int TooHigh(int v) => Ranges.Clamp(v, 0, 1001);
+    public static int TooLow(int v) => Ranges.Clamp(v, -6, 0);
+    public static int Given(int v, int a, int b) { Spec.Requires(Ranges.Valid(a, b) && a >= 0); return Ranges.Clamp(v, a, b); }
+    public static void Picks() { Spec.Assert(Ranges.Pick(3, 4, Ranges.Side.High) == 4); }
+    public static void PicksWrong() { var p = Ranges.Pick(3, 4, Ranges.Side.High); Spec.Assert(p == 3); }
+    public static void PicksRight() { var p = Ranges.Pick(3, 4, Ranges.Side.High); Spec.Assert(p == 4); }
+    public static void Half(int x) { if (Ranges.TryHalf(x, out var h)) Spec.Assert(h * 2 == x); }
+    public static void HalfWrong(int x) { Ranges.TryHalf(x, out var h); Spec.Assert(h * 2 == x); }
+    public static void Fills(int[] a, int[] b) { Spec.Requires(a != b && a.Length > 1 && b.Length > 0 && b[0] == 9); Ranges.Fill(a, 3); Spec.Assert(a[1] == 3 && b[0] == 9); }
+    public static void FillsWrong(int[] a) { Spec.Requires(a.Length > 1 && a[1] == 9); Ranges.Fill(a, 3); Spec.Assert(a[1] == 9); }
+    public static void NotFalse(int v) { Ranges.Clamp(v, 0, 1); Ranges.Pick(1, 2, Ranges.Side.Low); Spec.Assert(false); }
+}");
+            Check(r, ("Volume", ""), ("BelowHundred", "CSV1002"), ("Swapped", "CSV1001"), ("TooHigh", "CSV1001"), ("TooLow", "CSV1001"), ("Given", ""), ("PicksWrong", "CSV1004"),
+                ("PicksRight", ""), ("Half", ""), ("HalfWrong", "CSV1004"), ("Fills", ""), ("FillsWrong", "CSV1004"), ("NotFalse", "CSV1004"));
+            Assert.Empty(r.spec.LeftOut);
+            Assert.DoesNotContain("Hidden", r.spec.Source);
+            Assert.DoesNotContain("NoContract", r.spec.Source);
+            Assert.Contains("Acme.Ranges.Clamp(int, int, int)", r.program.Assumptions);
+        }
+
+        [Fact]
+        public void ObjectsWithState_AreFollowed()
+        {
+            var r = Use(@"using System.Collections.Generic;
+using CsVerify;
+namespace Acme
+{
+    public class Counter
+    {
+        private int _steps;
+        public int Value { get; private set; }
+        public int Step { get; set; }
+        public int Steps => _steps;
+        public bool Fresh => _steps == 0;
+        public int Double() => Value;
+        public Counter(int start) { Spec.Requires(start >= 0); Spec.Ensures(Value == start && _steps == 0 && Step == 1); Value = start; Step = 1; }
+        public void Add(int n)
+        {
+            Spec.Requires(n >= 0 && n < 1000 && Value < 1000 && _steps < 1000);
+            Spec.Modifies(ObjSet.Of(this));
+            Spec.Ensures(Value == Spec.Old(Value) + n && _steps == Spec.Old(_steps) + 1 && this.Step == Spec.Old(Step));
+            Value += n; _steps++;
+        }
+        // (it says what is so after, and not what it changes)
+        public void Clear() { Spec.Ensures(Value == 0); Value = 0; }
+        public void Bump() { Value = 77; }
+    }
+    public class Log
+    {
+        private readonly List<int> _items = new List<int>();
+        [Pure] public int Count => _items.Count;
+        public void Add(int x)
+        {
+            Spec.Modifies(ObjSet.Of(this).Add(_items));
+            Spec.Ensures(_items.Count == Spec.Old(_items.Count) + 1);
+            _items.Add(x);
+        }
+    }
+}", @"using Acme;
+public static class C
+{
+    static void Made() { var c = new Counter(3); Spec.Assert(c.Value == 3 && c.Steps == 0 && c.Fresh); c.Add(2); Spec.Assert(c.Value == 5 && c.Steps == 1 && !c.Fresh); }
+    static void MadeWrong() { var c = new Counter(3); c.Add(2); Spec.Assert(c.Value == 3); }
+    static void Negative() { new Counter(-1); }
+    static void AddsNegative(Counter c) { Spec.Requires(c.Value == 0 && c.Steps == 0); c.Add(-1); }
+    static void Other(Counter c, Counter d) { Spec.Requires(c != d && c.Value == 1 && c.Steps == 1 && d.Value == 7); c.Add(1); Spec.Assert(d.Value == 7); }
+    static void MaySame(Counter c, Counter d) { Spec.Requires(c.Value == 1 && c.Steps == 1 && d.Value == 1); c.Add(1); Spec.Assert(d.Value == 1); }
+    static void Sets(Counter c) { Spec.Requires(c.Value == 1); c.Step = 4; Spec.Assert(c.Step == 4); }
+    static void Unframed(Counter c) { Spec.Requires(c.Value == 1); c.Bump(); Spec.Assert(c.Value == 1); }
+    static void Cleared(Counter c) { Spec.Requires(c.Value == 1); c.Clear(); Spec.Assert(c.Value == 1); }
+    static void NotFalse(Counter c) { Spec.Requires(c.Value == 1 && c.Steps == 1); c.Add(1); c.Step = 3; var n = new Counter(1); Spec.Assert(false); }
+    static void Framed(Counter c) { Spec.Requires(c.Value == 1 && c.Steps == 1); Spec.Modifies(ObjSet.Of(c)); c.Add(1); }
+    static void OutsideFrame(Counter c, Counter d) { Spec.Requires(c.Value == 1 && c.Steps == 1); Spec.Modifies(ObjSet.Of(d)); c.Add(1); }
+    static void Logs(Log l) { Spec.Requires(l.Count == 4); l.Add(9); Spec.Assert(l.Count == 5); }
+    static void LogsWrong(Log l) { Spec.Requires(l.Count == 4); l.Add(9); Spec.Assert(l.Count == 4); }
+}");
+            Check(r, ("C.Made", ""), ("C.MadeWrong", "CSV1004"), ("C.Negative", "CSV1001"), ("C.AddsNegative", "CSV1001"), ("C.Other", ""), ("C.MaySame", "CSV1004"), ("C.Sets", ""),
+                ("C.Unframed", "CSV1004"), ("C.Cleared", "CSV1004"), ("C.NotFalse", "CSV1004"), ("C.Framed", ""), ("C.OutsideFrame", "CSV1017"), ("C.Logs", ""), ("C.LogsWrong", "CSV1004"));
+            // (said to be left out, and why)
+            var clear = Assert.Single(r.spec.LeftOut);
+            Assert.Equal("CSV1038", clear.Id);
+            Assert.Contains("'Counter.Clear'", clear.Message);
+            Assert.Contains("Spec.Modifies", clear.Message);
+        }
+
+        [Fact]
+        public void WhatAMemberMayChangeUnseen_IsNotSaid()
+        {
+            // (Registry.Reset() has no contract and is handed nothing: a caller knows of no change, so nothing may be
+            // said of what it changes. The same of static state, and of a function of an array's elements)
+            var r = Use(@"using CsVerify;
+namespace Acme
+{
+    public sealed class Cell { public int Value { get; internal set; } public int Other { get; internal set; } }
+    public static class Registry
+    {
+        private static int s_count;
+        private static readonly Cell s_cell = new Cell();
+        public static Cell Shared => s_cell;
+        public static int Count => s_count;
+        [Pure] public static int Twice(int x) { Spec.Ensures<int>(r => r >= s_count || r <= s_count); return x; }
+        public static void Reset() { s_cell.Value++; s_count++; }
+        [Pure] public static int First(int[] a) { Spec.Requires(a.Length > 0); return a[0]; }
+        [Pure] public static int Of(Cell c) => c.Other;
+    }
+}", @"using Acme;
+public static class C
+{
+    static void Shared(Cell c) { Spec.Requires(c.Value == 1); Registry.Reset(); Spec.Assert(c.Value == 1); }
+    static void Counts() { var n = Registry.Count; Registry.Reset(); var m = Registry.Count; Spec.Assert(n == m); }
+    static void Element(int[] a) { Spec.Requires(a.Length > 0); var x = Registry.First(a); a[0] = x > 0 ? 0 : 1; var y = Registry.First(a); Spec.Assert(x == y); }
+}");
+            foreach (var m in new[] { "C.Shared", "C.Counts", "C.Element" })
+                Assert.True(r.program.Errors(m).Length > 0, m + " is proved\n" + r.spec.Source);
+            Assert.DoesNotContain("get_Value", r.spec.Source);
+            Assert.DoesNotContain("get_Count", r.spec.Source);
+        }
+
+        [Fact]
+        public void AFunctionsValue_IsOfTheStateItReads()
+        {
+            // (each of these has a function whose value a call changes, seen by its stub's frame or not seen at all)
+            var r = Use(@"using System.Collections.Generic;
+using CsVerify;
+namespace Acme
+{
+    internal sealed class Part { public int N; }
+    public class Shape { [Pure] public virtual int Area() { Spec.Ensures<int>(r => r >= 0); return 0; } }
+    public class Square : Shape
+    {
+        private readonly Part _part = new Part();
+        public void Grow(int by) { Spec.Requires(by >= 0); Spec.Modifies(ObjSet.Of(this).Add(_part)); _part.N = by; }
+        [Pure] public override int Area() { return _part.N < 0 ? 0 : _part.N; }
+    }
+    public class Tall { private int _h; public void Set(int h) { Spec.Requires(h >= 0); Spec.Modifies(ObjSet.Of(this)); _h = h; } [Pure] public virtual int Height() { return _h; } }
+    public class Node { public int N { get; private set; } private Node? _peer; public void Touch() { if (_peer != null) _peer.N = 5; } }
+    public class Log { private readonly List<int> _items = new List<int>(); [Pure] public int Count => _items.Count; public static readonly Log Main = new Log(); internal void Put() { _items.Add(1); } }
+    public class Cells { private readonly int[] _c = new int[4]; public int[] All => _c; [Pure] public int First() => _c[0]; [Pure] public int Size() => _c.Length; }
+    public static class Logs
+    {
+        public static void Put() { Log.Main.Put(); }
+        [Pure] public static int CountOf(List<int> l) => l.Count;
+        [Pure] public static bool Same(object? a, object? b) => a == b;
+        public static int Local(int x) { var l = new List<int>(); l.Add(x); return l.Count; }
+    }
+}", @"using Acme;
+public static class C
+{
+    static void Grown(Square s) { var a = s.Area(); s.Grow(3); var b = s.Area(); Spec.Assert(a == b); }
+    static void Taller(Tall s) { var a = s.Height(); s.Set(3); var b = s.Height(); Spec.Assert(a == b); }
+    static void Peer(Node a, Node b) { Spec.Requires(b.N == 1); a.Touch(); Spec.Assert(b.N == 1); }
+    static void Put(Log l) { var a = l.Count; Logs.Put(); var b = l.Count; Spec.Assert(a == b); }
+    static void CountOf(List<int> l) { var a = Logs.CountOf(l); l.Add(1); var b = Logs.CountOf(l); Spec.Assert(a == b); }
+    static void NotFalse(List<int> l) { var a = Logs.CountOf(l); l.Add(1); var b = Logs.CountOf(l); Spec.Assert(false); }
+    static void Cell(Cells s, int[] a) { Spec.Requires(a.Length == 4); var x = s.First(); a[0] = x == 1 ? 2 : 1; var y = s.First(); Spec.Assert(x == y); }
+    static void Size(Cells s, int[] a) { Spec.Requires(a.Length == 4); var x = s.Size(); a[0] = 1; var y = s.Size(); Spec.Assert(x == y); }
+    static void Same(object a) { Spec.Assert(Logs.Same(a, a)); }
+}");
+            foreach (var m in new[] { "C.Grown", "C.Taller", "C.Peer", "C.Put", "C.CountOf", "C.NotFalse", "C.Cell" })
+                Assert.True(r.program.Errors(m).Length > 0, m + " is proved\n" + r.spec.Source);
+            Check(r, ("C.Same", ""), ("C.Size", ""));
+        }
+
+        [Fact]
+        public void AChangeTheCallDoesNotShow_IsNotDenied()
+        {
+            // (one class for each way a member without a contract changes an object its call doesn't show)
+            var r = Use(@"using System;
+using CsVerify;
+namespace Acme
+{
+    public sealed class A { public int V { get; internal set; } public static readonly A One = new A(); }
+    public sealed class B { public int V { get; internal set; } public static readonly B One = new B(); }
+    public sealed class D { public int V { get; internal set; } public static readonly D One = new D(); }
+    public sealed class E { public int V { get; internal set; } public static readonly E One = new E(); }
+    public sealed class F { public int V { get; internal set; } public static readonly F One = new F(); }
+    public sealed class G { public int V { get; internal set; } public void Raise() { V++; } }
+    public sealed class Box<T> where T : notnull { private T _v; public Box(T v) { _v = v; } public T Value => _v; public void Put(T v) { _v = v; } }
+    public sealed class Loud { public Loud() { E.One.V++; } }
+    public static class Ops
+    {
+        public static void Any<T>(T x) { A.One.V++; }
+        public static void Obj(object x) { B.One.V++; }
+        public static void Null(D? d) { D.One.V++; }
+        public static int Next { get { F.One.V++; return F.One.V; } }
+        public static void Up(G g) { g.Raise(); }
+    }
+}", @"using Acme;
+public static class C
+{
+    static void Generic(A a) { Spec.Requires(a.V == 1); Ops.Any(5); Spec.Assert(a.V == 1); }
+    static void AsObject(B b) { Spec.Requires(b.V == 1); Ops.Obj(""x""); Spec.Assert(b.V == 1); }
+    static void Null(D d) { Spec.Requires(d.V == 1); Ops.Null(null); Spec.Assert(d.V == 1); }
+    static void Made(E e) { Spec.Requires(e.V == 1); var l = new Loud(); Spec.Assert(e.V == 1); }
+    static void Read(F f) { Spec.Requires(f.V == 1); var n = Ops.Next; Spec.Assert(f.V == 1); }
+    static void Raised(G g, G h) { Spec.Requires(g.V == 1); h.Raise(); Spec.Assert(g.V == 1); }
+    static void Upped(G g, G h) { Spec.Requires(g.V == 1); Ops.Up(h); Spec.Assert(g.V == 1); }
+    static void Put(Box<string> b) { var x = b.Value; b.Put(""y""); var y = b.Value; Spec.Assert(x == y); }
+    static void Kept(G g) { Spec.Requires(g.V == 1); var n = Math.Max(1, 2); Spec.Assert(g.V == 1); }
+}");
+            foreach (var m in new[] { "C.Generic", "C.AsObject", "C.Null", "C.Made", "C.Read", "C.Raised", "C.Upped", "C.Put" })
+                Assert.True(r.program.Errors(m).Length > 0, m + " is proved\n" + r.spec.Source);
+            Check(r, ("C.Kept", ""));
+        }
+
+        [Fact]
+        public void ADroppedFunctionCall_IsCheckedOfWhatItRequires()
+        {
+            var r = Harness.Verify(@"[ContractsFor(typeof(Version))] public static class V { [Pure] public static string ToString(Version @this, int fieldCount) { Spec.Requires(fieldCount >= 1); throw null!; } }
+class C { void Good(Version v) { v.ToString(2); } void Bad(Version v) { v.ToString(0); } }");
+            Assert.True(r.Errors("C.Good").Length == 0, r.Explain("C.Good"));
+            Assert.Equal(new[] { "CSV1001" }, r.Errors("C.Bad"));
+        }
+
+        [Fact]
+        public void InterfacesAndOverrides_GiveTheirContracts()
+        {
+            var r = Use(@"using CsVerify;
+namespace Acme
+{
+    public interface IStore { int Take(int amount); int Left { get; } }
+    [ContractClassFor(typeof(IStore))]
+    internal abstract class StoreContract : IStore
+    {
+        public int Take(int wanted) { Spec.Requires(wanted > 0); Spec.Ensures<int>(r => 0 <= r && r <= wanted); return 0; }
+        [Pure] public int Left { get { Spec.Ensures<int>(r => r >= 0); return 0; } }
+    }
+    public sealed class Endless : IStore
+    {
+        public int Take(int amount) => amount;
+        public int Left => 1;
+    }
+    public abstract class Shape { [Pure] public virtual int Area() { Spec.Ensures<int>(r => r >= 0); return 0; } }
+}", @"using Acme;
+public sealed class Mine : IStore { public int Take(int amount) { Spec.Assert(amount > 0); return amount; } public int Left => 0; }
+public sealed class Greedy : IStore { public int Take(int amount) => 1000; public int Left => 0; }
+public static class C
+{
+    static void Takes(IStore s) { var n = s.Take(3); Spec.Assert(0 <= n && n <= 3); }
+    static void TakesNone(IStore s) { s.Take(0); }
+    static void OfAClass(Endless s) { var n = s.Take(3); Spec.Assert(n <= 3); }
+    static void OfAClassNone(Endless s) { s.Take(0); }
+    static void Area(Shape s) { Spec.Assert(s.Area() >= 0); }
+    static void AreaWrong(Shape s) { Spec.Assert(s.Area() > 0); }
+}");
+            Check(r, ("C.Takes", ""), ("C.TakesNone", "CSV1001"), ("C.OfAClass", ""), ("C.OfAClassNone", "CSV1001"), ("C.Area", ""), ("C.AreaWrong", "CSV1004"),
+                ("Mine.Take", ""), ("Greedy.Take", "CSV1002"));
+        }
+
+        [Fact]
+        public void Generics_NullsFloatsAndAsync()
+        {
+            var r = Use(@"using System.Threading.Tasks;
+using CsVerify;
+namespace Acme
+{
+    public sealed class Box<T> where T : notnull
+    {
+        private T _value;
+        public Box(T value) { Spec.Ensures(Has); _value = value; Has = true; }
+        public T Value => _value;
+        public bool Has { get; }
+        public void Put(T value) { Spec.Modifies(ObjSet.Of(this)); _value = value; }
+    }
+    public sealed class Reading { public double Celsius { get; set; } public string? Note { get; set; } public string Name { get; set; } = """"; }
+    public static class Names
+    {
+        public static string Pick(string? given, string other) { Spec.Ensures<string>(r => given == null || r == given); return given ?? other; }
+        public static T Same<T>(T x) { Spec.Ensures<bool>(r => true); return x; }
+        public static async Task<int> Later(int x) { Spec.Requires(x > 0); Spec.Ensures<int>(r => r == x); await Task.Yield(); return x; }
+        public static void Check(int x) { Spec.EnsuresOnThrow<System.ArgumentException>(x < 0); Spec.Ensures(x >= 0); if (x < 0) throw new System.ArgumentException(); }
+    }
+}".Replace("Spec.Ensures<bool>(r => true); return x;", "Spec.Requires(true); return x;"), @"using Acme;
+using System.Threading.Tasks;
+public static class C
+{
+    static void SameValue(Box<string> b) { var x = b.Value; Spec.Assert(x == b.Value); }
+    static void NaN(Reading r) { r.Celsius = double.NaN; Spec.Assert(false); }
+    static void Read(Reading r) { r.Note = null; Spec.Assert(r.Note == null); }
+    static int MayBeNull(Reading r) => r.Note.Length;
+    static int NotNull(Reading r) => r.Name.Length;
+    static void Picks(string s) { var p = Names.Pick(s, ""b""); Spec.Assert(p == s); }
+    static int PicksLength(string? s) => Names.Pick(s, ""b"").Length;
+    static async Task<int> Awaits() { Spec.Ensures<int>(r => r == 3); return await Names.Later(3); }
+    static async Task<int> AwaitsNone() => await Names.Later(0);
+    static void Checks(int x) { Names.Check(x); Spec.Assert(x >= 0); }
+}");
+            Check(r, ("C.SameValue", ""), ("C.NaN", "CSV1004"), ("C.Read", ""), ("C.MayBeNull", "CSV1013"), ("C.NotNull", ""), ("C.Picks", ""), ("C.PicksLength", ""),
+                ("C.Awaits", ""), ("C.AwaitsNone", "CSV1001"), ("C.Checks", ""));
+            // (generic: a Box's Put and constructor, and Same)
+            Assert.Equal(new[] { "'Box.Box'", "'Box.Put'", "'Names.Same'" }, r.spec.LeftOut.Select(d => d.Message.Split(' ')[3]).OrderBy(x => x));
+        }
+
+        [Fact]
+        public void AContractThatCannotBeSaid_IsLeftOut_AndSaidToBe()
+        {
+            var r = Use(@"using CsVerify;
+namespace Acme
+{
+    public struct Point { public int X; public int GetX() { Spec.Ensures(Spec.Result<int>() == X); return X; } }
+    public static class M
+    {
+        private static int s_limit;
+        [Pure] private static int Sum(int n) { Spec.Requires(n >= 0); Spec.Decreases(n); return n == 0 ? 0 : 1 + Sum(n - 1); }
+        [Pure] public static int Count(int n) { Spec.Requires(n >= 0); Spec.Ensures<int>(r => r >= 0); Spec.Decreases(n); return n == 0 ? 0 : 1 + Count(n - 1); }
+        [Pure, Opaque] public static int Secret(int n) => n * 7;
+        public static int Limited(int x) { Spec.Requires(x < s_limit); return x; }
+        public static int Partly(int x) { Spec.Requires(x >= 0); Spec.Ensures<int>(r => r == Sum(x)); Spec.Ensures<int>(r => r >= 0); return Sum(x); }
+        public static void ByRef(ref int x) { Spec.Ensures(x == 0); x = 0; }
+    }
+}", @"using Acme;
+public static class C
+{
+    static void Partly(int x) { Spec.Requires(x >= 0); var y = M.Partly(x); Spec.Assert(y >= 0); }
+    static void PartlyBroken() { M.Partly(-1); }
+    static void Counted() { Spec.Assert(M.Count(3) >= 0 && M.Count(3) == M.Count(3)); }
+    static void Secret() { Spec.Assert(M.Secret(1) == 7); }
+}");
+            Check(r, ("C.Partly", ""), ("C.PartlyBroken", "CSV1001"), ("C.Counted", ""), ("C.Secret", "CSV1004"));
+            Assert.Equal(new[] { "GetX", "Limited", "Sum", "ByRef" }.OrderBy(x => x), new[] { "GetX", "Limited", "Sum", "ByRef" }.Where(n => r.spec.LeftOut.Any(d => d.Message.Contains(n))).OrderBy(x => x));
+            Assert.Equal(4, r.spec.LeftOut.Count);
+            Assert.DoesNotContain("* 7", r.spec.Source);
+            Assert.DoesNotContain("s_limit", r.spec.Source);
+        }
+
+        [Fact]
+        public void TheProgramsOwnStub_WinsOverTheLibrarys()
+        {
+            var r = Use(@"using CsVerify;
+namespace Acme { public static class Guard { public static void Positive(int x) { Spec.Ensures(x > 0); if (x <= 0) throw new System.ArgumentException(); } } }", @"
+[ContractsFor(typeof(Acme.Guard))]
+public static class Guards { public static void Positive(int x) { Spec.Requires(x > 0); throw null!; } }
+public static class C { static void Zero() { Acme.Guard.Positive(0); } }");
+            Check(r, ("C.Zero", "CSV1001"));
+        }
+
+        [Fact]
+        public void Analyzers_SeeASpecAssemblysFunctions()
+        {
+            // (from its metadata, as the IDE's compilation has it: a [Pure] stub makes the library's member one)
+            var stubs = CSharpCompilation.Create("Acme.Spec", new[] { CSharpSyntaxTree.ParseText(@"[assembly: CsVerify.SpecAssembly(""Acme"")]
+[CsVerify.ContractsFor(typeof(System.Version))] public static class VersionContracts { [CsVerify.Pure] public static int get_Major(System.Version @this) => throw null!; }") },
+                Harness.References(), new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+            using var image = new MemoryStream();
+            Assert.True(stubs.Emit(image).Success);
+            var program = Harness.Compile("class C { }").AddReferences(MetadataReference.CreateFromImage(image.ToArray()));
+            var major = program.GetTypeByMetadataName("System.Version").GetMembers("get_Major").OfType<IMethodSymbol>().Single();
+            Assert.True(ContractStubs.For(program).IsPureMember(major));
+            Assert.False(ContractStubs.For(Harness.Compile("class C { }")).IsPureMember(major));
+        }
+    }
+}

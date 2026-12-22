@@ -333,7 +333,8 @@ namespace CsVerify.Verifier
             var names = new HashSet<string>(Stubs.Models.Select(m => m.Name)
                 .Concat(Stubs.Models.Select(m => m.Parameters[0].Type.Name))
                 .Concat(new[] { "IReadOnlyList", "IList", "IReadOnlyCollection", "ICollection" }));
-            Models = UserTrees.Any(t => t.GetRoot().DescendantNodes().OfType<SimpleNameSyntax>().Any(n => names.Contains(n.Identifier.Text)))
+            // (nor where a library's own contracts are referenced: the program may use its objects and name no type of its)
+            Models = compilation.SourceModule.ReferencedAssemblySymbols.Any(a => SpecSymbols.HasAttribute(a, "SpecAssemblyAttribute")) || UserTrees.Any(t => t.GetRoot().DescendantNodes().OfType<SimpleNameSyntax>().Any(n => names.Contains(n.Identifier.Text)))
                 ? Stubs.Models : new List<IMethodSymbol>();
             Data = new DataTypes(compilation, UserTrees);
             Fields = new FieldEffects(this);
@@ -1024,6 +1025,33 @@ namespace CsVerify.Verifier
             return EfModel.For(compilation, userTrees, types);
         }
 
+        /// <summary>
+        /// Writes a library's spec assembly (<see cref="SpecAssembly"/>): the contracts of its public members, from its
+        /// sources, as stubs over the assembly its build made (<paramref name="library"/>).
+        /// </summary>
+        /// <param name="csverify">The CsVerify assembly the library references, which the spec assembly references too.</param>
+        public static SpecAssemblyResult WriteSpecAssembly(IEnumerable<(string path, string text)> sources, VerifierOptions options, string library, string csverify, string output)
+        {
+            var parse = PreprocessorSymbols.Parse(options.Defines);
+            var trees = sources.Select(s => CSharpSyntaxTree.ParseText(s.text, parse, s.path)).ToList();
+            var program = new ProgramCompilations(options, parse);
+            var compilation = program.Compile(options.AssemblyName, trees, parse, options.References, options.Nullable, options.Analyzers, options.AnalyzerConfigs, out _);
+            var failed = new SpecAssemblyResult();
+            failed.Errors.AddRange(compilation.Referenced().SelectMany(c => c.GetDiagnostics()).Where(d => d.Severity == DiagnosticSeverity.Error)
+                .Select(d => new VerificationDiagnostic(d.Id, true, d.GetMessage(), d.Location.GetLineSpan())));
+            if (failed.Errors.Count > 0)
+            {
+                return failed;
+            }
+            using var engine = new Engine(compilation, options, trees.Where(t => !IsGenerated(t)), program.ProjectTrees.Where(t => !IsGenerated(t)));
+            // (its users' view of it: assemblies, no sources)
+            var references = FrameworkReferences().Concat(options.References.Where(r => !_frameworkFiles.Value.Contains(Path.GetFileName(r))).Concat(new[] { library, csverify })
+                .Distinct(StringComparer.OrdinalIgnoreCase).Select(r => (MetadataReference)MetadataReference.CreateFromFile(r))).ToList();
+            var result = new SpecWriter(engine, options.AssemblyName).Write(source => SpecAssembly.Compile(options.AssemblyName, source, references));
+            SpecAssembly.Write(SpecAssembly.Compile(options.AssemblyName, result.Source, references), options.AssemblyName, result.Source, output);
+            return result;
+        }
+
         public static VerificationResult VerifySources(IEnumerable<(string path, string text)> sources, VerifierOptions options)
         {
             var clock = System.Diagnostics.Stopwatch.StartNew();
@@ -1445,7 +1473,8 @@ namespace CsVerify.Verifier
             foreach (var (stubMethod, message) in engine.Stubs.Errors)
             {
                 var location = stubMethod?.Locations.FirstOrDefault();
-                if (location == null || !userTrees.Contains(location.SourceTree) && !(location.SourceTree?.FilePath.StartsWith("<CsVerify.Spec>") == true))
+                if (location == null || !userTrees.Contains(location.SourceTree) && !(location.SourceTree?.FilePath.StartsWith("<CsVerify.Spec>") == true) &&
+                    !SpecAssembly.IsSource(location.SourceTree))
                 {
                     continue;
                 }
@@ -2311,6 +2340,7 @@ namespace CsVerify.Verifier
                 var projects = assembly == _options.AssemblyName ? _projects.Values.Where(p => p.AssemblyName != assembly) : ProjectsOf(references);
                 refs.AddRange(projects.Select(p => Project(p).ToMetadataReference()));
                 refs.Add(_set.Spec);
+                refs.AddRange(_set.Contracts);
                 var compilation = CSharpCompilation.Create(assembly, trees, refs,
                     new CSharpCompilationOptions(OutputOf(trees), allowUnsafe: true, nullableContextOptions: nullable));
                 added = new List<SyntaxTree>();
@@ -2423,14 +2453,22 @@ namespace CsVerify.Verifier
             public readonly IReadOnlyList<MetadataReference> Framework;
             public readonly MetadataReference Spec;
             public readonly IReadOnlyList<MetadataReference> Files;
+            /// <summary>The spec assemblies among the files, each compiled from the source it carries.</summary>
+            public readonly IReadOnlyList<MetadataReference> Contracts;
 
             private ReferenceSet(IReadOnlyList<string> files, CSharpParseOptions parse, NullableContextOptions nullable)
             {
                 Framework = FrameworkReferences().OfType<PortableExecutableReference>().Select(r => Own(r.FilePath)).ToList();
-                Files = files.Select(Own).ToList();
+                var contracts = files.Select(f => (file: f, read: SpecAssembly.Read(f))).Where(x => x.read != null).ToList();
+                Files = files.Except(contracts.Select(x => x.file)).Select(Own).ToList();
                 var all = Framework.Concat(Files).ToList();
                 Spec = CSharpCompilation.Create("CsVerify.Spec", SpecTrees(parse, ReferencesEfCore(all), ReferencesIdentity(all)), all,
                     new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, allowUnsafe: true, nullableContextOptions: nullable)).ToMetadataReference();
+                // (a library that isn't referenced, or that the program's build describes as a project: its contracts are
+                // of no use, or its own)
+                var names = files.Select(f => Path.GetFileNameWithoutExtension(f)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                Contracts = contracts.Where(x => names.Contains(x.read.Value.library))
+                    .Select(x => (MetadataReference)SpecAssembly.Compile(x.read.Value.library, x.read.Value.source, all.Append(Spec)).ToMetadataReference()).ToList();
             }
 
             private static MetadataReference Own(string path) => MetadataReference.CreateFromFile(path);

@@ -248,6 +248,11 @@ namespace CsVerify.Verifier.Boogie
                                                          !SymbolEqualityComparer.Default.Equals(qm, _m) &&
                                                          !_contract.Aliases.Any(a => SymbolEqualityComparer.Default.Equals(a.OriginalDefinition, qm.OriginalDefinition)):
                     return new KVar("q$" + p.Parameter.Name); // (a quantifier's variable)
+                // (a library interface's, by its stub: its @this is this object, the rest this method's, by position)
+                case IParameterReferenceOperation p when !_contract.IsStub && p.Parameter.ContainingSymbol is IMethodSymbol sm && p.Parameter.Ordinal <= _m.Parameters.Length &&
+                                                         _contract.Aliases.Any(a => SymbolEqualityComparer.Default.Equals(a.OriginalDefinition, sm.OriginalDefinition)) &&
+                                                         sm.Parameters.Length == _m.Parameters.Length + 1 && ContractStubs.TakesReceiver(sm):
+                    return new KVar(p.Parameter.Ordinal == 0 ? "this" : Local(_m.Parameters[p.Parameter.Ordinal - 1]));
                 // (a base's contract, inherited: its parameters are this method's, by position)
                 case IParameterReferenceOperation p when InSubset(p.Parameter.Type) && !_contract.IsStub && p.Parameter.ContainingSymbol is IMethodSymbol pm &&
                                                          _contract.Aliases.Any(a => SymbolEqualityComparer.Default.Equals(a.OriginalDefinition, pm.OriginalDefinition)) &&

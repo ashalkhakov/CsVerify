@@ -212,7 +212,8 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>A base's contract, seen: one of the program's, or a library's with none (IDisposable.Dispose, say).</summary>
         private static bool InheritsNoUnseenContract(Contract b)
         {
-            if (b.Method.DeclaringSyntaxReferences.Length > 0)
+            // (a library interface's or class's, by a stub of it that takes the object: its clauses are read of this one)
+            if (b.Method.DeclaringSyntaxReferences.Length > 0 || b.IsStub && b.StubReceiver != null && !b.Method.ContainingType.IsGenericType)
             {
                 return true;
             }
