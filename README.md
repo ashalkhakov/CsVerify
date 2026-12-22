@@ -17,6 +17,7 @@ It adds **no syntax**. There is no preprocessor, desugaring step or compiler for
 - Roslyn analyzers that check linearity, ghost hygiene, disposal and taint as you type.
 - a verifier that translates each method and its specifications to Boogie, which proves them with Z3.
 - an optional proof-erasure pass (`dotnet csverify erase`, or `-p:CsVerifyErase=true`). It builds the program with every proof removed and checks that what is left compiles. This is not a language layer: the sources stay plain C#, and a normal build of them is the reference meaning, which erasure must and does preserve.
+- [spec assemblies](docs/library-contracts.md#a-librarys-own-contracts-spec-assemblies): a library's contracts, packed beside its assembly, so that programs that use it are verified against them without its sources.
 
 CsVerify is the proving counterpart of [Tarp](https://github.com/ashalkhakov/Tarp). Tarp measures, by running your tests, which conditions and decisions were exercised (MC/DC). CsVerify proves statically that index bounds, contracts, invariants and termination hold on *every* path. Both work on the same plain C# sources.
 

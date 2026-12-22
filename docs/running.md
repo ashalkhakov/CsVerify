@@ -187,6 +187,12 @@ manifest, or the `csverify.dll` next to the targets; a global tool's update isn'
 such a change. `obj/<configuration>/<framework>/csverify.inputs` lists them, and `csverify.stamp` marks the last
 successful run: delete it to verify again.
 
+### A library's contracts, for its users
+
+With `CsVerifySpecAssembly` true, a library's build writes its public contracts to `spec/<assembly>.Spec.dll` beside its
+assembly, and its package has it: see [spec assemblies](library-contracts.md#a-librarys-own-contracts-spec-assemblies).
+With `CsVerifyEnabled` too, only once the library verifies.
+
 ### Errors in the build
 
 Each failure is a build error at the code it is about, from its start to its end: `file(line,col,endLine,endCol)`, which
@@ -271,6 +277,7 @@ environment it prints the end too, as in a build.
 | CSV1035 | verifier | a transaction begun where one may be open, a commit with changes not saved, or a second save on a context outside a transaction |
 | CSV1036 | verifier | two operations at once on a `DbContext`: an asynchronous one not awaited where it starts, or a context used by code that runs alongside (`Task.Run`, threads, `Parallel`) |
 | CSV1037 | verifier | a sequence that writes as it is enumerated, handed on instead of enumerated where it is made: a query of a lambda or a method that writes, an iterator that writes, an object of the program's whose enumerator writes (reported in every check profile: a method reads a sequence it is handed as a value) |
+| CSV1038 | `csverify spec` | a warning: a contract, or a postcondition, left out of the library's [spec assembly](library-contracts.md#a-librarys-own-contracts-spec-assemblies), and why |
 | CSV1030 | verifier | an `[Atomic]` field's write that might not be a step from what it replaces, a step that might not be transitive, a plain use of one that isn't `volatile`, or one that can't be atomic (its type, `readonly`, `[GuardedBy]`, a struct, an `[Owned]` class, an ill-formed step, a function or invariant reading it) |
 | CSV1900 | verifier | warning: a value the verifier treats as unknown (sound), or a misplaced spec |
 | CSV1998 | verifier | Z3 stopped answering, past its own timeout, and was stopped: the rest of the method is not verified |

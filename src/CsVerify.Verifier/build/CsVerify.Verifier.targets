@@ -161,6 +161,69 @@
   </Target>
 
   <!--
+    A library's spec assembly, when CsVerifySpecAssembly is true: its public contracts as [ContractsFor] stubs, which
+    `csverify spec` writes from its sources to spec/<assembly name>.Spec.dll beside its assembly. A package has it at
+    lib/<framework>/spec/ (a folder NuGet references nothing of), and the projects that use the library find it there,
+    or beside the assembly they reference (below). After the CsVerify target, whose failure stops the build: with
+    CsVerifyEnabled, a package's contracts are proved of the library in it.
+  -->
+  <PropertyGroup>
+    <CsVerifySpecAssembly Condition="'$(CsVerifySpecAssembly)' == ''">false</CsVerifySpecAssembly>
+    <TargetsForTfmSpecificBuildOutput Condition="'$(CsVerifySpecAssembly)' == 'true'">$(TargetsForTfmSpecificBuildOutput);_CsVerifyPackSpecAssembly</TargetsForTfmSpecificBuildOutput>
+  </PropertyGroup>
+
+  <Target Name="_CsVerifySpecAssemblyPath">
+    <PropertyGroup>
+      <_CsVerifySpecFile>$(OutDir)spec/$(AssemblyName).Spec.dll</_CsVerifySpecFile>
+    </PropertyGroup>
+  </Target>
+
+  <Target Name="CsVerifyWriteSpecAssembly" AfterTargets="CsVerify" DependsOnTargets="_CsVerifySpecAssemblyPath;_CsVerifyInputs"
+          Condition="'$(CsVerifySpecAssembly)' == 'true' and '$(CsVerifyErase)' != 'true' and '$(TargetFramework)' != ''"
+          Inputs="$(IntermediateOutputPath)csverify.inputs;@(IntermediateAssembly)" Outputs="$(_CsVerifySpecFile)">
+    <ItemGroup>
+      <_CsVerifyOwnAssembly Include="@(ReferencePath)" Condition="'%(Filename)' == 'CsVerify.Spec' Or '%(Filename)' == 'CsVerify'" />
+      <_CsVerifySpecArg Include="--out $(_CsVerifySpecFile)" />
+      <_CsVerifySpecArg Include="@(IntermediateAssembly->'--library %(FullPath)')" />
+      <_CsVerifySpecArg Include="@(_CsVerifyOwnAssembly->'--csverify %(FullPath)')" />
+      <_CsVerifySpecArg Include="@(_CsVerifyArgs)" />
+    </ItemGroup>
+    <WriteLinesToFile File="$(IntermediateOutputPath)csverify-spec.rsp" Lines="@(_CsVerifySpecArg)" Overwrite="true" />
+    <Exec Command="$(CsVerifyCommand) spec --nullable $(_CsVerifyNullable) $(CsVerifyArgs) @&quot;$(IntermediateOutputPath)csverify-spec.rsp&quot;"
+          EnvironmentVariables="CSVERIFY_ERROR_END=1" IgnoreExitCode="true" ConsoleToMSBuild="true">
+      <Output TaskParameter="ExitCode" PropertyName="_CsVerifySpecExitCode" />
+      <Output TaskParameter="ConsoleOutput" ItemName="_CsVerifySpecOutput" />
+    </Exec>
+    <!-- (as the CsVerify target's) -->
+    <Error Condition="'$(_CsVerifySpecExitCode)' != '0'" Code="CSV1000" File="$(MSBuildProjectFullPath)"
+           Text="$(MSBuildProjectName)'s spec assembly is not written: '$(CsVerifyCommand) spec' failed with exit code $(_CsVerifySpecExitCode): @(_CsVerifySpecOutput, ' ')" />
+  </Target>
+
+  <!-- (the package's lib folder of this framework, where the assembly itself goes) -->
+  <Target Name="_CsVerifyPackSpecAssembly" DependsOnTargets="_CsVerifySpecAssemblyPath">
+    <Error Condition="!Exists('$(_CsVerifySpecFile)')" Code="CSV1000" File="$(MSBuildProjectFullPath)" Text="$(_CsVerifySpecFile) is not there: build the project with CsVerifySpecAssembly=true before packing it" />
+    <ItemGroup>
+      <BuildOutputInPackage Include="$(_CsVerifySpecFile)" FinalOutputPath="$([System.IO.Path]::GetFullPath('$(_CsVerifySpecFile)'))" TargetPath="spec/$(AssemblyName).Spec.dll" />
+    </ItemGroup>
+  </Target>
+
+  <!--
+    The spec assemblies of the libraries this project references: spec/X.Spec.dll or X.Spec.dll beside X.dll. They are
+    references of the compiler's, the IDE's and the verifier's; nothing of them runs, so they aren't copied. (A project
+    referenced as a project is described to the verifier by its sources.)
+  -->
+  <Target Name="CsVerifyFindSpecAssemblies" AfterTargets="ResolveAssemblyReferences" Condition="'$(Language)' == 'C#'">
+    <ItemGroup>
+      <_CsVerifyLibrary Include="@(ReferencePath)" Condition="'%(ReferencePath.FrameworkReferenceName)' == '' and '%(ReferencePath.ReferenceSourceTarget)' != 'ProjectReference'" />
+      <_CsVerifySpecCandidate Include="@(_CsVerifyLibrary->'%(RootDir)%(Directory)spec/%(Filename).Spec.dll');@(_CsVerifyLibrary->'%(RootDir)%(Directory)%(Filename).Spec.dll')" />
+      <!-- (CsVerify.Spec.dll is CsVerify's own name; and one the project references itself is there already) -->
+      <_CsVerifySpecCandidate Remove="@(ReferencePath)" />
+      <_CsVerifySpecFound Include="@(_CsVerifySpecCandidate)" Condition="Exists('%(FullPath)') and '%(Filename)' != 'CsVerify.Spec'" />
+      <ReferencePath Include="@(_CsVerifySpecFound)" CopyLocal="false" Private="false" />
+    </ItemGroup>
+  </Target>
+
+  <!--
     Proof erasure, when CsVerifyErase is true:
       dotnet build -p:CsVerifyErase=true
     Before the compile steps, `csverify erase` rewrites this project's sources with every proof removed

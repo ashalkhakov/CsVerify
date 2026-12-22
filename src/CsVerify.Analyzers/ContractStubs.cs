@@ -7,8 +7,8 @@ namespace CsVerify.Analyzers
 {
     /// <summary>
     /// The [ContractsFor] stubs of a compilation: which stub method specifies which external member, and the [Model]
-    /// functions. Stubs are found in the sources and in the CsVerify assembly (its BCL contracts); a stub in the
-    /// sources wins over the CsVerify assembly's for the same member.
+    /// functions. Stubs are found in the sources, in the spec assemblies referenced (a library's own contracts) and in the
+    /// CsVerify assembly (its BCL contracts). For the same member the first of these wins.
     /// </summary>
     public sealed class ContractStubs
     {
@@ -34,12 +34,13 @@ namespace CsVerify.Analyzers
             var errors = new List<(IMethodSymbol, string)>();
             var models = new List<IMethodSymbol>();
             var assemblies = new List<IAssemblySymbol> { compilation.Assembly };
+            assemblies.AddRange(compilation.SourceModule.ReferencedAssemblySymbols.Where(a => SpecSymbols.HasAttribute(a, "SpecAssemblyAttribute")));
             var spec = compilation.GetTypeByMetadataName(SpecSymbols.Namespace + ".ContractsForAttribute")?.ContainingAssembly;
             if (spec != null && !SymbolEqualityComparer.Default.Equals(spec, compilation.Assembly))
             {
                 assemblies.Add(spec);
             }
-            // the user's first: theirs win (and the CsVerify library's, compiled from source here, come after)
+            // the user's first: theirs win (then a library's own; the CsVerify library's, compiled from source here, come after)
             var types = assemblies.SelectMany(a => AllTypes(a.GlobalNamespace)).OrderBy(t => IsLibrary(t) ? 1 : 0).ToList();
             foreach (var type in types)
             {

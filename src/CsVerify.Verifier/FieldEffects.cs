@@ -1229,6 +1229,28 @@ namespace CsVerify.Verifier
                     .Where(e => StaticChecks.IsSequence(c.Model.GetTypeInfo(e.Expression).Type))
                     .All(e => c.Model.GetSymbolInfo(e.Expression).Symbol is IParameterSymbol p && SymbolEqualityComparer.Default.Equals(p.ContainingSymbol, r)));
 
+        /// <summary>
+        /// Can a call reach only objects it makes: it is handed plain values (numbers, strings), and neither it nor what
+        /// it runs names static state, through which it would find others?
+        /// </summary>
+        public bool ReachesNoObject(IMethodSymbol m) =>
+            (m.IsStatic || m.MethodKind == MethodKind.Constructor) && m.Parameters.All(p => IsPlain(p.Type)) &&
+            Reachable(m).All(r => (r.DeclaringSyntaxReferences.Length > 0 || r.MethodKind == MethodKind.Constructor || r.ContainingType.DeclaringSyntaxReferences.Length == 0) &&
+                // (a constructor's: and its class's initializers)
+                !r.DeclaringSyntaxReferences.Concat(r.MethodKind != MethodKind.Constructor ? Enumerable.Empty<SyntaxReference>()
+                        : r.ContainingType.GetMembers().Where(f => !f.IsStatic && f is IFieldSymbol or IPropertySymbol).SelectMany(f => f.DeclaringSyntaxReferences))
+                    .SelectMany(d => d.GetSyntax().DescendantNodes()).OfType<SimpleNameSyntax>().Select(n => _engine.ModelOf(n.SyntaxTree).GetSymbolInfo(n).Symbol)
+                    .Any(s => s is IFieldSymbol { IsStatic: true, IsConst: false } f && !(f.IsReadOnly && IsPlain(f.Type)) ||
+                              s is IPropertySymbol { IsStatic: true } p && !IsPlain(p.Type) || s is IEventSymbol { IsStatic: true }));
+
+        /// <summary>A value with no state behind it: a number, a truth value, a character, an enum's, a string.</summary>
+        internal static bool IsPlain(ITypeSymbol t) =>
+            t.TypeKind == TypeKind.Enum || t.SpecialType is SpecialType.System_String or SpecialType.System_DateTime or >= SpecialType.System_Boolean and <= SpecialType.System_Double ||
+            t is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } n && IsPlain(n.TypeArguments[0]);
+
+        /// <summary>All that a call runs of the program's, itself first.</summary>
+        public IReadOnlyList<IMethodSymbol> Runs(IMethodSymbol m) => Reachable(m);
+
         public bool ReadsArrays(IMethodSymbol m) =>
             Reachable(m).Any(r => _engine.ContractOf(r) is Contract c && c.HasSource &&
                 (r.Parameters.Any(p => StaticChecks.IsSequence(p.Type)) ||

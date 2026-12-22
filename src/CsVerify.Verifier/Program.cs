@@ -60,7 +60,8 @@ options:
                       unsupported constructs and the unknown values
   -h, --help          this text
 
-       csverify erase --out <dir> ...   writes the program with every proof erased (csverify erase -h)";
+       csverify erase --out <dir> ...   writes the program with every proof erased (csverify erase -h)
+       csverify spec --out <file> ...   writes a library's contracts as an assembly of their own (csverify spec -h)";
 
         /// <summary>
         /// Whether diagnostics are printed with the end of the code they are about: the MSBuild targets ask for it. (By
@@ -106,6 +107,10 @@ options:
             if (args.Length > 0 && args[0] == "erase")
             {
                 return Erase(ResponseFile.Expand(args.Skip(1)).ToList());
+            }
+            if (args.Length > 0 && args[0] == "spec")
+            {
+                return WriteSpec(ResponseFile.Expand(args.Skip(1)).ToList());
             }
             // @file.rsp: a path, or an option and its value, per line (what the MSBuild target passes)
             args = ResponseFile.Expand(args).ToArray();
@@ -302,6 +307,70 @@ options:
                             break;
                     }
                 }
+            }
+        }
+
+        private const string SpecUsage = @"usage: csverify spec --out <Library.Spec.dll> --library <Library.dll> --csverify <CsVerify.Spec.dll> --assembly-name <Library> [verifier options] <file.cs | directory | @paths.rsp>...
+
+Writes a library's spec assembly: the contracts of its public members, from its sources, as [ContractsFor] stubs over
+its assembly, for the programs that use it without its sources. Its source is written beside it (Library.Spec.cs). A
+contract that can't be said in public terms is left out, with a warning (CSV1038). Nothing is verified: the library's
+own verification does that. The MSBuild target runs this for a project that sets CsVerifySpecAssembly.";
+
+        private static int WriteSpec(List<string> args)
+        {
+            try
+            {
+                string output = null, library = null, csverify = null;
+                var rest = new List<string>();
+                for (int i = 0; i < args.Count; i++)
+                {
+                    switch (args[i])
+                    {
+                        case "--out":
+                            output = args[++i];
+                            break;
+                        case "--library":
+                            library = args[++i];
+                            break;
+                        case "--csverify":
+                            csverify = args[++i];
+                            break;
+                        default:
+                            rest.Add(args[i]);
+                            break;
+                    }
+                }
+                var given = new Arguments();
+                given.Parse(rest);
+                if (given.Help)
+                {
+                    Console.WriteLine(SpecUsage);
+                    return 0;
+                }
+                if (output == null || library == null || csverify == null || given.Inputs.Count == 0)
+                {
+                    Console.Error.WriteLine(SpecUsage);
+                    return 2;
+                }
+                if (!given.Options.CheckOverflow)
+                {
+                    throw new ArgumentException("--no-overflow: what is proved of mathematical integers isn't so of the library's, and its users would rely on it");
+                }
+                var result = Engine.WriteSpecAssembly(given.Inputs.SelectMany(Expand).Distinct().Select(f => (f, File.ReadAllText(f))), given.Options, library, csverify, output);
+                foreach (var d in result.Errors.Concat(result.LeftOut))
+                {
+                    Console.WriteLine(d.Format(WithEnds));
+                }
+                Console.WriteLine(result.Errors.Count > 0
+                    ? $"csverify spec: {result.Errors.Count} compilation error(s); nothing written"
+                    : $"csverify spec: {output}: the contracts of {result.Members.Count} member(s)" + (result.LeftOut.Count > 0 ? $"; {result.LeftOut.Count} left out" : ""));
+                return result.Errors.Count > 0 ? 1 : 0;
+            }
+            catch (Exception e) when (e is ArgumentException || e is IOException || e is FormatException || e is UnauthorizedAccessException)
+            {
+                Console.Error.WriteLine("csverify: " + e.Message);
+                return 2;
             }
         }
 

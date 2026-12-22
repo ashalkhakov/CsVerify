@@ -408,8 +408,12 @@ namespace CsVerify.Verifier.Boogie
                     ThreadJoin(joined);
                     return;
                 }
+                // (a function's value, dropped: what it requires is checked where a statement holds its term)
                 case IInvocationOperation call:
-                    Call(call);
+                    if (Call(call) is KFnCall dropped)
+                    {
+                        Emit(new KEval { Value = dropped });
+                    }
                     return;
                 default:
                 {

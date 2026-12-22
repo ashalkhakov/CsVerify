@@ -139,7 +139,8 @@ public static class ListContracts<T>
   (`StubTests.PureStubs_OfLibraryObjects_AreFunctionsOfTheState`).
 - **Bodies** are never run or verified. Write `throw null!`, assigning `out` parameters first if a postcondition names
   them (C#'s definite assignment applies under `CSVERIFY_SPEC`).
-- **Precedence.** A stub in your sources wins over CsVerify's for the same member.
+- **Precedence.** For the same member, a stub in your sources wins over one of the library's
+  [spec assembly](#a-librarys-own-contracts-spec-assemblies), and that over CsVerify's.
 - **Mistakes are errors.** A stub method that matches no member (a typo, a wrong parameter type, a missing `@this`) is
   reported as CSV1021, so it can't leave a member silently unspecified.
 - A stub generalises `[ContractClassFor]` ([Object-oriented code](objects.md#object-oriented-code)), which specifies the
@@ -279,6 +280,65 @@ public static void Use(Point p)
 - `default(Point)` is one value, of which nothing is known. Nothing says that two values are the same or different but
   what the stubs say.
 - A struct with no stub class of yours is as before: its values are not in the subset.
+
+## A library's own contracts: spec assemblies
+
+A library verified with CsVerify has its contracts in its sources, which its users don't have. It can ship them as a
+*spec assembly*: `Acme.Ranges.Spec.dll`, beside `Acme.Ranges.dll`, with the contracts of its public members as
+`[ContractsFor]` stubs, and no code. (.NET's Code Contracts did the same with its reference assemblies,
+`Acme.Ranges.Contracts.dll`.) In the library's project:
+
+```xml
+<PropertyGroup>
+  <CsVerifySpecAssembly>true</CsVerifySpecAssembly>
+</PropertyGroup>
+```
+
+```bash
+dotnet pack -c Release -p:CsVerifyEnabled=true
+```
+
+The build writes it to `bin/<configuration>/<framework>/spec/`, and the package has it at `lib/<framework>/spec/`.
+**Pack with `CsVerifyEnabled=true`:** the library's users trust these contracts, and with it a contract that isn't proved
+stops the pack.
+
+**Its users do nothing.** A project that references the CsVerify package and the library's finds `spec/X.Spec.dll` (or
+`X.Spec.dll`) beside each `X.dll` it references. The verifier takes its stubs, the analyzers its `[Pure]` members, and
+nothing of it is copied to the output. A project without CsVerify doesn't see it. A spec assembly from elsewhere works as
+an ordinary reference too (`<Reference Include="Acme.Ranges.Spec.dll" Private="false" />`).
+
+**What is in it.** `Acme.Ranges.Spec.cs`, written beside it, is its source, to read:
+
+| in the library | in the spec assembly |
+|---|---|
+| a contract over public members and parameters | the same contract |
+| a private field in it (`_count`), or an auto-property | a [model function](#model-functions-model) of the object, or of the struct's value |
+| a property with a setter | what the setter sets: the property's model |
+| a struct's member that may change it | a stub that takes `ref @this`; one that doesn't change it says so |
+| a generic class's or method's contract | the same, with its type parameters |
+| a record struct's own constructor | what it sets: each parameter's property |
+| a private constant, a private `[Pure]` or expression-bodied function | its value, its definition written out |
+| a public `[Pure]` or expression-bodied function | a `[Pure]` stub, with its definition where it is one expression (not an `[Opaque]` one's) |
+| an interface's or abstract member's contract class | the contract, on the member |
+
+So a private field's name and type, and such functions' expressions, are visible to who reads it; no other code is.
+
+**What is left out** is reported as a warning at the member, CSV1038, with the reason. Its users then see a member without
+a contract, which is safe: they know less. A precondition or a frame that can't be said leaves the member out, a
+postcondition only itself. Left out are:
+
+- a method with a contract that changes objects or arrays, or uses collections, and has no `Spec.Modifies`: say what it
+  changes (`Spec.Modifies(ObjSet.Empty)`: nothing the caller has);
+- what names static state, a field whose type isn't public, a public field that isn't `readonly`, or a field that some
+  member without a contract changes and isn't handed the object of (`Registry.Reset()`);
+- operators, iterators, parameters by `ref` or `in`, and members of a type nested in a generic one;
+- in a generic class, what names a private field whose type is made of a type parameter (`List<T>`, `T[]`; one of type `T`
+  is fine): name a public member that reads it (`Count`). And the definition of a function that asks what `T` is
+  (`typeof(T)`, `x is int`);
+- contracts of permissions, views, ghost values and locks; private recursive functions; functions of an array's cells;
+- lemmas, `[GhostFunction]`s and `[Predicate]`s, which a library's users can't use in their own proofs.
+
+Without MSBuild, `csverify spec` writes one (`csverify spec -h`).
 
 ## Library models of EF contexts: `[ModelOf]`
 
