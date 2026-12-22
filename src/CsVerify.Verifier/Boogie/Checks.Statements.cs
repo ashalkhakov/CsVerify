@@ -205,6 +205,11 @@ namespace CsVerify.Verifier.Boogie
                     Facts();
                     var check = At(ck.Id, ck.At, ck.Message);
                     check.Key = ck.Key;
+                    if (ck.UnlessTouches is var (callee, map, writes))
+                    {
+                        Emit(new MAssert { Cond = cond, Check = check, UnlessWritesArrays = callee, UnlessMap = map, UnlessWrites = writes, NotAssumedAfter = ck.NotAssumedAfter });
+                        return;
+                    }
                     Assert(cond, check, ck.NotAssumedAfter);
                     return;
                 }

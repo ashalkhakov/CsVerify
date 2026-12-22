@@ -430,3 +430,2205 @@ z
 bool x = Through<int>(); bool y = Through<string>(); bool z = x == y;
 ---
 z
+=== captured: a sibling local function's write
+
+---
+bool z = true; int x = 0; void Inc() { x = 7; } void Test() { int a = x; Inc(); z = x == a; } Test();
+---
+z
+=== captured: a sibling lambda's write
+
+---
+bool z = true; int x = 0; Action inc = () => { x = 7; }; Action test = () => { int a = x; inc(); z = x == a; }; test();
+---
+z
+=== captured: a sibling's write, in a loop
+
+---
+bool z = true; int x = 0; void Inc() { x = 7; } void Test() { int a = x; for (int i = 0; i < 1; i++) { Inc(); } z = x == a; } Test();
+---
+z
+=== captured: a sibling's write, asserted there
+
+---
+int x = 0; void Inc() { x = 7; } int Test() { int a = x; Inc(); return x == a ? 1 : 2; } int r = Test();
+---
+r
+=== async captured: the owner's write while suspended
+
+---
+bool z = true; int x = 0; Func<Task> f = async () => { int a = x; await Task.Yield(); z = x == a; }; var t = f(); x = 2; await t;
+---
+z
+=== async captured: the owner's write while a local function is suspended
+
+---
+bool z = true; int x = 0; async Task F() { int a = x; await Task.Yield(); z = x == a; } var t = F(); x = 2; await t;
+---
+z
+=== captured: by reference, and by a lambda given with it
+static int M(ref int p, Action a) { p = 5; a(); return p; }
+---
+int x = 0; int r = M(ref x, () => { x = 9; });
+---
+r
+=== captured: by reference, and by a local function called
+
+---
+int x = 0; void Set() { x = 9; } int M(ref int p) { p = 5; Set(); return p; } int r = M(ref x);
+---
+r
+=== captured: out, and by a lambda given with it
+static void M(out int p, Action a) { p = 5; a(); }
+---
+int x; x = 1; M(out x, () => { x = 9; });
+---
+x
+=== captured: a parameter
+static int M(int p) { void Inc() { p = 7; } int Test() { int a = p; Inc(); return p == a ? 1 : 2; } return Test(); }
+---
+int r = M(0);
+---
+r
+=== captured: a new variable each iteration
+
+---
+var all = new List<Func<int>>(); for (int i = 0; i < 2; i++) { int x = 0; x = i; all.Add(() => x); x = x + 1; } int r = all[0]();
+---
+r
+=== captured: a for's variable, one for all iterations
+
+---
+Func<int> f = () => 0; for (int i = 0; i < 2; i++) { if (i == 0) { f = () => i; } } int r = f();
+---
+r
+=== captured: written before a throw
+
+---
+int x = 0; Action a = () => { x = 1; throw new InvalidOperationException(); }; try { a(); } catch (InvalidOperationException) { }
+---
+x
+=== captured: by reference, written before a throw
+static void M(ref int p) { p = 1; throw new InvalidOperationException(); }
+---
+int x = 0; Func<int> g = () => x; try { M(ref x); } catch (InvalidOperationException) { } int r = g();
+---
+r
+=== captured: read by a query run later
+
+---
+int x = 1; var xs = new int[] { 1, 2, 3 }; var q = from y in xs where y > x select y; x = 2; int r = q.Count();
+---
+r
+=== captured: read earlier in the same expression
+
+---
+int x = 1; int Inc() { x = 5; return 1; } int r = x + Inc();
+---
+r
+=== captured: two levels in
+
+---
+int x = 0; void Outer() { void Inner() { x = 3; } int a = x; Inner(); x = x == a ? 8 : 9; } Outer();
+---
+x
+=== captured: a struct's member written
+public struct S9 { public int N; public void Go() { N = 4; } }
+---
+var s = new S9(); Action go = () => { s.Go(); }; int a = s.N; go(); bool z = a == s.N;
+---
+z
+=== captured: another activation's variable
+static Func<int> Make(int n, out Action inc) { int x = n; inc = () => { x = x + 1; }; return () => x; }
+---
+var f = Make(1, out Action i); var g = Make(1, out Action j); i(); int r = f() * 10 + g();
+---
+r
+=== query: a nested initializer of what is there
+public class P9 { public int X; } public class C9 { public P9 P; public C9(P9 p) { P = p; } }
+---
+var p = new P9(); p.X = 5; var xs = new int[] { 1 }; var l = xs.Select(i => new C9(p) { P = { X = i } }).ToList();
+---
+p.X
+=== captured: by reference, and read by a local function given it
+
+---
+int x = 0; x = 1; int M(ref int p) { Spec.Ensures(Spec.Result<int>() == Spec.Old(x)); p = 5; return x; } int r = M(ref x);
+---
+r
+=== captured: by reference, and read by a lambda given with it
+static int M(ref int p, Func<int> g) { p = 5; return g(); }
+---
+int x = 0; int r = M(ref x, () => x);
+---
+r
+=== captured: in, and written by a lambda given with it
+static int M(in int p, Action a) { Spec.Ensures(Spec.Result<int>() == Spec.Old(p)); a(); return p; }
+---
+int x = 0; int r = M(in x, () => { x = 9; });
+---
+r
+=== captured: a struct's this, and written by a lambda given to it
+public struct S8 { public int N; public int Get(Action a) { Spec.Ensures(Spec.Result<int>() == Spec.Old(N)); a(); return N; } }
+---
+var s = new S8(); int r = s.Get(() => { s.N = 9; });
+---
+r
+=== captured: a struct's member by reference, and written by a lambda given with it
+public struct S7 { public int N; } static int M(ref int p, Action a) { p = 5; a(); return p; }
+---
+var s = new S7(); int r = M(ref s.N, () => { s.N = 9; });
+---
+r
+=== captured: by reference, another argument writing it
+static int M(ref int p, int q) { return p + q; }
+---
+int x = 0; int Inc() { x = 5; return 1; } int r = M(ref x, Inc());
+---
+r
+=== by reference to a type parameter's, another argument writing it
+static T M<T>(ref T p, int q) => p;
+---
+int x = 0; int r = M(ref x, x = 5);
+---
+r
+=== captured: by reference twice
+static int M(ref int p, ref int q) { p = 1; q = 2; return p; }
+---
+int x = 0; Func<int> g = () => x; int r = M(ref x, ref x);
+---
+r
+=== captured: declared without a value just before a loop
+
+---
+int r = 9; Func<int> f = () => 0; { int x; for (int i = 0; i < 2; i++) { x = i; if (i == 0) { f = () => x; } } } r = f();
+---
+r
+=== captured: declared without a value, the loop's first block its scope's
+
+---
+int r = 9; Func<int> f = () => 0; int i = 0; { int x; while (i < 2) { x = i; if (i == 0) { f = () => x; } i = i + 1; } } r = f();
+---
+r
+=== captured: a lambda's own variable, by one inside it
+
+---
+bool z = true; Action o = () => { int x = 0; Action inc = () => { x = 3; }; int a = x; inc(); z = x == a; }; o();
+---
+z
+=== captured: an out variable's declaration
+static void Get(out int p) { p = 1; }
+---
+Get(out int x); void Inc() { x = 7; } int a = x; Inc(); bool z = x == a;
+---
+z
+=== captured: a pattern's variable
+
+---
+object o = 1; bool z = true; if (o is int x) { void Inc() { x = 7; } int a = x; Inc(); z = x == a; }
+---
+z
+=== by reference: a cell another argument writes
+static int Plus(ref int p, int q) { Spec.Requires(0 <= p && p < 9 && 0 <= q && q < 9); Spec.Ensures(Spec.Result<int>() == Spec.Old(p) + q && p == Spec.Old(p)); return p + q; } static int Set(int[] a) { Spec.Requires(a.Length == 2); Spec.Ensures(a[0] == 5 && Spec.Result<int>() == 1); a[0] = 5; return 1; }
+---
+var a = new int[2]; int r = Plus(ref a[0], Set(a));
+---
+r
+=== by reference: a cell whose index another argument writes
+static int Plus(ref int p, int q) { Spec.Requires(0 <= p && p < 9 && 0 <= q && q < 9); Spec.Ensures(Spec.Result<int>() == Spec.Old(p) + q && p == Spec.Old(p)); return p + q; }
+---
+var a = new int[2]; a[1] = 3; int i = 0; int r = Plus(ref a[i], i = 1);
+---
+r
+=== by reference: a cell written back where its index was
+static void Put(ref int p, int q) { Spec.Ensures(p == 8); p = 8; }
+---
+var a = new int[2]; int i = 0; Put(ref a[i], i = 1); int r = a[0];
+---
+r
+=== by reference: a struct's member another argument writes
+public struct T1 { public int N; public int K; public int Add(int q) { Spec.Requires(0 <= N && N < 9 && 0 <= q && q < 9); Spec.Ensures(Spec.Result<int>() == N + q); return N + q; } public void Into(ref int q) { Spec.Ensures(N == 1 && q == 2); N = 1; q = 2; } } static int Plus(ref int p, int q) { Spec.Requires(0 <= p && p < 9 && 0 <= q && q < 9); Spec.Ensures(Spec.Result<int>() == Spec.Old(p) + q && p == Spec.Old(p)); return p + q; }
+---
+var s = new T1(); int r = Plus(ref s.N, s.N = 1);
+---
+r
+=== in: a cell another argument writes
+static int Set(int[] a) { Spec.Requires(a.Length == 2); Spec.Ensures(a[0] == 5 && Spec.Result<int>() == 1); a[0] = 5; return 1; } static int PIn(in int p, int q) { Spec.Requires(0 <= p && p < 9 && 0 <= q && q < 9); Spec.Ensures(Spec.Result<int>() == p + q); return p + q; }
+---
+var a = new int[2]; int r = PIn(in a[0], Set(a));
+---
+r
+=== by reference: a struct's member twice
+public struct T1 { public int N; public int K; public int Add(int q) { Spec.Requires(0 <= N && N < 9 && 0 <= q && q < 9); Spec.Ensures(Spec.Result<int>() == N + q); return N + q; } public void Into(ref int q) { Spec.Ensures(N == 1 && q == 2); N = 1; q = 2; } } static int Two(ref int p, ref int q) { Spec.Ensures(p == 1 && q == 2 && Spec.Result<int>() == 1); p = 1; q = 2; return p; }
+---
+var s = new T1(); int r = Two(ref s.N, ref s.N);
+---
+r
+=== by reference: a struct and its member
+public struct T1 { public int N; public int K; public int Add(int q) { Spec.Requires(0 <= N && N < 9 && 0 <= q && q < 9); Spec.Ensures(Spec.Result<int>() == N + q); return N + q; } public void Into(ref int q) { Spec.Ensures(N == 1 && q == 2); N = 1; q = 2; } } static int Both(ref T1 p, ref int q) { Spec.Ensures(p.N == 1 && q == 2 && Spec.Result<int>() == 1); p.N = 1; q = 2; return p.N; }
+---
+var s = new T1(); int r = Both(ref s, ref s.N);
+---
+r
+=== by reference: a cell's member twice
+public struct T1 { public int N; public int K; public int Add(int q) { Spec.Requires(0 <= N && N < 9 && 0 <= q && q < 9); Spec.Ensures(Spec.Result<int>() == N + q); return N + q; } public void Into(ref int q) { Spec.Ensures(N == 1 && q == 2); N = 1; q = 2; } } static int Two(ref int p, ref int q) { Spec.Ensures(p == 1 && q == 2 && Spec.Result<int>() == 1); p = 1; q = 2; return p; }
+---
+var a = new T1[1]; int r = Two(ref a[0].N, ref a[0].N);
+---
+r
+=== in, and by reference: one variable
+static int RIn(in int p, ref int q) { Spec.Ensures(q == 7 && Spec.Result<int>() == p); q = 7; return p; }
+---
+int x = 0; int r = RIn(in x, ref x);
+---
+r
+=== in, and by reference: a ref local's variable
+static int RIn(in int p, ref int q) { Spec.Ensures(q == 7 && Spec.Result<int>() == p); q = 7; return p; }
+---
+int x = 0; ref int y = ref x; int r = RIn(in x, ref y);
+---
+r
+=== a struct's this and its member by reference
+public struct T1 { public int N; public int K; public int Add(int q) { Spec.Requires(0 <= N && N < 9 && 0 <= q && q < 9); Spec.Ensures(Spec.Result<int>() == N + q); return N + q; } public void Into(ref int q) { Spec.Ensures(N == 1 && q == 2); N = 1; q = 2; } }
+---
+var s = new T1(); s.Into(ref s.N); int r = s.N;
+---
+r
+=== a struct's this, which an argument writes
+public struct T1 { public int N; public int K; public int Add(int q) { Spec.Requires(0 <= N && N < 9 && 0 <= q && q < 9); Spec.Ensures(Spec.Result<int>() == N + q); return N + q; } public void Into(ref int q) { Spec.Ensures(N == 1 && q == 2); N = 1; q = 2; } }
+---
+var s = new T1(); int r = s.Add(s.N = 1);
+---
+r
+=== a struct's this in a cell, which an argument writes
+public struct T1 { public int N; public int K; public int Add(int q) { Spec.Requires(0 <= N && N < 9 && 0 <= q && q < 9); Spec.Ensures(Spec.Result<int>() == N + q); return N + q; } public void Into(ref int q) { Spec.Ensures(N == 1 && q == 2); N = 1; q = 2; } }
+---
+var a = new T1[1]; int r = a[0].Add(a[0].N = 1);
+---
+r
+=== a struct's this in a field, which an argument writes
+public struct T1 { public int N; public int K; public int Add(int q) { Spec.Requires(0 <= N && N < 9 && 0 <= q && q < 9); Spec.Ensures(Spec.Result<int>() == N + q); return N + q; } public void Into(ref int q) { Spec.Ensures(N == 1 && q == 2); N = 1; q = 2; } } public class Bx2 { public T1 S; public T1[] Ts = new T1[1]; }
+---
+var b = new Bx2(); int r = b.S.Add((b.S = new T1 { N = 1 }).N);
+---
+r
+=== a struct's this, which an argument that branches writes
+public struct T1 { public int N; public int K; public int Add(int q) { Spec.Requires(0 <= N && N < 9 && 0 <= q && q < 9); Spec.Ensures(Spec.Result<int>() == N + q); return N + q; } public void Into(ref int q) { Spec.Ensures(N == 1 && q == 2); N = 1; q = 2; } }
+---
+var s = new T1(); int k = 1; int r = s.Add(k > 0 ? (s.N = 1) : 2);
+---
+r
+=== a struct's this in a cell, which an argument that branches writes
+public struct T1 { public int N; public int K; public int Add(int q) { Spec.Requires(0 <= N && N < 9 && 0 <= q && q < 9); Spec.Ensures(Spec.Result<int>() == N + q); return N + q; } public void Into(ref int q) { Spec.Ensures(N == 1 && q == 2); N = 1; q = 2; } }
+---
+var a = new T1[1]; int k = 1; int r = a[0].Add(k > 0 ? (a[0].N = 1) : 2);
+---
+r
+=== by reference: another argument that branches writes it
+static int Plus(ref int p, int q) { Spec.Requires(0 <= p && p < 9 && 0 <= q && q < 9); Spec.Ensures(Spec.Result<int>() == Spec.Old(p) + q && p == Spec.Old(p)); return p + q; }
+---
+int x = 0; int k = 1; int r = Plus(ref x, k > 0 ? (x = 1) : 2);
+---
+r
+=== captured: by reference, another argument writing it, and what it was said
+static int Plus(ref int p, int q) { Spec.Requires(0 <= p && p < 9 && 0 <= q && q < 9); Spec.Ensures(Spec.Result<int>() == Spec.Old(p) + q && p == Spec.Old(p)); return p + q; }
+---
+int x = 0; int Inc() { Spec.Ensures(x == 5 && Spec.Result<int>() == 1); x = 5; return 1; } int r = Plus(ref x, Inc());
+---
+r
+=== captured: a struct's this, which an argument's local function writes
+public struct T1 { public int N; public int K; public int Add(int q) { Spec.Requires(0 <= N && N < 9 && 0 <= q && q < 9); Spec.Ensures(Spec.Result<int>() == N + q); return N + q; } public void Into(ref int q) { Spec.Ensures(N == 1 && q == 2); N = 1; q = 2; } }
+---
+var s = new T1(); int Inc() { Spec.Ensures(s.N == 5 && Spec.Result<int>() == 1); s.N = 5; return 1; } int r = s.Add(Inc());
+---
+r
+=== by reference: a variable, written before a throw
+static void Mt(ref int p) { p = 1; throw new InvalidOperationException(); }
+---
+int x = 0; try { Mt(ref x); } catch (InvalidOperationException) { }
+---
+x
+=== by reference: a cell, written before a throw
+static void Mt(ref int p) { p = 1; throw new InvalidOperationException(); }
+---
+var a = new int[1]; try { Mt(ref a[0]); } catch (InvalidOperationException) { }
+---
+a[0]
+=== by reference: a struct's member, written before a throw
+public struct T3 { public int N; public void Go() { N = 1; throw new InvalidOperationException(); } public int Rd(int[] a) { Spec.Requires(a.Length == 1); Spec.Ensures(Spec.Result<int>() == N); a[0] = 5; return N; } public int P { set { N = value; } } public void W() { N = 7; } } static void Mt(ref int p) { p = 1; throw new InvalidOperationException(); }
+---
+var s = new T3(); try { Mt(ref s.N); } catch (InvalidOperationException) { }
+---
+s.N
+=== a struct's this, written before a throw
+public struct T3 { public int N; public void Go() { N = 1; throw new InvalidOperationException(); } public int Rd(int[] a) { Spec.Requires(a.Length == 1); Spec.Ensures(Spec.Result<int>() == N); a[0] = 5; return N; } public int P { set { N = value; } } public void W() { N = 7; } }
+---
+var s = new T3(); try { s.Go(); } catch (InvalidOperationException) { }
+---
+s.N
+=== a struct's this in a cell, written before a throw
+public struct T3 { public int N; public void Go() { N = 1; throw new InvalidOperationException(); } public int Rd(int[] a) { Spec.Requires(a.Length == 1); Spec.Ensures(Spec.Result<int>() == N); a[0] = 5; return N; } public int P { set { N = value; } } public void W() { N = 7; } }
+---
+var a = new T3[1]; try { a[0].Go(); } catch (InvalidOperationException) { }
+---
+a[0].N
+=== by reference: a cell whose index an argument before it writes
+static int Pl(int q, ref int p) { Spec.Requires(0 <= p && p < 9 && 0 <= q && q < 9); Spec.Ensures(Spec.Result<int>() == Spec.Old(p) + q && p == Spec.Old(p)); return p + q; }
+---
+var a = new int[2]; a[1] = 3; int i = 0; int r = Pl(i = 1, ref a[i]);
+---
+r
+=== a struct's setter in a cell whose index its value writes
+public struct T3 { public int N; public void Go() { N = 1; throw new InvalidOperationException(); } public int Rd(int[] a) { Spec.Requires(a.Length == 1); Spec.Ensures(Spec.Result<int>() == N); a[0] = 5; return N; } public int P { set { N = value; } } public void W() { N = 7; } }
+---
+var a = new T3[2]; int i = 0; a[i].P = (i = 1); int r = a[0].N;
+---
+r
+=== a struct's method in a cell whose index changes after
+public struct T3 { public int N; public void Go() { N = 1; throw new InvalidOperationException(); } public int Rd(int[] a) { Spec.Requires(a.Length == 1); Spec.Ensures(Spec.Result<int>() == N); a[0] = 5; return N; } public int P { set { N = value; } } public void W() { N = 7; } }
+---
+var a = new T3[2]; int i = 0; a[i++].W(); int r = a[0].N;
+---
+r
+=== a struct's this in a field the call writes
+public struct T4 { public int N; public int Get(Bx4 b) { Spec.Ensures(Spec.Result<int>() == Spec.Old(N)); b.S = new T4 { N = 5 }; return N; } public int GetA(T4[] a) { Spec.Requires(a.Length == 1); Spec.Ensures(Spec.Result<int>() == Spec.Old(N)); a[0] = new T4 { N = 5 }; return N; } } public class Bx4 { public T4 S; }
+---
+var b = new Bx4(); int r = b.S.Get(b);
+---
+r
+=== a struct's this in a cell the call writes
+public struct T4 { public int N; public int Get(Bx4 b) { Spec.Ensures(Spec.Result<int>() == Spec.Old(N)); b.S = new T4 { N = 5 }; return N; } public int GetA(T4[] a) { Spec.Requires(a.Length == 1); Spec.Ensures(Spec.Result<int>() == Spec.Old(N)); a[0] = new T4 { N = 5 }; return N; } } public class Bx4 { public T4 S; }
+---
+var a = new T4[1]; int r = a[0].GetA(a);
+---
+r
+=== by reference: a library's, another argument writing it
+
+---
+int x = 1; int r = System.Threading.Interlocked.Add(ref x, x = 5);
+---
+r
+=== by reference: a library's exchange, another argument writing it
+
+---
+int x = 1; int r = System.Threading.Interlocked.Exchange(ref x, x = 5);
+---
+r
+=== by reference: a library's, a cell whose index is written
+
+---
+var a = new int[2]; int i = 0; bool ok = int.TryParse("7", out a[i++]); int r = a[1];
+---
+i
+=== compound assignment: a cell whose index its value writes
+
+---
+var a = new int[2]; int i = 0; a[i] += (i = 1); int r = a[0];
+---
+r
+=== assignment: a cell whose index its value writes
+
+---
+var a = new int[2]; int i = 0; a[i] = (i = 1); int r = a[0];
+---
+r
+=== assignment: a struct's member in a cell whose index its value writes
+public struct T3 { public int N; public void Go() { N = 1; throw new InvalidOperationException(); } public int Rd(int[] a) { Spec.Requires(a.Length == 1); Spec.Ensures(Spec.Result<int>() == N); a[0] = 5; return N; } public int P { set { N = value; } } public void W() { N = 7; } }
+---
+var a = new T3[2]; int i = 0; a[i].N = (i = 1); int r = a[0].N;
+---
+r
+=== deconstruction: a cell whose index it writes
+
+---
+var a = new int[2]; int i = 0; (i, a[i]) = (1, 4); int r = a[0];
+---
+r
+=== a ref local to a cell, its array reassigned
+
+---
+var a = new int[2]; ref int c = ref a[0]; a = new int[2]; c = 3; int r = a[0];
+---
+r
+=== by reference: a ref local's cell, another argument writing it
+static int Pq(ref int p, int q) { Spec.Requires(0 <= p && p < 9 && 0 <= q && q < 9); Spec.Ensures(Spec.Result<int>() == Spec.Old(p) + q); return p + q; } static int Set(int[] a) { Spec.Requires(a.Length == 2); Spec.Ensures(a[0] == 5 && Spec.Result<int>() == 1); a[0] = 5; return 1; }
+---
+var a = new int[2]; ref int c = ref a[0]; int r = Pq(ref c, Set(a));
+---
+r
+=== operands: a variable a later one assigns
+
+---
+int x = 1; int r = x + (x = 5);
+---
+r
+=== operands: a variable a later one increments
+
+---
+int x = 1; int r = x * 10 + x++ + x;
+---
+r
+=== operands: a comparison's variable
+
+---
+int x = 1; bool r = x == (x = 5);
+---
+r
+=== operands: a comparison's, incremented
+
+---
+int x = 1; bool r = x < ++x;
+---
+r
+=== operands: an argument a later one assigns
+static int F2(int p, int q) { Spec.Requires(0 <= p && p < 9 && 0 <= q && q < 9); Spec.Ensures(Spec.Result<int>() == 10 * p + q); return 10 * p + q; }
+---
+int x = 1; int r = F2(x, x = 5);
+---
+r
+=== operands: an argument a later one increments
+static int F2(int p, int q) { Spec.Requires(0 <= p && p < 9 && 0 <= q && q < 9); Spec.Ensures(Spec.Result<int>() == 10 * p + q); return 10 * p + q; }
+---
+int x = 1; int r = F2(x, ++x);
+---
+r
+=== operands: an array's index a later operand assigns
+
+---
+var a = new int[2]; a[0] = 3; int i = 0; int r = a[i] + (i = 1);
+---
+r
+=== operands: an array a later operand assigns
+
+---
+var a = new int[1]; var b = new int[1]; b[0] = 4; int r = a[0] + (a = b)[0];
+---
+r
+=== operands: an array indexed by its new variable's
+
+---
+var a = new int[1]; var b = new int[1]; b[0] = 4; int r = a[(a = b)[0] - 4];
+---
+r
+=== operands: a field's object a later operand assigns
+public class O1 { public int F; }
+---
+var o = new O1(); var p = new O1(); p.F = 4; int r = o.F + (o = p).F;
+---
+r
+=== operands: a field a later operand assigns
+public class O1 { public int F; }
+---
+var o = new O1(); int r = o.F + (o.F = 4);
+---
+r
+=== operands: a field's object its value assigns
+public class O1 { public int F; }
+---
+var o = new O1(); var p = new O1(); var k = o; o.F = (o = p) == p ? 1 : 2; int r = k.F;
+---
+r
+=== operands: a field's object its value assigns, no branch
+public class O1 { public int F; }
+---
+var o = new O1(); var p = new O1(); p.F = 3; var k = o; o.F = (o = p).F; int r = k.F;
+---
+r
+=== operands: a compound assignment's variable
+
+---
+int x = 1; x += (x = 5);
+---
+x
+=== operands: a compound assignment's field
+public class O1 { public int F; }
+---
+var o = new O1(); o.F = 1; o.F += (o.F = 5);
+---
+o.F
+=== operands: a tuple's part a later one assigns
+
+---
+int x = 1; var t = (x, x = 5); int r = t.Item1;
+---
+r
+=== operands: an array initializer's
+
+---
+int x = 1; var t = new int[] { x, x = 5 }; int r = t[0];
+---
+r
+=== operands: a constructor's argument
+public class O2 { public int F; public O2(int f, int g) { Spec.Ensures(F == f); F = f; } }
+---
+int x = 1; var o = new O2(x, x = 5); int r = o.F;
+---
+r
+=== operands: a record's
+public sealed record R2(int A, int B);
+---
+int x = 1; var o = new R2(x, x = 5); int r = o.A;
+---
+r
+=== operands: a string's
+
+---
+string s = "a"; string r = s + (s = "b");
+---
+r == "bb"
+=== operands: a list's receiver a later argument assigns
+
+---
+var l = new List<int>(); var m = l; l.Add((l = new List<int>()).Count); int r = m.Count;
+---
+r
+=== operands: a list's index
+
+---
+var l = new List<int> { 3, 4 }; int i = 0; int r = l[i] + (i = 1);
+---
+r
+=== operands: a delegate's argument
+
+---
+Func<int, int, int> f = (p, q) => p; int x = 1; int r = f(x, x = 5);
+---
+r
+=== operands: a lambda's own
+
+---
+Func<int, int> f = x => { Spec.Assert(true); return x + (x = 5); }; int r = f(1);
+---
+r
+=== operands: a receiver a later argument assigns
+public class O3 { public int F; public int G(int q) { Spec.Ensures(Spec.Result<int>() == F); return F; } }
+---
+var o = new O3(); o.F = 1; var p = new O3(); p.F = 4; int r = o.G((o = p).F);
+---
+r
+=== operands: a struct's member a later operand writes
+public struct S3 { public int N; }
+---
+var s = new S3(); int r = s.N + (s.N = 4);
+---
+r
+=== operands: a struct read before its member is written
+public struct S3 { public int N; } static int Fs(S3 s, int q) { Spec.Ensures(Spec.Result<int>() == s.N); return s.N; }
+---
+var s = new S3(); int r = Fs(s, s.N = 4);
+---
+r
+=== operands: a bool's
+
+---
+bool b = true; bool r = b & (b = false);
+---
+r
+=== operands: a pattern's
+
+---
+int x = 1; bool r = x is 1 & (x = 5) == 5 & x == 1;
+---
+r
+=== operands: a conversion's
+
+---
+int x = 1; long r = (long)x + (x = 5);
+---
+(int)r
+=== order: named arguments
+static int F2(int p, int q) { Spec.Requires(0 <= p && p < 9 && 0 <= q && q < 9); Spec.Ensures(Spec.Result<int>() == 10 * p + q); return 10 * p + q; }
+---
+int x = 1; int r = F2(q: x = 5, p: x);
+---
+r
+=== order: a constructor's named arguments
+public class O2 { public int F; public O2(int f, int g) { Spec.Ensures(F == f); F = f; } }
+---
+int x = 1; var o = new O2(g: x = 5, f: x); int r = o.F;
+---
+r
+=== by reference: a library's out to a cell
+
+---
+var a = new int[1]; bool ok = int.TryParse("7", out a[0]); int r = a[0];
+---
+r
+=== by reference: a library's out to a struct's field
+public struct T3 { public int N; public T3b In; public T3b Pr { get; set; } public void W() { N = 7; } public int G(int q) { Spec.Ensures(Spec.Result<int>() == N); return N; } public int This(int q) { return q; } public int Fst() { return Two(this, Set()); } static int Two(T3 s, int q) { Spec.Ensures(Spec.Result<int>() == s.N); return s.N; } int Set() { Spec.Ensures(N == 5); N = 5; return 1; } } public struct T3b { public int M; public void V() { M = 7; } } public class B3 { public T3 F; public T3 P { get; set; } }
+---
+var s = new T3(); bool ok = int.TryParse("7", out s.N);
+---
+s.N
+=== by reference: a dictionary's out to a cell
+
+---
+var d = new Dictionary<int, int> { [1] = 4 }; var a = new int[1]; bool ok = d.TryGetValue(1, out a[0]);
+---
+a[0]
+=== a struct's method on a foreach's variable
+public struct T3 { public int N; public T3b In; public T3b Pr { get; set; } public void W() { N = 7; } public int G(int q) { Spec.Ensures(Spec.Result<int>() == N); return N; } public int This(int q) { return q; } public int Fst() { return Two(this, Set()); } static int Two(T3 s, int q) { Spec.Ensures(Spec.Result<int>() == s.N); return s.N; } int Set() { Spec.Ensures(N == 5); N = 5; return 1; } } public struct T3b { public int M; public void V() { M = 7; } } public class B3 { public T3 F; public T3 P { get; set; } }
+---
+var a = new T3[1]; int r = 0; foreach (var s in a) { s.W(); r = s.N; }
+---
+r
+=== a struct's method on an auto-property's value
+public struct T3 { public int N; public T3b In; public T3b Pr { get; set; } public void W() { N = 7; } public int G(int q) { Spec.Ensures(Spec.Result<int>() == N); return N; } public int This(int q) { return q; } public int Fst() { return Two(this, Set()); } static int Two(T3 s, int q) { Spec.Ensures(Spec.Result<int>() == s.N); return s.N; } int Set() { Spec.Ensures(N == 5); N = 5; return 1; } } public struct T3b { public int M; public void V() { M = 7; } } public class B3 { public T3 F; public T3 P { get; set; } }
+---
+var b = new B3(); b.P.W(); int r = b.P.N;
+---
+r
+=== a struct's method on a struct's auto-property's value
+public struct T3 { public int N; public T3b In; public T3b Pr { get; set; } public void W() { N = 7; } public int G(int q) { Spec.Ensures(Spec.Result<int>() == N); return N; } public int This(int q) { return q; } public int Fst() { return Two(this, Set()); } static int Two(T3 s, int q) { Spec.Ensures(Spec.Result<int>() == s.N); return s.N; } int Set() { Spec.Ensures(N == 5); N = 5; return 1; } } public struct T3b { public int M; public void V() { M = 7; } } public class B3 { public T3 F; public T3 P { get; set; } }
+---
+var s = new T3(); s.Pr.V(); int r = s.Pr.M;
+---
+r
+=== a struct's method on its field's field
+public struct T3 { public int N; public T3b In; public T3b Pr { get; set; } public void W() { N = 7; } public int G(int q) { Spec.Ensures(Spec.Result<int>() == N); return N; } public int This(int q) { return q; } public int Fst() { return Two(this, Set()); } static int Two(T3 s, int q) { Spec.Ensures(Spec.Result<int>() == s.N); return s.N; } int Set() { Spec.Ensures(N == 5); N = 5; return 1; } } public struct T3b { public int M; public void V() { M = 7; } } public class B3 { public T3 F; public T3 P { get; set; } }
+---
+var s = new T3(); s.In.V(); int r = s.In.M;
+---
+r
+=== a struct's method on a field
+public struct T3 { public int N; public T3b In; public T3b Pr { get; set; } public void W() { N = 7; } public int G(int q) { Spec.Ensures(Spec.Result<int>() == N); return N; } public int This(int q) { return q; } public int Fst() { return Two(this, Set()); } static int Two(T3 s, int q) { Spec.Ensures(Spec.Result<int>() == s.N); return s.N; } int Set() { Spec.Ensures(N == 5); N = 5; return 1; } } public struct T3b { public int M; public void V() { M = 7; } } public class B3 { public T3 F; public T3 P { get; set; } }
+---
+var b = new B3(); b.F.W(); int r = b.F.N;
+---
+r
+=== a struct's this, given by value before it is written
+public struct T3 { public int N; public T3b In; public T3b Pr { get; set; } public void W() { N = 7; } public int G(int q) { Spec.Ensures(Spec.Result<int>() == N); return N; } public int This(int q) { return q; } public int Fst() { return Two(this, Set()); } static int Two(T3 s, int q) { Spec.Ensures(Spec.Result<int>() == s.N); return s.N; } int Set() { Spec.Ensures(N == 5); N = 5; return 1; } } public struct T3b { public int M; public void V() { M = 7; } } public class B3 { public T3 F; public T3 P { get; set; } }
+---
+var s = new T3(); int r = s.Fst();
+---
+r
+=== a struct's method on a span's cell
+public struct T3 { public int N; public T3b In; public T3b Pr { get; set; } public void W() { N = 7; } public int G(int q) { Spec.Ensures(Spec.Result<int>() == N); return N; } public int This(int q) { return q; } public int Fst() { return Two(this, Set()); } static int Two(T3 s, int q) { Spec.Ensures(Spec.Result<int>() == s.N); return s.N; } int Set() { Spec.Ensures(N == 5); N = 5; return 1; } } public struct T3b { public int M; public void V() { M = 7; } } public class B3 { public T3 F; public T3 P { get; set; } }
+---
+var a = new T3[1]; var p = new Span<T3>(a); p[0].W(); int r = a[0].N;
+---
+r
+=== a struct's method on a list's element
+public struct T3 { public int N; public T3b In; public T3b Pr { get; set; } public void W() { N = 7; } public int G(int q) { Spec.Ensures(Spec.Result<int>() == N); return N; } public int This(int q) { return q; } public int Fst() { return Two(this, Set()); } static int Two(T3 s, int q) { Spec.Ensures(Spec.Result<int>() == s.N); return s.N; } int Set() { Spec.Ensures(N == 5); N = 5; return 1; } } public struct T3b { public int M; public void V() { M = 7; } } public class B3 { public T3 F; public T3 P { get; set; } }
+---
+var l = new List<T3> { new T3() }; l[0].W(); int r = l[0].N;
+---
+r
+=== a struct's method on a ref local's cell
+public struct T3 { public int N; public T3b In; public T3b Pr { get; set; } public void W() { N = 7; } public int G(int q) { Spec.Ensures(Spec.Result<int>() == N); return N; } public int This(int q) { return q; } public int Fst() { return Two(this, Set()); } static int Two(T3 s, int q) { Spec.Ensures(Spec.Result<int>() == s.N); return s.N; } int Set() { Spec.Ensures(N == 5); N = 5; return 1; } } public struct T3b { public int M; public void V() { M = 7; } } public class B3 { public T3 F; public T3 P { get; set; } }
+---
+var a = new T3[1]; ref T3 c = ref a[0]; c.W(); int r = a[0].N;
+---
+r
+=== a struct's readonly receiver written by an argument, in a cell
+public struct T3 { public int N; public T3b In; public T3b Pr { get; set; } public void W() { N = 7; } public int G(int q) { Spec.Ensures(Spec.Result<int>() == N); return N; } public int This(int q) { return q; } public int Fst() { return Two(this, Set()); } static int Two(T3 s, int q) { Spec.Ensures(Spec.Result<int>() == s.N); return s.N; } int Set() { Spec.Ensures(N == 5); N = 5; return 1; } } public struct T3b { public int M; public void V() { M = 7; } } public class B3 { public T3 F; public T3 P { get; set; } }
+---
+var a = new T3[1]; int r = a[0].G(a[0].N = 4);
+---
+r
+=== by reference: a cell, its array changed after
+static void Pi(out int p) { p = 5; } static void Pr2(ref int p) { Spec.Requires(p < 9); Spec.Ensures(p == Spec.Old(p) + 1); p = p + 1; }
+---
+var a = new int[1]; var b = a; Pr2(ref a[(a = new int[1]).Length - 1]); int r = b[0];
+---
+r
+=== by reference: a cell, after a branch
+static void Pi(out int p) { p = 5; } static void Pr2(ref int p) { Spec.Requires(p < 9); Spec.Ensures(p == Spec.Old(p) + 1); p = p + 1; } static void Pq3(ref int p, int q) { p = q; }
+---
+var a = new int[2]; int i = 0; Pq3(ref a[i], (i = 1) == 1 ? 3 : 4); int r = a[0];
+---
+r
+=== assignment: a cell, before a branch that writes its index
+
+---
+var a = new int[2]; int i = 0; a[i] = (i = 1) == 1 ? 3 : 4; int r = a[0];
+---
+r
+=== assignment: compound, before a branch
+
+---
+int x = 1; x += (x = 5) == 5 ? 3 : 4;
+---
+x
+=== assignment: coalescing
+
+---
+string? s = null; var a = new string?[2]; int i = 0; a[i] ??= (i = 1).ToString(); bool r = a[0] == null;
+---
+r
+=== operands: conditional and
+
+---
+int x = 1; bool r = x == 1 & ((x = 2) == 2 && x == 2) & x == 1;
+---
+r
+=== operands: a branch after a read
+
+---
+int x = 1; int r = x + ((x = 5) == 5 ? 1 : 2);
+---
+r
+=== operands: an interpolated string's
+
+---
+int x = 1; string r = $"{x}{x = 5}";
+---
+r == "55"
+=== operands: a switch's
+
+---
+int x = 1; int r = x switch { 1 => (x = 3) + x, _ => 0 };
+---
+r
+=== by reference: a struct's field and the struct it is in, by in
+public struct T3 { public int N; public T3b In; public T3b Pr { get; set; } public void W() { N = 7; } public int G(int q) { Spec.Ensures(Spec.Result<int>() == N); return N; } public int This(int q) { return q; } public int Fst() { return Two(this, Set()); } static int Two(T3 s, int q) { Spec.Ensures(Spec.Result<int>() == s.N); return s.N; } int Set() { Spec.Ensures(N == 5); N = 5; return 1; } } public struct T3b { public int M; public void V() { M = 7; } } public class B3 { public T3 F; public T3 P { get; set; } } static int Pz(in T3 s, ref int n) { Spec.Requires(true); Spec.Ensures(Spec.Result<int>() == Spec.Old(s.N)); n = 5; return s.N; }
+---
+var s = new T3(); int r = Pz(in s, ref s.N);
+---
+r
+=== by reference: a span's cell
+static void Pr2(ref int p) { Spec.Requires(p < 9); Spec.Ensures(p == Spec.Old(p) + 1); p = p + 1; } static void Pb(ref int p, ref int q) { Spec.Ensures(p == 1 && q == 2); p = 1; q = 2; }
+---
+var a = new int[1]; var p = new Span<int>(a); Pr2(ref p[0]); int r = a[0];
+---
+r
+=== by reference: a span's cell and its array's
+static void Pr2(ref int p) { Spec.Requires(p < 9); Spec.Ensures(p == Spec.Old(p) + 1); p = p + 1; } static void Pb(ref int p, ref int q) { Spec.Ensures(p == 1 && q == 2); p = 1; q = 2; }
+---
+var a = new int[1]; var p = new Span<int>(a); Pb(ref p[0], ref a[0]); int r = p[0];
+---
+r
+=== by reference: two spans' cell
+static void Pr2(ref int p) { Spec.Requires(p < 9); Spec.Ensures(p == Spec.Old(p) + 1); p = p + 1; } static void Pb(ref int p, ref int q) { Spec.Ensures(p == 1 && q == 2); p = 1; q = 2; }
+---
+var a = new int[2]; var p = new Span<int>(a, 1, 1); var q = new Span<int>(a); Pb(ref p[0], ref q[1]); int r = p[0];
+---
+r
+=== a struct's method on a slice's cell
+public struct T3 { public int N; public void W() { N = 7; } public int G(int q) { Spec.Ensures(Spec.Result<int>() == N); return N; } }
+---
+var a = new T3[2]; a.AsSpan(1)[0].W(); int r = a[1].N;
+---
+r
+=== deconstruction: two cells, one index the other's
+
+---
+var a = new int[3]; (a[0], a[a[0]]) = (1, 4); int r = a[1];
+---
+r
+=== deconstruction: a field's object it writes
+public class O1 { public int F; }
+---
+var o = new O1(); var k = o; (o, o.F) = (new O1(), 4); int r = k.F;
+---
+r
+=== deconstruction: a swap
+
+---
+int x = 1; int y = 2; (x, y) = (y, x);
+---
+x
+=== property: a setter that changes its value
+public class C7 { int _n; public int N { get => _n; set { _n = value + 1; } } public int A { get; set; } public int this[int i] { get { return _n + i; } set { _n = value * 10 + i; } } }
+---
+var c = new C7(); c.N = 3;
+---
+c.N
+=== property: an assignment's value is what is assigned
+public class C7 { int _n; public int N { get => _n; set { _n = value + 1; } } public int A { get; set; } public int this[int i] { get { return _n + i; } set { _n = value * 10 + i; } } }
+---
+var c = new C7(); int r = c.N = 3;
+---
+r
+=== property: a compound assignment calls both
+public class C7 { int _n; public int N { get => _n; set { _n = value + 1; } } public int A { get; set; } public int this[int i] { get { return _n + i; } set { _n = value * 10 + i; } } }
+---
+var c = new C7(); c.N += 3;
+---
+c.N
+=== property: an increment
+public class C7 { int _n; public int N { get => _n; set { _n = value + 1; } } public int A { get; set; } public int this[int i] { get { return _n + i; } set { _n = value * 10 + i; } } }
+---
+var c = new C7(); int r = c.N++; r = r * 100 + c.N;
+---
+r
+=== property: a prefix increment's value
+public class C7 { int _n; public int N { get => _n; set { _n = value + 1; } } public int A { get; set; } public int this[int i] { get { return _n + i; } set { _n = value * 10 + i; } } }
+---
+var c = new C7(); int r = ++c.N;
+---
+r
+=== property: an indexer's setter
+public class C7 { int _n; public int N { get => _n; set { _n = value + 1; } } public int A { get; set; } public int this[int i] { get { return _n + i; } set { _n = value * 10 + i; } } }
+---
+var c = new C7(); c[2] = 3; int r = c[0];
+---
+r
+=== property: an indexer's argument evaluated once
+public class C7 { int _n; public int N { get => _n; set { _n = value + 1; } } public int A { get; set; } public int this[int i] { get { return _n + i; } set { _n = value * 10 + i; } } }
+---
+var c = new C7(); int i = 1; c[i++] += 1; int r = i;
+---
+r
+=== property: its receiver evaluated once
+public class C7 { int _n; public int N { get => _n; set { _n = value + 1; } } public int A { get; set; } public int this[int i] { get { return _n + i; } set { _n = value * 10 + i; } } }
+---
+var c = new C7(); int k = 0; C7 F() { k++; return c; } F().N += 1; int r = k;
+---
+r
+=== property: an initializer's order
+public class C7 { int _n; public int N { get => _n; set { _n = value + 1; } } public int A { get; set; } public int this[int i] { get { return _n + i; } set { _n = value * 10 + i; } } }
+---
+int k = 1; var c = new C7 { A = k, N = k = 5 };
+---
+c.A
+=== dispose: at the end of a using
+public sealed class D7 : IDisposable { readonly int[] _a; public D7(int[] a) { _a = a; } public void Dispose() { _a[0] = 7; } }
+---
+var a = new int[1]; using (new D7(a)) { a[0] = 3; } int r = a[0];
+---
+r
+=== dispose: after a return's value
+public sealed class D7 : IDisposable { readonly int[] _a; public D7(int[] a) { _a = a; } public void Dispose() { _a[0] = 7; } } static int F(int[] a) { using (new D7(a)) { a[0] = 3; return a[0]; } }
+---
+var a = new int[1]; int r = F(a) * 10 + a[0];
+---
+r
+=== dispose: in order, last first
+public sealed class D7 : IDisposable { readonly int[] _a; public D7(int[] a) { _a = a; } public void Dispose() { _a[0] = 7; } } public sealed class E7 : IDisposable { readonly int[] _a; public E7(int[] a) { _a = a; } public void Dispose() { _a[0] = _a[0] * 2; } }
+---
+var a = new int[1]; { using var x = new D7(a); using var y = new E7(a); a[0] = 3; } int r = a[0];
+---
+r
+=== dispose: of null
+public sealed class D7 : IDisposable { readonly int[] _a; public D7(int[] a) { _a = a; } public void Dispose() { _a[0] = 7; } }
+---
+var a = new int[1]; using (D7? d = null) { a[0] = 3; } int r = a[0];
+---
+r
+=== dispose: on a throw
+public sealed class D7 : IDisposable { readonly int[] _a; public D7(int[] a) { _a = a; } public void Dispose() { _a[0] = 7; } }
+---
+var a = new int[1]; try { using (new D7(a)) { a[0] = 3; throw new InvalidOperationException(); } } catch (InvalidOperationException) { } int r = a[0];
+---
+r
+=== operator: its own +
+public struct V7 { public int N; public V7(int n) { N = n; } public static V7 operator +(V7 a, V7 b) { return new V7(a.N - b.N); } public static implicit operator V7(int n) { return new V7(n * 2); } public static explicit operator int(V7 v) { return v.N + 1; } public static V7 operator ++(V7 a) { return new V7(a.N + 5); } public static bool operator ==(V7 a, V7 b) { return a.N == b.N + 1; } public static bool operator !=(V7 a, V7 b) { return !(a == b); } public static bool operator true(V7 a) { return a.N == 0; } public static bool operator false(V7 a) { return a.N != 0; } public override bool Equals(object o) { return true; } public override int GetHashCode() { return 0; } }
+---
+V7 a = new V7(5); V7 b = new V7(3); V7 c = a + b; int r = c.N;
+---
+r
+=== operator: an implicit conversion
+public struct V7 { public int N; public V7(int n) { N = n; } public static V7 operator +(V7 a, V7 b) { return new V7(a.N - b.N); } public static implicit operator V7(int n) { return new V7(n * 2); } public static explicit operator int(V7 v) { return v.N + 1; } public static V7 operator ++(V7 a) { return new V7(a.N + 5); } public static bool operator ==(V7 a, V7 b) { return a.N == b.N + 1; } public static bool operator !=(V7 a, V7 b) { return !(a == b); } public static bool operator true(V7 a) { return a.N == 0; } public static bool operator false(V7 a) { return a.N != 0; } public override bool Equals(object o) { return true; } public override int GetHashCode() { return 0; } }
+---
+V7 a = 3; int r = a.N;
+---
+r
+=== operator: an explicit conversion
+public struct V7 { public int N; public V7(int n) { N = n; } public static V7 operator +(V7 a, V7 b) { return new V7(a.N - b.N); } public static implicit operator V7(int n) { return new V7(n * 2); } public static explicit operator int(V7 v) { return v.N + 1; } public static V7 operator ++(V7 a) { return new V7(a.N + 5); } public static bool operator ==(V7 a, V7 b) { return a.N == b.N + 1; } public static bool operator !=(V7 a, V7 b) { return !(a == b); } public static bool operator true(V7 a) { return a.N == 0; } public static bool operator false(V7 a) { return a.N != 0; } public override bool Equals(object o) { return true; } public override int GetHashCode() { return 0; } }
+---
+int r = (int)new V7(3);
+---
+r
+=== operator: a conversion in an addition
+public struct V7 { public int N; public V7(int n) { N = n; } public static V7 operator +(V7 a, V7 b) { return new V7(a.N - b.N); } public static implicit operator V7(int n) { return new V7(n * 2); } public static explicit operator int(V7 v) { return v.N + 1; } public static V7 operator ++(V7 a) { return new V7(a.N + 5); } public static bool operator ==(V7 a, V7 b) { return a.N == b.N + 1; } public static bool operator !=(V7 a, V7 b) { return !(a == b); } public static bool operator true(V7 a) { return a.N == 0; } public static bool operator false(V7 a) { return a.N != 0; } public override bool Equals(object o) { return true; } public override int GetHashCode() { return 0; } }
+---
+V7 a = new V7(5) + 1; int r = a.N;
+---
+r
+=== operator: a compound assignment
+public struct V7 { public int N; public V7(int n) { N = n; } public static V7 operator +(V7 a, V7 b) { return new V7(a.N - b.N); } public static implicit operator V7(int n) { return new V7(n * 2); } public static explicit operator int(V7 v) { return v.N + 1; } public static V7 operator ++(V7 a) { return new V7(a.N + 5); } public static bool operator ==(V7 a, V7 b) { return a.N == b.N + 1; } public static bool operator !=(V7 a, V7 b) { return !(a == b); } public static bool operator true(V7 a) { return a.N == 0; } public static bool operator false(V7 a) { return a.N != 0; } public override bool Equals(object o) { return true; } public override int GetHashCode() { return 0; } }
+---
+V7 a = new V7(5); a += new V7(1); int r = a.N;
+---
+r
+=== operator: ++
+public struct V7 { public int N; public V7(int n) { N = n; } public static V7 operator +(V7 a, V7 b) { return new V7(a.N - b.N); } public static implicit operator V7(int n) { return new V7(n * 2); } public static explicit operator int(V7 v) { return v.N + 1; } public static V7 operator ++(V7 a) { return new V7(a.N + 5); } public static bool operator ==(V7 a, V7 b) { return a.N == b.N + 1; } public static bool operator !=(V7 a, V7 b) { return !(a == b); } public static bool operator true(V7 a) { return a.N == 0; } public static bool operator false(V7 a) { return a.N != 0; } public override bool Equals(object o) { return true; } public override int GetHashCode() { return 0; } }
+---
+V7 a = new V7(5); V7 b = a++; int r = b.N * 100 + a.N;
+---
+r
+=== operator: prefix ++
+public struct V7 { public int N; public V7(int n) { N = n; } public static V7 operator +(V7 a, V7 b) { return new V7(a.N - b.N); } public static implicit operator V7(int n) { return new V7(n * 2); } public static explicit operator int(V7 v) { return v.N + 1; } public static V7 operator ++(V7 a) { return new V7(a.N + 5); } public static bool operator ==(V7 a, V7 b) { return a.N == b.N + 1; } public static bool operator !=(V7 a, V7 b) { return !(a == b); } public static bool operator true(V7 a) { return a.N == 0; } public static bool operator false(V7 a) { return a.N != 0; } public override bool Equals(object o) { return true; } public override int GetHashCode() { return 0; } }
+---
+V7 a = new V7(5); V7 b = ++a; int r = b.N;
+---
+r
+=== operator: ==
+public struct V7 { public int N; public V7(int n) { N = n; } public static V7 operator +(V7 a, V7 b) { return new V7(a.N - b.N); } public static implicit operator V7(int n) { return new V7(n * 2); } public static explicit operator int(V7 v) { return v.N + 1; } public static V7 operator ++(V7 a) { return new V7(a.N + 5); } public static bool operator ==(V7 a, V7 b) { return a.N == b.N + 1; } public static bool operator !=(V7 a, V7 b) { return !(a == b); } public static bool operator true(V7 a) { return a.N == 0; } public static bool operator false(V7 a) { return a.N != 0; } public override bool Equals(object o) { return true; } public override int GetHashCode() { return 0; } }
+---
+bool r = new V7(1) == new V7(1);
+---
+r
+=== operator: !=
+public struct V7 { public int N; public V7(int n) { N = n; } public static V7 operator +(V7 a, V7 b) { return new V7(a.N - b.N); } public static implicit operator V7(int n) { return new V7(n * 2); } public static explicit operator int(V7 v) { return v.N + 1; } public static V7 operator ++(V7 a) { return new V7(a.N + 5); } public static bool operator ==(V7 a, V7 b) { return a.N == b.N + 1; } public static bool operator !=(V7 a, V7 b) { return !(a == b); } public static bool operator true(V7 a) { return a.N == 0; } public static bool operator false(V7 a) { return a.N != 0; } public override bool Equals(object o) { return true; } public override int GetHashCode() { return 0; } }
+---
+bool r = new V7(1) != new V7(1);
+---
+r
+=== operator: true
+public struct V7 { public int N; public V7(int n) { N = n; } public static V7 operator +(V7 a, V7 b) { return new V7(a.N - b.N); } public static implicit operator V7(int n) { return new V7(n * 2); } public static explicit operator int(V7 v) { return v.N + 1; } public static V7 operator ++(V7 a) { return new V7(a.N + 5); } public static bool operator ==(V7 a, V7 b) { return a.N == b.N + 1; } public static bool operator !=(V7 a, V7 b) { return !(a == b); } public static bool operator true(V7 a) { return a.N == 0; } public static bool operator false(V7 a) { return a.N != 0; } public override bool Equals(object o) { return true; } public override int GetHashCode() { return 0; } }
+---
+int r = 0; if (new V7(0)) { r = 1; }
+---
+r
+=== operator: lifted
+public struct V7 { public int N; public V7(int n) { N = n; } public static V7 operator +(V7 a, V7 b) { return new V7(a.N - b.N); } public static implicit operator V7(int n) { return new V7(n * 2); } public static explicit operator int(V7 v) { return v.N + 1; } public static V7 operator ++(V7 a) { return new V7(a.N + 5); } public static bool operator ==(V7 a, V7 b) { return a.N == b.N + 1; } public static bool operator !=(V7 a, V7 b) { return !(a == b); } public static bool operator true(V7 a) { return a.N == 0; } public static bool operator false(V7 a) { return a.N != 0; } public override bool Equals(object o) { return true; } public override int GetHashCode() { return 0; } }
+---
+V7? a = null; V7? b = a + new V7(1); bool r = b == null;
+---
+r
+=== receiver: a chain's
+public class R7 { public int F; public R7 M(int q) { F = q; return this; } }
+---
+var o = new R7(); o.M(1).M(2); int r = o.F;
+---
+r
+=== receiver: evaluated before its argument
+public class R7 { public int F; public R7 M(int q) { F = q; return this; } }
+---
+var o = new R7(); var p = o; o.M((o = new R7()).F + 3); int r = p.F;
+---
+r
+=== receiver: a null-conditional's arguments not evaluated
+public class R7 { public int F; public R7 M(int q) { F = q; return this; } }
+---
+R7? o = null; int k = 0; o?.M(k = 1);
+---
+k
+=== statement: finally after a return's value
+static int F(int[] a) { int x = 1; try { return x; } finally { x = 2; a[0] = x; } }
+---
+var a = new int[1]; int r = F(a);
+---
+r
+=== statement: a finally's write seen after
+static void F(int[] a) { try { a[0] = 1; return; } finally { a[0] = 2; } }
+---
+var a = new int[1]; F(a);
+---
+a[0]
+=== statement: a goto case
+
+---
+int r = 0; switch (1) { case 1: r += 1; goto case 2; case 2: r += 10; break; }
+---
+r
+=== statement: foreach reads its collection once
+
+---
+var a = new int[] { 1, 2 }; int r = 0; foreach (var x in a) { a = new int[2]; r += x; }
+---
+r
+=== statement: foreach sees a cell written ahead
+
+---
+var a = new int[] { 1, 2 }; int r = 0; foreach (var x in a) { a[1] = 9; r += x; }
+---
+r
+=== statement: a for's own variable
+
+---
+int r = 0; for (int i = 0; i < 3; i++) { i++; r++; }
+---
+r
+=== expression: ??= evaluated only where null
+
+---
+int k = 0; string? s = "a"; s ??= (k = 1).ToString();
+---
+k
+=== expression: shift counts masked
+
+---
+int r = 1 << 33;
+---
+r
+=== expression: a compound shift of a byte
+
+---
+byte b = 200; b <<= 1; int r = b;
+---
+r
+=== expression: an unsigned shift
+
+---
+int x = -1; int r = x >>> 31;
+---
+r
+=== expression: remainder's sign
+
+---
+int x = -7; int r = x % 3;
+---
+r
+=== expression: division's
+
+---
+int x = -7; int r = x / 2;
+---
+r
+=== expression: a char's
+
+---
+char c = 'a'; c++; int r = c;
+---
+r
+=== expression: a tuple's equality runs both
+
+---
+int k = 0; bool r = (1, k = 1) == (2, k = 2); r = k == 2;
+---
+r
+=== expression: a with's copy
+public record struct S7(int A, int B);
+---
+var s = new S7(1, 2); var t = s with { A = 5 }; int r = s.A;
+---
+r
+=== expression: a class record's with
+public sealed record Q7(int A, int B);
+---
+var s = new Q7(1, 2); var t = s with { A = s.B }; int r = t.A;
+---
+r
+=== property: a compound assignment calls both, by contract
+public class C8 { public int V; public int N { get { Spec.Ensures(Spec.Result<int>() == V); return V; } set { Spec.Requires(value < 100 && value > -100); Spec.Ensures(V == value + 1); V = value + 1; } } public int this[int i] { get { Spec.Requires(i >= 0 && i < 9 && V > -100 && V < 100); Spec.Ensures(Spec.Result<int>() == V + i); return V + i; } set { Spec.Requires(i >= 0 && i < 9 && value > -100 && value < 100); Spec.Ensures(V == value * 10 + i); V = value * 10 + i; } } }
+---
+var c = new C8(); c.N = 1; c.N += 3; int r = c.N;
+---
+r
+=== property: an increment, by contract
+public class C8 { public int V; public int N { get { Spec.Ensures(Spec.Result<int>() == V); return V; } set { Spec.Requires(value < 100 && value > -100); Spec.Ensures(V == value + 1); V = value + 1; } } public int this[int i] { get { Spec.Requires(i >= 0 && i < 9 && V > -100 && V < 100); Spec.Ensures(Spec.Result<int>() == V + i); return V + i; } set { Spec.Requires(i >= 0 && i < 9 && value > -100 && value < 100); Spec.Ensures(V == value * 10 + i); V = value * 10 + i; } } }
+---
+var c = new C8(); int r = c.N++;
+---
+r
+=== property: an increment's write, by contract
+public class C8 { public int V; public int N { get { Spec.Ensures(Spec.Result<int>() == V); return V; } set { Spec.Requires(value < 100 && value > -100); Spec.Ensures(V == value + 1); V = value + 1; } } public int this[int i] { get { Spec.Requires(i >= 0 && i < 9 && V > -100 && V < 100); Spec.Ensures(Spec.Result<int>() == V + i); return V + i; } set { Spec.Requires(i >= 0 && i < 9 && value > -100 && value < 100); Spec.Ensures(V == value * 10 + i); V = value * 10 + i; } } }
+---
+var c = new C8(); c.N++;
+---
+c.V
+=== property: an indexer's index written by the value
+public class C8 { public int V; public int N { get { Spec.Ensures(Spec.Result<int>() == V); return V; } set { Spec.Requires(value < 100 && value > -100); Spec.Ensures(V == value + 1); V = value + 1; } } public int this[int i] { get { Spec.Requires(i >= 0 && i < 9 && V > -100 && V < 100); Spec.Ensures(Spec.Result<int>() == V + i); return V + i; } set { Spec.Requires(i >= 0 && i < 9 && value > -100 && value < 100); Spec.Ensures(V == value * 10 + i); V = value * 10 + i; } } }
+---
+var c = new C8(); int i = 1; c[i] = (i = 2);
+---
+c.V
+=== property: an indexer's index written by the value, compound
+public class C8 { public int V; public int N { get { Spec.Ensures(Spec.Result<int>() == V); return V; } set { Spec.Requires(value < 100 && value > -100); Spec.Ensures(V == value + 1); V = value + 1; } } public int this[int i] { get { Spec.Requires(i >= 0 && i < 9 && V > -100 && V < 100); Spec.Ensures(Spec.Result<int>() == V + i); return V + i; } set { Spec.Requires(i >= 0 && i < 9 && value > -100 && value < 100); Spec.Ensures(V == value * 10 + i); V = value * 10 + i; } } }
+---
+var c = new C8(); int i = 1; c[i] += (i = 2);
+---
+c.V
+=== property: its receiver written by the value
+public class C8 { public int V; public int N { get { Spec.Ensures(Spec.Result<int>() == V); return V; } set { Spec.Requires(value < 100 && value > -100); Spec.Ensures(V == value + 1); V = value + 1; } } public int this[int i] { get { Spec.Requires(i >= 0 && i < 9 && V > -100 && V < 100); Spec.Ensures(Spec.Result<int>() == V + i); return V + i; } set { Spec.Requires(i >= 0 && i < 9 && value > -100 && value < 100); Spec.Ensures(V == value * 10 + i); V = value * 10 + i; } } }
+---
+var c = new C8(); var k = c; c.N = (c = new C8()).V + 4;
+---
+k.V
+=== property: its receiver written by a branch
+public class C8 { public int V; public int N { get { Spec.Ensures(Spec.Result<int>() == V); return V; } set { Spec.Requires(value < 100 && value > -100); Spec.Ensures(V == value + 1); V = value + 1; } } public int this[int i] { get { Spec.Requires(i >= 0 && i < 9 && V > -100 && V < 100); Spec.Ensures(Spec.Result<int>() == V + i); return V + i; } set { Spec.Requires(i >= 0 && i < 9 && value > -100 && value < 100); Spec.Ensures(V == value * 10 + i); V = value * 10 + i; } } }
+---
+var c = new C8(); var k = c; c.N = (c = new C8()).V == 0 ? 4 : 5;
+---
+k.V
+=== dispose: at the end of a using, by contract
+public sealed class D8 : IDisposable { readonly int[] _a; public D8(int[] a) { Spec.Requires(a.Length == 1); Spec.Ensures(_a == a); _a = a; } public void Dispose() { Spec.Requires(_a.Length == 1); Spec.Ensures(_a[0] == 7); _a[0] = 7; } }
+---
+var a = new int[1]; using (new D8(a)) { a[0] = 3; } int r = a[0];
+---
+r
+=== dispose: a using declaration, by contract
+public sealed class D8 : IDisposable { readonly int[] _a; public D8(int[] a) { Spec.Requires(a.Length == 1); Spec.Ensures(_a == a); _a = a; } public void Dispose() { Spec.Requires(_a.Length == 1); Spec.Ensures(_a[0] == 7); _a[0] = 7; } }
+---
+var a = new int[1]; int r; { using var d = new D8(a); a[0] = 3; r = a[0]; } r = r * 10 + a[0];
+---
+r
+=== dispose: a foreach's variable isn't the using's
+public sealed class D8 : IDisposable { readonly int[] _a; public D8(int[] a) { Spec.Requires(a.Length == 1); Spec.Ensures(_a == a); _a = a; } public void Dispose() { Spec.Requires(_a.Length == 1); Spec.Ensures(_a[0] == 7); _a[0] = 7; } }
+---
+var a = new int[1]; for (int i = 0; i < 1; i++) { using var d = new D8(a); a[0] = 3; } int r = a[0];
+---
+r
+=== async: an operand before an await
+static async Task<int> One(int[] a) { Spec.Requires(a.Length == 1); Spec.Ensures(Spec.Result<int>() == 1 && a[0] == 5); a[0] = 5; await Task.Yield(); a[0] = 5; return 1; } static async Task<int> Id(int x) { Spec.Ensures(Spec.Result<int>() == x); await Task.Yield(); return x; }
+---
+int x = 1; int r = x + await Id(x = 5);
+---
+r
+=== async: a cell read before an await that writes it
+static async Task<int> One(int[] a) { Spec.Requires(a.Length == 1); Spec.Ensures(Spec.Result<int>() == 1 && a[0] == 5); a[0] = 5; await Task.Yield(); a[0] = 5; return 1; } static async Task<int> Id(int x) { Spec.Ensures(Spec.Result<int>() == x); await Task.Yield(); return x; }
+---
+var a = new int[1]; int r = a[0] + await One(a);
+---
+r
+=== async: a cell read after an await that writes it
+static async Task<int> One(int[] a) { Spec.Requires(a.Length == 1); Spec.Ensures(Spec.Result<int>() == 1 && a[0] == 5); a[0] = 5; await Task.Yield(); a[0] = 5; return 1; } static async Task<int> Id(int x) { Spec.Ensures(Spec.Result<int>() == x); await Task.Yield(); return x; }
+---
+var a = new int[1]; int r = await One(a) + a[0];
+---
+r
+=== async: an index before an await
+static async Task<int> One(int[] a) { Spec.Requires(a.Length == 1); Spec.Ensures(Spec.Result<int>() == 1 && a[0] == 5); a[0] = 5; await Task.Yield(); a[0] = 5; return 1; } static async Task<int> Id(int x) { Spec.Ensures(Spec.Result<int>() == x); await Task.Yield(); return x; }
+---
+var a = new int[2]; int i = 0; a[i] = await Id(i = 1); int r = a[0];
+---
+r
+=== async: a compound assignment over an await
+static async Task<int> One(int[] a) { Spec.Requires(a.Length == 1); Spec.Ensures(Spec.Result<int>() == 1 && a[0] == 5); a[0] = 5; await Task.Yield(); a[0] = 5; return 1; } static async Task<int> Id(int x) { Spec.Ensures(Spec.Result<int>() == x); await Task.Yield(); return x; }
+---
+int x = 1; x += await Id(x = 5);
+---
+x
+=== async: a compound assignment of a cell over an await
+static async Task<int> One(int[] a) { Spec.Requires(a.Length == 1); Spec.Ensures(Spec.Result<int>() == 1 && a[0] == 5); a[0] = 5; await Task.Yield(); a[0] = 5; return 1; } static async Task<int> Id(int x) { Spec.Ensures(Spec.Result<int>() == x); await Task.Yield(); return x; }
+---
+var a = new int[1]; a[0] += await One(a);
+---
+a[0]
+=== async: an argument before an await
+static async Task<int> One(int[] a) { Spec.Requires(a.Length == 1); Spec.Ensures(Spec.Result<int>() == 1 && a[0] == 5); a[0] = 5; await Task.Yield(); a[0] = 5; return 1; } static async Task<int> Id(int x) { Spec.Ensures(Spec.Result<int>() == x); await Task.Yield(); return x; } static int F8(int p, int q) { Spec.Requires(0 <= p && p < 9 && 0 <= q && q < 9); Spec.Ensures(Spec.Result<int>() == 10 * p + q); return 10 * p + q; }
+---
+int x = 1; int r = F8(x, await Id(x = 5));
+---
+r
+=== async: a receiver before an await
+static async Task<int> One(int[] a) { Spec.Requires(a.Length == 1); Spec.Ensures(Spec.Result<int>() == 1 && a[0] == 5); a[0] = 5; await Task.Yield(); a[0] = 5; return 1; } static async Task<int> Id(int x) { Spec.Ensures(Spec.Result<int>() == x); await Task.Yield(); return x; } public class O8 { public int F; public int G(int q) { Spec.Ensures(Spec.Result<int>() == F); return F; } }
+---
+var o = new O8(); var p = new O8(); p.F = 4; int r = o.G(await Id((o = p).F));
+---
+r
+=== async: a struct's member before an await
+static async Task<int> One(int[] a) { Spec.Requires(a.Length == 1); Spec.Ensures(Spec.Result<int>() == 1 && a[0] == 5); a[0] = 5; await Task.Yield(); a[0] = 5; return 1; } static async Task<int> Id(int x) { Spec.Ensures(Spec.Result<int>() == x); await Task.Yield(); return x; } public struct S8 { public int N; }
+---
+var s = new S8(); int r = s.N + await Id(s.N = 4);
+---
+r
+=== async: a task started before a write
+static async Task<int> One(int[] a) { Spec.Requires(a.Length == 1); Spec.Ensures(Spec.Result<int>() == 1 && a[0] == 5); a[0] = 5; await Task.Yield(); a[0] = 5; return 1; } static async Task<int> Id(int x) { Spec.Ensures(Spec.Result<int>() == x); await Task.Yield(); return x; }
+---
+int x = 1; var t = Id(x); x = 5; int r = await t;
+---
+r
+=== async: a started task's write seen before it is awaited
+static async Task<int> One(int[] a) { Spec.Requires(a.Length == 1); Spec.Ensures(Spec.Result<int>() == 1 && a[0] == 5); a[0] = 5; await Task.Yield(); a[0] = 5; return 1; } static async Task<int> Id(int x) { Spec.Ensures(Spec.Result<int>() == x); await Task.Yield(); return x; }
+---
+var a = new int[1]; var t = One(a); int r = a[0]; await t;
+---
+r
+=== async: an order of two awaits
+static async Task<int> One(int[] a) { Spec.Requires(a.Length == 1); Spec.Ensures(Spec.Result<int>() == 1 && a[0] == 5); a[0] = 5; await Task.Yield(); a[0] = 5; return 1; } static async Task<int> Id(int x) { Spec.Ensures(Spec.Result<int>() == x); await Task.Yield(); return x; }
+---
+int x = 1; int r = await Id(x) * 10 + await Id(x = 2) + x;
+---
+r
+=== iterator: run when enumerated
+static IEnumerable<int> It(int[] a) { a[0] = 5; yield return 1; }
+---
+var a = new int[1]; var q = It(a); int r = a[0];
+---
+r
+=== iterator: its writes seen
+static IEnumerable<int> It(int[] a) { a[0] = 5; yield return 1; }
+---
+var a = new int[1]; foreach (var x in It(a)) { } int r = a[0];
+---
+r
+=== iterator: lazily between its steps
+static IEnumerable<int> It(int[] a) { yield return a[0]; yield return a[0]; }
+---
+var a = new int[1]; int r = 0; foreach (var x in It(a)) { r = x; a[0] = 3; }
+---
+r
+=== query: run when enumerated
+
+---
+int k = 1; var a = new int[] { 1, 2 }; var q = a.Select(x => x + k); k = 5; int r = q.First();
+---
+r
+=== query: its source as it is then
+
+---
+var a = new int[] { 1, 2 }; var q = a.Where(x => x > 1); a[0] = 7; int r = q.First();
+---
+r
+=== place: a cell counted, its index counted
+
+---
+var a = new int[2]; int i = 0; a[i++]++; int r = a[0] * 10 + a[1];
+---
+r
+=== place: a compound assignment's index counted
+
+---
+var a = new int[2]; int i = 0; a[i++] += i; int r = a[0];
+---
+r
+=== place: a cell of two dimensions
+
+---
+var a = new int[2, 2]; int i = 0; a[i, i] = (i = 1); int r = a[0, 0];
+---
+r
+=== place: a cell of two dimensions by reference
+static void Pr2(ref int p) { Spec.Requires(p < 99); Spec.Ensures(p == Spec.Old(p) + 1); p = p + 1; } static int Pg(ref int p, int q) { Spec.Requires(p < 9 && q < 9 && p >= 0 && q >= 0); Spec.Ensures(p == q && Spec.Result<int>() == Spec.Old(p)); int o = p; p = q; return o; }
+---
+var a = new int[2, 2]; int i = 0; int k = Pg(ref a[i, 1], i = 1); int r = a[0, 1];
+---
+r
+=== place: two cells of two dimensions
+static void Pr2(ref int p) { Spec.Requires(p < 99); Spec.Ensures(p == Spec.Old(p) + 1); p = p + 1; } static int Pg(ref int p, int q) { Spec.Requires(p < 9 && q < 9 && p >= 0 && q >= 0); Spec.Ensures(p == q && Spec.Result<int>() == Spec.Old(p)); int o = p; p = q; return o; } static void Pd(ref int p, ref int q) { Spec.Ensures(p == 1 && q == 2); p = 1; q = 2; }
+---
+var a = new int[2, 2]; int i = 1; Pd(ref a[1, 1], ref a[i, i]); int r = a[1, 1];
+---
+r
+=== place: a jagged array's row changed
+static void Pr2(ref int p) { Spec.Requires(p < 99); Spec.Ensures(p == Spec.Old(p) + 1); p = p + 1; } static int Pg(ref int p, int q) { Spec.Requires(p < 9 && q < 9 && p >= 0 && q >= 0); Spec.Ensures(p == q && Spec.Result<int>() == Spec.Old(p)); int o = p; p = q; return o; }
+---
+var a = new int[][] { new int[1], new int[1] }; var k = a[0]; int o = Pg(ref a[0][0], (a[0] = a[1]).Length); int r = k[0];
+---
+r
+=== place: a struct's struct in a cell
+public struct I9 { public int M; public void Up(int q) { Spec.Requires(q < 9 && q >= 0); Spec.Ensures(M == q); M = q; } } public struct S9 { public I9 In; public int N; public int Rd(int q) { Spec.Ensures(Spec.Result<int>() == N); return N; } } public class H9 { public S9 S; public int F; }
+---
+var a = new S9[2]; int i = 0; a[i].In.Up(i = 1); int r = a[0].In.M;
+---
+r
+=== place: a struct's struct in a field
+public struct I9 { public int M; public void Up(int q) { Spec.Requires(q < 9 && q >= 0); Spec.Ensures(M == q); M = q; } } public struct S9 { public I9 In; public int N; public int Rd(int q) { Spec.Ensures(Spec.Result<int>() == N); return N; } } public class H9 { public S9 S; public int F; }
+---
+var h = new H9(); var k = h; h.F = 3; int q = k.S.Rd((h = new H9()).F); int r = q + 1;
+---
+r
+=== place: a struct's struct in a local
+public struct I9 { public int M; public void Up(int q) { Spec.Requires(q < 9 && q >= 0); Spec.Ensures(M == q); M = q; } } public struct S9 { public I9 In; public int N; public int Rd(int q) { Spec.Ensures(Spec.Result<int>() == N); return N; } } public class H9 { public S9 S; public int F; }
+---
+var s = new S9(); s.In.Up(s.In.M + 3); int r = s.In.M;
+---
+r
+=== place: a struct's field through a class's field
+public struct I9 { public int M; public void Up(int q) { Spec.Requires(q < 9 && q >= 0); Spec.Ensures(M == q); M = q; } } public struct S9 { public I9 In; public int N; public int Rd(int q) { Spec.Ensures(Spec.Result<int>() == N); return N; } } public class H9 { public S9 S; public int F; }
+---
+var h = new H9(); int r = h.S.Rd((h.S = new S9 { N = 4 }).N);
+---
+r
+=== place: an extension's this by reference
+public static int Pull(ref int p, int q) { Spec.Requires(q < 9 && q >= 0); Spec.Ensures(p == q && Spec.Result<int>() == Spec.Old(p)); int o = p; p = q; return o; }
+---
+int x = 1; int r = Pull(ref x, x = 3);
+---
+r
+=== place: in a loop
+static void Pr2(ref int p) { Spec.Requires(p < 99); Spec.Ensures(p == Spec.Old(p) + 1); p = p + 1; } static int Pg(ref int p, int q) { Spec.Requires(p < 9 && q < 9 && p >= 0 && q >= 0); Spec.Ensures(p == q && Spec.Result<int>() == Spec.Old(p)); int o = p; p = q; return o; }
+---
+var a = new int[3]; int i = 0; while (i < 3) { Spec.Invariant(0 <= i && i <= 3); int o = Pg(ref a[i], 0); i = i + 1; } int r = i;
+---
+r
+=== place: a ref local of a cell in a loop
+
+---
+var a = new int[2]; for (int i = 0; i < 2; i++) { ref int c = ref a[i]; c = 5; } int r = a[1];
+---
+r
+=== place: a parameter by reference passed on
+static void Pr2(ref int p) { Spec.Requires(p < 99); Spec.Ensures(p == Spec.Old(p) + 1); p = p + 1; } static int Pg(ref int p, int q) { Spec.Requires(p < 9 && q < 9 && p >= 0 && q >= 0); Spec.Ensures(p == q && Spec.Result<int>() == Spec.Old(p)); int o = p; p = q; return o; } static int Th(ref int p) { Spec.Requires(p == 1); Spec.Ensures(p == 4); return Pg(ref p, 4); }
+---
+int x = 1; int r = Th(ref x); r = x;
+---
+r
+=== place: a nested call's
+static void Pr2(ref int p) { Spec.Requires(p < 99); Spec.Ensures(p == Spec.Old(p) + 1); p = p + 1; } static int Pg(ref int p, int q) { Spec.Requires(p < 9 && q < 9 && p >= 0 && q >= 0); Spec.Ensures(p == q && Spec.Result<int>() == Spec.Old(p)); int o = p; p = q; return o; }
+---
+int x = 1; int r = Pg(ref x, Pg(ref x, 5));
+---
+r
+=== place: a nested call's write
+static void Pr2(ref int p) { Spec.Requires(p < 99); Spec.Ensures(p == Spec.Old(p) + 1); p = p + 1; } static int Pg(ref int p, int q) { Spec.Requires(p < 9 && q < 9 && p >= 0 && q >= 0); Spec.Ensures(p == q && Spec.Result<int>() == Spec.Old(p)); int o = p; p = q; return o; }
+---
+int x = 1; int r = Pg(ref x, Pg(ref x, 5)); r = x;
+---
+r
+=== place: a conditional reference
+static void Pr2(ref int p) { Spec.Requires(p < 99); Spec.Ensures(p == Spec.Old(p) + 1); p = p + 1; } static int Pg(ref int p, int q) { Spec.Requires(p < 9 && q < 9 && p >= 0 && q >= 0); Spec.Ensures(p == q && Spec.Result<int>() == Spec.Old(p)); int o = p; p = q; return o; }
+---
+int x = 1; int y = 2; bool b = true; Pr2(ref (b ? ref x : ref y)); int r = x;
+---
+r
+=== place: a conditional reference's condition written
+static void Pr2(ref int p) { Spec.Requires(p < 99); Spec.Ensures(p == Spec.Old(p) + 1); p = p + 1; } static int Pg(ref int p, int q) { Spec.Requires(p < 9 && q < 9 && p >= 0 && q >= 0); Spec.Ensures(p == q && Spec.Result<int>() == Spec.Old(p)); int o = p; p = q; return o; }
+---
+int x = 1; int y = 2; bool b = true; (b ? ref x : ref y) = (b = false) ? 7 : 8; int r = x;
+---
+r
+=== operands: a field in a loop's condition
+
+---
+int i = 0; int n = 0; while (i < (i = i + 1) && n < 3) { Spec.Invariant(0 <= n && n <= 3 && i < 9 && i >= 0 && i == n); n = n + 1; } int r = n;
+---
+r
+=== operands: a nested assignment's
+
+---
+int x = 1; int y; int r = x + (y = x + (x = 3)) + x;
+---
+r
+=== operands: a lambda in the expression
+
+---
+int x = 1; Func<int> f = () => x; int r = x + f() + (x = 5) + f();
+---
+r
+=== operands: a coalesce's
+
+---
+int? n = null; int x = 1; int r = x + (n ?? (x = 4)) + x;
+---
+r
+=== operands: a conditional and's right
+
+---
+int x = 1; bool b = x == 1 && (x = 2) == 2 && x == 2; bool r = b;
+---
+r
+=== operands: a null-conditional's receiver
+public class O9 { public int F; public int G(int q) { Spec.Ensures(Spec.Result<int>() == F); return F; } }
+---
+O9? o = new O9(); var p = new O9(); p.F = 4; int? q = o?.G((o = p).F); int r = q ?? 9;
+---
+r
+=== operands: a string's concatenation
+
+---
+string s = "a"; string q = s + s.Length + (s = "bb"); bool r = q == "a1bb";
+---
+r
+=== async: a place before an await
+static async Task<int> Id(int x) { Spec.Ensures(Spec.Result<int>() == x); await Task.Yield(); return x; } public class O9 { public int F; }
+---
+var o = new O9(); var k = o; o.F = await Id((o = new O9()).F + 4); int r = k.F;
+---
+r
+=== async: a compound place before an await
+static async Task<int> Id(int x) { Spec.Ensures(Spec.Result<int>() == x); await Task.Yield(); return x; } public class O9 { public int F; }
+---
+var o = new O9(); o.F = 1; o.F += await Id(o.F = 5);
+---
+o.F
+=== loop: a tuple's cells written in it
+
+---
+var a = new int[2]; for (int i = 0; i < 2; i++) { (a[0], a[1]) = (4, 5); }
+---
+a[1]
+=== loop: a ref local bound before it, written in it
+
+---
+var a = new int[2]; ref int c = ref a[1]; for (int i = 0; i < 2; i++) { c = 5; }
+---
+a[1]
+=== loop: a cell given by reference in it
+static void Lent(ref int p) { p = 5; }
+---
+var a = new int[2]; for (int i = 0; i < 2; i++) { Lent(ref a[i]); }
+---
+a[1]
+=== loop: a struct's method on a cell in it
+public struct S1 { public int N; public void W() { N = 7; } }
+---
+var a = new S1[2]; for (int i = 0; i < 2; i++) { a[i].W(); }
+---
+a[1].N
+=== loop: a library's out to a cell in it
+
+---
+var a = new int[2]; for (int i = 0; i < 2; i++) { bool ok = int.TryParse("7", out a[i]); }
+---
+a[1]
+=== loop: a span's cell written in it
+
+---
+var a = new int[2]; var p = new Span<int>(a); for (int i = 0; i < 2; i++) { p[i] = 5; }
+---
+a[1]
+=== small: a byte shifted out
+
+---
+byte b = 200; b <<= 1; int r = b;
+---
+r
+=== small: a byte shifted out, unchecked
+
+---
+byte b = 200; unchecked { b <<= 1; }
+---
+(int)b
+=== small: an sbyte divided by minus one, unchecked
+
+---
+sbyte b = -128; unchecked { b /= -1; }
+---
+(int)b
+=== small: an sbyte divided by minus one
+
+---
+sbyte b = -128; b /= -1; int r = b;
+---
+r
+=== small: an sbyte's remainder by minus one
+
+---
+sbyte b = -128; b %= -1;
+---
+(int)b
+=== small: a short's logical shift, unchecked
+
+---
+short b = -1; unchecked { b >>>= 1; }
+---
+(int)b
+=== small: an sbyte's logical shift
+
+---
+sbyte b = -1; b >>>= 1; int r = b;
+---
+r
+=== small: a cell shifted out
+
+---
+var a = new byte[1]; a[0] = 200; a[0] <<= 1; int r = a[0];
+---
+r
+=== small: a char divided
+
+---
+char k = 'd'; k /= (char)7;
+---
+(int)k
+=== small: a compound sum, unchecked
+
+---
+byte b = 200; unchecked { b += 100; }
+---
+(int)b
+=== small: a shift by an unknown count
+static int N() { Spec.Ensures(Spec.Result<int>() == 9); return 9; }
+---
+byte b = 1; unchecked { b <<= N(); }
+---
+(int)b
+=== small: a shift's count is an int's
+
+---
+byte b = 1; unchecked { b <<= 8; }
+---
+(int)b
+=== caught: a conversion
+
+---
+int n = 300; int r = 0; try { byte b = checked((byte)n); r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== caught: a conversion of a long
+
+---
+long n = 5000000000; int r = 0; try { int b = checked((int)n); r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== caught: a conversion to unsigned
+
+---
+int n = -1; int r = 0; try { uint b = checked((uint)n); r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== caught: a conversion in a call
+static int I(int x) { return x; }
+---
+int n = 300; int r = 0; try { int b = I(checked((byte)n)); r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== caught: a conversion in a condition
+
+---
+int n = 300; int r = 0; try { if (checked((byte)n) > 0) { } r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== caught: a compound sum
+
+---
+byte b = 200; int r = 0; try { checked { b += 100; } r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== caught: a compound quotient
+
+---
+sbyte b = -128; int r = 0; try { checked { b /= -1; } r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== caught: a compound shift
+
+---
+byte b = 200; int r = 0; try { checked { b <<= 1; } r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== caught: an increment
+
+---
+byte b = 255; int r = 0; try { checked { b++; } r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== caught: a negation
+
+---
+int n = int.MinValue; int r = 0; try { n = checked(-n); r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== caught: an enum's
+public enum E8 : byte { A, B }
+---
+int n = 256; int r = 0; try { var e = checked((E8)n); r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== caught: a double's
+
+---
+double n = 1e10; int r = 0; try { int b = checked((int)n); r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== caught: a decimal's
+
+---
+decimal n = 10000000000m; int r = 0; try { int b = (int)n; r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== caught: a nullable's
+
+---
+int? n = 300; int r = 0; try { byte? b = checked((byte?)n); r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== caught: a loop's element
+
+---
+var a = new int[1]; a[0] = 300; int r = 0; try { checked { foreach (byte b in a) { } } r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== caught: a conversion's finally
+
+---
+int n = 300; int r = 0; try { try { byte b = checked((byte)n); } finally { r = r + 1; } } catch (OverflowException) { r = r + 10; }
+---
+r
+=== caught: a divided by minus one
+
+---
+int n = int.MinValue; int m = -1; int r = 0; try { n = n / m; r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== caught: Math.Abs
+
+---
+int n = int.MinValue; int r = 0; try { n = Math.Abs(n); r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== thrown by a callee: a conversion
+static int M(int n) { return checked((byte)n); }
+---
+int r = 0; try { int b = M(300); r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== thrown by a callee: a compound sum
+static int M(int n) { byte b = 200; checked { b += 100; } return b; }
+---
+int r = 0; try { int b = M(3); r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== thrown by a callee: a compound quotient
+static int M(int n) { sbyte b = -128; checked { b /= -1; } return b; }
+---
+int r = 0; try { int b = M(3); r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== thrown by a callee: an increment
+static int M(int n) { checked { n++; } return n; }
+---
+int r = 0; try { int b = M(int.MaxValue); r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== thrown by a callee: a negation
+static int M(int n) { return checked(-n); }
+---
+int r = 0; try { int b = M(int.MinValue); r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== thrown by a callee: an int's quotient
+static int M(int n) { int k = -1; return n / k; }
+---
+int r = 0; try { int b = M(int.MinValue); r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== thrown by a callee: Math.Abs
+static int M(int n) { return Math.Abs(n); }
+---
+int r = 0; try { int b = M(int.MinValue); r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== thrown by a callee: a double's conversion
+static int M(double n) { return checked((int)n); }
+---
+int r = 0; try { int b = M(1e10); r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== thrown by a callee: a decimal's sum
+static decimal M(decimal n) { return n + 1m; }
+---
+int r = 0; try { var b = M(decimal.MaxValue); r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== thrown by a callee: an expression body
+static int M(int n) => checked((byte)n);
+---
+int r = 0; try { int b = M(300); r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== thrown by a callee: a lambda
+
+---
+Func<int, int> f = n => checked((byte)n); int r = 0; try { int b = f(300); r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== thrown by a callee: a local function
+
+---
+int f(int n) { return checked((byte)n); } int r = 0; try { int b = f(300); r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== thrown by a callee: a property
+public class O9 { public int N; public int P { get { return checked((byte)N); } } }
+---
+var o = new O9(); o.N = 300; int r = 0; try { int b = o.P; r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== thrown by a callee: a constructor
+public class O9 { public int N; public O9(int n) { N = checked((byte)n); } }
+---
+int r = 0; try { var o = new O9(300); r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== thrown by a callee: an operator
+public struct O9 { public int N; public static O9 operator +(O9 a, int b) { return new O9 { N = checked(a.N + b) }; } }
+---
+var o = new O9(); o.N = int.MaxValue; int r = 0; try { o = o + 1; r = 1; } catch (OverflowException) { r = 2; }
+---
+r
+=== throws: a constructor
+public class O9 { public int N; public O9(int n) { if (n > 5) throw new InvalidOperationException(); N = n; } }
+---
+int r = 0; try { var o = new O9(9); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: a constructor's write before it
+public class C9 { public int F; } public class O9 { public int N; public O9(C9 c) { c.F = 7; throw new InvalidOperationException(); } }
+---
+var c = new C9(); try { var o = new O9(c); } catch (Exception) { }
+---
+c.F
+=== throws: a base's constructor
+public class B9 { public B9(int n) { if (n > 5) throw new InvalidOperationException(); } } public class O9 : B9 { public O9(int n) : base(n) { } }
+---
+int r = 0; try { var o = new O9(9); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: a struct's constructor
+public struct O9 { public int N; public O9(int n) { if (n > 5) throw new InvalidOperationException(); N = n; } }
+---
+int r = 0; try { var o = new O9(9); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: a record's constructor
+public record O9 { public int N; public O9(int n) { if (n > 5) throw new InvalidOperationException(); N = n; } }
+---
+int r = 0; try { var o = new O9(9); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: a field's initializer
+public class O9 { static int Z() { throw new InvalidOperationException(); } public int N = Z(); }
+---
+int r = 0; try { var o = new O9(); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: an exception's constructor
+public class E9 : Exception { public E9(int n) { if (n > 5) throw new ArgumentException(); } }
+---
+int r = 0; try { throw new E9(9); } catch (E9) { r = 1; } catch (ArgumentException) { r = 2; }
+---
+r
+=== throws: an exception's constructor writes
+public class C9 { public int F; } public class E9 : Exception { public E9(C9 c) { c.F = 7; } }
+---
+var c = new C9(); try { throw new E9(c); } catch (E9) { }
+---
+c.F
+=== throws: a property's setter
+public class O9 { int n; public int P { get { return n; } set { if (value > 5) throw new InvalidOperationException(); n = value; } } }
+---
+var o = new O9(); int r = 0; try { o.P = 9; r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: an indexer
+public class O9 { public int this[int i] { get { if (i > 5) throw new InvalidOperationException(); return i; } } }
+---
+var o = new O9(); int r = 0; try { int k = o[9]; r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: an object's initializer
+public class O9 { int n; public int P { get { return n; } set { if (value > 5) throw new InvalidOperationException(); n = value; } } }
+---
+int r = 0; try { var o = new O9 { P = 9 }; r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: a virtual method
+public class O9 { public virtual int M() { return 1; } } public class P9 : O9 { public override int M() { throw new InvalidOperationException(); } }
+---
+O9 o = new P9(); int r = 0; try { int k = o.M(); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: an interface's method
+public interface I9 { int M(); } public class P9 : I9 { public int M() { throw new InvalidOperationException(); } }
+---
+I9 o = new P9(); int r = 0; try { int k = o.M(); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: a Dispose
+public class O9 : IDisposable { public void Dispose() { throw new InvalidOperationException(); } }
+---
+int r = 0; try { using (var o = new O9()) { } r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: an operator
+public class O9 { public static O9 operator +(O9 a, O9 b) { throw new InvalidOperationException(); } }
+---
+var o = new O9(); int r = 0; try { var p = o + o; r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: a conversion
+public class O9 { public static implicit operator int(O9 a) { throw new InvalidOperationException(); } }
+---
+var o = new O9(); int r = 0; try { int k = o; r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: an iterator
+static IEnumerable<int> It() { yield return 1; throw new InvalidOperationException(); }
+---
+int r = 0; try { foreach (var x in It()) { } r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== async: throws
+static async Task M() { await Task.Yield(); throw new InvalidOperationException(); }
+---
+int r = 0; try { await M(); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== async: throws, awaited later
+static async Task M() { await Task.Yield(); throw new InvalidOperationException(); }
+---
+var t = M(); int r = 0; try { await t; r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== async: throws, one of several
+static async Task M() { await Task.Yield(); throw new InvalidOperationException(); }
+---
+int r = 0; try { await Task.WhenAll(M(), M()); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: a lambda
+
+---
+Action f = () => { throw new InvalidOperationException(); }; int r = 0; try { f(); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: a lambda handed to a library
+
+---
+var l = new List<int> { 1 }; int r = 0; try { l.ForEach(e => { throw new InvalidOperationException(); }); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: a query
+
+---
+var l = new List<int> { 1 }; int r = 0; try { var q = l.Select(e => e > 0 ? throw new InvalidOperationException() : e).ToList(); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: a predicate
+static bool Is(int e) { throw new InvalidOperationException(); }
+---
+var l = new List<int> { 1 }; int r = 0; try { bool q = l.Any(e => Is(e)); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: First of none
+
+---
+var l = new List<int>(); int r = 0; try { int q = l.First(e => e > 5); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: int.Parse
+
+---
+int r = 0; try { int q = int.Parse("x"); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: a library's constructor
+
+---
+int r = 0; try { var q = new Uri("x"); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: a static initializer
+public static class Z9 { public static int N = Q(); static int Q() { throw new InvalidOperationException(); } }
+---
+int r = 0; try { int q = Z9.N; r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: Equals
+public class O9 { public override bool Equals(object? o) { throw new InvalidOperationException(); } public override int GetHashCode() { return 1; } }
+---
+var l = new List<O9> { new O9() }; int r = 0; try { bool q = l.Contains(new O9()); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: ToString
+public class O9 { public override string ToString() { throw new InvalidOperationException(); } }
+---
+var o = new O9(); int r = 0; try { string q = $"{o}"; r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: a switch of no arm
+
+---
+int n = 3; int r = 0; try { int q = n switch { 1 => 1, 2 => 2 }; r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: a deconstruction
+public class O9 { public void Deconstruct(out int a, out int b) { a = 1; b = 2; throw new InvalidOperationException(); } }
+---
+var o = new O9(); int r = 0; try { var (a, b) = o; r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: a TimeSpan's sum
+
+---
+int r = 0; try { var q = TimeSpan.MaxValue + TimeSpan.FromSeconds(1); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: a pure sum of decimals
+static decimal P9(decimal n) => n + 1m; static decimal Q9(decimal n) => P9(n);
+---
+int r = 0; try { var q = Q9(decimal.MaxValue); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: a monitor's exit in a lock
+static void M(object l) { lock (l) { throw new InvalidOperationException(); } }
+---
+int r = 0; try { M(new object()); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws in a query: a partial function
+static int P9(int e) => e > 0 ? throw new InvalidOperationException() : e; 
+---
+var l = new List<int> { 1 }; int r = 0; try { bool q = l.Any(e => P9(e) > 0); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws in a query: a partial selector
+static int P9(int e) => e > 0 ? throw new InvalidOperationException() : e; 
+---
+var l = new List<int> { 1 }; int r = 0; try { var q = l.Select(e => P9(e)).ToList(); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws in a query: a method group
+static int P9(int e) => e > 0 ? throw new InvalidOperationException() : e; 
+---
+var l = new List<int> { 1 }; int r = 0; try { var q = l.Select(P9).ToList(); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws in a query: a quotient
+
+---
+var l = new List<int> { 1 }; int r = 0; try { int q = l.Sum(e => 10 / (e - 1)); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws in a query: a checked sum
+
+---
+var l = new List<int> { 1 }; int r = 0; try { var q = l.Select(e => checked(e + int.MaxValue)).ToList(); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws in a query: checked Sum
+
+---
+var l = new List<int> { int.MaxValue, 1 }; int r = 0; try { int q = l.Sum(); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws in a query: a decimal's sum
+
+---
+var l = new List<decimal> { decimal.MaxValue }; int r = 0; try { var q = l.Select(e => e + 1m).ToList(); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws in a query: decimals summed
+
+---
+var l = new List<decimal> { decimal.MaxValue, 1m }; int r = 0; try { var q = l.Sum(); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws in a query: a comparison
+
+---
+var l = new List<int> { 2, 1 }; int r = 0; try { l.Sort((a, b) => a > 0 ? throw new InvalidOperationException() : 0); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws in a query: a key
+static int P9(int e) => e > 0 ? throw new InvalidOperationException() : e; 
+---
+var l = new List<int> { 1, 2 }; int r = 0; try { var q = l.OrderBy(e => P9(e)).ToList(); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws in a query: later
+
+---
+var l = new List<int> { 1 }; var q = l.Select(e => e > 0 ? throw new InvalidOperationException() : e); int r = 0; try { int n = q.Count(); foreach (var x in q) { } r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws in a query: a delegate given
+static int G9(List<int> l, Func<int, bool> f) { return l.Count(f); }
+---
+var l = new List<int> { 1 }; int r = 0; try { int q = G9(l, e => e > 0 ? throw new InvalidOperationException() : true); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws in a query: Single of two
+
+---
+var l = new List<int> { 1, 2 }; int r = 0; try { int q = l.Single(); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: a DateTime's constructor
+
+---
+int r = 0; try { var q = new DateTime(2000, 13, 1); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: a list's constructor
+
+---
+int r = 0; try { var q = new List<int>(-1); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: a string's constructor
+
+---
+int r = 0; try { var q = new string('a', -1); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: an array's size
+
+---
+int n = -1; int r = 0; try { var q = new int[n]; r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: a dictionary's Add twice
+
+---
+var d = new Dictionary<int, int>(); d[1] = 1; int r = 0; try { d.Add(1, 1); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: a cast
+
+---
+object o = new List<int>(); int r = 0; try { var q = (string)o; r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: an unboxing
+
+---
+object o = 1L; int r = 0; try { int q = (int)o; r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: a covariant array's store
+
+---
+object[] a = new string[1]; int r = 0; try { a[0] = new List<int>(); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: a nullable's Value
+
+---
+int? n = null; int r = 0; try { int q = n.Value; r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: Dispose, by an interface
+public class O9 : IDisposable { public void Dispose() { throw new InvalidOperationException(); } }
+---
+IDisposable o = new O9(); int r = 0; try { o.Dispose(); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws: a finally's write kept
+static void M() { throw new InvalidOperationException(); }
+---
+int r = 0; try { try { M(); } finally { r = 5; } } catch (Exception) { }
+---
+r
+=== throws: a filter
+static void M() { throw new InvalidOperationException(); }
+---
+int r = 0; try { M(); r = 1; } catch (Exception) when (r == 0) { r = 2; }
+---
+r
+=== throws: writes before a throw
+public class C9 { public int F; public void M() { F = 7; throw new InvalidOperationException(); } }
+---
+var c = new C9(); try { c.M(); } catch (Exception) { }
+---
+c.F
+=== throws: a ref written before a throw
+static void M(ref int p) { p = 7; throw new InvalidOperationException(); }
+---
+int r = 0; try { M(ref r); } catch (Exception) { }
+---
+r
+=== throws: a struct's this before a throw
+public struct S9 { public int F; public void M() { F = 7; throw new InvalidOperationException(); } }
+---
+var s = new S9(); try { s.M(); } catch (Exception) { }
+---
+s.F
+=== throws: a cell by ref before a throw
+static void M(ref int p) { p = 7; throw new InvalidOperationException(); }
+---
+var a = new int[1]; try { M(ref a[0]); } catch (Exception) { }
+---
+a[0]
+=== throws: a local kept through one
+static void M() { throw new InvalidOperationException(); }
+---
+int r = 3; try { r = 4; M(); r = 5; } catch (Exception) { }
+---
+r
+=== async: throws after a write
+public class C9 { public int F; public async Task M() { F = 7; await Task.Yield(); throw new InvalidOperationException(); } }
+---
+var c = new C9(); try { await c.M(); } catch (Exception) { }
+---
+c.F
+=== throws, deeper: a member's member
+static int A(int n) { if (n > 5) throw new InvalidOperationException(); return n; } static int B(int n) { return A(n) + 1; } static int D(int n) { int k = B(n); return k; }
+---
+int r = 0; try { int q = D(9); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws, deeper: two that call each other
+static int A(int n) { if (n <= 0) throw new InvalidOperationException(); return B(n); } static int B(int n) { return A(n - 1); }
+---
+int r = 0; try { int q = A(3); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws, deeper: a base's initializer
+public class B9 { static int Z() { throw new InvalidOperationException(); } int f = Z(); } public class O9 : B9 { public int N; public O9(int n) { N = n; } }
+---
+int r = 0; try { var o = new O9(9); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws, deeper: a base with no constructor of its own
+public class A9 { public A9() { throw new InvalidOperationException(); } } public class B9 : A9 { } public class O9 : B9 { public O9(int n) { } }
+---
+int r = 0; try { var o = new O9(9); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws, deeper: a constructor's this
+public class O9 { public O9() { throw new InvalidOperationException(); } public O9(int n) : this() { } }
+---
+int r = 0; try { var o = new O9(9); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws, deeper: a property written
+public class O9 { int n; public int P { get { return n; } set { throw new InvalidOperationException(); } } public O9(int k) { P = k; } }
+---
+int r = 0; try { var o = new O9(9); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws, deeper: an override of a property
+public class B9 { public virtual int P { get; set; } } public class O9 : B9 { public override int P { get { throw new InvalidOperationException(); } set { } } } static class H9 { public static int R(B9 b) { return b.P; } }
+---
+var o = new O9(); int r = 0; try { int q = H9.R(o); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws, deeper: a cell refused
+static void A(object[] a) { a[0] = new List<int>(); }
+---
+var a = new string[1]; int r = 0; try { A(a); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws, deeper: a cast
+static string A(object a) { return (string)a; }
+---
+int r = 0; try { var q = A(new List<int>()); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws, deeper: an implicit conversion
+public class O9 { public static implicit operator int(O9 o) { throw new InvalidOperationException(); } } static int A(O9 o) { return o; }
+---
+var o = new O9(); int r = 0; try { int q = A(o); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws, deeper: a comparison
+public class O9 { public static bool operator ==(O9 a, O9 b) { throw new InvalidOperationException(); } public static bool operator !=(O9 a, O9 b) { return false; } } static bool A(O9 a, O9 b) { return a == b; }
+---
+var o = new O9(); int r = 0; try { bool q = A(o, o); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws, deeper: a string made
+public class O9 { public override string ToString() { throw new InvalidOperationException(); } } static string A(O9 o) { return "a" + o; }
+---
+var o = new O9(); int r = 0; try { var q = A(o); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws, deeper: a sum of decimals
+static decimal A(decimal n) { decimal k = n; k += 1m; return k; }
+---
+int r = 0; try { var q = A(decimal.MaxValue); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws, deeper: an exception's own
+public class E9 : Exception { public E9(int n) : base(n > 5 ? throw new ArgumentException() : "") { } }
+---
+int r = 0; try { throw new E9(9); } catch (E9) { r = 1; } catch (ArgumentException) { r = 2; }
+---
+r
+=== throws, deeper: a local's array
+static int A(int n) { var a = new int[n]; return a.Length; }
+---
+int r = 0; try { int q = A(-1); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws, deeper: a nested using
+public class O9 : IDisposable { public void Dispose() { throw new InvalidOperationException(); } } static void A() { using (var o = new O9()) { } }
+---
+int r = 0; try { A(); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws, deeper: a trusted member
+[Trusted] static int T(int[] a) { return a[5]; }
+---
+int r = 0; try { int q = T(new int[1]); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws, deeper: a trusted constructor
+public class O9 { [Trusted] public O9(int[] a) { int k = a[5]; } }
+---
+int r = 0; try { var q = new O9(new int[1]); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws, deeper: a trusted member's caller
+[Trusted] static int T(int[] a) { return a[5]; } static int U(int[] a) { return T(a); }
+---
+int r = 0; try { int q = U(new int[1]); r = 1; } catch (Exception) { r = 2; }
+---
+r

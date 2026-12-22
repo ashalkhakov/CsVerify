@@ -151,10 +151,9 @@ namespace CsVerify.Verifier.Boogie
             var next = _block.Jump;
             _block.Jump = new KGoto(name + KBlock.Start(0));
             int first = _p.Blocks.Count;
-            var branched = _branched;
+            var (branched, places) = (_branched, _places);
             _graphName = name;
-            _branched = graph.Blocks.SelectMany(b => b.Operations).SelectMany(o => o.DescendantsAndSelf()).OfType<IFlowCaptureOperation>()
-                .GroupBy(c => c.Id).Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet();
+            ReadCaptures(graph);
             KBlock last = null;
             foreach (var b in graph.Blocks)
             {
@@ -196,7 +195,7 @@ namespace CsVerify.Verifier.Boogie
             _block = last;
             _cfgBlock = null;
             _graphName = "";
-            _branched = branched;
+            (_branched, _places) = (branched, places);
             _captured.Clear();
             _lvalues.Clear();
             _initializing.Clear();
@@ -625,7 +624,7 @@ namespace CsVerify.Verifier.Boogie
                     BindRef(rbl, rb.Value, rb.Syntax);
                     return;
                 case ISimpleAssignmentOperation a:
-                    Assign(a.Target, Expr(a.Value));
+                    AssignTo(a.Target, () => Expr(a.Value));
                     return;
                 default:
                 {
@@ -658,7 +657,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 case ICompoundAssignmentOperation ca:
                 {
-                    Assign(ca.Target, Application(ca));
+                    AssignTo(ca.Target, () => Application(ca));
                     return;
                 }
                 default:
@@ -675,7 +674,7 @@ namespace CsVerify.Verifier.Boogie
             switch (op)
             {
                 case IIncrementOrDecrementOperation id:
-                    Assign(id.Target, Arith(id.Kind == OperationKind.Increment ? "+" : "-", Expr(id.Target), KLit.One, id.Type, id.Syntax, id.IsChecked));
+                    AssignTo(id.Target, () => Arith(id.Kind == OperationKind.Increment ? "+" : "-", Expr(id.Target), KLit.One, id.Type, id.Syntax, id.IsChecked));
                     return;
                 default:
                 {
@@ -722,14 +721,6 @@ namespace CsVerify.Verifier.Boogie
                 // evaluate; it is this where it is read, CapturedThis)
                 case IFlowCaptureOperation ft when ft.Value is IInstanceReferenceOperation { ReferenceKind: InstanceReferenceKind.ContainingTypeInstance } && !_branched.Contains(ft.Id):
                     _captured[ft.Id] = ft.Value;
-                    return;
-                // (a collection's element captured as what an assignment writes, d[k] = c ? a : b: written by its setter
-                // there, of its receiver and index as they are then, which the value doesn't change)
-                case IFlowCaptureOperation fx when fx.Value is IPropertyReferenceOperation { Property.IsIndexer: true } ix && IsCollection(ix.Instance?.Type) &&
-                                                   ix.Syntax.Parent is AssignmentExpressionSyntax { RawKind: (int)SyntaxKind.SimpleAssignmentExpression } xa && xa.Left == ix.Syntax &&
-                                                   Steady(ix.Instance, xa.Right) && ix.Arguments.All(a => Steady(a.Value, xa.Right)):
-                    _captured[fx.Id] = fx.Value;
-                    _lvalues[fx.Id] = ix;
                     return;
                 case IFlowCaptureOperation fc:
                 {
@@ -788,6 +779,28 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>The captures the flow graph writes on more than one path: none of them stands for one expression.</summary>
         private HashSet<CaptureId> _branched = new HashSet<CaptureId>();
 
+        /// <summary>The captures of places (what an assignment writes, or a call has by reference), and whether any is read too.</summary>
+        private Dictionary<CaptureId, bool> _places = new Dictionary<CaptureId, bool>();
+
+        /// <summary>What a flow graph's captures are used as.</summary>
+        private void ReadCaptures(ControlFlowGraph graph)
+        {
+            var all = graph.Blocks.SelectMany(b => b.BranchValue == null ? b.Operations : b.Operations.Append(b.BranchValue)).SelectMany(o => o.DescendantsAndSelf()).ToList();
+            _branched = all.OfType<IFlowCaptureOperation>().GroupBy(c => c.Id).Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet();
+            _places = all.OfType<IFlowCaptureReferenceOperation>().GroupBy(r => r.Id).Where(g => g.Any(AsPlace)).ToDictionary(g => g.Key, g => !g.All(r => r.Parent is ISimpleAssignmentOperation a && a.Target == r));
+        }
+
+        private static bool AsPlace(IFlowCaptureReferenceOperation r) => r.Parent switch
+        {
+            IAssignmentOperation a => a.Target == r,
+            IIncrementOrDecrementOperation => true,
+            IArgumentOperation a => a.Parameter?.RefKind is not (null or RefKind.None),
+            IInvocationOperation call => call.Instance == r && r.Type?.IsValueType == true,
+            IMemberReferenceOperation member => member.Instance == r && r.Type?.IsValueType == true,
+            ITupleOperation tuple => tuple.Parent is IDeconstructionAssignmentOperation d && d.Target == tuple,
+            _ => false,
+        };
+
         private void FlowCapture(IFlowCaptureOperation fc)
         {
             if (_branched.Contains(fc.Id))
@@ -798,30 +811,22 @@ namespace CsVerify.Verifier.Boogie
             {
                 _captured[fc.Id] = fc.Value;
             }
-            // (a field or an auto-property captured as what an assignment writes, x.f = c ? a : b, P = P with { ... }: its
-            // object, kept)
-            if ((fc.Value is IFieldReferenceOperation { Field.IsStatic: false } || fc.Value is IPropertyReferenceOperation { Property: { IsStatic: false, IsIndexer: false } fp } && IsField(fp)) &&
-                (((IMemberReferenceOperation)fc.Value).Instance is ILocalReferenceOperation or IParameterReferenceOperation or IInstanceReferenceOperation ||
-                 // (or of fields of them, x.y.f = a ?? b, where the value writes and calls nothing: the same object after it, #130)
-                 FieldsOf(((IMemberReferenceOperation)fc.Value).Instance, 3) && fc.Value.Syntax.Parent is AssignmentExpressionSyntax asg && asg.Left == fc.Value.Syntax &&
-                 !asg.Right.DescendantNodesAndSelf().Any(n => n is InvocationExpressionSyntax or AssignmentExpressionSyntax or BaseObjectCreationExpressionSyntax or AwaitExpressionSyntax or
-                     PrefixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.PreIncrementExpression or (int)SyntaxKind.PreDecrementExpression } or PostfixUnaryExpressionSyntax)))
+            // (a place, captured as what an assignment writes or a call has by reference, x.f = c ? a : b, F(ref a[i], c ? 1 : 2):
+            // its operands' values, and the place itself where the capture is written or lent)
+            if (!_branched.Contains(fc.Id) && _places.TryGetValue(fc.Id, out bool read) &&
+                fc.Value is ILocalReferenceOperation or IParameterReferenceOperation or IInstanceReferenceOperation or IMemberReferenceOperation or IArrayElementReferenceOperation or IDiscardOperation)
             {
+                Found(fc.Value);
                 _lvalues[fc.Id] = fc.Value;
+                if (!read)
+                {
+                    return;
+                }
             }
             var value = Expr(fc.Value);
             Emit(KAssign.Of(Capture(fc.Id, fc.Value.Type), value));
             return;
         }
-
-        /// <summary>Fields (or auto-properties) of a local, a parameter or this, depth deep at most.</summary>
-        private static bool FieldsOf(IOperation op, int depth) => Unconverted(op) switch
-        {
-            ILocalReferenceOperation or IParameterReferenceOperation or IInstanceReferenceOperation => true,
-            IFieldReferenceOperation { Field.IsStatic: false } f => depth > 0 && FieldsOf(f.Instance, depth - 1),
-            IPropertyReferenceOperation { Property: { IsStatic: false, IsIndexer: false } p } pr => depth > 0 && (IsField(p) || p.ContainingType.IsAnonymousType) && FieldsOf(pr.Instance, depth - 1),
-            _ => false,
-        };
 
         /// <summary>Statement of a object creation: its forms, in order; any other as StatementOther.</summary>
         private void StatementOfObjectCreation(IOperation op)
@@ -1028,7 +1033,7 @@ namespace CsVerify.Verifier.Boogie
 
         private void TupleDeconstruction(IDeconstructionAssignmentOperation tdc, List<ILocalSymbol> tparts)
         {
-            var items = Unconverted(tdc.Value) is ITupleOperation lit && lit.Elements.Length == tparts.Count ? lit.Elements.Select(x => Expr(x)).ToList() : null;
+            var items = Unconverted(tdc.Value) is ITupleOperation lit && lit.Elements.Length == tparts.Count ? Operands(lit.Elements.ToArray()) : null;
             KExpr whole = null;
             if (items == null)
             {
@@ -1061,34 +1066,33 @@ namespace CsVerify.Verifier.Boogie
 
         private void TupleSwap(IDeconstructionAssignmentOperation gdc, ITupleOperation gt)
         {
-            var items = Unconverted(gdc.Value) is ITupleOperation lit && lit.Elements.Length == gt.Elements.Length ? lit.Elements.Select(x => Expr(x)).ToList() : null;
-            KExpr whole = null;
-            if (items == null)
-            {
-                var w = Declare("t$" + _temps++, gdc.Value.Type);
-                Emit(KAssign.Of(w, Expr(gdc.Value)));
-                whole = new KVar(w);
-            }
             var temps = new List<string>();
-            for (int k = 0; k < gt.Elements.Length; k++)
-            {
-                if (gt.Elements[k] is IDiscardOperation)
+            AssignTo(
+                gt,
+                () =>
                 {
-                    temps.Add(null);
-                    continue;
-                }
-                var t = Declare("t$" + _temps++, gt.Elements[k].Type);
-                Emit(KAssign.Of(t, items != null ? items[k] : TupleItem(whole, gdc.Value.Type, k)));
-                temps.Add(t);
-            }
-            for (int k = 0; k < gt.Elements.Length; k++)
-            {
-                if (temps[k] != null)
+                    var items = Unconverted(gdc.Value) is ITupleOperation lit && lit.Elements.Length == gt.Elements.Length ? Operands(lit.Elements.ToArray()) : null;
+                    KExpr whole = items == null ? Once(Declare("t$" + _temps++, gdc.Value.Type), Expr(gdc.Value)) : null;
+                    for (int k = 0; k < gt.Elements.Length; k++)
+                    {
+                        temps.Add(gt.Elements[k] is IDiscardOperation ? null : Declare("t$" + _temps++, gt.Elements[k].Type));
+                        if (temps[k] != null)
+                        {
+                            Emit(KAssign.Of(temps[k], items != null ? items[k] : TupleItem(whole, gdc.Value.Type, k)));
+                        }
+                    }
+                    return whole;
+                },
+                _ =>
                 {
-                    Assign(gt.Elements[k], new KVar(temps[k]));
-                }
-            }
-            return;
+                    for (int k = 0; k < gt.Elements.Length; k++)
+                    {
+                        if (temps[k] != null)
+                        {
+                            Assign(gt.Elements[k], new KVar(temps[k]));
+                        }
+                    }
+                });
         }
 
         private void DataDeconstruction(IDeconstructionAssignmentOperation dc, List<ILocalSymbol> parts)
@@ -1457,11 +1461,6 @@ namespace CsVerify.Verifier.Boogie
                 case IParameterReferenceOperation: throw new NotTranslated("an assignment to a parameter");
                 case IFlowCaptureReferenceOperation cr when _lvalues.TryGetValue(cr.Id, out var lv):
                     Assign(lv, value);
-                    return;
-                // (a target the flow graph captured before a value that branches, x = c ? a : b: the variable, or a cell of
-                // variables, itself)
-                case IFlowCaptureReferenceOperation tc when _captured.TryGetValue(tc.Id, out var tv) && SimpleTarget(tv) && !(tv is IDiscardOperation):
-                    Assign(tv, value);
                     return;
                 // (_ = e: e evaluated, and dropped)
                 case IDiscardOperation:

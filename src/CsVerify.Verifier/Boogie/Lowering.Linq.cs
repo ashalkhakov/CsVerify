@@ -1080,7 +1080,7 @@ namespace CsVerify.Verifier.Boogie
         private LSeq MadeSequence(LSeq src, IObjectCreationOperation made, IParameterSymbol p, List<(ISymbol member, IOperation value)> members, IInvocationOperation through, SyntaxNode at)
         {
             // (a library's call of scalars in a value: it may throw where the elements are made)
-            if (_inDatabase == 0 && (members.Any(m => HasQuietCalls(m.value, 0)) || through != null && HasQuietCalls(through, 0)))
+            if (_inDatabase == 0 && (members.Any(m => Throws(m.value)) || through != null && Throws(through)))
             {
                 MayThrow();
             }
@@ -1631,6 +1631,11 @@ namespace CsVerify.Verifier.Boogie
             {
                 if (PureLambda(arg) is { } lambda)
                 {
+                    // (LINQ to Objects': run on each element, where it may throw)
+                    if (_inDatabase == 0 && !InSpec(q.Syntax) && Throws(lambda.body))
+                    {
+                        MayThrow();
+                    }
                     return lambda;
                 }
             }
@@ -1732,6 +1737,7 @@ namespace CsVerify.Verifier.Boogie
                     _p.CallsDelegates = true;
                     Emit(new KHavocAll { Unless = new KOp("$nochange", d) });
                 }
+                ThrownBy(lambda, quiet);
                 var some = SomeOf(resultElem, q.Syntax);
                 if (m.Name is "Where" or "TakeWhile" or "SkipWhile")
                 {
@@ -1785,10 +1791,6 @@ namespace CsVerify.Verifier.Boogie
                     try
                     {
                         f = LambdaArg(q, 1);
-                        if (_inDatabase == 0 && HasQuietCalls(f.body, 0))
-                        {
-                            MayThrow();
-                        }
                     }
                     finally
                     {

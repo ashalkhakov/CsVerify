@@ -417,7 +417,7 @@ namespace CsVerify.Verifier.Boogie
     }
 
     /// <summary>A statement of level 2 (Checks'): those Heap rewrites (stores, allocations) are level 2's alone.</summary>
-    internal abstract class MStmt { }
+    internal abstract partial class MStmt { }
 
     /// <summary>
     /// A statement of level 3 (Heap's, what the printer reads): level 2's but the stores and allocations, and the loop
@@ -488,6 +488,7 @@ namespace CsVerify.Verifier.Boogie
         public SyntaxNode At;
         public Check Check;
         public HashSet<ISymbol> Given;
+        public string ThrowsTo;
 
         /// <summary>A kernel allocation at level 2: its constructor's arguments these, its precondition's check this.</summary>
         public static MNewObj Of(KNewObj n, MExpr[] args, Check check) => new MNewObj
@@ -500,6 +501,7 @@ namespace CsVerify.Verifier.Boogie
             ArgsAt = n.ArgsAt,
             At = n.At,
             Check = check,
+            ThrowsTo = n.ThrowsTo,
         };
     }
 
@@ -770,6 +772,9 @@ namespace CsVerify.Verifier.Boogie
         public IMethodSymbol UnlessWritesArrays;
         /// <summary>What the callee must write for it to stand: "arrays" (the default), "fields" (fields but no arrays), "any".</summary>
         public string UnlessKind;
+        /// <summary>Holds unless that callee may read or write this map (what is in it is lent to it by reference), or, UnlessWrites, may write it.</summary>
+        public string UnlessMap;
+        public bool UnlessWrites;
         /// <summary>Not assumed after it ({:subsumption 0}).</summary>
         public bool NotAssumedAfter;
 

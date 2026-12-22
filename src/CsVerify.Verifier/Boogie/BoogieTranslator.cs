@@ -802,7 +802,7 @@ namespace CsVerify.Verifier.Boogie
         {
             // (the passes: level 0 to 1, 1 to 2, 2 to 3)
             var k = Lowering.Lower(m, contract, decl, model, result, x => _procedures.Contains(x.OriginalDefinition), IsFunction, Literal, ContractOf, graph: graph);
-            var p = Heap.Run(Checks.Run(k, this));
+            var p = Heap.Run(Closures.Run(Checks.Run(k, this)));
             // (the library members it calls: each a procedure of its stub's contract, once; one that doesn't translate refuses this)
             var lib = new List<HProcedure>();
             foreach (var callee in k.LibCalls.Where(c => !_libraries.Contains(c)))
@@ -810,7 +810,7 @@ namespace CsVerify.Verifier.Boogie
                 try
                 {
                     var lk = Lowering.Lower(callee, ContractOf(callee), null, null, new MethodResult(), x => _procedures.Contains(x.OriginalDefinition), IsFunction, Literal, ContractOf);
-                    lib.Add(Heap.Run(Checks.Run(lk, this)));
+                    lib.Add(Heap.Run(Closures.Run(Checks.Run(lk, this))));
                 }
                 catch (NotTranslated why)
                 {
@@ -836,7 +836,7 @@ namespace CsVerify.Verifier.Boogie
         public void ContractOnly(IMethodSymbol m, Contract contract, SyntaxNode decl, SemanticModel model, MethodResult result, ControlFlowGraph graph = null)
         {
             var k = Lowering.Lower(m, contract, decl, model, result, x => _procedures.Contains(x.OriginalDefinition), IsFunction, Literal, ContractOf, contractOnly: true, graph: graph);
-            _pending.Add(Heap.Run(Checks.Run(k, this)));
+            _pending.Add(Heap.Run(Closures.Run(Checks.Run(k, this))));
         }
 
         /// <summary>Writes the functions and the procedures: each modifies what it writes, and what what it calls does.</summary>
@@ -1048,12 +1048,31 @@ namespace CsVerify.Verifier.Boogie
                     }
                 }
             }
+            // (the shared variables and fields each may read or write: those it names, or anything where it runs code unknown;
+            // of a body not translated, any but another method's variables)
+            // (a library's member has no name of the program's fields, unless it runs the program's code)
+            bool Unseen(KProcedure p) => p.Opaque && (p.Method.DeclaringSyntaxReferences.Length > 0 || KernelTypes.RunsUserCode?.Invoke(p.Method) != false);
+            var touches = Closed(p => p.Source.CallsDelegates ? new HashSet<string>(_allMaps)
+                : p.Source.Cells.Values.Select(c => CellMap(c.variable).Name).Concat(p.Source.Fields.Select(FieldMap)).Concat(Unseen(p.Source) ? _allMaps.Where(x => !Closures.IsCell(x)) : new string[0]).ToHashSet());
+            foreach (var a in _pending.SelectMany(p => p.Blocks).SelectMany(b => b.Stmts).OfType<MAssert>().Where(a => a.UnlessMap != null))
+            {
+                var callee = a.UnlessWritesArrays;
+                var reached = a.UnlessWrites ? any : touches;
+                // (one that writes only arrays it makes, as the Engine's MayWriteHeap infers it: none of ours)
+                bool itsOwn = a.UnlessWrites && (IsElementMap(a.UnlessMap) || a.UnlessMap == BoxItems) && callee.DeclaringSyntaxReferences.Length > 0 && KernelTypes.MayWriteHeap?.Invoke(callee) == false;
+                if (itsOwn || !(reached.TryGetValue(callee, out var touched) || reached.TryGetValue(callee.OriginalDefinition, out touched)
+                    ? touched.Contains(a.UnlessMap)
+                    : callee.DeclaringSyntaxReferences.Length > 0 || KernelTypes.RunsUserCode?.Invoke(callee) != false))
+                {
+                    a.Cond = MLit.True;
+                }
+            }
             // (a call, in array mode, that may write any array: reported only if it may)
-            foreach (var a in _pending.SelectMany(p => p.Blocks).SelectMany(b => b.Stmts).OfType<MAssert>().Where(a => a.UnlessWritesArrays != null))
+            foreach (var a in _pending.SelectMany(p => p.Blocks).SelectMany(b => b.Stmts).OfType<MAssert>().Where(a => a.UnlessWritesArrays != null && a.UnlessMap == null))
             {
                 var cw = writes.TryGetValue(a.UnlessWritesArrays, out var w) || writes.TryGetValue(a.UnlessWritesArrays.OriginalDefinition, out w) ? w : new HashSet<string>();
                 // (what the kernel has no model of is no object's field: no frame is of it, as none is of what a library call changes)
-                bool arrays = cw.Any(x => IsElementMap(x) || x == BoxItems), writesFields = cw.Any(x => IsObjectMap(x) && x != HiddenMap && !_printer.OwnedMaps.Contains(x));
+                bool arrays = cw.Any(x => IsElementMap(x) || x == BoxItems), writesFields = cw.Any(x => IsObjectMap(x) && !Closures.IsCell(x) && x != HiddenMap && !_printer.OwnedMaps.Contains(x));
                 // (a callee of the program's that writes only arrays it makes, as the Engine's MayWriteHeap infers it: none of ours)
                 var uw = a.UnlessWritesArrays;
                 if (arrays && uw.DeclaringSyntaxReferences.Length > 0 && KernelTypes.MayWriteHeap != null && !KernelTypes.MayWriteHeap(uw))
@@ -1181,7 +1200,7 @@ namespace CsVerify.Verifier.Boogie
             foreach (var callee in _printer.Throwing.OrderBy(x => x.ToDisplayString(), StringComparer.Ordinal).ToList())
             {
                 var sig = ((IProgramFacts)this).Signature(callee);
-                var clauses = sig.ThrowEnsures.Select(t => (t.type, Checks.MathOf(t.cond, this, callee))).ToList();
+                var clauses = sig.ThrowEnsures.Select(t => (t.type, Closures.Read(Checks.MathOf(t.cond, this, callee), sig.Cells))).ToList();
                 _printer.Throws(sig, writes.TryGetValue(callee, out var w) || writes.TryGetValue(callee.OriginalDefinition, out w) ? w : _allMaps, clauses);
             }
             _printer.ClearThrowing();
@@ -1641,7 +1660,8 @@ namespace CsVerify.Verifier.Boogie
             {
                 written = true;
                 kept.Exact = false;
-                if (!(called is MVar && Same(called)))
+                // (a delegate's frame says nothing of a shared variable's cell)
+                if (!(called is MVar && Same(called)) || Closures.IsCell(map))
                 {
                     return null;
                 }
@@ -1732,7 +1752,8 @@ namespace CsVerify.Verifier.Boogie
                 }
                 // (the boxes' map holds arrays' cells too: kept only where the body writes no array a caller had)
                 // (nor what the kernel has no model of: a library's member, or a body that calls one, may change it)
-                var kept = all ? new HashSet<string>() : new HashSet<string>(_allMaps.Where(x => IsObjectMap(x) && x != HiddenMap &&
+                // (nor the variables a lambda or a local function shares with what it is in: the analysis is of fields)
+                var kept = all ? new HashSet<string>() : new HashSet<string>(_allMaps.Where(x => IsObjectMap(x) && x != HiddenMap && !(IsNested(p.Source.Method) && Closures.IsCell(x)) &&
                     (x != BoxItems || KernelTypes.MayWriteHeap != null && !KernelTypes.MayWriteHeap(p.Source.Method))));
                 if (!all)
                 {

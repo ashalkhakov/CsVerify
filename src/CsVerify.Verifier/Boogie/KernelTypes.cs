@@ -1735,8 +1735,8 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>A kind's Boogie type.</summary>
         public static string BoogieOf(string kind) => KindNamed(kind).Type;
 
-        /// <summary>What a map of the heap is of: what is allocated, a tree's roots, arrays' cells, a field, a collection's model, EF's tracker.</summary>
-        public enum MapKind { Allocated, Root, Elements, Field, Model, Tracker, Heap }
+        /// <summary>What a map of the heap is of: what is allocated, a tree's roots, arrays' cells, a field, a collection's model, EF's tracker, a shared variable (Closures).</summary>
+        public enum MapKind { Allocated, Root, Elements, Field, Model, Tracker, Heap, Cell }
 
         /// <summary>
         /// A map of the heap, a global of the program: what it is of, the types of its indices after the object, its
@@ -1750,7 +1750,7 @@ namespace CsVerify.Verifier.Boogie
             public string KeyKind;
             public MapKind Kind;
             public string[] Keys = new string[0];
-            /// <summary>A field's symbol.</summary>
+            /// <summary>A field's symbol, or a shared variable's.</summary>
             public ISymbol Field;
             private string _value;
 
@@ -1878,7 +1878,7 @@ namespace CsVerify.Verifier.Boogie
         public static bool IsHeapMap(string name) => MapOf(name) != null;
 
         /// <summary>A map from an object to its value or its row: a field's, a model's, the tracker's.</summary>
-        public static bool IsObjectMap(string name) => MapOf(name) is { Kind: MapKind.Field or MapKind.Model or MapKind.Tracker or MapKind.Heap };
+        public static bool IsObjectMap(string name) => MapOf(name) is { Kind: MapKind.Field or MapKind.Model or MapKind.Tracker or MapKind.Heap or MapKind.Cell };
 
         /// <summary>A map of arrays' cells.</summary>
         public static bool IsElementMap(string name) => MapOf(name) is { Kind: MapKind.Elements };
@@ -2270,6 +2270,15 @@ namespace CsVerify.Verifier.Boogie
         public static ITypeSymbol FieldType(ISymbol s) =>
             MetadataEntities.Instantiated(s) is var i && !SymbolEqualityComparer.Default.Equals(i, s) ? (i is IFieldSymbol fi ? fi.Type : ((IPropertySymbol)i).Type)
             : s.OriginalDefinition is IFieldSymbol f ? f.Type : ((IPropertySymbol)s.OriginalDefinition).Type;
+
+        /// <summary>A shared variable's map: its cell to its value.</summary>
+        public static HeapMap CellMap(ISymbol variable) => Declared(new HeapMap
+        {
+            Name = Closures.NameOf(variable),
+            Kind = MapKind.Cell,
+            Field = variable,
+            Value = TypeOf(Closures.TypeOf(variable)),
+        });
 
         /// <summary>A field's map: object (null for a static field's one object) to value.</summary>
         public static string FieldMap(ISymbol s) => Declared(new HeapMap
