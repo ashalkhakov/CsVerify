@@ -113,7 +113,7 @@ jobs:
       - run: dotnet build src/CsVerify.Verifier -c Release
       - run: dotnet build src/CsVerify.Spec -c Release
       - name: Integration test
-        run: dotnet run --project editors/visualstudio/Integration -c Release
+        run: dotnet run --project editors/visualstudio/Integration -c Release -- --install
       - if: matrix.os == 'windows-2022'
         uses: actions/upload-artifact@v4
         with:

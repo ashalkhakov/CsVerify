@@ -4,7 +4,9 @@
 // repository's build of the verifier and its targets (build src/CsVerify.Verifier and src/CsVerify.Spec first, and the
 // extension, in Release).
 //
-//   dotnet run --project editors/visualstudio/Integration [-- <Visual Studio's folder>]
+//   dotnet run --project editors/visualstudio/Integration [-- [--install] [<Visual Studio's folder>]]
+//
+// With --install it is installed as a user installs it, for the Visual Studio there is, by an administrator: in CI.
 
 using System.Diagnostics;
 using System.IO;
@@ -16,7 +18,10 @@ using System.Xml.Linq;
 using EnvDTE80;
 using Process = System.Diagnostics.Process;
 
-const string Suffix = "CsVerifyTest";
+bool install = args.Contains("--install");
+args = [.. args.Where(a => a != "--install")];
+string suffix = install ? "" : "CsVerifyTest";
+string instance = install ? "" : $"/RootSuffix {suffix} ";
 string repo = AppContext.BaseDirectory;
 while (!File.Exists(Path.Combine(repo, "CsVerify.sln")))
     repo = Path.GetDirectoryName(repo) ?? throw new Exception("not in the repository");
@@ -35,7 +40,7 @@ Log($"Visual Studio: {visualStudio} ({FileVersionInfo.GetVersionInfo(Path.Combin
 // (the instance's folder of extensions)
 string installed = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "VisualStudio",
     Output(vswhere, $"-path \"{visualStudio}\" -property installationVersion").Split('.')[0] + ".0_" +
-    Output(vswhere, $"-path \"{visualStudio}\" -property instanceId") + Suffix, "Extensions", "CsVerify");
+    Output(vswhere, $"-path \"{visualStudio}\" -property instanceId") + suffix, "Extensions", "CsVerify");
 
 string root = Directory.CreateTempSubdirectory("csverify-vs-").FullName;
 Process? devenv = null;
@@ -84,13 +89,17 @@ void Run()
     string solution = Workspace();
     string calls = Path.Combine(root, "App", "Calls.cs"), project = Path.Combine(root, "App", "App.csproj");
 
-    Install();
+    if (install)
+        Install();
+    else
+        Unpack();
     // (a new instance asks to sign in and for its settings: not when it is started once with these, to end at once)
     StartOnce("/ResetSettings General /Command File.Exit");
-    Enable();
+    if (!install)
+        Enable();
     StartOnce("/UpdateConfiguration");
     Log("Visual Studio is set up");
-    devenv = Start($"\"{solution}\" /RootSuffix {Suffix} /NoSplash");
+    devenv = Start($"{instance}\"{solution}\" /NoSplash");
     MessageFilter.Register();
     dynamic dte = automation = Wait("Visual Studio's automation", 300, () => Automation(devenv.Id));
     Wait("the solution", 120, () => (bool)dte.Solution.IsOpen && (int)dte.Solution.Projects.Count == 2 ? "" : null);
@@ -177,7 +186,7 @@ void Run()
 
 void StartOnce(string arguments)
 {
-    using Process p = Start($"/RootSuffix {Suffix} {arguments}");
+    using Process p = Start(instance + arguments);
     if (p.WaitForExit(TimeSpan.FromMinutes(5)))
         return;
     p.Kill(entireProcessTree: true);
@@ -219,10 +228,23 @@ string Workspace()
     return Path.Combine(root, "All.sln");
 }
 
-// Unpacks the extension into the instance's own folder, as Visual Studio does to debug one. (Not VSIXInstaller: it hands an
-// extension of this model to the Visual Studio Installer, which asks for an administrator, and installs it for the user's
-// own Visual Studio)
+// Installs the extension as opening its .vsix does: VSIXInstaller hands one of this model to the Visual Studio Installer,
+// which asks for an administrator
 void Install()
+{
+    const string log = "csverify-vsix.log";
+    using Process p = Process.Start(new ProcessStartInfo(Path.Combine(ide, "VSIXInstaller.exe"),
+        $"/quiet /instanceIds:{Output(vswhere, $"-path \"{visualStudio}\" -property instanceId")} /logFile:{log} \"{vsix}\"") { UseShellExecute = false })!;
+    bool ended = p.WaitForExit(TimeSpan.FromMinutes(10));
+    // (1001: installed already)
+    if (!ended || p.ExitCode is not (0 or 1001))
+        throw new Exception($"VSIXInstaller: {(ended ? $"exit code {p.ExitCode}" : "doesn't end")}\n{File.ReadAllText(Path.Combine(Path.GetTempPath(), log))}");
+    Log("the extension is installed");
+}
+
+// Unpacks the extension into the instance's own folder, as Visual Studio does to debug one: no
+// administrator, and nothing in the user's own Visual Studio
+void Unpack()
 {
     if (Directory.Exists(installed))
         Directory.Delete(installed, recursive: true);
@@ -234,7 +256,7 @@ void Install()
 void Enable()
 {
     XElement identity = XDocument.Load(Path.Combine(installed, "extension.vsixmanifest")).Descendants().First(e => e.Name.LocalName == "Identity");
-    Output(Path.Combine(ide, "VsRegEdit.exe"), $"set \"{visualStudio}\" {Suffix} HKCU ExtensionManager\\EnabledExtensions " +
+    Output(Path.Combine(ide, "VsRegEdit.exe"), $"set \"{visualStudio}\" {suffix} HKCU ExtensionManager\\EnabledExtensions " +
         $"\"{identity.Attribute("Id")!.Value},{identity.Attribute("Version")!.Value}\" string \"{installed}\\\\\"");
     File.WriteAllText(Path.Combine(Path.GetDirectoryName(installed)!, "extensions.configurationchanged"), "");
 }
