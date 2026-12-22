@@ -113,7 +113,21 @@ jobs:
       - run: dotnet build src/CsVerify.Verifier -c Release
       - run: dotnet build src/CsVerify.Spec -c Release
       - name: Integration test
-        run: dotnet run --project editors/visualstudio/Integration -c Release -- --install
+        run: |
+          mkdir $env:CSVERIFY_PICTURES | Out-Null
+          dotnet run --project editors/visualstudio/Integration -c Release -- --install
+        env:
+          CSVERIFY_PICTURES: ${{ runner.temp }}\visual-studio
+      # (its screen and logs, to see why it failed)
+      - if: failure()
+        run: |
+          Copy-Item $env:TEMP\VSLogs, $env:TEMP\dd_*.log -Destination ${{ runner.temp }}\visual-studio -Recurse -ErrorAction SilentlyContinue
+          exit 0
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: visual-studio-${{ matrix.os }}
+          path: ${{ runner.temp }}\visual-studio
       - if: matrix.os == 'windows-2022'
         uses: actions/upload-artifact@v4
         with:

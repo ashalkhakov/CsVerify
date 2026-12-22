@@ -99,7 +99,8 @@ void Run()
         Enable();
     StartOnce("/UpdateConfiguration");
     Log("Visual Studio is set up");
-    devenv = Start($"{instance}\"{solution}\" /NoSplash");
+    string log = Environment.GetEnvironmentVariable("CSVERIFY_PICTURES") is { Length: > 0 } folder ? $" /Log \"{Path.Combine(folder, "activity.xml")}\"" : "";
+    devenv = Start($"{instance}\"{solution}\" /NoSplash{log}");
     MessageFilter.Register();
     dynamic dte = automation = Wait("Visual Studio's automation", 300, () => Automation(devenv.Id));
     Wait("the solution", 120, () => (bool)dte.Solution.IsOpen && (int)dte.Solution.Projects.Count == 2 ? "" : null);
@@ -228,18 +229,22 @@ string Workspace()
     return Path.Combine(root, "All.sln");
 }
 
-// Installs the extension as opening its .vsix does: VSIXInstaller hands one of this model to the Visual Studio Installer,
-// which asks for an administrator
+// Has the Visual Studio Installer install the extension, as opening its .vsix does (VSIXInstaller hands it one of this
+// model): for all users, so by an administrator. Without its window it takes one in a .vsconfig only
 void Install()
 {
-    const string log = "csverify-vsix.log";
-    using Process p = Process.Start(new ProcessStartInfo(Path.Combine(ide, "VSIXInstaller.exe"),
-        $"/quiet /instanceIds:{Output(vswhere, $"-path \"{visualStudio}\" -property instanceId")} /logFile:{log} \"{vsix}\"") { UseShellExecute = false })!;
+    string config = Path.Combine(root, "extension.vsconfig");
+    File.WriteAllText(config, $$"""{ "version": "1.0", "components": [], "extensions": [ "{{Path.GetFullPath(vsix).Replace("\\", "\\\\")}}" ] }""");
+    using Process p = Process.Start(new ProcessStartInfo(Path.Combine(Path.GetDirectoryName(vswhere)!, "setup.exe"),
+        $"modify --installPath \"{visualStudio}\" --config \"{config}\" --allowUnsignedExtensions --quiet --norestart --force") { UseShellExecute = false })!;
     bool ended = p.WaitForExit(TimeSpan.FromMinutes(10));
-    // (1001: installed already)
-    if (!ended || p.ExitCode is not (0 or 1001))
-        throw new Exception($"VSIXInstaller: {(ended ? $"exit code {p.ExitCode}" : "doesn't end")}\n{File.ReadAllText(Path.Combine(Path.GetTempPath(), log))}");
-    Log("the extension is installed");
+    // (3010: Windows is to be restarted)
+    if (!ended || p.ExitCode is not (0 or 3010))
+        throw new Exception($"the Visual Studio Installer: {(ended ? $"exit code {p.ExitCode}" : "doesn't end")}");
+    string[] places = Directory.GetFiles(Path.Combine(ide, "Extensions"), "CsVerify*.dll", SearchOption.AllDirectories);
+    if (places.Length == 0)
+        throw new Exception("the Visual Studio Installer ended, and the extension isn't in Visual Studio's folder");
+    Log($"the extension is installed in {Path.GetDirectoryName(places[0])}");
 }
 
 // Unpacks the extension into the instance's own folder, as Visual Studio does to debug one: no
