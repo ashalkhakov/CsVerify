@@ -1,0 +1,432 @@
+// Programs once proved to be what they aren't, or like those (RuntimeGridTests): what each observes is what .NET says it
+// is, and proving that it isn't is a false proof. Of each: a name (async: in an async method), the members it declares,
+// its code, and what is observed after it. The types they use are Fuzz/GridTypes.txt.
+=== ref local in a lambda
+
+---
+int n = 1; Action f = () => { ref int r = ref n; r = 2; }; f();
+---
+n
+=== a lambda run by a constructor
+
+---
+int n = 1; var h = new Runs(() => { n = 2; });
+---
+n
+=== a stored lambda run by an operator
+
+---
+int n = 1; var h = new Hold(() => { n = 2; }); int g = h + 1;
+---
+n
+=== a stored lambda run by a conversion
+
+---
+int n = 1; var h = new Hold(() => { n = 2; }); int g = h;
+---
+n
+=== a stored lambda run by a getter
+
+---
+int n = 1; var h = new Hold(() => { n = 2; }); int g = h.Get;
+---
+n
+=== a stored lambda run by using
+
+---
+int n = 1; using (new Hold(() => { n = 2; })) { }
+---
+n
+=== a lambda run by Lazy
+
+---
+int n = 1; var h = new Lazy<int>(() => { n = 2; return 0; }); int g = h.Value;
+---
+n
+=== captured struct member
+
+---
+S s = new S(); s.N = 1; Action f = () => { s.N = 2; }; f();
+---
+s.N
+=== typeof(T) in a [Pure] generic
+[Trusted, Pure] public static bool Is<T>() => typeof(T) == typeof(int);
+---
+bool x = Is<int>(); bool y = Is<string>(); bool z = x == y;
+---
+z
+=== Contains through an interface, overridden Equals
+
+---
+var l = new List<IThing> { new Own(1) }; bool z = l.Contains(new Own(1));
+---
+z
+=== a null record as object
+
+---
+Rec a = null; object o = a; bool z = o == null;
+---
+z
+=== foreach deconstruction into a captured variable
+
+---
+int n = 1; Action f = () => { foreach (var (a, b) in new[] { (2, 0) }) { n = a; } }; f();
+---
+n
+=== extension with this ref, in a lambda
+
+---
+int n = 1; Action f = () => { n.Bump(); }; f();
+---
+n
+=== a query variable given by out
+static void Get(out IEnumerable<int> q) { q = new int[0]; }
+---
+var xs = new[] { 1, 2, 3 }; IEnumerable<int> q = xs.Where(x => x > 1); Get(out q);
+---
+q.Count()
+=== a query variable assigned in a tuple
+
+---
+var xs = new[] { 1, 2, 3 }; IEnumerable<int> q = xs.Where(x => x > 1); (q, _) = (xs.Where(x => x > 2), 0);
+---
+q.Count()
+=== a getter that writes, in a delegate
+public sealed class Tick { public int N; public int Next { get { Spec.Requires(N < 100); N++; return N; } } }
+---
+var c = new Tick(); c.N = 1; Func<int> f = () => { Spec.Requires(c.N < 50); return c.Next; }; f();
+---
+c.N
+=== an event's += in a delegate
+public sealed class Ev { public event Action? E; public bool Has => E != null; }
+---
+var c = new Ev(); bool before = c.Has; Action f = () => { c.E += () => { }; }; f();
+---
+c.Has == before
+=== an operator that writes, in a delegate
+public sealed class Op { public static int Runs; public static Op operator +(Op a, Op b) { Runs = 2; return a; } }
+---
+Op.Runs = 1; var a = new Op(); Func<Op> f = () => a + a; f();
+---
+Op.Runs
+=== a conversion that writes, in a delegate
+public sealed class Cv { public static int Runs; public static implicit operator int(Cv a) { Runs = 2; return 0; } }
+---
+Cv.Runs = 1; var a = new Cv(); Func<int> f = () => a; f();
+---
+Cv.Runs
+=== a ref local in a query's lambda
+
+---
+int n = 1; var l = new[] { 1 }.Select(x => { ref int r = ref n; r = 2; return x; }).ToList();
+---
+n
+=== query syntax whose clause writes a local
+
+---
+int n = 1; var l = (from x in new[] { 1 } select n = 2).ToList();
+---
+n
+=== async: a struct's member in WhenAll
+
+---
+S p = new S(); p.N = 1; await Task.WhenAll(Task.Run(() => { p.N = 2; }), Task.Run(() => { }));
+---
+p.N
+=== async: a tuple's targets in WhenAll
+
+---
+int n = 1; await Task.WhenAll(Task.Run(() => { (n, _) = (2, 0); }), Task.Run(() => { }));
+---
+n
+=== a field's length, set by deconstruction
+public sealed class Tab { private int[] _t = new int[8]; public Tab() { (_t, _) = (new int[2], 0); } public int Len => _t.Length; }
+---
+var t = new Tab();
+---
+t.Len
+=== a getter that changes the list, in a foreach
+public sealed class Bag { public List<int> L = new List<int>(); public int More { get { L.Add(1); return 1; } } }
+---
+var b = new Bag(); b.L.Add(1); b.L.Add(2); int n = 0; foreach (var x in b.L) { n = b.More; }
+---
+b.L.Count
+=== string interpolation's ToString, in a delegate
+public sealed class Str { public static int Runs; public override string ToString() { Runs = 2; return ""; } }
+---
+Str.Runs = 1; var a = new Str(); Func<string> f = () => $"{a}"; f();
+---
+Str.Runs
+=== using's Dispose, in a delegate
+public sealed class Dis : IDisposable { public static int Runs; public void Dispose() { Runs = 2; } }
+---
+Dis.Runs = 1; var a = new Dis(); Action f = () => { using (a) { } }; f();
+---
+Dis.Runs
+=== ref local to a struct's field
+
+---
+S s = new S(); s.N = 1; Action f = () => { ref int r = ref s.N; r = 2; }; f();
+---
+s.N
+=== ref ?: as a target
+
+---
+int n = 1; int m = 0; Action f = () => { (H.Yes ? ref n : ref m) = 2; }; H.Yes = true; f();
+---
+n
+=== ref-returning call as a target
+
+---
+int n = 1; Action f = () => { H.Same(ref n) = 2; }; f();
+---
+n
+=== local function with a ref local
+
+---
+int n = 1; void F() { ref int r = ref n; r = 2; } F();
+---
+n
+=== query variable, reassigned through a ref local
+
+---
+var xs = new[] { 1, 2, 3 }; IEnumerable<int> q = xs.Where(x => x > 1); ref IEnumerable<int> r = ref q; r = xs.Where(x => x > 2);
+---
+q.Count()
+=== a parameter captured and written through ref
+static int Go(int p) { Spec.Ensures<int>(r => r == p); int start = p; Action f = () => { ref int r = ref p; r = unchecked(r + 1); }; f(); return p == start ? p : start + 0 * p; }
+---
+int z = Go(3);
+---
+z
+=== arrays: a getter that writes an element
+public sealed class A1 { public readonly int[] Xs; public A1(int[] xs) { Spec.Ensures(Xs == xs); Xs = xs; } public int Go { get { if (Xs.Length > 0) Xs[0] = 2; return 0; } } }
+ static void Use(A1 a) { int g = a.Go; }
+---
+var xs = new int[1]; xs[0] = 1; var a = new A1(xs); Use(a);
+---
+xs[0]
+=== arrays: a setter that writes an element
+public sealed class A2 { public readonly int[] Xs; public A2(int[] xs) { Spec.Ensures(Xs == xs); Xs = xs; } public int Go { get { return 0; } set { if (Xs.Length > 0) Xs[0] = value; } } }
+ static void Use(A2 a) { a.Go = 2; }
+---
+var xs = new int[1]; xs[0] = 1; var a = new A2(xs); Use(a);
+---
+xs[0]
+=== arrays: a struct's method on an element
+public struct M3 { public int N; public void Mut() { N = 2; } }
+ static void Use(M3[] ms) { Spec.Requires(ms.Length > 0); ms[0].Mut(); }
+---
+var ms = new M3[1]; ms[0].N = 1; Use(ms);
+---
+ms[0].N
+=== arrays: a this-ref extension on an element
+static void Use(int[] xs) { Spec.Requires(xs.Length > 0); xs[0].Bump(); }
+---
+var xs = new int[1]; xs[0] = 1; Use(xs);
+---
+xs[0]
+=== arrays: Deconstruct that writes an element
+public sealed class A5 { public readonly int[] Xs; public A5(int[] xs) { Spec.Ensures(Xs == xs); Xs = xs; } public void Deconstruct(out int p, out int q) { p = 0; q = 0; if (Xs.Length > 0) Xs[0] = 2; } }
+ static void Use(A5 a) { var (p, q) = a; }
+---
+var xs = new int[1]; xs[0] = 1; var a = new A5(xs); Use(a);
+---
+xs[0]
+=== arrays: Dispose that writes an element
+public sealed class A6 : IDisposable { public readonly int[] Xs; public A6(int[] xs) { Spec.Ensures(Xs == xs); Xs = xs; } public void Dispose() { if (Xs.Length > 0) Xs[0] = 2; } }
+ static void Use(int[] xs) { using (var a = new A6(xs)) { } }
+---
+var xs = new int[1]; xs[0] = 1; Use(xs);
+---
+xs[0]
+=== arrays: a user ++ that writes an element
+public sealed class A7 { public readonly int[] Xs; public A7(int[] xs) { Spec.Ensures(Xs == xs); Xs = xs; } public static A7 operator ++(A7 a) { if (a.Xs.Length > 0) a.Xs[0] = 2; return a; } }
+ static void Use(A7 a) { a++; }
+---
+var xs = new int[1]; xs[0] = 1; var a = new A7(xs); Use(a);
+---
+xs[0]
+=== arrays: a user += that writes an element
+public sealed class A8 { public readonly int[] Xs; public A8(int[] xs) { Spec.Ensures(Xs == xs); Xs = xs; } public static A8 operator +(A8 a, int k) { if (a.Xs.Length > 0) a.Xs[0] = 2; return a; } }
+ static void Use(A8 a) { a += 1; }
+---
+var xs = new int[1]; xs[0] = 1; var a = new A8(xs); Use(a);
+---
+xs[0]
+=== fields: a struct's method on a field
+public sealed class F1 { public S V; }
+ static void Use(F1 f) { ref S r = ref f.V; r.N = 2; }
+---
+var f = new F1(); f.V.N = 1; Use(f);
+---
+f.V.N
+=== fields: a this-ref extension on a field
+public sealed class F2 { public int V; }
+ static void Use(F2 f) { f.V.Bump(); }
+---
+var f = new F2(); f.V = 1; Use(f);
+---
+f.V
+=== fields: a mutating method on a struct field
+public struct M4 { public int N; public void Mut() { N = 2; } }
+ public sealed class F3 { public M4 V; }
+ static void Use(F3 f) { f.V.Mut(); }
+---
+var f = new F3(); f.V.N = 1; Use(f);
+---
+f.V.N
+=== fields: ref ?: on a field
+public sealed class F4 { public int V; }
+ static void Use(F4 f, F4 g, bool b) { (b ? ref f.V : ref g.V) = 2; }
+---
+var f = new F4(); f.V = 1; Use(f, f, true);
+---
+f.V
+=== types: typeof(T) in an instance member of a generic class
+public sealed class Q<T> { [Trusted, Pure] public bool Is() => typeof(T) == typeof(int); }
+---
+var p = new Q<int>(); var q = new Q<string>(); bool x = p.Is(); bool y = q.Is();
+---
+x
+=== arrays: mutual recursion
+static void A(int[] xs, int n) { if (n > 0) { B(xs, n - 1); } else if (xs.Length > 0) { xs[0] = 2; } }
+ static void B(int[] xs, int n) { if (n > 0) { A(xs, n - 1); } }
+---
+var xs = new int[1]; xs[0] = 1; A(new int[1], 0); B(xs, 1);
+---
+xs[0]
+=== struct: a getter that writes its struct
+public struct Q2 { public int N; public int Next { get { N = 2; return 0; } } }
+---
+var q = new Q2(); q.N = 1; int g = q.Next;
+---
+q.N
+=== struct: a method writing this by a ref local
+public struct Q3 { public int N; public void Go() { ref int r = ref N; r = 2; } }
+---
+var q = new Q3(); q.N = 1; q.Go();
+---
+q.N
+=== struct: a method writing this by a tuple
+public struct Q4 { public int N; public void Go() { (N, _) = (2, 0); } }
+---
+var q = new Q4(); q.N = 1; q.Go();
+---
+q.N
+=== struct: a method writing this by a this-ref extension
+public struct Q5 { public int N; public void Go() { N.Bump(); } }
+---
+var q = new Q5(); q.N = 1; q.Go();
+---
+q.N
+=== struct: a method writing a nested struct's member by a method
+public struct Q7 { public int N; public void Mut() { N = 2; } } public struct Q6 { public Q7 In; public void Go() { In.Mut(); } }
+---
+var q = new Q6(); q.In.N = 1; q.Go();
+---
+q.In.N
+=== primary: a parameter written by a tuple
+public sealed class P1(int n) { public void Go() { (n, _) = (2, 0); } public int N => n; }
+---
+var p = new P1(1); p.Go();
+---
+p.N
+=== primary: a parameter written by a this-ref extension
+public sealed class P2(int n) { public void Go() { n.Bump(); } public int N => n; }
+---
+var p = new P2(1); p.Go();
+---
+p.N
+=== primary: a struct parameter's member written
+public sealed class P3(S s) { public void Go() { s.N = 2; } public int N => s.N; }
+---
+S s = new S(); s.N = 1; var p = new P3(s); p.Go();
+---
+p.N
+=== throw: a lambda's write seen in a catch, delegate
+static void Run(Action f) { Spec.Requires(Spec.Pre(f)); f(); throw new InvalidOperationException(); }
+---
+int n = 1; try { Run(() => { n = 2; }); } catch (InvalidOperationException) { }
+---
+n
+=== throw: a lambda's write seen in a catch, local function
+
+---
+int n = 1; void L() { n = 2; throw new InvalidOperationException(); } try { L(); } catch (InvalidOperationException) { }
+---
+n
+=== throw: a lambda's write seen in a catch, constructor
+public sealed class C6 { public C6(Action f) { Spec.Requires(Spec.Pre(f)); f(); throw new InvalidOperationException(); } }
+---
+int n = 1; try { var c = new C6(() => { n = 2; }); } catch (InvalidOperationException) { }
+---
+n
+=== ref: a lambda writes the variable lent
+static void Both(ref int r, Action f) { Spec.Requires(Spec.Pre(f)); r = 1; f(); }
+---
+int n = 1; Both(ref n, () => { n = 2; });
+---
+n
+=== ref: a lambda writes the struct whose member is lent
+static void Both(ref int r, Action f) { Spec.Requires(Spec.Pre(f)); r = 1; f(); }
+---
+var s = new S(); s.N = 1; Both(ref s.N, () => { s.N = 2; });
+---
+s.N
+=== getter: runs a delegate
+public sealed class C7 { public Action F; public C7(Action f) { F = f; } public int Go { get { F(); return 0; } } }
+---
+int n = 1; var c = new C7(() => { n = 2; }); int g = c.Go;
+---
+n
+=== query syntax writes a local through a helper
+static int Inc(ref int k) { k = 2; return k; }
+---
+int n = 1; var xs = new int[] { 5 }; var l = (from x in xs select Inc(ref n)).ToList();
+---
+n
+=== span: Fill of a span handed
+static void Use(Span<int> s) { s.Fill(2); }
+---
+var xs = new int[1]; xs[0] = 1; Use(xs);
+---
+xs[0]
+=== span: Clear of a span handed
+static void Use(Span<int> s) { s.Clear(); }
+---
+var xs = new int[1]; xs[0] = 1; Use(xs);
+---
+xs[0]
+=== span: foreach ref
+static void Use(Span<int> s) { foreach (ref int x in s) { x = 2; } }
+---
+var xs = new int[1]; xs[0] = 1; Use(xs);
+---
+xs[0]
+=== arrays: mutual recursion, the one asked second
+static void A(int[] xs, int n) { if (n > 0) { B(xs, n - 1); } if (xs.Length > 0) { xs[0] = 2; } }
+ static void B(int[] xs, int n) { if (n > 0) { A(xs, n - 1); } }
+ static void First(int[] xs) { A(xs, 0); }
+---
+var xs = new int[1]; First(new int[1]); xs[0] = 1; B(xs, 1);
+---
+xs[0]
+=== struct: a primary parameter written
+public struct Q8(int n) { public void Go() { n = 2; } public int N => n; }
+---
+var q = new Q8(1); q.Go();
+---
+q.N
+=== typeof(T) in a [Pure] generic another one calls
+[Trusted, Pure] public static bool Is<T>() => typeof(T) == typeof(int); [Pure] public static bool Through<T>() => Is<T>();
+---
+bool x = Through<int>(); bool y = Through<string>(); bool z = x == y;
+---
+z
+=== typeof(T) in a [Pure] generic another one calls, of a body with statements
+[Trusted, Pure] public static bool Is<T>() => typeof(T) == typeof(int); [Pure] public static bool Through<T>() { bool b = Is<T>(); return b; }
+---
+bool x = Through<int>(); bool y = Through<string>(); bool z = x == y;
+---
+z

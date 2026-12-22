@@ -110,7 +110,7 @@ namespace CsVerify.Verifier.Boogie
                         }
                         if (KernelTypes.Ef.EntityOf(p.Type) != null)
                         {
-                            found.Own |= Assigned(x) ? Links.References : Links.None;
+                            found.Own |= Assigned(x, model) ? Links.References : Links.None;
                         }
                         else if (HoldsEntities(p.Type) && Changes(x, model))
                         {
@@ -121,7 +121,7 @@ namespace CsVerify.Verifier.Boogie
                     case IFieldSymbol f when HoldsEntities(f.Type) && Changes(x, model):
                         found.Own |= Links.Collections;
                         break;
-                    case IFieldSymbol f when KernelTypes.Ef.EntityOf(f.Type) != null && KernelTypes.Ef.EntityOf(f.ContainingType) != null && Assigned(x):
+                    case IFieldSymbol f when KernelTypes.Ef.EntityOf(f.Type) != null && KernelTypes.Ef.EntityOf(f.ContainingType) != null && Assigned(x, model):
                         found.Own |= Links.References;
                         break;
                 }
@@ -141,12 +141,7 @@ namespace CsVerify.Verifier.Boogie
             return x;
         }
 
-        private static bool Assigned(SyntaxNode x)
-        {
-            x = Whole(x);
-            return x.Parent is AssignmentExpressionSyntax a && a.Left == x ||
-                x.Parent is ArgumentSyntax { Parent: TupleExpressionSyntax } && x.Ancestors().OfType<AssignmentExpressionSyntax>().Any(t => t.Left.Span.Contains(x.Span));
-        }
+        private static bool Assigned(SyntaxNode x, SemanticModel model) => x is ExpressionSyntax e && Writes.At(e, model);
 
         /// <summary>
         /// May the use of a collection change what it holds: assigned (but a new empty one), a method called on it that isn't
@@ -154,7 +149,7 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         private static bool Changes(SyntaxNode x, SemanticModel model)
         {
-            if (Assigned(x))
+            if (Assigned(x, model))
             {
                 x = Whole(x);
                 return x.Parent is not AssignmentExpressionSyntax { Right: var to } || to switch
@@ -175,7 +170,7 @@ namespace CsVerify.Verifier.Boogie
                 case MemberAccessExpressionSyntax or ForEachStatementSyntax or BinaryExpressionSyntax or IsPatternExpressionSyntax or LambdaExpressionSyntax or QueryClauseSyntax or JoinClauseSyntax or ExpressionStatementSyntax:
                     return false;
                 case ElementAccessExpressionSyntax cell:
-                    return Assigned(cell);
+                    return Assigned(cell, model);
                 case ArgumentSyntax { Parent.Parent: InvocationExpressionSyntax given }:
                     return !(model.GetSymbolInfo(given).Symbol is IMethodSymbol { ContainingType.Name: "Enumerable" or "Queryable" } || given.ToString().StartsWith("nameof", System.StringComparison.Ordinal) || SpecSymbols.IsSpecClass(model.GetSymbolInfo(given).Symbol?.ContainingType));
                 // (what a property gives: read where it is used)

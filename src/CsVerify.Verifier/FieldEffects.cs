@@ -434,7 +434,7 @@ namespace CsVerify.Verifier
                     {
                         // the whole access (o.F or F) and whether it is assigned
                         ExpressionSyntax access = name.Parent is MemberAccessExpressionSyntax ma && ma.Name == name ? ma : (ExpressionSyntax)name;
-                        var (read, write) = Usage(access);
+                        var (read, write) = Usage(access, model);
                         var key = Key(s);
                         if (read)
                         {
@@ -459,9 +459,10 @@ namespace CsVerify.Verifier
                                                   model.GetSymbolInfo(pe).Symbol is IPropertySymbol sp:
                     {
                         ExpressionSyntax access = pe.Parent is MemberAccessExpressionSyntax pm && pm.Name == pe ? pm : pe;
-                        var (read, write) = Usage(access);
+                        var (read, write) = Usage(access, model);
                         bool library = sp.OriginalDefinition.DeclaringSyntaxReferences.Length == 0;
-                        if (read && sp.GetMethod != null && (library ? _engine.HasStub(sp.GetMethod) : true))
+                        // (one that gives a reference is read to be written)
+                        if ((read || sp.RefKind != RefKind.None) && sp.GetMethod != null && (library ? _engine.HasStub(sp.GetMethod) : true))
                         {
                             AddCallee(d, sp.GetMethod);
                         }
@@ -1023,7 +1024,7 @@ namespace CsVerify.Verifier
         }
 
         /// <summary>Is the access read, written, or both (<c>o.F += 1</c>, <c>o.F++</c>, <c>ref o.F</c>)?</summary>
-        private static (bool read, bool write) Usage(ExpressionSyntax access)
+        private static (bool read, bool write) Usage(ExpressionSyntax access, SemanticModel model)
         {
             var e = access;
             while (e.Parent is ParenthesizedExpressionSyntax p)
@@ -1038,22 +1039,8 @@ namespace CsVerify.Verifier
                     return (false, true);
                 }
             }
-            switch (e.Parent)
-            {
-                // (taken by reference: whoever holds the reference may write it)
-                case RefExpressionSyntax:
-                    return (true, true);
-                case AssignmentExpressionSyntax a when a.Left == e:
-                    return (!a.IsKind(SyntaxKind.SimpleAssignmentExpression), true);
-                case PrefixUnaryExpressionSyntax pre when pre.IsKind(SyntaxKind.PreIncrementExpression) || pre.IsKind(SyntaxKind.PreDecrementExpression):
-                    return (true, true);
-                case PostfixUnaryExpressionSyntax post when post.IsKind(SyntaxKind.PostIncrementExpression) || post.IsKind(SyntaxKind.PostDecrementExpression):
-                    return (true, true);
-                case ArgumentSyntax arg when arg.RefKindKeyword.IsKind(SyntaxKind.RefKeyword) || arg.RefKindKeyword.IsKind(SyntaxKind.OutKeyword):
-                    return (true, true);
-                default:
-                    return (true, false);
-            }
+            bool write = Writes.At(access, model);
+            return (!(write && e.Parent is AssignmentExpressionSyntax a && a.Left == e && a.IsKind(SyntaxKind.SimpleAssignmentExpression)), write);
         }
 
         /// <summary>The methods a call to <paramref name="m"/> may run (itself included).</summary>
@@ -1076,6 +1063,20 @@ namespace CsVerify.Verifier
             }
             return seen.ToList();
         }
+
+        /// <summary>Does a lambda write no field, array's element or variable it captures, itself or by what it calls (written as a call or not)?</summary>
+        public bool ChangesNothing(IAnonymousFunctionOperation lambda)
+        {
+            var d = new Direct();
+            Walk(d, lambda.Symbol, new List<SyntaxNode> { lambda.Syntax });
+            var model = _engine.ModelOf(lambda.Syntax.SyntaxTree);
+            return !d.All && d.Writes.Count == 0 && !Verifier.Writes.Outside(lambda.Syntax, model).Any() &&
+                   !lambda.Syntax.DescendantNodes().OfType<ExpressionSyntax>().Any(e => e is ElementAccessExpressionSyntax or ElementBindingExpressionSyntax && Verifier.Writes.At(e, model)) &&
+                   d.Callees.All(c => WritesOf(c) is ({ Count: 0 }, false) && !_engine.MayWriteHeap(c));
+        }
+
+        /// <summary>What a member's code calls, written as a call or not; and whether it runs code that isn't known.</summary>
+        public (IReadOnlyCollection<IMethodSymbol> callees, bool unknown) CallsOf(IMethodSymbol m) => (DirectOf(m).Callees, DirectOf(m).All);
 
         /// <summary>
         /// The heap fields a call may change, other than the fields of the object a constructor call builds:

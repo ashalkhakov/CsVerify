@@ -27,21 +27,28 @@ namespace CsVerify.Verifier.Boogie
                 return _capturedWrites;
             }
             _capturedWrites = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
-            foreach (var fn in _decl.DescendantNodes().Where(n => n is AnonymousFunctionExpressionSyntax || n is LocalFunctionStatementSyntax))
+            // (each outermost one, with those inside it; a query's clauses are lambdas too)
+            foreach (var fn in _decl?.DescendantNodes(n => n == _decl || !RunsLater(n)).Where(RunsLater) ?? Enumerable.Empty<SyntaxNode>())
             {
-                foreach (var id in fn.DescendantNodes().OfType<IdentifierNameSyntax>())
-                {
-                    bool written = WrittenAt(id, KernelTypes.Compilation.ModelOf(id.SyntaxTree));
-                    if (written && SymbolAt(id).Symbol is ISymbol s && s is ILocalSymbol or IParameterSymbol { RefKind: RefKind.None } &&
-                        SymbolEqualityComparer.Default.Equals(s.ContainingSymbol, s is IParameterSymbol ? _m : s.ContainingSymbol) &&
-                        !fn.Span.Contains(s.DeclaringSyntaxReferences.FirstOrDefault()?.Span ?? default))
-                    {
-                        _capturedWrites.Add(s);
-                    }
-                }
+                _capturedWrites.UnionWith(Writes.Outside(fn, KernelTypes.Compilation.ModelOf(fn.SyntaxTree))
+                    .Where(s => s is ILocalSymbol or IParameterSymbol { RefKind: RefKind.None } && (s is ILocalSymbol || SymbolEqualityComparer.Default.Equals(s.ContainingSymbol, _m) || Encloses(s.ContainingSymbol))));
             }
             return _capturedWrites;
         }
+
+        /// <summary>Code that runs when something calls it, not where it stands: a lambda, a local function, a query's clauses.</summary>
+        private static bool RunsLater(SyntaxNode n) => n is AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax or QueryExpressionSyntax;
+
+        /// <summary>
+        /// May the statement run code of the program's that isn't here (a call, a constructor, a delegate, what anything may
+        /// do)? A lambda that writes this method's variables may be run by it, however it got there: they are unknown after.
+        /// </summary>
+        private bool RunsOtherCode(KStmt s) => s switch
+        {
+            KCall call => !(_contractOf?.Invoke(call.Callee) is Contract c && (c.IsPure || c.IsLemma)),
+            KNewObj { Ctor: not null } or KInvoke or KHavocAll or KAwait => true,
+            _ => false,
+        };
 
         /// <summary>After a call that may run a lambda that writes locals: those locals are unknown.</summary>
         private void ForgetCaptured()
@@ -142,7 +149,6 @@ namespace CsVerify.Verifier.Boogie
                     Exception = null,
                 });
             }
-            ForgetCaptured();
             return result == null ? null : new KVar(result);
         }
 
@@ -507,7 +513,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     continue;
                 }
-                if (WrittenAt(id, model))
+                if (Writes.At(id, model))
                 {
                     return false;
                 }
@@ -515,52 +521,13 @@ namespace CsVerify.Verifier.Boogie
             return true;
         }
 
-        /// <summary>
-        /// Is a variable written where it is named: assigned (in a deconstruction too), counted up or down, given by ref or
-        /// out; and a struct's, where a member of it is, or a method of it that writes this is called?
-        /// </summary>
-        private static bool WrittenAt(IdentifierNameSyntax id, SemanticModel model)
-        {
-            SyntaxNode e = id;
-            while (true)
-            {
-                if (e.Parent is ParenthesizedExpressionSyntax)
-                {
-                    e = e.Parent;
-                }
-                else if (e.Parent is MemberAccessExpressionSyntax part && part.Expression == e && model.GetTypeInfo(e).Type is { IsValueType: true })
-                {
-                    if (model.GetSymbolInfo(part).Symbol is IMethodSymbol called && WritesStructThis(called))
-                    {
-                        return true;
-                    }
-                    e = part;
-                }
-                // (a struct's indexer; not a span's, whose cells are elsewhere)
-                else if (e.Parent is ElementAccessExpressionSyntax cell && cell.Expression == e && model.GetTypeInfo(e).Type is { IsValueType: true, IsRefLikeType: false })
-                {
-                    e = cell;
-                }
-                // ((x, y) = ..., at any depth)
-                else if (e.Parent is ArgumentSyntax { Parent: TupleExpressionSyntax tuple })
-                {
-                    e = tuple;
-                }
-                else
-                {
-                    break;
-                }
-            }
-            return e.Parent is AssignmentExpressionSyntax a && a.Left == e ||
-                   // (++x, --x, &x, x++, x--: not -x, !x, x!)
-                   e.Parent is PrefixUnaryExpressionSyntax pre && pre.Kind() is Microsoft.CodeAnalysis.CSharp.SyntaxKind.PreIncrementExpression or Microsoft.CodeAnalysis.CSharp.SyntaxKind.PreDecrementExpression or Microsoft.CodeAnalysis.CSharp.SyntaxKind.AddressOfExpression ||
-                   e.Parent is PostfixUnaryExpressionSyntax pu && !pu.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.SuppressNullableWarningExpression) ||
-                   e.Parent is ArgumentSyntax arg && !arg.RefKindKeyword.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.None);
-        }
-
         /// <summary>A lambda that writes no field, array cell or captured variable, makes no object and calls only what's [Pure].</summary>
         private bool WritesNothing(IAnonymousFunctionOperation af)
         {
+            if (KernelTypes.ChangesNothing?.Invoke(af) == false)
+            {
+                return false;
+            }
             foreach (var op in af.Body.DescendantsAndSelf())
             {
                 if (InSpec(op.Syntax))
@@ -569,9 +536,6 @@ namespace CsVerify.Verifier.Boogie
                 }
                 switch (op)
                 {
-                    case IAssignmentOperation a when a.Target is ILocalReferenceOperation l && !SymbolEqualityComparer.Default.Equals(l.Local.ContainingSymbol, af.Symbol):
-                    case IIncrementOrDecrementOperation i when i.Target is ILocalReferenceOperation il && !SymbolEqualityComparer.Default.Equals(il.Local.ContainingSymbol, af.Symbol):
-                        return false; // (a captured variable: what it writes, every call forgets)
                     case IAssignmentOperation a when !(a.Target is ILocalReferenceOperation || a.Target is IParameterReferenceOperation { Parameter.RefKind: RefKind.None }):
                     case IIncrementOrDecrementOperation i when !(i.Target is ILocalReferenceOperation || i.Target is IParameterReferenceOperation):
                     case IDeconstructionAssignmentOperation _:

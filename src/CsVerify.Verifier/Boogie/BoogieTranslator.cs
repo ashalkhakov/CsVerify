@@ -1145,9 +1145,11 @@ namespace CsVerify.Verifier.Boogie
             }
             foreach (var p in _pending)
             {
-                // (the function's value is its body's: not where an override may answer the call)
+                // (the function's value is its body's: not where an override may answer the call, nor where it has
+                // no body here to say it, and may be one for one type argument and another for another)
                 var from = _printer.NextLine;
-                _printer.Procedure(p, writes[p.Source.Method], any[p.Source.Method], IsFunction(p.Source.Method) && !p.Source.IsPredicate && OverPredicate(p.Source.Method) == null && !Engine.IsOverridable(p.Source.Method) ? FunctionFields(p.Source.Method) : null);
+                _printer.Procedure(p, writes[p.Source.Method], any[p.Source.Method], IsFunction(p.Source.Method) && !p.Source.IsPredicate && OverPredicate(p.Source.Method) == null && !Engine.IsOverridable(p.Source.Method) &&
+                                   !((p.FunctionBody == null || SpecSymbols.IsTrusted(p.Source.Method)) && KernelTypes.AsksItsType(p.Source.Method, SpecSymbols.IsTrusted(p.Source.Method))) ? FunctionFields(p.Source.Method) : null);
                 Spans.Add((from, _printer.NextLine - 1, p.Source.Result));
                 if (p.Source.Result != null)
                 {

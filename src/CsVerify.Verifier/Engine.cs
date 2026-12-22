@@ -368,114 +368,123 @@ namespace CsVerify.Verifier
         /// Inferred frame condition: may a call change array contents? True when the body (transitively) writes an
         /// element or passes one by ref; for code without source, when it takes an array or span.
         /// </summary>
-        internal bool MayWriteHeap(IMethodSymbol m)
+        internal bool MayWriteHeap(IMethodSymbol m) => Reaches(m, _writesHeap, WritesArrays);
+
+        /// <summary>
+        /// Does a call of the method come to code that does something: what it calls, directly or through others, is looked
+        /// at once each, so that methods that call each other are answered alike, whichever is asked first.
+        /// </summary>
+        private bool Reaches(IMethodSymbol m, Dictionary<IMethodSymbol, bool> known, Func<IMethodSymbol, Action<IMethodSymbol>, bool> does)
         {
-            var key = (m.ReducedFrom ?? m).OriginalDefinition;
-            // a library method as called: what a generic one may do depends on its type arguments
-            if (key.DeclaringSyntaxReferences.Length == 0)
+            IMethodSymbol Key(IMethodSymbol x)
             {
-                key = m.ReducedFrom ?? m;
+                var key = (x.ReducedFrom ?? x).OriginalDefinition;
+                // a library method as called: what a generic one may do depends on its type arguments
+                return key.DeclaringSyntaxReferences.Length == 0 ? x.ReducedFrom ?? x : key;
             }
-            if (_writesHeap.TryGetValue(key, out var known))
+            var from = Key(m);
+            if (known.TryGetValue(from, out var answer))
             {
-                return known;
+                return answer;
             }
+            var seen = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default) { from };
+            var work = new Stack<IMethodSymbol>(seen);
+            while (work.Count > 0)
+            {
+                var next = work.Pop();
+                if (known.TryGetValue(next, out var before) ? before : does(next, callee =>
+                    {
+                        if (!SpecSymbols.IsSpecClass(callee.ContainingType) && seen.Add(Key(callee)))
+                        {
+                            work.Push(Key(callee));
+                        }
+                    }))
+                {
+                    known[next] = true;
+                    return known[from] = true;
+                }
+            }
+            foreach (var x in seen)
+            {
+                known[x] = false;
+            }
+            return false;
+        }
+
+        /// <summary>May the method itself write an array's element (one it didn't make), and what does it call?</summary>
+        private bool WritesArrays(IMethodSymbol key, Action<IMethodSymbol> calls)
+        {
             var c = ContractOf(key.OriginalDefinition);
             if (c.IsPure || c.IsLemma)
             {
-                return _writesHeap[key] = false;
+                return false;
             }
             // Mem and Ptr change only Mem's memory, whose cells change by their own rule (StaticChecks.KeepHeldMemory)
             if (SpecSymbols.IsCsVerifyType(key.ContainingType, "Mem") || SpecSymbols.IsCsVerifyType(key.ContainingType, "Ptr`1"))
             {
-                return _writesHeap[key] = false;
+                return false;
             }
             // (a stub whose frame names an array it isn't handed, @this.Buffer(): that one too)
             if (c.IsStub && c.Modifies != null && c.Modifies.DescendantsAndSelf().Any(o => StaticChecks.IsWritableSequence(o.Type)))
             {
-                return _writesHeap[key] = true;
+                return true;
             }
+            bool overridable = IsOverridable(key), source = key.ContainingType?.DeclaringSyntaxReferences.Length > 0;
             // which override runs is not known: any of them may write arrays (a stubbed library member's own
             // overrides in the library are trusted to keep its contract; the sources' are looked at)
-            if (IsOverridable(key) && c.IsStub)
+            if (overridable && !c.IsStub)
             {
-                _writesHeap[key] = false; // (for recursion while computing)
-                return _writesHeap[key] = key.Parameters.Any(p => StaticChecks.IsWritableSequence(p.Type)) || Fields.RunsUserCode(key) ||
-                                          Fields.Overrides(key).Any(MayWriteHeap);
+                return true;
             }
-            if (IsOverridable(key))
+            if (overridable)
             {
-                return _writesHeap[key] = true;
+                foreach (var o in Fields.Overrides(key))
+                {
+                    calls(o);
+                }
             }
-            // a library method: through arrays (or spans) it is handed, not strings, or user code it runs (a delegate writing arrays it captured)
+            // (one of the program's nobody wrote a body for: an accessor, a constructor, which runs the initializers)
+            else if (source && !c.HasSource && key.MethodKind != MethodKind.DelegateInvoke && !Boogie.Lowering.IsStaticInterfaceMember(key))
+            {
+                return Run();
+            }
+            // a library method: through arrays (or spans) it is handed, not strings, the array or span it is of (one that
+            // gives nothing is called for what it does: Fill, Clear), or user code it runs (a delegate writing arrays it captured)
             if (!c.HasSource || c.IsStub)
             {
-                return _writesHeap[key] = key.Parameters.Any(p => StaticChecks.IsWritableSequence(p.Type)) || Fields.RunsUserCode(key);
+                return key.Parameters.Any(p => StaticChecks.IsWritableSequence(p.Type)) || Fields.RunsUserCode(key) || Boogie.Lowering.IsStaticInterfaceMember(key) ||
+                       !key.IsStatic && key.ReturnsVoid && key.MethodKind == MethodKind.Ordinary && StaticChecks.IsWritableSequence(key.ContainingType);
             }
-            _writesHeap[key] = false; // assume no for recursive calls while computing
-            bool writes = false;
             foreach (var n in c.Declaration.DescendantNodes())
             {
-                foreach (var written in WrittenBy(n))
+                switch (n)
                 {
-                    var target = written;
-                    // (a struct's member inside an array element writes the element: a[i].X = 1)
-                    while (target is MemberAccessExpressionSyntax ma && c.Model.GetSymbolInfo(ma).Symbol is ISymbol ms && !ms.IsStatic &&
-                           ms.ContainingType?.TypeKind == TypeKind.Struct)
-                    {
-                        target = ma.Expression;
-                    }
-                    if (target is ElementAccessExpressionSyntax ea && !IsOwnNewArray(ea.Expression, c))
-                    {
-                        writes = true;
-                    }
-                }
-                if (n is InvocationExpressionSyntax inv && c.Model.GetSymbolInfo(inv).Symbol is IMethodSymbol callee &&
-                    !SpecSymbols.IsSpecClass(callee.ContainingType) && MayWriteHeap(callee))
-                {
-                    writes = true;
-                }
-                // (the calls not written as calls: a constructor's, an operator's, a conversion's; new T()'s isn't known)
-                if (n is BaseObjectCreationExpressionSyntax created && (c.Model.GetTypeInfo(created).Type is ITypeParameterSymbol ||
-                        c.Model.GetSymbolInfo(created).Symbol is IMethodSymbol { DeclaringSyntaxReferences.Length: > 0 } ctor && MayWriteHeap(ctor)) ||
-                    n is BinaryExpressionSyntax or PrefixUnaryExpressionSyntax && c.Model.GetSymbolInfo(n).Symbol is IMethodSymbol { DeclaringSyntaxReferences.Length: > 0 } op && MayWriteHeap(op) ||
-                    n is ExpressionSyntax converted && c.Model.GetConversion(converted).MethodSymbol is { DeclaringSyntaxReferences.Length: > 0 } conversion && MayWriteHeap(conversion) ||
-                    n is CastExpressionSyntax && c.Model.GetSymbolInfo(n).Symbol is IMethodSymbol { DeclaringSyntaxReferences.Length: > 0 } cast && MayWriteHeap(cast))
-                {
-                    writes = true;
-                }
-                if (writes)
-                {
-                    break;
+                    // (an element, or a member of the struct in it; a reference to it counts where it is taken: a write
+                    // through it needs no element access, and a method can return it)
+                    case ElementAccessExpressionSyntax cell when Writes.At(cell, c.Model) && !IsOwnNewArray(cell.Expression, c):
+                    case ElementBindingExpressionSyntax bound when Writes.At(bound, c.Model):
+                    // (each element of a span by reference)
+                    case ForEachStatementSyntax { Type: RefTypeSyntax { ReadOnlyKeyword.RawKind: 0 } }:
+                        return true;
+                    // (a lambda's calls too, wherever it is run)
+                    case InvocationExpressionSyntax inv when c.Model.GetSymbolInfo(inv).Symbol is IMethodSymbol callee:
+                        calls(callee);
+                        break;
                 }
             }
-            return _writesHeap[key] = writes;
-        }
+            return Run();
 
-        /// <summary>
-        /// What a piece of syntax may write through. A ref to an element counts as a write when it is taken: from then on
-        /// a write needs no element access (<c>ref int r = ref a[0]; r = 1;</c>), and a method can return the ref.
-        /// </summary>
-        private static IEnumerable<ExpressionSyntax> WrittenBy(SyntaxNode n)
-        {
-            switch (n)
+            // what it calls, written as a call or not; unknown code may write anything
+            bool Run()
             {
-                case AssignmentExpressionSyntax a: return Parts(a.Left);
-                case ForEachVariableStatementSyntax fe: return Parts(fe.Variable);
-                case RefExpressionSyntax r: return new[] { r.Expression };
-                // (only ++ and --: !a[i], -a[i] and a[i]! read)
-                case PrefixUnaryExpressionSyntax pre when pre.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.PreIncrementExpression) ||
-                                                          pre.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.PreDecrementExpression): return new[] { pre.Operand };
-                case PostfixUnaryExpressionSyntax post when post.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.PostIncrementExpression) ||
-                                                            post.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.PostDecrementExpression): return new[] { post.Operand };
-                case ArgumentSyntax arg when !arg.RefKindKeyword.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.None): return new[] { arg.Expression };
-                default: return Enumerable.Empty<ExpressionSyntax>();
+                var (callees, unknown) = Fields.CallsOf(key);
+                foreach (var callee in callees)
+                {
+                    calls(callee);
+                }
+                return unknown;
             }
         }
-
-        /// <summary>An assignment's targets: <c>(a[0], a[1]) = ...</c> has two.</summary>
-        private static IEnumerable<ExpressionSyntax> Parts(ExpressionSyntax target) =>
-            target is TupleExpressionSyntax t ? t.Arguments.SelectMany(x => Parts(x.Expression)) : new[] { target };
 
         /// <summary>
         /// A local that only ever holds an array this method allocated: a write through it changes nothing that existed
@@ -521,11 +530,8 @@ namespace CsVerify.Verifier
                             return false;
                         }
                         break;
-                    // (assigned in a tuple or by a foreach: from something this doesn't follow)
-                    case AssignmentExpressionSyntax a when Parts(a.Left).Skip(1).Any() && Parts(a.Left).Any(e => IsLocal(e, c, local)): return false;
-                    case ForEachVariableStatementSyntax fe when Parts(fe.Variable).Any(e => IsLocal(e, c, local)): return false;
-                    case ArgumentSyntax arg when !arg.RefKindKeyword.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.None) && IsLocal(arg.Expression, c, local): return false;
-                    case RefExpressionSyntax r when IsLocal(r.Expression, c, local): return false;
+                    // (assigned in a tuple or by a foreach, or by reference: from something this doesn't follow)
+                    case IdentifierNameSyntax id when IsLocal(id, c, local) && Writes.At(id, c.Model) && !(id.Parent is AssignmentExpressionSyntax whole && whole.Left == id): return false;
                     // (a specification's lambda never runs)
                     case AnonymousFunctionExpressionSyntax f when SpecSymbols.EnclosingSpecCall(f, c.Model) == null && f.DescendantNodes().OfType<IdentifierNameSyntax>().Any(e => IsLocal(e, c, local)): return false;
                     case LocalFunctionStatementSyntax f when f.DescendantNodes().OfType<IdentifierNameSyntax>().Any(e => IsLocal(e, c, local)): return false;
@@ -558,32 +564,25 @@ namespace CsVerify.Verifier
         /// happens, since nothing else looks at the cell while the callee has it. Specifications and lemmas are
         /// ghost and do not count. A library method may when it is handed anything but values and strings.
         /// </summary>
-        internal bool MayTouchArrays(IMethodSymbol m)
+        internal bool MayTouchArrays(IMethodSymbol m) => Reaches(m, _touchesArrays, TouchesArrays);
+
+        /// <summary>May the method itself read or write an array's (or a span's) contents, and what does it call?</summary>
+        private bool TouchesArrays(IMethodSymbol key, Action<IMethodSymbol> calls)
         {
-            var key = (m.ReducedFrom ?? m).OriginalDefinition;
-            if (key.DeclaringSyntaxReferences.Length == 0)
-            {
-                key = m.ReducedFrom ?? m;
-            }
-            if (_touchesArrays.TryGetValue(key, out var known))
-            {
-                return known;
-            }
             var c = ContractOf(key.OriginalDefinition);
             if (c.IsLemma)
             {
-                return _touchesArrays[key] = false;
+                return false;
             }
             if (IsOverridable(key))
             {
-                return _touchesArrays[key] = true;
+                return true;
             }
             if (!c.HasSource)
             {
-                return _touchesArrays[key] = Fields.RunsUserCode(key) || key.Parameters.Any(p => ReachesObjects(p.Type)) ||
+                return Fields.RunsUserCode(key) || key.Parameters.Any(p => ReachesObjects(p.Type)) ||
                                              !key.IsStatic && ReachesObjects(key.ContainingType) || key.IsGenericMethod;
             }
-            _touchesArrays[key] = false; // assume no for recursive calls while computing
             var body = c.Model.GetOperation(c.Declaration);
             // (no operation tree: an auto-property's accessor touches nothing, anything else cannot be told)
             bool touches = body == null && !(c.Declaration is AccessorDeclarationSyntax ad && ad.Body == null && ad.ExpressionBody == null);
@@ -604,7 +603,10 @@ namespace CsVerify.Verifier
                         touches = pr.Property.IsIndexer;
                         break;
                     case IPropertyReferenceOperation pr:
-                        touches = new[] { pr.Property.GetMethod, pr.Property.SetMethod }.Any(x => x != null && MayTouchArrays(x));
+                        foreach (var accessor in new[] { pr.Property.GetMethod, pr.Property.SetMethod }.Where(x => x != null))
+                        {
+                            calls(accessor);
+                        }
                         break;
                     case IInvocationOperation inv:
                         callee = inv.TargetMethod;
@@ -629,20 +631,30 @@ namespace CsVerify.Verifier
                         break;
                     case IForEachLoopOperation fe when fe.Syntax is CommonForEachStatementSyntax fs:
                         var info = c.Model.GetForEachStatementInfo(fs);
-                        touches = new[] { info.GetEnumeratorMethod, info.MoveNextMethod, info.CurrentProperty?.GetMethod, info.DisposeMethod }
-                            .Any(x => x != null && MayTouchArrays(x)) || Unwrap(fe.Collection).Type is IArrayTypeSymbol;
+                        foreach (var run in new[] { info.GetEnumeratorMethod, info.MoveNextMethod, info.CurrentProperty?.GetMethod, info.DisposeMethod }.Where(x => x != null))
+                        {
+                            calls(run);
+                        }
+                        touches = Unwrap(fe.Collection).Type is IArrayTypeSymbol;
                         break;
                 }
-                if (callee != null && !SpecSymbols.IsSpecClass(callee.ContainingType) && MayTouchArrays(callee))
+                if (callee != null)
                 {
-                    touches = true;
+                    calls(callee);
                 }
                 if (touches)
                 {
-                    break;
+                    return true;
                 }
             }
-            return _touchesArrays[key] = touches;
+            if (c.Declaration != null)
+            {
+                foreach (var callee in Fields.CallsOf(key).callees)
+                {
+                    calls(callee);
+                }
+            }
+            return touches;
         }
 
         private bool ReachesObjects(ITypeSymbol t) => t != null && !t.IsValueType && t.SpecialType != SpecialType.System_String;
@@ -1088,6 +1100,7 @@ namespace CsVerify.Verifier
             Boogie.KernelTypes.Started = engine.StartedDelegates;
             Boogie.KernelTypes.Levels = engine.Levels;
             Boogie.KernelTypes.MayWriteHeap = engine.MayWriteHeap;
+            Boogie.KernelTypes.ChangesNothing = engine.Fields.ChangesNothing;
             Boogie.KernelTypes.QueryOf = engine.Stubs.QueryOf;
             Boogie.KernelTypes.StubbedStruct = engine.Stubs.IsStubbedStruct;
             Boogie.KernelTypes.StubOf = engine.Stubs.StubOf;

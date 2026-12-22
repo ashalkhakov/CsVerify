@@ -420,7 +420,6 @@ namespace CsVerify.Verifier.Boogie
                 _p.CallsDelegates = true;
                 Emit(new KHavocAll { Unless = new KOp("$nochange", d) });
             }
-            ForgetCaptured();
             if (call.Type == null || call.Type.SpecialType == SpecialType.System_Void || !InSubset(call.Type))
             {
                 return null;
@@ -840,7 +839,6 @@ namespace CsVerify.Verifier.Boogie
             {
                 throw new NotTranslated("a delegate handed to " + m.Name + " that isn't a value");
             }
-            bool delegatesQuiet = true;
             foreach (var (da, dv) in delegates)
             {
                 var key = FuncKey(da.Parameter.Type);
@@ -865,15 +863,10 @@ namespace CsVerify.Verifier.Boogie
                 }
                 else if (!quiet)
                 {
-                    delegatesQuiet = false;
                     _p.HavocsAll = true;
                     _p.CallsDelegates = true;
                     Emit(new KHavocAll { Unless = new KOp("$nochange", dv) });
                 }
-            }
-            if (!delegatesQuiet)
-            {
-                ForgetCaptured();
             }
             ReentryUnderLock(m, call.Syntax);
             bool arrays = KernelTypes.MayWriteHeap(m), fields = KernelTypes.WritesFieldsAt(call);
@@ -1577,7 +1570,6 @@ namespace CsVerify.Verifier.Boogie
                 _p.HavocsAll = true;
                 _p.CallsDelegates = true;
                 Emit(new KHavocAll());
-                ForgetCaptured();
                 return null;
             }
             var callee = call.TargetMethod.OriginalDefinition;
@@ -2167,7 +2159,8 @@ namespace CsVerify.Verifier.Boogie
                     Keep = keepers,
                 });
             }
-            if (!(_contractOf?.Invoke(callee) is Contract pc && (pc.IsPure || pc.IsLemma)))
+            // (one lent by reference, which a lambda the call ran may have written too: not what it gave back)
+            if (writeBacks.Count > 0 && !(_contractOf?.Invoke(callee) is Contract pc && (pc.IsPure || pc.IsLemma)))
             {
                 ForgetCaptured();
             }

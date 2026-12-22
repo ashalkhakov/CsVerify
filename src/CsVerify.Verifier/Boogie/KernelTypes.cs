@@ -432,7 +432,7 @@ namespace CsVerify.Verifier.Boogie
                 return StubOf?.Invoke(m) is { Parameters: { Length: > 0 } given } && given[0] is { Name: "this", RefKind: RefKind.Ref };
             }
             m = m.OriginalDefinition;
-            if (m.IsStatic || m.IsReadOnly || !(m.MethodKind is MethodKind.Ordinary or MethodKind.PropertySet) || !IsStruct(m.ContainingType) || Compilation == null)
+            if (m.IsStatic || m.IsReadOnly || !(m.MethodKind is MethodKind.Ordinary or MethodKind.PropertySet or MethodKind.PropertyGet) || !IsStruct(m.ContainingType) || Compilation == null)
             {
                 return false;
             }
@@ -447,18 +447,11 @@ namespace CsVerify.Verifier.Boogie
                 {
                     var node = r.GetSyntax();
                     var model = Compilation.ModelOf(node.SyntaxTree);
-                    foreach (var n in node.DescendantNodes())
+                    if (node.DescendantNodes().OfType<ExpressionSyntax>().Any(n => IsOfThis(n, model, m) &&
+                            (Writes.At(n, model) || model.GetSymbolInfo(n).Symbol is IMethodSymbol called && WritesStructThis(called) ||
+                             model.GetSymbolInfo(n).Symbol is IPropertySymbol { GetMethod: { } getter } && WritesStructThis(getter))))
                     {
-                        switch (n)
-                        {
-                            case AssignmentExpressionSyntax a when IsOfThis(a.Left, model, m): return true;
-                            case PrefixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.PreIncrementExpression or (int)SyntaxKind.PreDecrementExpression } pre when IsOfThis(pre.Operand, model, m): return true;
-                            case PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.PostIncrementExpression or (int)SyntaxKind.PostDecrementExpression } post when IsOfThis(post.Operand, model, m): return true;
-                            case ArgumentSyntax arg when !arg.RefKindKeyword.IsKind(SyntaxKind.None) && !arg.RefKindKeyword.IsKind(SyntaxKind.InKeyword) && IsOfThis(arg.Expression, model, m): return true;
-                            case InvocationExpressionSyntax inv when (inv.Expression is IdentifierNameSyntax || inv.Expression is MemberAccessExpressionSyntax { Expression: ThisExpressionSyntax }) &&
-                                                                     model.GetSymbolInfo(inv).Symbol is IMethodSymbol callee && !callee.IsStatic && WritesStructThis(callee):
-                                return true;
-                        }
+                        return true;
                     }
                 }
                 return false;
@@ -469,24 +462,12 @@ namespace CsVerify.Verifier.Boogie
             }
         }
 
-        private static bool IsOfThis(ExpressionSyntax e, SemanticModel model, IMethodSymbol m)
-        {
-            while (e is ParenthesizedExpressionSyntax p)
-            {
-                e = p.Expression;
-            }
-            if (e is ThisExpressionSyntax)
-            {
-                return true;
-            }
-            // (this.X, or X.Y of a struct member X: a part of this)
-            if (e is MemberAccessExpressionSyntax ma)
-            {
-                return ma.Expression is ThisExpressionSyntax ? IsOfThis(ma.Name, model, m) : model.GetTypeInfo(ma.Expression).Type?.IsValueType == true && IsOfThis(ma.Expression, model, m);
-            }
-            return e is IdentifierNameSyntax && model.GetSymbolInfo(e).Symbol is ISymbol s && s is IFieldSymbol or IPropertySymbol && !s.IsStatic &&
-                   SymbolEqualityComparer.Default.Equals(s.ContainingType, m.ContainingType);
-        }
+        /// <summary>this, or a member of it named without it (a primary constructor's parameter is one too).</summary>
+        private static bool IsOfThis(ExpressionSyntax e, SemanticModel model, IMethodSymbol m) =>
+            e is ThisExpressionSyntax ||
+            e is SimpleNameSyntax && !(e.Parent is MemberAccessExpressionSyntax of && of.Name == e) && !(e.Parent is MemberBindingExpressionSyntax) &&
+            model.GetSymbolInfo(e).Symbol is { IsStatic: false } s && SymbolEqualityComparer.Default.Equals(s.ContainingType?.OriginalDefinition, m.ContainingType) &&
+            (s is IFieldSymbol or IPropertySymbol or IEventSymbol or IMethodSymbol || s is IParameterSymbol { ContainingSymbol: IMethodSymbol { MethodKind: MethodKind.Constructor } });
 
         [System.ThreadStatic] private static HashSet<IMethodSymbol> _writesThisSeen;
 
@@ -975,6 +956,9 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>The Engine's judgments of a library call without a stub: may it write arrays (MayWriteHeap), fields (WritesFieldsAt)?</summary>
         [System.ThreadStatic] public static System.Func<IMethodSymbol, bool> MayWriteHeap;
+
+        /// <summary>The effects analysis of a lambda: neither it nor what it calls writes a field, an array's element or a variable it captures.</summary>
+        [System.ThreadStatic] public static System.Func<IAnonymousFunctionOperation, bool> ChangesNothing;
 
         /// <summary>A library member whose stub is async (Stream.ReadAsync's): awaited, its contract is of what its task gives.</summary>
         [System.ThreadStatic] public static System.Func<IMethodSymbol, bool> AsyncStub;
@@ -2379,16 +2363,8 @@ namespace CsVerify.Verifier.Boogie
             {
                 var node = r.GetSyntax();
                 var model = Compilation?.ModelOf(node.SyntaxTree);
-                var targets = node.DescendantNodes().Select(n => n switch
-                {
-                    AssignmentExpressionSyntax a => a.Left,
-                    PrefixUnaryExpressionSyntax u when u.IsKind(SyntaxKind.PreIncrementExpression) || u.IsKind(SyntaxKind.PreDecrementExpression) => u.Operand,
-                    PostfixUnaryExpressionSyntax u when u.IsKind(SyntaxKind.PostIncrementExpression) || u.IsKind(SyntaxKind.PostDecrementExpression) => u.Operand,
-                    ArgumentSyntax g when !g.RefKindKeyword.IsKind(SyntaxKind.None) && !g.RefKindKeyword.IsKind(SyntaxKind.InKeyword) => g.Expression,
-                    RefExpressionSyntax re => re.Expression,
-                    _ => null,
-                }).OfType<IdentifierNameSyntax>().Where(id => id.Identifier.Text == p.Name);
-                if (targets.Any(id => model == null || SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(id).Symbol, p)))
+                if (model == null || node.DescendantNodes().OfType<IdentifierNameSyntax>().Any(id => id.Identifier.Text == p.Name && Writes.At(id, model) &&
+                                                                                                       SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(id).Symbol, p)))
                 {
                     return true;
                 }
@@ -2516,11 +2492,7 @@ namespace CsVerify.Verifier.Boogie
             var model = Compilation.ModelOf(code.SyntaxTree);
             foreach (var name in code.DescendantNodes().OfType<IdentifierNameSyntax>().Where(n => n.Identifier.Text == f.Name))
             {
-                SyntaxNode use = name.Parent is MemberAccessExpressionSyntax ma && ma.Name == name ? ma : name;
-                bool written = use.Parent is AssignmentExpressionSyntax a && a.Left == use ||
-                               use.Parent is ArgumentSyntax arg && !arg.RefKindKeyword.IsKind(SyntaxKind.None) ||
-                               use.Parent is PrefixUnaryExpressionSyntax or PostfixUnaryExpressionSyntax ||
-                               use.Parent is RefExpressionSyntax;
+                bool written = Writes.At(name, model);
                 if (written && SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(name).Symbol?.OriginalDefinition, f))
                 {
                     return true;

@@ -404,7 +404,7 @@ namespace CsVerify.Verifier.Boogie
             // (a parameter the body assigns is a local of it, which starts as the parameter: Boogie's parameters are
             // constants; the contract was read of the parameter already, and a postcondition is checked of the local)
             // (a parameter of the enclosing method's this lambda writes: a local of its own, from its input)
-            foreach (var ap in AssignedParameters(cfg))
+            foreach (var ap in AssignedParameters())
             {
                 if (IsPrimaryParameter(ap) && !_p.IsCtor)
                 {
@@ -724,6 +724,10 @@ namespace CsVerify.Verifier.Boogie
             }
             _block.AddStmt(s);
             Track(s);
+            if (RunsOtherCode(s))
+            {
+                ForgetCaptured();
+            }
         }
 
         private string Declare(string name, ITypeSymbol type, ISymbol of = null)

@@ -18,43 +18,19 @@ namespace CsVerify.Verifier.Boogie
     {
         private readonly Dictionary<IParameterSymbol, string> _assigned = new Dictionary<IParameterSymbol, string>(SymbolEqualityComparer.Default);
 
-        /// <summary>The by-value parameters the body writes (not views, shares or packages, nor one a lambda captures).</summary>
-        private List<IParameterSymbol> AssignedParameters(ControlFlowGraph cfg)
+        /// <summary>
+        /// The by-value parameters the body writes (not views, shares or packages): its own, and those it captures. (One a
+        /// lambda or local function in it writes too: it is forgotten after each call that may run it, as a local it writes
+        /// is; a lambda that reads one reads its own input, the value when it runs.)
+        /// </summary>
+        private List<IParameterSymbol> AssignedParameters()
         {
             var found = new List<IParameterSymbol>();
-            // (a target the flow graph captured, as x = new C { ... }'s: the variable it is)
-            var captures = cfg.Blocks.SelectMany(b => b.Operations).SelectMany(o => o.DescendantsAndSelf()).OfType<IFlowCaptureOperation>().GroupBy(c => c.Id).ToDictionary(g => g.Key, g => g.First().Value);
-            var ops = cfg.Blocks.SelectMany(b => b.Operations.Concat(b.BranchValue == null ? new IOperation[0] : new[] { b.BranchValue })).SelectMany(o => o.DescendantsAndSelf()).ToList();
-            foreach (var o in ops)
+            foreach (var id in _decl?.DescendantNodes().OfType<IdentifierNameSyntax>() ?? Enumerable.Empty<IdentifierNameSyntax>())
             {
-                switch (o)
-                {
-                    case IAssignmentOperation a when !(a is IDeconstructionAssignmentOperation):
-                        Target(a.Target, captures, found);
-                        break;
-                    case IIncrementOrDecrementOperation i:
-                        Target(i.Target, captures, found);
-                        break;
-                    case IDeconstructionAssignmentOperation d when d.Target is ITupleOperation tt:
-                        foreach (var e in tt.Elements)
-                        {
-                            Target(e, captures, found);
-                        }
-                        break;
-                    case IArgumentOperation { Parameter.RefKind: RefKind.Ref or RefKind.Out } arg:
-                        Target(arg.Value, captures, found);
-                        break;
-                    // (a struct's method that writes its receiver: the parameter it's called on)
-                    case IInvocationOperation { Instance: { } wi } wc when WritesStructThis(wc.TargetMethod):
-                        Target(wi, captures, found);
-                        break;
-                }
-            }
-            // (one a lambda or local function writes: assigned too, and forgotten after each call that may run it, as a
-            // local it writes is; a lambda that reads one reads its own input, the value when it runs)
-            foreach (var p in CapturedWrites().OfType<IParameterSymbol>())
-            {
-                if (!found.Contains(p, SymbolEqualityComparer.Default))
+                var model = KernelTypes.Compilation.ModelOf(id.SyntaxTree);
+                if (Writes.At(id, model) && model.GetSymbolInfo(id).Symbol is IParameterSymbol { RefKind: RefKind.None } p && !found.Contains(p, SymbolEqualityComparer.Default) &&
+                    (SymbolEqualityComparer.Default.Equals(p.ContainingSymbol, _m) || Encloses(p.ContainingSymbol) || IsPrimaryParameter(p)))
                 {
                     if (!InSubset(p.Type) || IsView(p.Type) || IsShare(p.Type) || IsPackage(p.Type))
                     {
@@ -65,34 +41,6 @@ namespace CsVerify.Verifier.Boogie
             }
             return found;
         }
-
-        private void Target(IOperation t, Dictionary<CaptureId, IOperation> captures, List<IParameterSymbol> found)
-        {
-            if (Unconverted(t) is IFlowCaptureReferenceOperation fc && captures.TryGetValue(fc.Id, out var captured))
-            {
-                t = captured;
-            }
-            // (a struct's member, at any depth: the variable it is in, written whole)
-            // (and a property of it whose setter writes it)
-            while (WrittenThrough(Unconverted(t)) is IOperation whole)
-            {
-                t = whole;
-            }
-            if (Unconverted(t) is IParameterReferenceOperation { Parameter: var p } && p.RefKind == RefKind.None && !found.Contains(p, SymbolEqualityComparer.Default))
-            {
-                if (!InSubset(p.Type) || IsView(p.Type) || IsShare(p.Type) || IsPackage(p.Type))
-                {
-                    throw new NotTranslated("an assignment to a parameter of " + p.Type);
-                }
-                found.Add(p);
-            }
-        }
-
-        /// <summary>The struct a write of its member writes: a field's, or a property's whose setter writes this; null for anything else.</summary>
-        private static IOperation WrittenThrough(IOperation t) =>
-            StructMember(t) is (IOperation whole, _) ? whole
-            : t is IFieldReferenceOperation lf && LibraryStructField(lf) != null ? lf.Instance
-            : t is IPropertyReferenceOperation { Instance: { } of, Property.SetMethod: { } setter } && WritesStructThis(setter) ? of : null;
 
         /// <summary>The locals a deconstruction declares or writes, in order (null for a discard); null if it is anything else.</summary>
         private static ITypeSymbol dc_Type(IDeconstructionAssignmentOperation d) => Unconverted(d.Value) is ITupleOperation t && t.Type == null ? d.Target.Type : d.Value.Type;

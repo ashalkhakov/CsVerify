@@ -1068,22 +1068,12 @@ namespace CsVerify.Verifier.Boogie
             {
                 var node = r.GetSyntax();
                 SemanticModel model = null;
-                foreach (var target in node.DescendantNodes().Select(Written).Where(x => x != null))
+                // (a write of a property names it: of anything else, no symbol is asked for)
+                foreach (var name in node.DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.SimpleNameSyntax>().Where(x => names.Contains(x.Identifier.Text)))
                 {
-                    // (a write of a property names it: of anything else, no symbol is asked for)
-                    var name = target switch
-                    {
-                        Microsoft.CodeAnalysis.CSharp.Syntax.IdentifierNameSyntax i => i.Identifier.Text,
-                        Microsoft.CodeAnalysis.CSharp.Syntax.MemberAccessExpressionSyntax m => m.Name.Identifier.Text,
-                        Microsoft.CodeAnalysis.CSharp.Syntax.MemberBindingExpressionSyntax m => m.Name.Identifier.Text,
-                        _ => null,
-                    };
-                    if (name == null || !names.Contains(name))
-                    {
-                        continue;
-                    }
                     model ??= compilation.ModelOf(node.SyntaxTree);
-                    if (model.GetSymbolInfo(target).Symbol?.OriginalDefinition is IPropertySymbol written && SymbolEqualityComparer.Default.Equals(written.ContainingType, type) &&
+                    var target = name.Parent is Microsoft.CodeAnalysis.CSharp.Syntax.MemberAccessExpressionSyntax of && of.Name == name ? of : (Microsoft.CodeAnalysis.CSharp.Syntax.ExpressionSyntax)name;
+                    if (Writes.At(name, model) && model.GetSymbolInfo(name).Symbol?.OriginalDefinition is IPropertySymbol written && SymbolEqualityComparer.Default.Equals(written.ContainingType, type) &&
                         !InOwnConstructor(target, type, model))
                     {
                         later.Add(written);
@@ -1092,16 +1082,6 @@ namespace CsVerify.Verifier.Boogie
             }
             return later;
         }
-
-        /// <summary>What a node writes: an assignment's target, an increment's operand, a ref or out argument; else null.</summary>
-        private static Microsoft.CodeAnalysis.CSharp.Syntax.ExpressionSyntax Written(SyntaxNode n) => n switch
-        {
-            Microsoft.CodeAnalysis.CSharp.Syntax.AssignmentExpressionSyntax a => a.Left,
-            Microsoft.CodeAnalysis.CSharp.Syntax.PrefixUnaryExpressionSyntax u when u.IsKind(SyntaxKind.PreIncrementExpression) || u.IsKind(SyntaxKind.PreDecrementExpression) => u.Operand,
-            Microsoft.CodeAnalysis.CSharp.Syntax.PostfixUnaryExpressionSyntax u when u.IsKind(SyntaxKind.PostIncrementExpression) || u.IsKind(SyntaxKind.PostDecrementExpression) => u.Operand,
-            Microsoft.CodeAnalysis.CSharp.Syntax.ArgumentSyntax g when !g.RefKindKeyword.IsKind(SyntaxKind.None) => g.Expression,
-            _ => null,
-        };
 
         /// <summary>A write of this object's, in an instance constructor of the type, not in a lambda or local function there.</summary>
         private static bool InOwnConstructor(Microsoft.CodeAnalysis.CSharp.Syntax.ExpressionSyntax target, INamedTypeSymbol type, SemanticModel model)

@@ -1619,7 +1619,7 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>Is the local assigned only where it is declared (by this value)?</summary>
         private bool NeverWrittenAfter(ILocalSymbol local, IOperation value) =>
-            !_decl.DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.AssignmentExpressionSyntax>().Any(a => SymbolEqualityComparer.Default.Equals(SymbolAt(a.Left).Symbol, local));
+            NeverWritten(local);
 
         private (IOperation body, IParameterSymbol p1, IParameterSymbol p2) LambdaArg(IInvocationOperation q, int ordinal)
         {
@@ -1732,7 +1732,6 @@ namespace CsVerify.Verifier.Boogie
                     _p.CallsDelegates = true;
                     Emit(new KHavocAll { Unless = new KOp("$nochange", d) });
                 }
-                ForgetCaptured();
                 var some = SomeOf(resultElem, q.Syntax);
                 if (m.Name is "Where" or "TakeWhile" or "SkipWhile")
                 {
