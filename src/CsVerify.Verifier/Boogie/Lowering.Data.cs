@@ -117,7 +117,7 @@ namespace CsVerify.Verifier.Boogie
                 case IEventReferenceOperation: return DataExprCoreOfEventReference(e, mode);
                 case IDefaultValueOperation: return DataExprCoreOfDefaultValue(e, mode);
                 case IObjectCreationOperation: return DataExprCoreOfObjectCreation(e, mode);
-                case IConversionOperation: return DataExprCoreOfConversion(e, mode);
+                case IConversionOperation up: return Upcast(up, DataExprCoreOfConversion(e, mode), mode.InSpec);
                 case IBinaryOperation: return DataExprCoreOfBinary(Operator.Of(e), mode);
                 case IIsPatternOperation: return DataExprCoreOfIsPattern(e, mode);
                 case IUnaryOperation: return DataExprCoreOfUnary(e, mode);
@@ -359,6 +359,9 @@ namespace CsVerify.Verifier.Boogie
                 // (a struct's member: its element)
                 case IMemberReferenceOperation sm when StructMember(sm) is (IOperation si, int sk):
                     return StructItem(sm, si, sk, mode);
+                // (a library struct's: a function of its value)
+                case IFieldReferenceOperation lf when LibraryStructField(lf) is IFieldSymbol lff:
+                    return LibraryFieldOf(Lower(lf.Instance, mode), lff);
                 case IFieldReferenceOperation { Instance: null, ConstantValue: { HasValue: true } fcv } ff when IsFloating(ff.Type):
                     return FloatLiteral(fcv.Value, ff.Type);
                 case IFieldReferenceOperation tc when TimeConstant(tc) is KExpr ticks:
@@ -411,11 +414,14 @@ namespace CsVerify.Verifier.Boogie
                 // (a struct made without a constructor of its own, default(S): its default value)
                 case IDefaultValueOperation sd when IsStruct(sd.Type):
                     return StructDefault(sd.Type);
+                // (a library's: a value like any other, the same each time)
+                case IDefaultValueOperation ld when IsLibraryStruct(ld.Type):
+                    return LibraryStructDefault(ld.Type);
                 // (default(Guid): Guid.Empty, the id 0)
                 case IDefaultValueOperation gd when IsOpaqueId(gd.Type):
                     return KLit.Zero;
                 // (default(T) of another type of the kernel's, int? or a reference: null, 0, false; ?. makes one)
-                case IDefaultValueOperation dd when dd.Type != null && (IsNullableValue(dd.Type) || Scalar(dd.Type) || IsNullable(dd.Type)) && !IsMemValue(dd.Type):
+                case IDefaultValueOperation dd when dd.Type != null && (IsAnyValue(dd.Type) && !(dd.Type is ITypeParameterSymbol) || IsNullable(dd.Type)) && !IsMemValue(dd.Type):
                     return Default(dd.Type);
                 default: return DataExprCoreOther(e, mode);
             }
@@ -458,7 +464,7 @@ namespace CsVerify.Verifier.Boogie
             switch (e)
             {
                 // (a nullable value, int?: null, or the reference of its value)
-                case IConversionOperation nc when IsNullableValue(nc.Type) && !IsNullableValue(nc.Operand.Type) && nc.OperatorMethod == null:
+                case IConversionOperation nc when IsNullableValue(nc.Type) && !IsNullableValue(nc.Operand.Type) && nc.OperatorMethod == null && !(nc.Operand.Type is { IsReferenceType: true }):
                     return NullableOfValue(nc, mode);
                 // (int? to long?: null stays null, a value widens)
                 case IConversionOperation nn when IsNullableValue(nn.Type) && IsNullableValue(nn.Operand.Type) && nn.OperatorMethod == null && nn.Conversion.IsImplicit &&
@@ -495,7 +501,7 @@ namespace CsVerify.Verifier.Boogie
                     return Ite(ClassTest(v, tc.Type), v, KLit.Null);
                 }
                 // ((C)o, a downcast: o, which must be null or an instance of C)
-                case IConversionOperation dc when !dc.IsImplicit && !dc.IsTryCast && dc.Conversion.IsReference && !dc.Conversion.IsImplicit && IsModeledClass(dc.Type) && (IsRef(dc.Operand.Type) || IsString(dc.Operand.Type)):
+                case IConversionOperation dc when !dc.IsImplicit && !dc.IsTryCast && dc.Conversion.IsReference && !dc.Conversion.IsImplicit && IsModeledClass(dc.Type) && (mode.InSpec || !(IsString(dc.Type) && dc.Operand.Type.SpecialType == SpecialType.System_Object)) && (IsRef(dc.Operand.Type) || IsString(dc.Operand.Type)):
                     return DataCast(dc, mode);
                 // ((object)o, an upcast written as a cast: o)
                 // (a string as an object, in code: a reference of its own, which another equal string's may or may not be)
@@ -504,6 +510,52 @@ namespace CsVerify.Verifier.Boogie
                 // (not a string's: as an object, one isn't its value, which another equal string may be)
                 case IConversionOperation uc when !uc.IsImplicit && uc.Conversion.IsReference && uc.Conversion.IsImplicit && (IsRef(uc.Type) || IsString(uc.Type)) && IsRef(uc.Operand.Type):
                     return Lower(uc.Operand, mode);
+                // ((string)o: its contents, of the string the object is)
+                case IConversionOperation st when !mode.InSpec && NamedValue(st.Operand) == null && !st.IsImplicit && !st.IsTryCast && st.Conversion.IsReference && IsString(st.Type) && st.Operand.Type?.SpecialType == SpecialType.System_Object:
+                {
+                    var cast = (KCast)DataCast(st, mode);
+                    var text = new KOp("$strOf", cast.Value);
+                    Emit(KAssume.Of(Eq(IsNull(text), IsNull(cast.Value))));
+                    return new KCast { Value = text, Test = cast.Test, At = cast.At };
+                }
+                // (a delegate as an object: the same reference)
+                case IConversionOperation fd when !mode.InSpec && fd.Conversion.IsReference && fd.Conversion.IsImplicit && IsDelegate(fd.Operand.Type) && fd.Type.SpecialType == SpecialType.System_Object:
+                    return Lower(fd.Operand, mode);
+                // ((T)o and o as T, of a type without a dynamic type here (an array, a list, a generic class, a delegate):
+                // whether the object is one is known of what was converted from one, Upcast)
+                case IConversionOperation rc when !mode.InSpec && NamedValue(rc.Operand) == null && !rc.IsImplicit && rc.Conversion.IsReference && !rc.Conversion.IsImplicit && IsTestedByName(rc.Type) && IsRef(rc.Operand.Type) && !IsData(rc.Operand.Type):
+                {
+                    var v = Operand(rc.Operand, mode);
+                    // (a data value's object is one of its own: the value it holds, as a box does)
+                    if (rc.Operand.Type.SpecialType == SpecialType.System_Object && IsData(rc.Type) && Unboxed(v, rc.Type) is var (isData, value))
+                    {
+                        if (rc.IsTryCast)
+                        {
+                            return Ite(isData, value, KLit.Null);
+                        }
+                        CastThrows(OrElse(IsNull(v), isData), mode.InSpec);
+                        return new KCast { Value = Ite(IsNull(v), KLit.Null, value), Test = OrElse(IsNull(v), isData), At = rc.Syntax };
+                    }
+                    var isOne = IsInstance(v, rc.Type);
+                    if (rc.IsTryCast)
+                    {
+                        return Ite(isOne, v, KLit.Null);
+                    }
+                    var ok = OrElse(IsNull(v), isOne);
+                    CastThrows(ok, mode.InSpec);
+                    return new KCast { Value = v, Test = ok, At = rc.Syntax };
+                }
+                // ((T)o, of an object: the value it is a box of, or for a T? null; an EF entry's value by name is read with its cast)
+                case IConversionOperation ub when !mode.InSpec && NamedValue(ub.Operand) == null && ub.OperatorMethod == null && ub.Type is { IsValueType: true } && ub.Operand.Type is { IsReferenceType: true } && ub.Operand.ConstantValue is not { HasValue: true } && !ub.IsTryCast && !ub.IsImplicit && TypeOf(ub.Operand.Type) == "Ref" &&
+                                                  Unboxed(KLit.Null, IsNullableValue(ub.Type) ? Underlying(ub.Type) : ub.Type) != null:
+                {
+                    var v = Operand(ub.Operand, mode);
+                    bool orNull = IsNullableValue(ub.Type);
+                    var (isBox, held) = Unboxed(v, orNull ? Underlying(ub.Type) : ub.Type).Value;
+                    var ok = orNull ? OrElse(IsNull(v), isBox) : isBox;
+                    CastThrows(ok, mode.InSpec);
+                    return new KCast { Value = orNull ? Ite(IsNull(v), KLit.Null, NullableOf(held, ub.Type)) : held, Test = ok, At = ub.Syntax };
+                }
                 // (d as C, of data: d where it's a C, else null; it never throws)
                 case IConversionOperation ta when ta.IsTryCast && ta.Conversion.IsReference && IsData(ta.Type) && IsData(ta.Operand.Type):
                 {
@@ -516,6 +568,47 @@ namespace CsVerify.Verifier.Boogie
                 default: return DataExprCoreOther(e, mode);
             }
         }
+
+        /// <summary>A reference type of any value whose objects have no dynamic type here: whether an object is one is a function of it ($isa.T).</summary>
+        private static bool IsTestedByName(ITypeSymbol t) =>
+            t is { IsReferenceType: true } && !(t is ITypeParameterSymbol) && IsAnyValue(t) && !IsModeledClass(t) && t.SpecialType != SpecialType.System_Object;
+
+        private KExpr IsInstance(KExpr o, ITypeSymbol t)
+        {
+            var name = "$isa." + Ident(t.ToDisplayString());
+            _p.AddFunction($"function {name}(o: Ref): bool;");
+            _p.AddFunction($"axiom !{name}(null);");
+            return new KOp(name, o);
+        }
+
+        /// <summary>A reference seen as an object or an interface: it is an instance of the type it was of, which a cast back asks.</summary>
+        private KExpr Upcast(IConversionOperation up, KExpr v, bool inSpec)
+        {
+            if (v != null && !inSpec && _cfgBlock != null && up.Conversion.IsReference && up.Conversion.IsImplicit && IsTestedByName(up.Operand.Type) && !IsTestedByName(up.Type) && CastTo(up.Operand.Type))
+            {
+                var o = Declare("t$" + _temps++, up.Type);
+                Emit(KAssign.Of(o, v));
+                Emit(KAssume.Of(OrElse(IsNull(new KVar(o)), IsInstance(new KVar(o), up.Operand.Type))));
+                return new KVar(o);
+            }
+            return v;
+        }
+
+        /// <summary>Does this method cast to the type, or test for it?</summary>
+        private bool CastTo(ITypeSymbol t)
+        {
+            _castTo ??= new HashSet<string>(_m.DeclaringSyntaxReferences.SelectMany(r => r.GetSyntax().DescendantNodes()).Select(n => n switch
+            {
+                CastExpressionSyntax c => c.Type,
+                BinaryExpressionSyntax b when b.IsKind(SyntaxKind.AsExpression) || b.IsKind(SyntaxKind.IsExpression) => b.Right,
+                DeclarationPatternSyntax d => d.Type,
+                TypePatternSyntax p => p.Type,
+                _ => null,
+            }).Where(n => n != null).Select(n => _model.GetTypeInfo(n).Type?.ToDisplayString()).Where(n => n != null));
+            return _castTo.Contains(t.ToDisplayString());
+        }
+
+        private HashSet<string> _castTo;
 
         private KExpr NullableOfValue(IConversionOperation nc, LowerMode mode)
         {
@@ -595,11 +688,7 @@ namespace CsVerify.Verifier.Boogie
                                               SymbolEqualityComparer.Default.Equals(rs.LeftOperand.Type, rs.RightOperand.Type) && rs.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals:
                 {
                     var (l, r) = (Lower(rs.LeftOperand, mode), Lower(rs.RightOperand, mode));
-                    KExpr same = KLit.True;
-                    for (int k = StructFields(rs.LeftOperand.Type).Count - 1; k >= 0; k--)
-                    {
-                        same = AndAlso(Eq(TupleItem(l, rs.LeftOperand.Type, k), TupleItem(r, rs.LeftOperand.Type, k)), same);
-                    }
+                    var same = ValuesEqual(l, r, rs.LeftOperand.Type, rs.Syntax, 0) ?? EqualAs(l, r, rs.LeftOperand.Type);
                     return rs.OperatorKind == BinaryOperatorKind.Equals ? same : Not(same);
                 }
                 // (float and double, as IEEE 754: operations round to nearest; == is IEEE's, < and the rest false at NaN)
@@ -793,6 +882,12 @@ namespace CsVerify.Verifier.Boogie
         {
             var (l, r) = (LoweredSide(nb.LeftOperand, mode), LoweredSide(nb.RightOperand, mode));
             var t = nb.LeftOperand.Type;
+            // (of floats, a tuple or a library's struct: two references of one value aren't what == compares)
+            if ((nb.LeftOperand.Type ?? nb.RightOperand.Type) is var compared && !IsPlainNullable(Underlying(compared)) && !IsStruct(Underlying(compared)) &&
+                !(new[] { nb.LeftOperand, nb.RightOperand }.Any(x => x.Type == null || Unconverted(x).ConstantValue is { HasValue: true, Value: null })))
+            {
+                return LiftedFloats(nb, l, r, compared);
+            }
             // (in a database query's lambda, with SQL's nulls (UseRelationalNulls): == and != where either is null are
             // unknown, SQL's unknown, for each comparison; as in C# where neither is)
             if (_inDatabase > 0 && KernelTypes.Ef?.RelationalNulls == true && nb.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals &&
@@ -876,6 +971,26 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>DateTime's, TimeSpan's or Guid's own operator (==, &lt;): as the int the kernel keeps for them compares.</summary>
         private static bool OpaqueOperator(IMethodSymbol m) =>
             m.DeclaringSyntaxReferences.Length == 0 && (IsOpaqueTicks(m.ContainingType) || IsOpaqueId(m.ContainingType));
+
+        /// <summary>Two double? (float?) compared: == where both are null, or neither and their values are ==; the others false where either is null.</summary>
+        private KExpr LiftedFloats(Operator nb, KExpr l, KExpr r, ITypeSymbol t)
+        {
+            if (!IsFloating(Underlying(t)) || _inDatabase > 0 || !SymbolEqualityComparer.Default.Equals(nb.LeftOperand.Type, nb.RightOperand.Type))
+            {
+                throw new NotTranslated("the lifted operator " + nb.OperatorKind + " of " + t);
+            }
+            var n = FloatSize(Underlying(t));
+            var both = AndAlso(NotNull(l), NotNull(r));
+            KExpr Values(string op) => AndAlso(both, new KOp("$fp." + op + n, NullableValue(l, t), NullableValue(r, t)));
+            var equal = OrElse(AndAlso(IsNull(l), IsNull(r)), Values("eq"));
+            return nb.OperatorKind switch
+            {
+                BinaryOperatorKind.Equals => equal, BinaryOperatorKind.NotEquals => Not(equal),
+                BinaryOperatorKind.LessThan => Values("lt"), BinaryOperatorKind.LessThanOrEqual => Values("leq"),
+                BinaryOperatorKind.GreaterThan => Values("gt"), BinaryOperatorKind.GreaterThanOrEqual => Values("geq"),
+                _ => throw new NotTranslated("the lifted operator " + nb.OperatorKind + " of " + t),
+            };
+        }
 
         private KExpr LiftedBoth(string op, ITypeSymbol t, Operator nb, KExpr l, KExpr r) => (IsIntegral(Underlying(t)) || IsOpaqueTicks(Underlying(t))) && SymbolEqualityComparer.Default.Equals(t, nb.RightOperand.Type)
             ? AndAlso(AndAlso(NotNull(l), NotNull(r)), new KOp(op, NullableValue(l, t), NullableValue(r, t)))
@@ -1457,7 +1572,7 @@ namespace CsVerify.Verifier.Boogie
                     ? OrElse(AndAlso(IsNull(a), IsNull(b)), AndAlso(AndAlso(NotNull(a), NotNull(b)), values)) : null;
             }
             // (a DateTime's or a TimeSpan's ticks and a Guid: the ints the kernel keeps for them)
-            if (Scalar(t) || IsDecimal(t) || IsOpaqueTicks(t) || IsOpaqueId(t) || IsNullableValue(t) || IsData(t) && KernelTypes.Data.HasValueEquality((INamedTypeSymbol)t))
+            if (ValueIsEquality(t) && !HasParts(t))
             {
                 return Eq(a, b);
             }
@@ -1470,17 +1585,18 @@ namespace CsVerify.Verifier.Boogie
             {
                 return Law("Equals", new[] { a, b }, t);
             }
-            if (depth >= 4 || !(t is INamedTypeSymbol n) || OwnEquals(n))
+            // (a tuple's own Equals is its parts')
+            if (depth >= 4 || !(t is INamedTypeSymbol n) || !IsTuple(n) && OwnEquals(n))
             {
                 return null;
             }
-            if (IsStruct(n) && n.IsRecord)
+            if (n.IsValueType && IsTuple(n) || IsStruct(n) && (n.IsRecord || ValueIsEquality(n)))
             {
                 KExpr all = KLit.True;
-                var fields = StructFields(n);
-                for (int k = 0; k < fields.Count; k++)
+                var parts = PartsOf(n);
+                for (int k = 0; k < parts.Count; k++)
                 {
-                    if (!(ValuesEqual(TupleItem(a, n, k), TupleItem(b, n, k), fields[k].Type, at, depth + 1) is KExpr e))
+                    if (!(ValuesEqual(TupleItem(a, n, k), TupleItem(b, n, k), parts[k], at, depth + 1) is KExpr e))
                     {
                         return null;
                     }
@@ -1557,7 +1673,7 @@ namespace CsVerify.Verifier.Boogie
             // (with null: whether it is null, whatever its fields are)
             bool withNull = Unconverted(eq.LeftOperand).ConstantValue is { HasValue: true, Value: null } || Unconverted(eq.RightOperand).ConstantValue is { HasValue: true, Value: null };
             // (a record of fields that compare as EqualityComparer<T>.Default does: each equal, of one case)
-            if (!withNull && !KernelTypes.Data.HasValueEquality((INamedTypeSymbol)eq.OperatorMethod.ContainingType) && !OwnEquals(eq.OperatorMethod.ContainingType))
+            if (!withNull && (!KernelTypes.Data.HasValueEquality((INamedTypeSymbol)eq.OperatorMethod.ContainingType) || HasParts(eq.OperatorMethod.ContainingType)) && !OwnEquals(eq.OperatorMethod.ContainingType))
             {
                 var (dl, dr) = (Lower(eq.LeftOperand, mode), Lower(eq.RightOperand, mode));
                 if (ValuesEqual(dl, dr, eq.OperatorMethod.ContainingType, eq.Syntax, 0) is KExpr same)

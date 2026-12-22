@@ -93,6 +93,47 @@ jobs:
           name: csverify-vscode
           path: editors/vscode/*.vsix
 
+  # the Visual Studio extension (docs/visual-studio.md): its package, its unit tests, and its integration test in the
+  # runner's Visual Studio, 2022 on one and 2026 on the other
+  visual-studio:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - uses: ./.github/actions/setup-z3
+      - run: dotnet build editors/visualstudio/Extension -c Release
+      - run: dotnet test editors/visualstudio/Tests -c Release
+      - run: dotnet build src/CsVerify.Verifier -c Release
+      - run: dotnet build src/CsVerify.Spec -c Release
+      - name: Integration test
+        run: |
+          mkdir $env:CSVERIFY_PICTURES | Out-Null
+          dotnet run --project editors/visualstudio/Integration -c Release -- --install
+        env:
+          CSVERIFY_PICTURES: ${{ runner.temp }}\visual-studio
+      # (its screen and logs, to see why it failed)
+      - if: failure()
+        run: |
+          Copy-Item $env:TEMP\VSLogs, $env:TEMP\dd_*.log -Destination ${{ runner.temp }}\visual-studio -Recurse -ErrorAction SilentlyContinue
+          exit 0
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: visual-studio-${{ matrix.os }}
+          path: ${{ runner.temp }}\visual-studio
+      - if: matrix.os == 'windows-2022'
+        uses: actions/upload-artifact@v4
+        with:
+          name: csverify-visual-studio
+          path: editors/visualstudio/Extension/bin/Release/*.vsix
+
   # what the verifier proves of the concurrent samples, checked under Coyote's scheduler over many schedules
   # (docs/coyote.md); a broken schedule there would mean the model of threads, locks or atomic fields is unsound
   coyote:

@@ -408,6 +408,8 @@ namespace CsVerify.Verifier.Boogie
         public SyntaxNode At, ReceiverAt;
         /// <summary>A [Pure] library member with a stub contract (a string's): a function its contract says all of, in code too.</summary>
         public bool Stub;
+        /// <summary>The type arguments of a generic one without a receiver (KernelTypes.TypeTags), which it is a function of too.</summary>
+        public KExpr[] TypeTags = new KExpr[0];
     }
 
     /// <summary>A field's value: of an object (checked not null, unless it is this), or a static field's (of the one object, null).</summary>
@@ -1297,7 +1299,7 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>The classes and interfaces whose dynamic types it tests or makes (KernelTypes.IsModeledClass).</summary>
         public HashSet<ITypeSymbol> ClassTypes = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
         /// <summary>The library's members it calls (list members, by their stub contracts).</summary>
-        public HashSet<IMethodSymbol> LibCalls = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+        public HashSet<IMethodSymbol> LibCalls = new HashSet<IMethodSymbol>(KernelTypes.ByProcedure);
         /// <summary>The collections' models it names.</summary>
         public Dictionary<string, KernelTypes.HeapMap> Models = new Dictionary<string, KernelTypes.HeapMap>();
         /// <summary>The kinds of the dictionaries' pairs it reads (key kind, value kind).</summary>

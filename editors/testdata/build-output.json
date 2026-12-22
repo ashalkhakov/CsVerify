@@ -1,0 +1,122 @@
+[
+  {
+    "name": "a failed run of CsVerify 0.5.41 (dotnet build -v:m), the errors repeated at the end; the analyzers' and the compiler's are left out",
+    "output": [
+      "  Determining projects to restore...",
+      "  App -> /src/App/bin/Debug/net10.0/App.dll",
+      "/src/App/Calls.cs(8,16,9,15): error CSV1001: 'Half( m)' might throw: its precondition (precondition 'n > 0' of 'Half') might not hold (boogie) [/src/App/App.csproj]",
+      "/src/App/Calls.cs(11,41,11,45): error CSV1003: index in 'a[0]' might be out of range (boogie) [/src/App/App.csproj]",
+      "/src/App/Calls.cs(3,5,3,9): warning CSV1900: property 'Current' of Enumerator is not modeled; its value is unknown [/src/App/App.csproj]",
+      "/src/App/Calls.cs(2,1): warning CSV0001: a linear value not consumed [/src/App/App.csproj]",
+      "/src/App/Calls.cs(1,1): error CS0103: The name 'x' does not exist in the current context [/src/App/App.csproj]",
+      "  csverify: 1 of 3 methods verified, 2/4 obligations proved",
+      "/src/App/App.csproj : error CSV1000: App is not verified: the verifier's other errors say where in the code",
+      "/src/App/Calls.cs(8,16,9,15): error CSV1001: 'Half( m)' might throw: its precondition (precondition 'n > 0' of 'Half') might not hold (boogie) [/src/App/App.csproj]",
+      ""
+    ],
+    "findings": [
+      {
+        "file": "/src/App/Calls.cs",
+        "range": {
+          "startLine": 8,
+          "startColumn": 16,
+          "endLine": 9,
+          "endColumn": 15
+        },
+        "severity": "error",
+        "code": "CSV1001",
+        "message": "'Half( m)' might throw: its precondition (precondition 'n > 0' of 'Half') might not hold (boogie)"
+      },
+      {
+        "file": "/src/App/Calls.cs",
+        "range": {
+          "startLine": 11,
+          "startColumn": 41,
+          "endLine": 11,
+          "endColumn": 45
+        },
+        "severity": "error",
+        "code": "CSV1003",
+        "message": "index in 'a[0]' might be out of range (boogie)"
+      },
+      {
+        "file": "/src/App/Calls.cs",
+        "range": {
+          "startLine": 3,
+          "startColumn": 5,
+          "endLine": 3,
+          "endColumn": 9
+        },
+        "severity": "warning",
+        "code": "CSV1900",
+        "message": "property 'Current' of Enumerator is not modeled; its value is unknown"
+      },
+      {
+        "file": "/src/App/App.csproj",
+        "range": null,
+        "severity": "error",
+        "code": "CSV1000",
+        "message": "App is not verified: the verifier's other errors say where in the code"
+      }
+    ],
+    "summaries": [
+      "1 of 3 methods verified, 2/4 obligations proved"
+    ]
+  },
+  {
+    "name": "Windows paths, a node's prefix, a start only",
+    "output": [
+      "3>C:\\work\\café\\App\\U.cs(5,34,6,6): error CSV1001: x [C:\\work\\café\\App\\App.csproj]",
+      "C:\\w\\U.cs(7,2): error CSV1003: y",
+      ""
+    ],
+    "findings": [
+      {
+        "file": "C:\\work\\café\\App\\U.cs",
+        "range": {
+          "startLine": 5,
+          "startColumn": 34,
+          "endLine": 6,
+          "endColumn": 6
+        },
+        "severity": "error",
+        "code": "CSV1001",
+        "message": "x"
+      },
+      {
+        "file": "C:\\w\\U.cs",
+        "range": {
+          "startLine": 7,
+          "startColumn": 2,
+          "endLine": 7,
+          "endColumn": 2
+        },
+        "severity": "error",
+        "code": "CSV1003",
+        "message": "y"
+      }
+    ],
+    "summaries": []
+  },
+  {
+    "name": "everything proved",
+    "output": [
+      "  App -> /src/App/bin/App.dll",
+      "  csverify: 3 of 3 methods verified, 4/4 obligations proved",
+      ""
+    ],
+    "findings": [],
+    "summaries": [
+      "3 of 3 methods verified, 4/4 obligations proved"
+    ]
+  },
+  {
+    "name": "a build that verified nothing",
+    "output": [
+      "  csverify: verifying App",
+      ""
+    ],
+    "findings": [],
+    "summaries": []
+  }
+]

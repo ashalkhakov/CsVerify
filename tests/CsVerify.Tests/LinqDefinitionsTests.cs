@@ -1098,7 +1098,7 @@ public static class P
             Assert.Equal(new[] { "CSV1004" }, r.Errors("AfterAdmit"));
             Assert.Equal(new[] { "CSV1004" }, r.Errors("NoCatIsADog"));
             Assert.Equal(new[] { "CSV1004" }, r.Errors("NoSquareIsACircle"));
-            Assert.Contains(r.Diagnostics, d => d.Id == "CSV1902" && d.Message.Contains("'P.Boxes' is not verified: a type test for int (a value type: its boxes aren't tested)"));
+            Verifies(r, "P.Boxes");
             Assert.Contains(r.Diagnostics, d => d.Id == "CSV1902" && d.Message.Contains("'P.Values' is not verified: LINQ: a sequence of int read as objects"));
         }
 

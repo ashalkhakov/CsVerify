@@ -1,0 +1,49 @@
+// The types the programs of RuntimeGridTests use.
+public struct S { public int N; }
+public struct SS { public S In; }
+public sealed class C { public int N; public S St; public int P { get; set; } }
+public static class G { public static int Stat; }
+public sealed class D { public void Deconstruct(out int a, out int b) { a = 2; b = 0; } }
+public sealed class Hold : IDisposable
+{
+    public readonly Action F; public Hold(Action f) { Spec.Ensures(F == f); F = f; }
+    public void Go() { Spec.Requires(Spec.Pre(F)); F(); } [Trusted] public void Dispose() { F(); }
+    public int Get { get { Spec.Requires(Spec.Pre(F)); F(); return 0; } }
+    public static int operator +(Hold h, int k) { Spec.Requires(Spec.Pre(h.F)); h.F(); return k; } public static implicit operator int(Hold h) { Spec.Requires(Spec.Pre(h.F)); h.F(); return 0; }
+}
+public sealed class Runs { public Runs(Action f) { Spec.Requires(Spec.Pre(f)); f(); } }
+public static class H
+{
+    public static bool Yes = true;
+    public static void Set(out int x) { x = 2; }
+    public static void Inc(ref int x) { x = unchecked(x + 1); }
+    public static ref int Same(ref int x) => ref x;
+    public static void Bump(this ref int x) { x = unchecked(x + 1); }
+    public static void Call(Action f) { Spec.Requires(Spec.Pre(f)); f(); }
+}
+public interface IThing { }
+public sealed class Plain : IThing { public int V; public Plain(int v) { V = v; } }
+public class OwnBase { }
+public sealed class Own : OwnBase, IThing { public readonly int V; public Own(int v) { V = v; } public override bool Equals(object? o) => o is Own; public override int GetHashCode() => 0; }
+public sealed record Rec(int A);
+public sealed record RecD(double A);
+public sealed record RecArr(int[] A);
+public sealed record RecOwn(Own A);
+public sealed record RecObj(object? A);
+public record BaseRec(int A);
+public sealed record DerRec(int A, int B) : BaseRec(A);
+public record struct RS(int A);
+public record struct RSOwn(Own A);
+public struct SD { public double X; }
+public readonly struct Odd { public readonly int V; public Odd(int v) { V = v; } [Trusted] public override bool Equals(object? o) => o is Odd; [Trusted] public override int GetHashCode() => 0; public static bool operator ==(Odd a, Odd b) => a.V == b.V; public static bool operator !=(Odd a, Odd b) => a.V != b.V; }
+public sealed class OpOnly { public readonly int V; public OpOnly(int v) { V = v; } public static bool operator ==(OpOnly a, OpOnly b) => a.V == b.V; public static bool operator !=(OpOnly a, OpOnly b) => a.V != b.V; public override bool Equals(object? o) => ReferenceEquals(this, o); public override int GetHashCode() => 0; }
+public enum Hue { Red = 0, Also = 0 }
+public sealed record Wrap<T>(T A);
+public static class K { public static int F() => 1; }
+public static class Gen
+{
+    public static bool Same<T>(T a, T b) { Spec.Ensures<bool>(r => r == Spec.Equal<T>(Ghost.Of(a), Ghost.Of(b))); return EqualityComparer<T>.Default.Equals(a, b); }
+    [Trusted] public static bool Is<T, U>(T a) => typeof(T) == typeof(U);
+    public static bool Null<T>(T a) => a == null;
+    public static object? Box<T>(T a) => a;
+}

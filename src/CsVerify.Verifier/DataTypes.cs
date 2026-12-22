@@ -385,11 +385,7 @@ namespace CsVerify.Verifier
         }
 
         private bool ComparesAsModeled(ITypeSymbol ft, HashSet<string> seen) =>
-            ft.SpecialType == SpecialType.System_Boolean || ft.TypeKind == TypeKind.Enum || ft is IArrayTypeSymbol ||
-            ft.SpecialType >= SpecialType.System_Char && ft.SpecialType <= SpecialType.System_UInt64 ||
-            // (a DateTime's or a TimeSpan's ticks, a Guid: the int the kernel keeps for each is what its Equals compares)
-            Boogie.KernelTypes.IsOpaqueTicks(ft) || Boogie.KernelTypes.IsOpaqueId(ft) ||
-            ft is INamedTypeSymbol n && IsData(n) && HasValueEquality(n, seen);
+            ft is IArrayTypeSymbol || Boogie.KernelTypes.ValueIsEquality(ft, seen);
 
         /// <summary>Type parameter to type argument, for a type and the generic types it is nested in.</summary>
         private static Dictionary<ITypeParameterSymbol, ITypeSymbol> Arguments(INamedTypeSymbol t)

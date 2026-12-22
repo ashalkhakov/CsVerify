@@ -40,10 +40,18 @@ namespace CsVerify.Verifier.Boogie
             {
                 return ClassTest(o, tested);
             }
-            if (IsData(tested))
+            if (IsData(tested) && of?.SpecialType != SpecialType.System_Object)
             {
                 Data(tested);
                 return AndAlso(NotNull(o), IsCase(o, tested));
+            }
+            if (Unboxed(o, tested) is var (isBox, _))
+            {
+                return isBox;
+            }
+            if (IsTestedByName(tested))
+            {
+                return IsInstance(o, tested);
             }
             throw new NotTranslated("a type test for " + tested.ToDisplayString() + (tested.IsValueType ? " (a value type: its boxes aren't tested)" : ""));
         }
@@ -433,12 +441,12 @@ namespace CsVerify.Verifier.Boogie
         }
 
         /// <summary>
-        /// An object as a box of a value type whose values are integers or booleans (an int, an enum, a bool): whether it
+        /// An object as a box of a value type: whether it
         /// is one ($valbox.is.T), and the value it then holds ($valbox.of.T), functions of the object. Null for any other type.
         /// </summary>
         private (KExpr isBox, KExpr held)? Unboxed(KExpr o, ITypeSymbol type)
         {
-            if (type == null || !type.IsValueType || IsNullableValue(type) || !InSubset(type) || !(TypeOf(type) is "int" or "bool") || !(Scalar(type) || type.TypeKind == TypeKind.Enum))
+            if (type == null || !(type.IsValueType || IsData(type)) || IsNullableValue(type) || !IsAnyValue(type) || type is ITypeParameterSymbol)
             {
                 return null;
             }
@@ -446,10 +454,10 @@ namespace CsVerify.Verifier.Boogie
             _p.AddFunction($"function $valbox.is.{name}(o: Ref): bool;");
             _p.AddFunction($"function $valbox.of.{name}(o: Ref): {TypeOf(type)};");
             var held = new KOp("$valbox.of." + name, o);
-            if (IsIntegral(type))
+            _p.AddFunction($"axiom !$valbox.is.{name}(null);");
+            if (RangeWithin(type) is var (lo, hi))
             {
-                var (lo, hi) = Range(type);
-                _p.AddFunction($"axiom (forall o: Ref :: {{ $valbox.of.{name}(o) }} {(lo < 0 ? $"({lo})" : lo.ToString())} <= $valbox.of.{name}(o) && $valbox.of.{name}(o) <= {hi});");
+                _p.AddFunction($"axiom (forall o: Ref :: {{ $valbox.of.{name}(o) }} {lo} <= $valbox.of.{name}(o) && $valbox.of.{name}(o) <= {hi});");
             }
             return (new KOp("$valbox.is." + name, o), held);
         }

@@ -32,12 +32,15 @@ namespace CsVerify.Verifier.Boogie
             // (for a test of the storage itself: every kind shared)
             if (System.Environment.GetEnvironmentVariable("CSVERIFY_SHARE_ALL") == "1")
             {
-                return new HashSet<string>(Widths.Keys.Select(NameOf).Append("Boolean").Append("Ref"));
+                return new HashSet<string>(Widths.Keys.Select(NameOf).Append("Boolean").Append("Ref").Append(DecimalKind).Append(InstantKind).Append(OpaqueKind).Append(GuidKind).Append("Single").Append("Double"));
             }
             var reads = new HashSet<ITypeParameterSymbol>(SymbolEqualityComparer.Default);
             var given = new Dictionary<ITypeParameterSymbol, HashSet<string>>(SymbolEqualityComparer.Default);
             var flows = new Dictionary<ITypeParameterSymbol, HashSet<ITypeParameterSymbol>>(SymbolEqualityComparer.Default);
             var seen = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
+            // (of the kinds that have no map of an array's cells, those the program has an array of; a decimal's, any
+            // collection of: its lists have had no storage of their own)
+            var boxed = new HashSet<string>();
 
             void Give(ITypeParameterSymbol parameter, ITypeSymbol argument)
             {
@@ -70,9 +73,18 @@ namespace CsVerify.Verifier.Boogie
                 switch (t)
                 {
                     case IArrayTypeSymbol a:
+                        if (ArraysAreBoxes(a.ElementType))
+                        {
+                            boxed.Add(SharedKind(a.ElementType));
+                        }
                         Type(a.ElementType);
                         break;
                     case INamedTypeSymbol n:
+                        // (a span's cells are an array's)
+                        if (n.Arity == 1 && n.Name is "Span" or "ReadOnlySpan" or "ArraySegment" && ArraysAreBoxes(n.TypeArguments[0]))
+                        {
+                            boxed.Add(SharedKind(n.TypeArguments[0]));
+                        }
                         for (var of = n; of != null; of = of.ContainingType)
                         {
                             for (int k = 0; k < of.TypeArguments.Length; k++)
@@ -232,7 +244,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 next = next.SelectMany(p => flows.TryGetValue(p, out var to) ? to : Enumerable.Empty<ITypeParameterSymbol>()).Where(ofTypes.Add).ToList();
             }
-            return new HashSet<string>(reads.Where(ofTypes.Contains).SelectMany(h => given.TryGetValue(h, out var kinds) ? kinds : Enumerable.Empty<string>()));
+            return new HashSet<string>(reads.Where(ofTypes.Contains).SelectMany(h => given.TryGetValue(h, out var kinds) ? kinds : Enumerable.Empty<string>()).Concat(boxed));
         }
     }
 }

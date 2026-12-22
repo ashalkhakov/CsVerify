@@ -384,7 +384,7 @@ public static class C
     static void Writes(int[] a, int[] b) { Spec.Requires(a != b && a.Length > 0 && b.Length > 0 && b[0] == 9); var f = new Lib.Filler(a); Spec.Assert(a[0] == 1 && b[0] == 9); }
     static void WritesOnly(int[] a) { Spec.Requires(a.Length > 0 && a[0] == 9); var f = new Lib.Filler(a); Spec.Assert(a[0] == 9); }
     static void OutsideFrame(int[] a) { Spec.Requires(a.Length > 0); Spec.Modifies(ObjSet.Empty); var f = new Lib.Filler(a); }
-    // (a generic class's: not taken, and said so)
+    // (a generic class's: GenericStubTests)
     static void Generic() { var b = new Lib.Box<string>(null!); }
 }");
             foreach (var good in new[] { "C.Ordered", "C.Known", "C.Two", "C.Others", "C.Calls", "C.Loop", "C.Writes" })
@@ -393,9 +393,8 @@ public static class C
                 Assert.Equal(new[] { "CSV1001" }, r.Errors(broken));
             foreach (var wrong in new[] { "C.Wrong", "C.NotFalse", "C.Unstubbed", "C.WritesOnly" })
                 Assert.Equal(new[] { "CSV1004" }, r.Errors(wrong));
+            Assert.Equal(new[] { "CSV1014" }, r.Errors("C.Generic"));
             Assert.Equal(new[] { "CSV1017" }, r.Errors("C.OutsideFrame"));
-            Assert.False(r["C.Generic"].Verified);
-            Assert.Contains(r["C.Generic"].Diagnostics, d => d.Id == "CSV1902");
             Assert.Contains("Lib.Interval.Interval(int, int)", r.Assumptions);
         }
 

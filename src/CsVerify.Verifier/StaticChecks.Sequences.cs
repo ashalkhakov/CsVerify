@@ -122,10 +122,8 @@ namespace CsVerify.Verifier
                 }
                 switch (op)
                 {
-                    case IAssignmentOperation a when Written(a.Target, lambda) is string what: return what;
-                    case IIncrementOrDecrementOperation i when Written(i.Target, lambda) is string what: return what;
-                    case IDeconstructionAssignmentOperation d when d.Target.DescendantsAndSelf().Select(t => Written(t, lambda)).FirstOrDefault(w => w != null) is string what: return what;
-                    case IArgumentOperation arg when arg.Parameter != null && arg.Parameter.RefKind is RefKind.Ref or RefKind.Out && Written(arg.Value, lambda) is string what: return what;
+                    case ILocalReferenceOperation or IParameterReferenceOperation or IMemberReferenceOperation or IArrayElementReferenceOperation
+                        when op.Syntax is Microsoft.CodeAnalysis.CSharp.Syntax.ExpressionSyntax place && Verifier.Writes.At(place, _model) && Written(op, lambda) is string what: return what;
                     case IInvocationOperation call when Calls(call.TargetMethod, call) is string what: return what;
                     case IObjectCreationOperation made when made.Constructor != null && ConstructorWrites(made.Constructor) is string what: return what;
                     case IPropertyReferenceOperation read when read.Property.GetMethod is IMethodSymbol getter && getter.DeclaringSyntaxReferences.Length > 0 &&
@@ -157,8 +155,6 @@ namespace CsVerify.Verifier
                     return null;
                 case IMemberReferenceOperation m: return $"writes '{m.Member.Name}'";
                 case IArrayElementReferenceOperation _: return "writes an array's element";
-                case ITupleOperation t: return t.Elements.Select(e => Written(e, lambda)).FirstOrDefault(w => w != null);
-                case IDeclarationExpressionOperation _: case IDiscardOperation _: return null;
                 default: return null;
             }
         }

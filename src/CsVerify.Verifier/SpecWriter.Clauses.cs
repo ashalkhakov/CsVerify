@@ -221,6 +221,14 @@ namespace CsVerify.Verifier
 
             private ExpressionSyntax Self() => _env.Self == null ? throw new Unsayable("the object being made") : Parenthesized(_env.Self);
 
+            /// <summary>What a type parameter is: a stub's clause is read once for all of them.</summary>
+            public override SyntaxNode VisitTypeOfExpression(TypeOfExpressionSyntax node) =>
+                _model.GetTypeInfo(node.Type).Type is { } t && Boogie.KernelTypes.HasTypeParameter(Substituted(t)) ? throw new Unsayable($"'{node}' asks what the type argument is") : base.VisitTypeOfExpression(node);
+
+            public override SyntaxNode VisitIsPatternExpression(IsPatternExpressionSyntax node) => _model.GetTypeInfo(node.Expression).Type is { } t && Substituted(t) is ITypeParameterSymbol &&
+                node.Pattern is not (ConstantPatternSyntax { Expression.RawKind: (int)SyntaxKind.NullLiteralExpression } or UnaryPatternSyntax { Pattern: ConstantPatternSyntax { Expression.RawKind: (int)SyntaxKind.NullLiteralExpression } })
+                    ? throw new Unsayable($"'{node}' asks what the type argument is") : base.VisitIsPatternExpression(node);
+
             public override SyntaxNode VisitBaseExpression(BaseExpressionSyntax node) => throw new Unsayable("a base class's member");
 
             public override SyntaxNode VisitMemberAccessExpression(MemberAccessExpressionSyntax node)
@@ -283,9 +291,9 @@ namespace CsVerify.Verifier
                 {
                     return Public(s) ? member : throw new Unsayable($"'{at}' isn't public");
                 }
-                if (s.ContainingType.IsValueType)
+                if (IsOpenField(s))
                 {
-                    throw new Unsayable($"'{at}' is a struct's");
+                    return member;
                 }
                 if (s is IPropertySymbol { GetMethod: { } get })
                 {
@@ -293,7 +301,7 @@ namespace CsVerify.Verifier
                     {
                         return member;
                     }
-                    if (!FieldEffects.IsHeapField(s))
+                    if (!FieldEffects.IsHeapField(s) && !IsStructState(s))
                     {
                         return Inline(get.OriginalDefinition, get, on.ToString(), new Dictionary<IParameterSymbol, string>(SymbolEqualityComparer.Default), at);
                     }
@@ -464,6 +472,11 @@ namespace CsVerify.Verifier
             public override SyntaxNode VisitBinaryExpression(BinaryExpressionSyntax node)
             {
                 Operator((_model.GetOperation(node) as IBinaryOperation)?.OperatorMethod);
+                if (node.RawKind is (int)SyntaxKind.IsExpression or (int)SyntaxKind.AsExpression && _model.GetTypeInfo(node.Left).Type is { } left &&
+                    (Substituted(left) is ITypeParameterSymbol || _model.GetTypeInfo(node.Right).Type is { } right && Boogie.KernelTypes.HasTypeParameter(Substituted(right))))
+                {
+                    throw new Unsayable($"'{node}' asks what the type argument is");
+                }
                 return base.VisitBinaryExpression(node);
             }
 

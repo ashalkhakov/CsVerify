@@ -186,14 +186,21 @@ namespace CsVerify.Verifier
         {
             field = field.OriginalDefinition;
             var type = (field as IFieldSymbol)?.Type ?? (field as IPropertySymbol)?.Type;
-            return !field.IsStatic && FieldEffects.IsHeapField(field) && Own(field) && !_leaky.Contains(field) && Public((ISymbol)field.ContainingType) &&
-                   // (a generic class's: the verifier reads no model function with type parameters but its own collections')
-                   !IsGeneric(field.ContainingType) && !SpecSymbols.IsOwned(field.ContainingType) &&
+            return !field.IsStatic && (FieldEffects.IsHeapField(field) || IsStructState(field)) && Own(field) && !_leaky.Contains(field) && Public((ISymbol)field.ContainingType) &&
+                   // (a generic type's: a model gives a type parameter's value, or one of a type without any, IsGenericModel)
+                   !IsGeneric(field.ContainingType.ContainingType) && (type is ITypeParameterSymbol || !Boogie.KernelTypes.HasTypeParameter(type)) && !SpecSymbols.IsOwned(field.ContainingType) &&
                    type != null && Public(type) && !type.IsRefLikeType && !IsProof(type) &&
                    !(field is IFieldSymbol { IsReadOnly: false } && Visible(field)) &&
                    !field.GetAttributes().Any(a => a.AttributeClass?.ContainingNamespace?.ToDisplayString() == SpecSymbols.Namespace) &&
                    field is not IFieldSymbol { IsVolatile: true };
         }
+
+        /// <summary>A struct's field or auto-property: a part of its value, which nothing changes but where the value is.</summary>
+        private static bool IsStructState(ISymbol s) => s is { IsStatic: false, ContainingType: { IsValueType: true, TypeKind: TypeKind.Struct } } &&
+            (s is IFieldSymbol { IsImplicitlyDeclared: false } || s is IPropertySymbol p && (FieldEffects.IsAutoProperty(p) || DataTypes.IsPositional(p)));
+
+        /// <summary>A struct's public field, which its users read and write as it is: no model function's.</summary>
+        private static bool IsOpenField(ISymbol s) => s is IFieldSymbol && IsStructState(s) && Public(s);
 
         private static bool IsGeneric(INamedTypeSymbol t) => t != null && (t.IsGenericType || IsGeneric(t.ContainingType));
 
@@ -227,6 +234,8 @@ namespace CsVerify.Verifier
         private bool Leaks()
         {
             var modelled = _models.Keys.Select(f => f.ContainingType).Distinct<INamedTypeSymbol>(SymbolEqualityComparer.Default).ToList();
+            // (a struct's are of its value, which only what has the variable changes: Boogie has it so)
+            modelled.RemoveAll(t => t.IsValueType);
             bool HasModels(ITypeSymbol t) => t is INamedTypeSymbol && modelled.Any(x => DataTypes.Derives(t, x));
             // (an object of the library's, of a class with no model function above it or below)
             bool HasHidden(ITypeSymbol t) => t is INamedTypeSymbol { TypeKind: TypeKind.Class } && Own(t) && !modelled.Any(x => DataTypes.Derives(t, x) || DataTypes.Derives(x, t));
@@ -236,13 +245,13 @@ namespace CsVerify.Verifier
             int before = _leaky.Count;
             foreach (var m in Members().Where(m => !_stubs.ContainsKey(m)))
             {
-                if (_engine.Fields.ReachesNoObject(m))
+                if (_engine.Fields.ReachesNoObject(m) || m.IsImplicitlyDeclared && m.MethodKind == MethodKind.Ordinary && AsksOnlyParts(m.ContainingType, new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default)))
                 {
                     continue;
                 }
                 bool models = Handed(m, HasModels), hidden = Handed(m, HasHidden);
                 bool Unseen(ISymbol f) => !(HasModels(f.ContainingType) ? models : hidden);
-                var (fields, all) = _engine.Fields.WritesOf(m);
+                var (fields, all) = WritesOf(m);
                 _leaky.UnionWith(fields.Where(f => !SpecSymbols.IsModel(f) && Unseen(f)));
                 // (what it changes in other libraries' objects, a list's elements say: what is said of those is said through
                 // the fields that hold them)
@@ -254,6 +263,21 @@ namespace CsVerify.Verifier
             }
             return _leaky.Count > before;
         }
+
+        /// <summary>
+        /// Do a type's Equals, GetHashCode and ToString run no code anyone wrote: a record's, which the compiler writes to
+        /// ask those of its parts, and theirs neither? (They then change nothing.)
+        /// </summary>
+        private bool AsksOnlyParts(ITypeSymbol t, HashSet<ITypeSymbol> seen) =>
+            FieldEffects.IsPlain(t) || t is INamedTypeSymbol { IsValueType: true } library && !Own(library) && library.TypeArguments.All(x => AsksOnlyParts(x, seen)) ||
+            t is INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Struct } n && Own(n) && (n.IsSealed || n.IsValueType) && n.BaseType?.SpecialType is SpecialType.System_Object or SpecialType.System_ValueType &&
+            (!seen.Add(n) ||
+             !n.GetMembers().OfType<IMethodSymbol>().Any(x => !x.IsImplicitlyDeclared && x.Name is "Equals" or "GetHashCode" or "ToString" or "PrintMembers" or "op_Equality") &&
+             n.GetMembers().OfType<IFieldSymbol>().Where(x => !x.IsStatic).All(x => AsksOnlyParts(x.Type, seen)));
+
+        /// <summary>The fields a call may change, but those of a library's object it makes, which none had before.</summary>
+        private (HashSet<ISymbol> fields, bool all) WritesOf(IMethodSymbol m) => _engine.Fields.WritesOf(m, made =>
+            made.MethodKind == MethodKind.Constructor && !Own(made) && _engine.ContractOf(made.OriginalDefinition) is { IsStub: true, Modifies: null } && !_engine.Fields.RunsUserCode(made));
 
         private IEnumerable<ISymbol> OwnFields() => _engine.SourceTypes.Where(Own).SelectMany(t => t.GetMembers()).Where(f => !f.IsStatic && FieldEffects.IsHeapField(f));
 
@@ -284,14 +308,15 @@ namespace CsVerify.Verifier
 
         private bool IsFunction(IMethodSymbol m)
         {
-            if (!Public((ISymbol)m) || _refused.ContainsKey(m) || m.IsGenericMethod || m.ReturnsVoid || m.IsAsync || m.RefKind != RefKind.None ||
+            if (!Public((ISymbol)m) || _refused.ContainsKey(m) || m.ReturnsVoid || m.IsAsync || m.RefKind != RefKind.None ||
                 m.MethodKind is not (MethodKind.Ordinary or MethodKind.PropertyGet) || m.ContainingType.ContainingType?.IsGenericType == true ||
                 m.Parameters.Any(p => p.RefKind != RefKind.None || IsProof(p.Type) || p.Type.IsRefLikeType) || IsProof(m.ReturnType) || m.ReturnType.IsRefLikeType || SpecSymbols.IsOwned(m.ContainingType) ||
-                SpecSymbols.IsLemma(m) || SpecSymbols.IsGhostFunction(m) || SpecSymbols.IsPredicate(m) || SpecSymbols.IsInvariant(m) || !m.IsStatic && m.ContainingType.IsValueType)
+                SpecSymbols.IsLemma(m) || SpecSymbols.IsGhostFunction(m) || SpecSymbols.IsPredicate(m) || SpecSymbols.IsInvariant(m) ||
+                !m.IsStatic && m.ContainingType.IsValueType && Boogie.KernelTypes.WritesStructThis(m))
             {
                 return false;
             }
-            if (m.AssociatedSymbol is IPropertySymbol p0 && FieldEffects.IsHeapField(p0))
+            if (m.AssociatedSymbol is IPropertySymbol p0 && (FieldEffects.IsHeapField(p0) || IsStructState(p0)))
             {
                 return Modelled(p0);
             }
@@ -353,12 +378,17 @@ namespace CsVerify.Verifier
                 return;
             }
             var property = m.AssociatedSymbol as IPropertySymbol;
-            if (property != null && FieldEffects.IsHeapField(property) && _engine.ContractOf(m) is { Requires.Count: 0, Ensures.Count: 0, Modifies: null })
+            if (property != null && (FieldEffects.IsHeapField(property) || IsStructState(property)) && _engine.ContractOf(m) is { Requires.Count: 0, Ensures.Count: 0, Modifies: null })
             {
                 Accessor(m, property);
                 return;
             }
             var c = _engine.ContractOf(m);
+            if (IsPositionalConstructor(m) && c is { Requires.Count: 0, Ensures.Count: 0, Modifies: null })
+            {
+                Positional(m);
+                return;
+            }
             bool function = Function(m);
             bool says = c.Requires.Count > 0 || c.Ensures.Count > 0 || c.ThrowEnsures.Count > 0 || c.Modifies != null;
             if (!says && !SpecSymbols.IsPure(m) && !(function && m.MethodKind == MethodKind.PropertyGet))
@@ -368,7 +398,7 @@ namespace CsVerify.Verifier
             var what = $"the contract of '{Name(m)}' isn't in the spec assembly: ";
             if (!says && !function)
             {
-                _notes.Add((m, At(m), what + (_refused.TryGetValue(m, out var refused) ? refused : "it is a function that a stub can't be (it is generic, a struct's, or reads an array, static state, or what a member without a contract may change)")));
+                _notes.Add((m, At(m), what + (_refused.TryGetValue(m, out var refused) ? refused : "it is a function that a stub can't be (it reads an array, static state, or what a member without a contract may change)")));
                 return;
             }
             try
@@ -391,8 +421,7 @@ namespace CsVerify.Verifier
         /// <summary>An auto-property's: a model function's value, read and set.</summary>
         private void Accessor(IMethodSymbol m, IPropertySymbol property)
         {
-            // (a generic class's setter: only functions are taken of its stubs)
-            if (!Modelled(property) || _refused.ContainsKey(m) || m.MethodKind == MethodKind.PropertySet && m.ContainingType.IsGenericType)
+            if (!Modelled(property) || _refused.ContainsKey(m))
             {
                 return;
             }
@@ -401,8 +430,40 @@ namespace CsVerify.Verifier
             var value = $"{Model(property)}(@this)";
             _stubs[m] = m.MethodKind == MethodKind.PropertyGet
                 ? $"[global::CsVerify.Pure]\npublic static {type} {Escape(m.Name)}({self} @this)\n{{\n{Is(property.Type, value)}\nthrow null!;\n}}"
+                : m.ContainingType.IsValueType
+                ? $"public static void {Escape(m.Name)}(ref {self} @this, {type} value)\n{{\nglobal::CsVerify.Spec.Ensures({Same(property.Type, value, "value")});\n" +
+                  string.Concat(Kept(m.ContainingType, property).Select(k => $"global::CsVerify.Spec.Ensures({k});\n")) + "throw null!;\n}"
                 : $"public static void {Escape(m.Name)}({self} @this, {type} value)\n{{\nglobal::CsVerify.Spec.Modifies(global::CsVerify.ObjSet.Of(@this));\n" +
                   $"global::CsVerify.Spec.Ensures({Same(property.Type, value, "value")});\nthrow null!;\n}}";
+        }
+
+        /// <summary>
+        /// That a struct's fields and auto-properties, but one, are as they were: what a write of that one leaves. (Not
+        /// where fields are laid out by hand, and may overlap.)
+        /// </summary>
+        private IEnumerable<string> Kept(INamedTypeSymbol type, ISymbol but) =>
+            from s in type.GetMembers()
+            where !type.GetMembers().OfType<IFieldSymbol>().Any(f => f.GetAttributes().Any(a => a.AttributeClass?.Name == "FieldOffsetAttribute"))
+            where IsStructState(s) && !SymbolEqualityComparer.Default.Equals(s, but) && (IsOpenField(s) || Modelled(s))
+            let now = IsOpenField(s) ? $"@this.{Escape(s.Name)}" : $"{Model(s)}(@this)"
+            select Same(TypeOf(s), now, $"global::CsVerify.Spec.Old({now})");
+
+        /// <summary>The constructor a record struct's parameters declare: it sets the property of each, and is written by no one.</summary>
+        private static bool IsPositionalConstructor(IMethodSymbol m) =>
+            m is { MethodKind: MethodKind.Constructor, Parameters.Length: > 0, ContainingType: { IsValueType: true, IsRecord: true } } && m.DeclaringSyntaxReferences.Any(r => r.GetSyntax() is RecordDeclarationSyntax);
+
+        private void Positional(IMethodSymbol m)
+        {
+            // (a property of its own declaration may be of anything else)
+            var set = m.Parameters.Select(p => (p, of: m.ContainingType.GetMembers(p.Name).OfType<IPropertySymbol>().FirstOrDefault(DataTypes.IsPositional)))
+                .Where(x => x.of != null && Modelled(x.of)).ToList();
+            if (_refused.ContainsKey(m) || m.Parameters.Any(p => p.RefKind != RefKind.None || !Public(p.Type)) || set.Count == 0)
+            {
+                return;
+            }
+            var self = TypeName(SelfType(m.ContainingType));
+            _stubs[m] = $"public static {self} @new({string.Join(", ", m.Parameters.Select(p => $"{TypeName(p.Type)} {Escape(p.Name)}"))})\n{{\n" +
+                        string.Concat(set.Select(x => $"global::CsVerify.Spec.Ensures<{self}>(r_ => {Same(x.of.Type, $"{Model(x.of)}(r_)", Escape(x.p.Name))});\n")) + "throw null!;\n}";
         }
 
         /// <summary>A function's value: a postcondition that is its definition.</summary>
@@ -452,14 +513,14 @@ namespace CsVerify.Verifier
                     throw new Unsayable($"its frame '{c.Modifies.Syntax}' can't be said in public terms ({e.Message})");
                 }
             }
-            else if (!c.IsPure && c.Default == FrameDefault.Self && !m.IsStatic)
+            else if (!c.IsPure && c.Default == FrameDefault.Self && !m.IsStatic && !type.IsValueType)
             {
                 lines.Add("global::CsVerify.Spec.Modifies(global::CsVerify.ObjSet.Of(@this));");
             }
-            else if (!c.IsPure && c.Default == FrameDefault.Inferred)
+            else if (!c.IsPure && (c.Default == FrameDefault.Inferred || type.IsValueType))
             {
                 // (a stub without a frame changes nothing: that must be so. A constructor's own object is new)
-                var (fields, all) = _engine.Fields.WritesOf(m);
+                var (fields, all) = WritesOf(m);
                 if (all || _engine.MayWriteHeap(m) || fields.Count > 0)
                 {
                     throw new Unsayable("it changes objects or arrays (or runs code that may), and says which in no Spec.Modifies");
@@ -512,6 +573,13 @@ namespace CsVerify.Verifier
                     }
                 }
             }
+            // (a struct's member that leaves it as it is, where the struct's code doesn't say so with readonly)
+            bool byRef = !m.IsStatic && !ctor && type.IsValueType && !function && !m.IsReadOnly;
+            if (byRef && !Boogie.KernelTypes.WritesStructThis(m))
+            {
+                lines.Add("global::CsVerify.Spec.Ensures(global::CsVerify.Ghost.Of(@this) == global::CsVerify.Spec.Old(global::CsVerify.Ghost.Of(@this)));");
+                promised++;
+            }
             if (!function && c.Requires.Count == 0 && promised == 0 && c.Modifies == null)
             {
                 return (null, notes);
@@ -520,11 +588,11 @@ namespace CsVerify.Verifier
             var parameters = m.Parameters.Select(p => $"{(p.RefKind == RefKind.Out ? "out " : "")}{TypeName(p.Type)} {Escape(p.Name)}").ToList();
             if (!m.IsStatic && !ctor)
             {
-                parameters.Insert(0, TypeName(SelfType(type)) + " @this");
+                parameters.Insert(0, (byRef ? "ref " : "") + TypeName(SelfType(type)) + " @this");
             }
             var assigned = m.Parameters.Where(p => p.RefKind == RefKind.Out).Select(p => $"{Escape(p.Name)} = default!;");
             var text = (function ? "[global::CsVerify.Pure]\n" : "") +
-                       $"public static {(m.IsAsync ? "async " : "")}{(ctor ? TypeName(SelfType(type)) : m.ReturnsVoid ? "void" : TypeName(m.ReturnType))} {(ctor ? "@new" : Escape(m.Name))}({string.Join(", ", parameters)})\n" +
+                       $"public static {(m.IsAsync ? "async " : "")}{(ctor ? TypeName(SelfType(type)) : m.ReturnsVoid ? "void" : TypeName(m.ReturnType))} {(ctor ? "@new" : Escape(m.Name))}{Generics(m.TypeParameters).parameters}({string.Join(", ", parameters)}){Generics(m.TypeParameters).constraints}\n" +
                        "{\n" + string.Join("\n", assigned.Concat(lines).Append("throw null!;")) + "\n}";
             if (Oblivious(m))
             {
@@ -535,7 +603,7 @@ namespace CsVerify.Verifier
 
         /// <summary>A function's one expression, where its users may know it (not an [Opaque] one's).</summary>
         private static ExpressionSyntax Definition(IMethodSymbol m, Contract c) =>
-            SpecSymbols.IsOpaque(m) || Engine.IsOverridable(m) ? null : c.PureBody?.Syntax as ExpressionSyntax;
+            SpecSymbols.IsOpaque(m) || Engine.IsOverridable(m) || Boogie.KernelTypes.AsksItsType(m, trusted: false) ? null : c.PureBody?.Syntax as ExpressionSyntax;
 
         /// <summary>
         /// Does a function's definition lead back to it? A stub's definition is put in the place of each call, which
@@ -578,10 +646,6 @@ namespace CsVerify.Verifier
             {
                 throw new Unsayable("its type is nested in a generic one");
             }
-            if (!m.IsStatic && type.IsValueType)
-            {
-                throw new Unsayable("it is a struct's");
-            }
             if (m.MethodKind is MethodKind.UserDefinedOperator or MethodKind.Conversion)
             {
                 throw new Unsayable("it is an operator");
@@ -589,10 +653,6 @@ namespace CsVerify.Verifier
             if (SpecSymbols.IsOwned(type))
             {
                 throw new Unsayable("its class is [Owned]");
-            }
-            if (!function && (type.IsGenericType || m.IsGenericMethod))
-            {
-                throw new Unsayable("it is generic, and only a generic class's [Pure] members are read from stubs");
             }
             if (m.IsAbstract && m.IsStatic)
             {
@@ -699,14 +759,16 @@ namespace CsVerify.Verifier
         }
 
         /// <summary>A type's own type parameters, as its stub class declares them.</summary>
-        private static (string parameters, string constraints) Generics(INamedTypeSymbol type)
+        private static (string parameters, string constraints) Generics(INamedTypeSymbol type) => Generics(type.TypeParameters);
+
+        private static (string parameters, string constraints) Generics(System.Collections.Immutable.ImmutableArray<ITypeParameterSymbol> parameters)
         {
-            if (!type.IsGenericType)
+            if (parameters.Length == 0)
             {
                 return ("", "");
             }
             var constraints = new StringBuilder();
-            foreach (var t in type.TypeParameters)
+            foreach (var t in parameters)
             {
                 var all = new List<string>();
                 if (t.HasUnmanagedTypeConstraint)
@@ -735,7 +797,7 @@ namespace CsVerify.Verifier
                     constraints.Append($" where {Escape(t.Name)} : {string.Join(", ", all)}");
                 }
             }
-            return ("<" + string.Join(", ", type.TypeParameters.Select(t => Escape(t.Name))) + ">", constraints.ToString());
+            return ("<" + string.Join(", ", parameters.Select(t => Escape(t.Name))) + ">", constraints.ToString());
         }
 
         /// <summary>The name of a type's stub class.</summary>

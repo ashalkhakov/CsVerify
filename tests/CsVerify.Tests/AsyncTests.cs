@@ -213,6 +213,10 @@ namespace CsVerify.Tests
             "static void M(System.Collections.Generic.List<int> l) { int s = 0; for (int i = 0; i < 2; i++) { l.ForEach(x => s = 1); } Spec.Assert(s == 0); }"));
 
         [Fact]
+        public void LambdaInALambda_WritesAParameter() => Assert.Contains(Harness.Verify(
+            "using CsVerify; public static class C { static void M(int p) { System.Action f = () => { System.Action g = () => { p = 2; }; p = 1; g(); Spec.Assert(p == 1); }; f(); } }").Methods.SelectMany(m => m.Diagnostics), d => d.Id == "CSV1004");
+
+        [Fact]
         public void LocalsNoLambdaWrites_AreKeptAcrossCalls() => Assert.Empty(Errors("M",
             "static void M(System.Collections.Generic.List<int> l) { int s = 0; int k = 2; l.ForEach(x => s += x + k); Spec.Assert(k == 2); }"));
 

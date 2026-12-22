@@ -825,7 +825,7 @@ namespace CsVerify.Verifier.Boogie
             _pending.Add(p);
         }
 
-        private readonly HashSet<IMethodSymbol> _libraries = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+        private readonly HashSet<IMethodSymbol> _libraries = new HashSet<IMethodSymbol>(ByProcedure);
 
         /// <summary>
         /// A method whose body doesn't translate, as its callers see it: a procedure of its contract alone (nothing of it
@@ -995,7 +995,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 foreach (var frame in p.Blocks.SelectMany(b => b.Stmts).OfType<MCallFrame>().Where(f => !f.After))
                 {
-                    frame.AddMaps((writes.TryGetValue(frame.Callee.OriginalDefinition, out var w) ? w : new HashSet<string>())
+                    frame.AddMaps((writes.TryGetValue(frame.Callee, out var w) || writes.TryGetValue(frame.Callee.OriginalDefinition, out w) ? w : new HashSet<string>())
                         .Where(_printer.OwnedMaps.Contains).OrderBy(x => x, StringComparer.Ordinal));
                     p.Source.AddLocal(KLocal.Of($"s{frame.Id}$perm", "[Ref]bool"));
                     p.Source.AddLocal(KLocal.Of($"s{frame.Id}$pinst", "[Inst]int"));
@@ -1146,9 +1146,11 @@ namespace CsVerify.Verifier.Boogie
             }
             foreach (var p in _pending)
             {
-                // (the function's value is its body's: not where an override may answer the call)
+                // (the function's value is its body's: not where an override may answer the call, nor where it has
+                // no body here to say it, and may be one for one type argument and another for another)
                 var from = _printer.NextLine;
-                _printer.Procedure(p, writes[p.Source.Method], any[p.Source.Method], IsFunction(p.Source.Method) && !p.Source.IsPredicate && OverPredicate(p.Source.Method) == null && !Engine.IsOverridable(p.Source.Method) ? FunctionFields(p.Source.Method) : null);
+                _printer.Procedure(p, writes[p.Source.Method], any[p.Source.Method], IsFunction(p.Source.Method) && !p.Source.IsPredicate && OverPredicate(p.Source.Method) == null && !Engine.IsOverridable(p.Source.Method) &&
+                                   !((p.FunctionBody == null || SpecSymbols.IsTrusted(p.Source.Method)) && KernelTypes.AsksItsType(p.Source.Method, SpecSymbols.IsTrusted(p.Source.Method))) ? FunctionFields(p.Source.Method) : null);
                 Spans.Add((from, _printer.NextLine - 1, p.Source.Result));
                 if (p.Source.Result != null)
                 {
@@ -1681,10 +1683,12 @@ namespace CsVerify.Verifier.Boogie
 
         private Dictionary<IMethodSymbol, HashSet<string>> Closed(Func<HProcedure, HashSet<string>> own, bool selfWrites = false, bool atExisting = false)
         {
-            var sets = _pending.ToDictionary(p => p.Source.Method, p => new HashSet<string>(own(p)), (IEqualityComparer<IMethodSymbol>)SymbolEqualityComparer.Default);
+            // (a List<string>'s and a List<string?>'s member are one symbol here, and write the same)
+            var each = _pending.GroupBy<HProcedure, IMethodSymbol>(p => p.Source.Method, SymbolEqualityComparer.Default).Select(g => g.First()).ToList();
+            var sets = each.ToDictionary(p => p.Source.Method, p => new HashSet<string>(own(p)), (IEqualityComparer<IMethodSymbol>)SymbolEqualityComparer.Default);
             // (a virtual member's call may run any override: what each does, it does; one of them not here, anything)
             // (of the writes at objects a caller had: not a collection's member called only on collections made here)
-            var edges = _pending.ToDictionary(p => p.Source.Method, p => p.Source.Calls.Where(c => !atExisting || !p.Source.CallsOnItsOwn.Contains(c)).ToList(), (IEqualityComparer<IMethodSymbol>)SymbolEqualityComparer.Default);
+            var edges = each.ToDictionary(p => p.Source.Method, p => p.Source.Calls.Where(c => !atExisting || !p.Source.CallsOnItsOwn.Contains(c)).ToList(), (IEqualityComparer<IMethodSymbol>)SymbolEqualityComparer.Default);
             foreach (var p in _pending.Where(p => p.Source.Method.IsVirtual || p.Source.Method.IsAbstract || p.Source.Method.IsOverride))
             {
                 // (a [Pure] member whose every override is [Pure] too: no call of it writes anything, whichever runs)

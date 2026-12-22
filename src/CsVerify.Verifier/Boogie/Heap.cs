@@ -260,10 +260,7 @@ namespace CsVerify.Verifier.Boogie
                             }
                             // (a struct's array: each cell the struct's default value)
                             var element = ((IArrayTypeSymbol)n.ArrayType).ElementType;
-                            var zero = element.SpecialType == SpecialType.System_Boolean ? MLit.False : Scalar(element) ? MLit.Zero : MLit.Null;
-                            MExpr cell = MathTypes.ToItem(IsStruct(element) ? MathTypes.StructDefault(element)
-                                : IsFloating(element) ? MathTypes.FloatLiteral(0.0, element)
-                                : zero, element);
+                            MExpr cell = MathTypes.ToItem(MathTypes.Default(element), element);
                             // (the new array's cells are what it is made with: an object not allocated before has cells
                             // nothing was known of, so they are these, and no array's cells change. Cell by cell, the
                             // initializer's and then every other: a row's equality with a lambda is hard on the solver)

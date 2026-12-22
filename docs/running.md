@@ -211,7 +211,8 @@ an option in `CsVerifyArgs` is unknown. After a failure the next build verifies 
 An IDE lists these in its error list or build window once it has built with `CsVerifyEnabled=true` (a property of the
 project, or of its `Directory.Build.props`), and opens the code from there. They are a build's errors: they don't change
 as you type, unlike the analyzers' (CSV0001 to CSV0032), and whether they are also underlined in the editor is up to
-the IDE. In VS Code, the [CsVerify extension](vscode.md) verifies a project as you save, and underlines them.
+the IDE. The CsVerify extensions for [VS Code](vscode.md) and [Visual Studio](visual-studio.md) verify a project as you
+save, and underline them.
 
 On the command line, `csverify` prints only where the code starts, `file(line,col)`. With `CSVERIFY_ERROR_END=1` in the
 environment it prints the end too, as in a build.

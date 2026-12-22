@@ -22,9 +22,18 @@ namespace CsVerify.Verifier.Boogie
         private bool IsStub(IMethodSymbol m) =>
             // (a string's [Pure] members; and a library's static ones over spans, BinaryPrimitives' reads say)
             // (and any static one of the library's, Math.Clamp say)
-            (IsString(m.ContainingType) || m.IsStatic && !m.IsGenericMethod && m.DeclaringSyntaxReferences.Length == 0) &&
-            _contractOf?.Invoke(m) is Contract c && c.IsStub && c.IsPure && !m.ReturnsVoid && InSubset(m.ReturnType) &&
+            (IsString(m.ContainingType) || m.IsStatic && m.DeclaringSyntaxReferences.Length == 0) &&
+            _contractOf?.Invoke(m) is Contract c && c.IsStub && c.IsPure && GenericByStub(m, c) && !m.ReturnsVoid && InSubset(m.ReturnType) &&
             m.Parameters.All(x => x.RefKind == RefKind.None && InSubset(x.Type)) && c.Stub.Parameters.All(x => x.RefKind == RefKind.None && InSubset(x.Type));
+
+        /// <summary>
+        /// A library member that isn't generic, or one with a stub of the program's or its libraries', its type parameters
+        /// ones the kernel has. (CsVerify's own stubs of generic members, Array.Fill's, are read by what calls them.)
+        /// </summary>
+        private static bool GenericByStub(IMethodSymbol m, Contract c) =>
+            !IsGenericLibraryMember(m) ||
+            c.IsStub && c.Stub != null && !c.Stub.IsAsync && !IsTaskLike(m.ReturnType) && c.Stub.ContainingAssembly?.Name != "CsVerify" && c.Stub.ContainingNamespace?.ToDisplayString().StartsWith("CsVerify") != true &&
+            m.OriginalDefinition.ContainingType.TypeParameters.Concat(m.OriginalDefinition.TypeParameters).All(IsGenericParameter);
 
         /// <summary>
         /// A [Pure] member, by its stub, of an object whose state the kernel has no model of (a library object, a
@@ -99,6 +108,9 @@ namespace CsVerify.Verifier.Boogie
             {
                 m = actual.GetMembers(m.Name).OfType<IMethodSymbol>().First(x => SymbolEqualityComparer.Default.Equals(x.OriginalDefinition, m.OriginalDefinition));
             }
+            // (a generic class's: one function for all its arguments, of their values' boxes)
+            var called = m;
+            m = OfAnyArguments(m);
             _p.AddStub(m);
             _p.UsesState = true;
             _p.Models[HiddenMap] = MapOf(HiddenMap);
@@ -118,15 +130,31 @@ namespace CsVerify.Verifier.Boogie
             }
             // (the modeled collection's member, which its value is where the object is one: declared, with its models)
             Implemented(m);
-            return new KFnCall
+            for (int k = 0; k < args.Length && !mode.InSpec; k++)
+            {
+                NotNullTypeArgument(args[k], called.Parameters[k], ordered[k].Syntax);
+            }
+            var value = Unbox(new KFnCall
             {
                 Callee = m,
                 Receiver = receiver,
                 ReceiverAt = instance.Syntax,
-                Args = args,
+                Args = args.Select((a, k) => Box(a, m.Parameters[k].Type, called.Parameters[k].Type)).ToArray(),
                 At = at,
                 Stub = true,
-            };
+            }, m.ReturnType, called.ReturnType);
+            if (!mode.InSpec && value is KOp && IsTypeParameter(m.ReturnType) && !Scalar(called.ReturnType) && !IsTypeParameter(called.ReturnType))
+            {
+                value = Hoisted(value, called.ReturnType);
+                OfItsType(value, m.ReturnType, called.ReturnType);
+            }
+            // (a T that the type says is never null)
+            if (!mode.InSpec && value is KOp or KVar && IsNullable(called.ReturnType) && NotNullResult(called))
+            {
+                value = Hoisted(value, called.ReturnType);
+                Emit(KAssume.Of(NotNull(value)));
+            }
+            return value;
         }
 
         /// <summary>The modeled collection's member that implements a state function, if one does: a stub this procedure names, of models it has.</summary>
@@ -253,9 +281,9 @@ namespace CsVerify.Verifier.Boogie
             {
                 return "index";
             }
-            // (LINQ's Any, All and Count of an array or a List, with a lambda that isn't pure)
+            // (LINQ's Any, All and Count of an array or a List, with a lambda that isn't pure, a library's calls of values aside)
             if (owner == "System.Linq.Enumerable" && m.IsStatic && call.Arguments.Length == 2 && m.Name is "Any" or "All" or "Count" or "LongCount" &&
-                del[0].Parameter.Ordinal == 1 && PureLambda(del[0].Value) == null && Unconverted(call.Arguments.First(a => a.Parameter.Ordinal == 0).Value) is var ls &&
+                del[0].Parameter.Ordinal == 1 && QuietLambda(del[0].Value) == null && Unconverted(call.Arguments.First(a => a.Parameter.Ordinal == 0).Value) is var ls &&
                 (IsList(ls.Type) || ls.Type is IArrayTypeSymbol { Rank: 1 }) && ElementOf(ls.Type) is ITypeSymbol le && InSubset(le))
             {
                 return "each";
@@ -363,6 +391,13 @@ namespace CsVerify.Verifier.Boogie
                                                      : $"'{m.Name}' may call '{da.Value.Syntax}' with any arguments, but it isn't known to accept them all: say so with Spec.Requires(Spec.Total({da.Value.Syntax}))"));
                 }
             }
+            // (a count is of the elements there were: what the delegate does to a list ends the loop, or isn't seen by it)
+            string many = null;
+            if (m.Name is "Count" or "LongCount" && src != null)
+            {
+                many = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Int32));
+                Emit(KAssign.Of(many, IsArray(srcOp.Type) ? Length(src) : Sel(SizeMap, src)));
+            }
             // (what the delegate may change, and what the member writes: anything, unless the delegate changes nothing)
             // (holding permissions: the delegate is given none, so it may only be one that changes nothing)
             if (_p.UsesPerm)
@@ -385,13 +420,16 @@ namespace CsVerify.Verifier.Boogie
                 _p.CallsDelegates = true;
                 Emit(new KHavocAll { Unless = new KOp("$nochange", d) });
             }
-            ForgetCaptured();
             if (call.Type == null || call.Type.SpecialType == SpecialType.System_Void || !InSubset(call.Type))
             {
                 return null;
             }
             var r = Declare("t$" + _temps++, call.Type);
             Emit(KHavoc.Of(r));
+            if (many != null)
+            {
+                Emit(KAssume.Of(AndAlso(Le(KLit.Zero, new KVar(r)), Le(new KVar(r), new KVar(many)))));
+            }
             if (m.Name is "FindIndex" or "FindLastIndex" && src != null)
             {
                 var len = IsArray(srcOp.Type) ? Length(src) : Sel(SizeMap, src);
@@ -591,7 +629,7 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>Does this collection member call its elements' Equals or GetHashCode, of a class of the program's that has its own?</summary>
         private static bool RunsEquals(IMethodSymbol callee)
         {
-            if (!(callee.ContainingType is INamedTypeSymbol ct) || ct.TypeArguments.Length == 0 || !CustomEquality(ct.TypeArguments[0]))
+            if (!(callee.ContainingType is INamedTypeSymbol ct) || ct.TypeArguments.Length == 0 || !ProgramEquality(ct.TypeArguments[0]))
             {
                 return false;
             }
@@ -629,16 +667,16 @@ namespace CsVerify.Verifier.Boogie
             PlainLibraryMember(m) && _contractOf?.Invoke(m) is Contract c && (c.IsStub && c.Stub != null || !c.IsStub && !c.HasSource && !(m.MethodKind is MethodKind.Constructor or MethodKind.PropertySet)) && !c.IsTrusted &&
             KernelTypes.MayWriteHeap != null && KernelTypes.RunsUserCode != null &&
             m.Parameters.All(x => (x.RefKind == RefKind.None || x.RefKind == RefKind.Out && c.IsStub) && InSubset(x.Type)) && (m.ReturnsVoid || InSubset(m.ReturnType)) &&
-            (m.IsStatic || IsString(m.ContainingType) || IsLibraryObject(m.ContainingType) || IsLibraryInterface(m.ContainingType) || IsToken(m.ContainingType));
+            (m.IsStatic || IsString(m.ContainingType) || IsLibraryObject(m.ContainingType) || IsLibraryStruct(m.ContainingType) || IsLibraryInterface(m.ContainingType) || IsToken(m.ContainingType));
 
         /// <summary>A collection of the library's that the kernel has no model of (Collection&lt;T&gt;, ObservableCollection&lt;T&gt;): a library object that can be enumerated.</summary>
         private static bool UnmodeledCollection(ITypeSymbol t) =>
             t != null && IsLibraryObject(t) && t.AllInterfaces.Any(i => i.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_IEnumerable_T);
 
-        /// <summary>A library's method, accessor or library object's constructor, not a collection's, not a [Pure] stub's, not generic, not async.</summary>
+        /// <summary>A library's method, accessor or library object's constructor, not a collection's, not a [Pure] stub's, not async; a generic one by a stub alone.</summary>
         private bool PlainLibraryMember(IMethodSymbol m) =>
-            m.DeclaringSyntaxReferences.Length == 0 && !IsCollection(m.ContainingType) && !IsStub(m) && !m.IsGenericMethod &&
-            (m.ContainingType is INamedTypeSymbol { IsGenericType: false } || IsLibraryInterface(m.ContainingType)) &&
+            m.DeclaringSyntaxReferences.Length == 0 && !IsCollection(m.ContainingType) && !IsStub(m) && _contractOf?.Invoke(m) is Contract gc && GenericByStub(m, gc) &&
+            (m.ContainingType is INamedTypeSymbol { TypeKind: not TypeKind.Interface } || IsLibraryInterface(m.ContainingType)) &&
             (m.MethodKind is MethodKind.Ordinary or MethodKind.PropertyGet or MethodKind.PropertySet || MakesLibraryObject(m)) && !m.IsAsync;
 
         /// <summary>
@@ -676,6 +714,11 @@ namespace CsVerify.Verifier.Boogie
             if (IsStub(m.OriginalDefinition) || !asyncStub && _contractOf?.Invoke(m) is Contract lc && (lc.IsStub || lc.IsPure))
             {
                 return (false, null);
+            }
+            // (a library struct's member without a stub, that may change it)
+            if (call.Instance != null && IsLibraryStruct(m.ContainingType) && !m.IsReadOnly)
+            {
+                throw new NotTranslated($"a call of {m.Name}, which has no stub and may change the {m.ContainingType.Name} it is called on");
             }
             // (a delegate it's handed may run the program's code; one left at its default, null, runs nothing; a Func or an
             // Action: it must accept anything, and what it may change, changes)
@@ -796,7 +839,6 @@ namespace CsVerify.Verifier.Boogie
             {
                 throw new NotTranslated("a delegate handed to " + m.Name + " that isn't a value");
             }
-            bool delegatesQuiet = true;
             foreach (var (da, dv) in delegates)
             {
                 var key = FuncKey(da.Parameter.Type);
@@ -821,15 +863,10 @@ namespace CsVerify.Verifier.Boogie
                 }
                 else if (!quiet)
                 {
-                    delegatesQuiet = false;
                     _p.HavocsAll = true;
                     _p.CallsDelegates = true;
                     Emit(new KHavocAll { Unless = new KOp("$nochange", dv) });
                 }
-            }
-            if (!delegatesQuiet)
-            {
-                ForgetCaptured();
             }
             ReentryUnderLock(m, call.Syntax);
             bool arrays = KernelTypes.MayWriteHeap(m), fields = KernelTypes.WritesFieldsAt(call);
@@ -977,7 +1014,7 @@ namespace CsVerify.Verifier.Boogie
         private static KExpr Compared(KExpr value, IParameterSymbol taken)
         {
             bool key = CollectionKind(taken.ContainingType) is "Dictionary" or "HashSet" && taken.OriginalDefinition.Type is ITypeParameterSymbol { Ordinal: 0 };
-            return IsBoxElement(taken.Type) ? (key ? new KOp("$eqk", value) : value) : CustomEquality(taken.Type) && !key ? value : Keyed(value, taken.Type);
+            return IsBoxElement(taken.Type) ? (key ? new KOp("$eqk", value) : value) : key || IsString(taken.Type) ? Keyed(value, taken.Type) : value;
         }
 
         private IMethodSymbol CollectionFunction(IMethodSymbol m)
@@ -1010,8 +1047,24 @@ namespace CsVerify.Verifier.Boogie
             return _contractOf?.Invoke(m) is Contract c && c.IsStub && c.IsPure && c.Stub != null ? m : null;
         }
 
-        private KFnCall StubCall(IInvocationOperation call, LowerMode mode)
+        /// <summary>
+        /// Is this read by the method's own code alone (its statements, what it asserts, a loop's invariant), and not by
+        /// its callers: not a contract, a [Pure] member's body, or a lambda's, whose value goes where it goes?
+        /// </summary>
+        private bool StaysHere(SyntaxNode at, LowerMode mode) =>
+            _phase == 0 && !_p.Ghost && !_contract.IsPure && !_contract.IsLemma && !_contract.IsStub && _m.MethodKind is not (MethodKind.AnonymousFunction or MethodKind.LocalFunction) && !_isFunction(_m.OriginalDefinition) &&
+            !at.Ancestors().Any(a => a is AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax or QueryExpressionSyntax) &&
+            (!mode.InSpec || at.Ancestors().OfType<InvocationExpressionSyntax>().Any(i => IsSpecCall(i, "Assert", "Assume", "Invariant")));
+
+        private KExpr StubCall(IInvocationOperation call, LowerMode mode)
         {
+            var called = call.TargetMethod;
+            var definition = called.OriginalDefinition;
+            var tags = TypeTags(called, openTypes: StaysHere(call.Syntax, mode));
+            if (!TypeParametersOf(called).Zip(called.ContainingType.TypeArguments.Concat(called.TypeArguments)).All(x => Instantiates(x.First, x.Second)))
+            {
+                throw new NotTranslated("a call of " + called.Name + " with its type arguments");
+            }
             _p.AddStub(call.TargetMethod.OriginalDefinition);
             var ordered = call.Arguments.OrderBy(a => a.Parameter.Ordinal).Select(a => a.Value).ToList();
             KExpr receiver = null;
@@ -1027,15 +1080,40 @@ namespace CsVerify.Verifier.Boogie
                 receiver = call.Instance == null ? null : Lower(call.Instance, mode);
                 args = ordered.Select(x => Lower(x, mode)).ToArray();
             }
-            return new KFnCall
+            for (int k = 0; k < args.Length && !mode.InSpec; k++)
             {
-                Callee = call.TargetMethod.OriginalDefinition,
+                NotNullTypeArgument(args[k], called.Parameters[k], ordered[k].Syntax);
+            }
+            var value = Unbox(new KFnCall
+            {
+                Callee = definition,
                 Receiver = receiver,
                 ReceiverAt = call.Instance?.Syntax,
-                Args = args,
+                Args = args.Select((a, k) => Box(a, definition.Parameters[k].Type, called.Parameters[k].Type)).ToArray(),
+                TypeTags = tags,
                 At = call.Syntax,
                 Stub = true,
-            };
+            }, definition.ReturnType, called.ReturnType);
+            if (!mode.InSpec && value is KOp && IsTypeParameter(definition.ReturnType) && !Scalar(called.ReturnType) && !IsTypeParameter(called.ReturnType))
+            {
+                value = Hoisted(value, called.ReturnType);
+                OfItsType(value, definition.ReturnType, called.ReturnType);
+            }
+            if (!mode.InSpec && value is KOp or KVar && IsNullable(called.ReturnType) && NotNullResult(called))
+            {
+                value = Hoisted(value, called.ReturnType);
+                Emit(KAssume.Of(NotNull(value)));
+            }
+            return value;
+        }
+
+        /// <summary>An argument of a type parameter's that this call's type argument says is never null (a Box&lt;string&gt;'s T): checked.</summary>
+        private void NotNullTypeArgument(KExpr value, IParameterSymbol x, SyntaxNode at)
+        {
+            if (x.OriginalDefinition.Type is ITypeParameterSymbol && x.OriginalDefinition.Type.NullableAnnotation != NullableAnnotation.Annotated && IsNullable(x.Type) && NotNullable(x.Type))
+            {
+                Emit(KCheck.Of(NotNull(value), "CSV1014", at, $"'{at}' might be null, but parameter '{x.Name}' of '{x.ContainingSymbol.Name}' is not nullable: its type is {x.Type.ToDisplayString()}"));
+            }
         }
 
         private KExpr Call(IInvocationOperation call)
@@ -1126,6 +1204,44 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         private void ItemsAs(KExpr list, ITypeSymbol known, ITypeSymbol generic, bool boxes, SyntaxNode at, bool returned = false)
         {
+            if (known is IArrayTypeSymbol || CollectionKind(known) == "List")
+            {
+                ItemsViewed(list, known, generic, boxes, at, returned);
+                return;
+            }
+            // (behind an interface, what the kernel has no model of answers by the state ($ocount, $oitem), and a view
+            // handed over writes the boxes' map, a part of it. That is no change of the program's: each collection's
+            // count and items are what they were. Not that the two states are one: a state gives its maps back, so that
+            // would say the map wasn't written)
+            var was = new KVar(LinqMap("St"));
+            Emit(KAssume.Of(Eq(was, new KOp("$state"))));
+            ItemsViewed(list, known, generic, boxes, at, returned);
+            var (o, i) = (new KVar("o$r"), new KVar("i$r"));
+            KExpr Count(KExpr state) => new KOp("$ocount", o, state);
+            void Say(KExpr fact) => Emit(KSpecStmt.AssumedFree(fact, at, argumentAt: at));
+            Say(KQuant.Over(true, "o$r", "Ref", null, Eq(Count(new KOp("$state")), Count(was)), new[] { Count(new KOp("$state")) }));
+            var kind = Kind(KnownElement(known));
+            foreach (var k in _m.Parameters.Select(p => p.Type).OfType<INamedTypeSymbol>().Where(IsCollectionInterface).Select(t => Kind(t.TypeArguments[0])).Append(kind).Append(BoxKindName).Distinct())
+            {
+                KExpr Item(KExpr state) => new KOp("$oitem." + k, o, i, state);
+                var inner = KQuant.Over(true, "i$r", "int", null, Eq(Item(new KOp("$state")), Item(was)), new[] { Item(new KOp("$state")) });
+                var each = KQuant.Over(true, "o$r", "Ref", null, inner);
+                each.Block = true;
+                Say(each);
+            }
+            Say(ItemsWithin(new KOp("$oitem." + kind, list, i, new KOp("$state")), KnownElement(known)));
+            // (and its items are one, as generic code reads them and as the code here does)
+            var parameter = ((INamedTypeSymbol)generic).TypeArguments[0];
+            var (box, own) = (new KOp("$oitem." + BoxKindName, list, i, new KOp("$state")), new KOp("$oitem." + kind, list, i, new KOp("$state")));
+            Say(KQuant.Over(true, "i$r", "int", null, Eq(box, Box(own, parameter, KnownElement(known))), new KExpr[] { box, own }));
+        }
+
+        /// <summary>A collection's item at any index (i$r) is a value of its element type: a decimal's or a DateTime's within its range, so its box is one of the type's.</summary>
+        private static KExpr ItemsWithin(KExpr item, ITypeSymbol element) => KQuant.Over(true, "i$r", "int", null,
+            RangeWithin(element) != null && MathTypes.OfType(MathTerms.Math(item), element) is MExpr within ? KernelTerms.Of(within) : KLit.True, new[] { item });
+
+        private void ItemsViewed(KExpr list, ITypeSymbol known, ITypeSymbol generic, bool boxes, SyntaxNode at, bool returned)
+        {
             var element = KnownElement(known);
             var parameter = generic is IArrayTypeSymbol ga ? ga.ElementType : ((INamedTypeSymbol)generic).TypeArguments[0];
             // (of a shared kind: one storage for both, nothing to hand over. What the code that knows the type says of
@@ -1156,6 +1272,7 @@ namespace CsVerify.Verifier.Boogie
             if (boxes)
             {
                 var read = array ? Sel(cells, list, j) : list0 ? Sel(items, list, j) : IfcRead(list, j, element);
+                Emit(KSpecStmt.AssumedFree(ItemsWithin(read, element), at, argumentAt: at));
                 var row = new KVar(LinqMap("[int]Box"));
                 Emit(KSpecStmt.AssumedFree(KQuant.ForAll("i$r", Eq(Sel(row, j), Box(read, parameter, element))), at, argumentAt: at));
                 Emit(KRow.Of(BoxItems, list, row));
@@ -1453,7 +1570,6 @@ namespace CsVerify.Verifier.Boogie
                 _p.HavocsAll = true;
                 _p.CallsDelegates = true;
                 Emit(new KHavocAll());
-                ForgetCaptured();
                 return null;
             }
             var callee = call.TargetMethod.OriginalDefinition;
@@ -1690,20 +1806,6 @@ namespace CsVerify.Verifier.Boogie
                     }
                     throw new NotTranslated("a call of List's " + callee.Name + ", which has no stub contract");
                 }
-                // (a list of data values: its stubs compare elements as references, which data values aren't; nor are
-                // structs, but those whose equality is their value's, a typed id)
-                // (a type parameter's values in a list are compared by no stub; a set's and a dictionary's keys are, as the parameter's Equals does)
-                if (((INamedTypeSymbol)callee.ContainingType).TypeArguments.Any(a => IsData(a) || IsStruct(a) && !IsComparedStruct(a) ||
-                                                                                   IsBoxElement(a) && !(CollectionKind(callee.ContainingType) is "Dictionary" or "HashSet")) &&
-                    callee.Name is "Contains" or "IndexOf" or "LastIndexOf" or "Remove" or "BinarySearch")
-                {
-                    throw new NotTranslated("a list of data values' " + callee.Name);
-                }
-                // (of objects: their own Equals, any type's, which a reference's comparison isn't)
-                if (((INamedTypeSymbol)callee.ContainingType).TypeArguments.Any(a => a.SpecialType == SpecialType.System_Object) && callee.Name is "Contains" or "IndexOf" or "LastIndexOf" or "Remove" or "BinarySearch")
-                {
-                    throw new NotTranslated("a list of objects' " + callee.Name);
-                }
                 if (_p.UsesPerm)
                 {
                     throw new NotTranslated("a list with permissions");
@@ -1714,9 +1816,23 @@ namespace CsVerify.Verifier.Boogie
                     _p.Models[model.Name] = model;
                 }
             }
+            else if (IsGenericLibraryMember(callee))
+            {
+                // (a generic library class's, or a generic one: one procedure for all type arguments whose values box)
+                if (!callee.OriginalDefinition.ContainingType.TypeParameters.Zip(constructed.ContainingType.TypeArguments).All(x => Instantiates(x.First, x.Second)))
+                {
+                    throw new NotTranslated($"a call of {callee.Name} of {constructed.ContainingType.ToDisplayString()}, whose type arguments' values the kernel doesn't box");
+                }
+                callee = Quiet(constructed) ?? callee.OriginalDefinition;
+            }
             else if (!typed)
             {
                 callee = callee.OriginalDefinition;
+            }
+            // (a library struct's: what changes the struct says so, its stub taking @this by ref)
+            if (instance != null && IsLibraryStruct(callee.ContainingType) && !callee.IsReadOnly && !WritesStructThis(callee) && _contractOf?.Invoke(callee) is Contract { IsStub: true, IsPure: false })
+            {
+                throw new NotTranslated($"a call of {callee.Name}, which may change the {callee.ContainingType.Name} it is called on: its stub takes @this by value (ref @this, where it does; [Pure], where it changes nothing)");
             }
             // (a library member with a stub contract: a procedure of it. Not a base's constructor, run on this)
             bool lib = !list && LibraryStub(callee) && !(instance != null && MakesLibraryObject(callee));
@@ -1855,6 +1971,12 @@ namespace CsVerify.Verifier.Boogie
             for (int k = 0; k < ins.Count; k++)
             {
                 var ordinal = ins[k].Parameter.Ordinal;
+                // (a dictionary has no null key, whatever its key's type says: its members throw)
+                if (list && CollectionKind(callee.ContainingType) == "Dictionary" && callee.OriginalDefinition.Parameters[ordinal].Type is ITypeParameterSymbol { Ordinal: 0 } &&
+                    !IsBoxElement(callee.Parameters[ordinal].Type) && IsNullable(callee.Parameters[ordinal].Type) && !NotNullParameter(callee.Parameters[ordinal]))
+                {
+                    Emit(KCheck.Of(NotNull(inValues[k]), "CSV1014", ins[k].Syntax, $"'{ins[k].Syntax}' might be null, which is no key of a dictionary"));
+                }
                 // (a collection's key, of a dictionary or a set: as it compares them; a list's elements are what they are)
                 args[ordinal] = list ? Compared(inValues[k], callee.Parameters[ordinal]) : Box(inValues[k], callee.Parameters[ordinal].Type, ins[k].Parameter.Type);
             }
@@ -1907,7 +2029,7 @@ namespace CsVerify.Verifier.Boogie
                 }
                 else
                 {
-                    HandedToLibrary(callee, ordered, args);
+                    HandedToLibrary(callee, ordered, args.Select((x, k) => x == null || k >= callee.Parameters.Length ? x : Unbox(x, callee.Parameters[k].Type, constructed.Parameters[k].Type)).ToArray());
                 }
             }
             var argsAt = ordered.Select(a => a.Value.Syntax).Concat(value == null ? new SyntaxNode[0] : new[] { at }).ToArray();
@@ -1915,6 +2037,17 @@ namespace CsVerify.Verifier.Boogie
             {
                 args = args.Concat(localCaptures).ToArray();
                 argsAt = argsAt.Concat(localCaptures.Select(_ => at)).ToArray();
+            }
+            // (a T that the call's type arguments say is never null: its argument isn't, as what the member gives of T isn't)
+            if (IsGenericLibraryMember(constructed))
+            {
+                for (int k = 0; k < args.Length && k < callee.Parameters.Length; k++)
+                {
+                    if (callee.Parameters[k].RefKind != RefKind.Out)
+                    {
+                        NotNullTypeArgument(Unbox(args[k], callee.Parameters[k].Type, constructed.Parameters[k].Type), constructed.Parameters[k], argsAt[k]);
+                    }
+                }
             }
             var gives = Returns(constructed);
             var result = listCtor ? Declare("t$" + _temps++, callee.ContainingType) : gives == null ? null : Declare("t$" + _temps++, !list && Returns(callee) is ITypeParameterSymbol tp ? tp : gives);
@@ -1940,6 +2073,7 @@ namespace CsVerify.Verifier.Boogie
             }
             // (a struct's method that writes this: the receiver's new value, written back where it is; on this, this)
             string thisOut = null;
+            KStmt keptValue = null;
             if (WritesStructThis(callee))
             {
                 if (_phase != 0)
@@ -1958,7 +2092,16 @@ namespace CsVerify.Verifier.Boogie
                 {
                     thisOut = Declare("t$" + _temps++, call.Instance.Type);
                     var where = Unconverted(call.Instance) is IFlowCaptureReferenceOperation ic && _captured.TryGetValue(ic.Id, out var icv) ? icv : call.Instance;
-                    if (where is ILocalReferenceOperation or IParameterReferenceOperation or IFieldReferenceOperation or IArrayElementReferenceOperation || StructMember(where) != null)
+                    // (one read only, a readonly field out of its constructor or an in parameter: C# calls it on a copy)
+                    // (a value made here, as an object initializer's is: the variable it is kept in)
+                    if (Unconverted(call.Instance) is IFlowCaptureReferenceOperation valueMade && !(where is ILocalReferenceOperation or IParameterReferenceOperation or IFieldReferenceOperation or IArrayElementReferenceOperation || StructMember(where) != null))
+                    {
+                        keptValue = KAssign.Of(Capture(valueMade.Id, valueMade.Type), new KVar(thisOut));
+                    }
+                    else if (where is IFieldReferenceOperation { Field.IsReadOnly: true } && !(_p.IsCtor || _p.StructThis) || where is IParameterReferenceOperation { Parameter.RefKind: RefKind.In or RefKind.RefReadOnlyParameter })
+                    {
+                    }
+                    else if (where is ILocalReferenceOperation or IParameterReferenceOperation or IFieldReferenceOperation or IArrayElementReferenceOperation || StructMember(where) != null)
                     {
                         _writeBacks.Add((where, thisOut));
                     }
@@ -1996,6 +2139,10 @@ namespace CsVerify.Verifier.Boogie
                 _p.CallsDelegates = true;
                 Emit(new KHavocAll { ProgramState = true });
             }
+            if (keptValue != null)
+            {
+                Emit(keptValue);
+            }
             // (the cells and struct members lent: what the callee gave back, written where they are)
             var writeBacks = _writeBacks.ToList();
             _writeBacks.Clear();
@@ -2012,7 +2159,8 @@ namespace CsVerify.Verifier.Boogie
                     Keep = keepers,
                 });
             }
-            if (!(_contractOf?.Invoke(callee) is Contract pc && (pc.IsPure || pc.IsLemma)))
+            // (one lent by reference, which a lambda the call ran may have written too: not what it gave back)
+            if (writeBacks.Count > 0 && !(_contractOf?.Invoke(callee) is Contract pc && (pc.IsPure || pc.IsLemma)))
             {
                 ForgetCaptured();
             }
@@ -2086,7 +2234,38 @@ namespace CsVerify.Verifier.Boogie
             {
                 Emit(KAssume.Of(Eq(new KVar(result), Box(Unbox(new KVar(result), Returns(callee), gives), Returns(callee), gives))));
             }
-            return list || gives == null ? new KVar(result) : Unbox(new KVar(result), Returns(callee), gives);
+            if (list || gives == null)
+            {
+                return new KVar(result);
+            }
+            var given0 = Unbox(new KVar(result), Returns(callee), gives);
+            OfItsType(given0, Returns(callee), gives);
+            return given0;
+        }
+
+        /// <summary>
+        /// A T that generic code gives, where the code here knows the type: a value of it (a decimal within its range, a
+        /// struct's parts each within theirs, a struct never null), as a box of the type's holds.
+        /// </summary>
+        private void OfItsType(KExpr value, ITypeSymbol taken, ITypeSymbol given)
+        {
+            if (!IsTypeParameter(taken) || IsTypeParameter(given) || !(IsDecimal(given) || IsOpaqueElement(given) || IsStruct(given) || IsLibraryStruct(given) || IsTuple(given)))
+            {
+                return;
+            }
+            var facts = MathTypes.PartsWithin(MathTerms.Math(value), given).Select(KernelTerms.Of).ToList();
+            if (MathTypes.OfType(MathTerms.Math(value), given) is MExpr whole)
+            {
+                facts.Add(KernelTerms.Of(whole));
+            }
+            if (TypeOf(given) == "Ref")
+            {
+                facts.Add(NotNull(value));
+            }
+            foreach (var fact in facts)
+            {
+                Emit(KAssume.Of(fact));
+            }
         }
 
         /// <summary>

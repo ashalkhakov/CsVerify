@@ -54,7 +54,7 @@ public sealed class E
     public void Key(Code c) { db.Entry(c).Property(x => x.Id).CurrentValue = 7; }
 }", overflow: false);
             foreach (var m in new[] { "E.Set", "E.SetIt", "E.Entity", "E.Modified" })
-                Assert.Empty(r.Errors(m));
+                Assert.True(r.Errors(m).Length == 0, r.Explain(m));
             foreach (var m in new[] { "E.FalseSet", "E.FalseCall", "E.FalseEntity", "E.FalseModified" })
                 Assert.Equal(new[] { "CSV1004" }, r.Errors(m));
             Assert.Equal(new[] { "CSV1014" }, r.Errors("E.Null"));
@@ -110,7 +110,7 @@ public static class F
     public static void CopyOpen(Db db, Code c, OpenDto d) { db.Entry(c).CurrentValues.SetValues(d); }
 }", overflow: false);
             foreach (var m in new[] { "F.Original", "F.OriginalOf", "F.Current", "F.Set", "F.Copy", "F.CopyDto" })
-                Assert.Empty(r.Errors(m));
+                Assert.True(r.Errors(m).Length == 0, r.Explain(m));
             foreach (var m in new[] { "F.FalseOriginal", "F.FalseSet", "F.FalseCopy" })
                 Assert.Equal(new[] { "CSV1004" }, r.Errors(m));
             Assert.Equal(new[] { "CSV1014" }, r.Errors("F.NullOriginal"));
@@ -141,7 +141,7 @@ public static class F
     public static void FalseEach(Db db) { var cs = db.Codes.Where(x => x.N > 3).ToList(); foreach (var c in cs) { db.Entry(c).Reference(x => x.Owner).Load(); Spec.Assert(false); } }
 }", overflow: false);
             foreach (var m in new[] { "F.Loaded", "F.Given", "F.Untracked", "F.Row", "F.Each" })
-                Assert.Empty(r.Errors(m));
+                Assert.True(r.Errors(m).Length == 0, r.Explain(m));
             Assert.Equal(new[] { "CSV1013" }, r.Errors("F.Missing"));
             foreach (var m in new[] { "F.FalseTracked", "F.FalseNull", "F.FalseOther", "F.FalseList", "F.FalseEach" })
                 Assert.Equal(new[] { "CSV1004" }, r.Errors(m));

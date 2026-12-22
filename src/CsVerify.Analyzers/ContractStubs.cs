@@ -50,9 +50,9 @@ namespace CsVerify.Analyzers
                     {
                         errors.Add((m, $"[Model] '{m.Name}' must be static, return a value, and take the object (and at most one key)"));
                     }
-                    else if (m.Parameters[0].Type.IsValueType)
+                    else if (m.Parameters[0].Type.IsValueType && !IsLibraryStruct(m.Parameters[0].Type))
                     {
-                        errors.Add((m, $"[Model] '{m.Name}': its first parameter, the object, must be of a reference type"));
+                        errors.Add((m, $"[Model] '{m.Name}': its first parameter, the object, must be of a reference type, or a library's struct"));
                     }
                     else if (m.Parameters.Length == 2 && SpecSymbols.IsSeqType(m.ReturnType))
                     {
@@ -76,6 +76,10 @@ namespace CsVerify.Analyzers
                 {
                     errors.Add((type.GetMembers().OfType<IMethodSymbol>().FirstOrDefault(), $"stub {type.Name} must have the type parameters of {target.Name} ({target.TypeParameters.Length})"));
                     continue;
+                }
+                if (IsLibraryStruct(target) && !IsLibrary(type))
+                {
+                    _structs.Add(target);
                 }
                 foreach (var m in type.GetMembers().OfType<IMethodSymbol>())
                 {
@@ -140,6 +144,16 @@ namespace CsVerify.Analyzers
                 }
             }
         }
+
+        /// <summary>A struct a library declares, not one of C#'s own (an int, a tuple, an int?): what a [Model] says is of its values.</summary>
+        private static bool IsLibraryStruct(ITypeSymbol t) =>
+            t is INamedTypeSymbol { TypeKind: TypeKind.Struct, IsRefLikeType: false, IsTupleType: false, SpecialType: SpecialType.None } n && n.DeclaringSyntaxReferences.Length == 0 &&
+            n.OriginalDefinition.SpecialType == SpecialType.None;
+
+        private readonly HashSet<INamedTypeSymbol> _structs = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+
+        /// <summary>Has a library's struct a stub class of the program's (not only CsVerify's own)?</summary>
+        public bool IsStubbedStruct(INamedTypeSymbol t) => _structs.Contains(t.OriginalDefinition);
 
         /// <summary>The stub method giving <paramref name="member"/> its contract, if any.</summary>
         public IMethodSymbol StubOf(IMethodSymbol member)

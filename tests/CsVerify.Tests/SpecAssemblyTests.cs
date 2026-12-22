@@ -382,8 +382,154 @@ public static class C
 }");
             Check(r, ("C.SameValue", ""), ("C.NaN", "CSV1004"), ("C.Read", ""), ("C.MayBeNull", "CSV1013"), ("C.NotNull", ""), ("C.Picks", ""), ("C.PicksLength", ""),
                 ("C.Awaits", ""), ("C.AwaitsNone", "CSV1001"), ("C.Checks", ""));
-            // (generic: a Box's Put and constructor, and Same)
-            Assert.Equal(new[] { "'Box.Box'", "'Box.Put'", "'Names.Same'" }, r.spec.LeftOut.Select(d => d.Message.Split(' ')[3]).OrderBy(x => x));
+            Assert.Empty(r.spec.LeftOut);
+        }
+
+        [Fact]
+        public void GenericClassesAndMethods_AreFollowed()
+        {
+            var r = Use(@"using System.Collections.Generic;
+using CsVerify;
+namespace Acme
+{
+    public sealed class Slot<T>
+    {
+        private T _value;
+        private int _puts;
+        private readonly List<T> _all = new List<T>();
+        public int Limit { get; set; }
+        public Slot(T value) { Spec.Ensures(Ghost.Of(_value) == Ghost.Of(value) && _puts == 0); _value = value; }
+        [Pure] public T Get() => _value;
+        public int Puts => _puts;
+        public int All => _all.Count;
+        public void Put(T value)
+        {
+            Spec.Requires(_puts < 1000);
+            Spec.Modifies(ObjSet.Of(this));
+            Spec.Ensures(Ghost.Of(_value) == Ghost.Of(value) && _puts == Spec.Old(_puts) + 1 && Limit == Spec.Old(Limit));
+            _value = value; _puts++;
+        }
+        public void Reset() { _puts = 0; }
+    }
+    public sealed class Pair<K, V> { public K Key { get; } public V Value { get; } public Pair(K k, V v) { Spec.Ensures(Ghost.Of(Key) == Ghost.Of(k) && Ghost.Of(Value) == Ghost.Of(v)); Key = k; Value = v; } }
+    public class Animal { public int Legs; }
+    public static class Util
+    {
+        public static T Same<T>(T x) { Spec.Ensures<T>(r => Ghost.Of(r) == Ghost.Of(x)); return x; }
+        public static T Pick<T>(bool first, T a, T b) where T : class { Spec.Ensures<T>(r => first ? r == a : r == b); return first ? a : b; }
+        [Pure] public static bool Is<T>() => typeof(T) == typeof(int);
+        [Pure] public static int Two<T>(T x) => 2;
+        [Pure] public static bool Whole<T>(T x) => x is int;
+        public static void Move<T>(Slot<T> from, Slot<T> to)
+        {
+            Spec.Requires(to.Puts < 1000 && from != to);
+            Spec.Modifies(ObjSet.Of(to));
+            Spec.Ensures(Ghost.Of(to.Get()) == Ghost.Of(from.Get()));
+            to.Put(from.Get());
+        }
+        public static int Count<T>(T[] a) { Spec.Ensures<int>(r => r == a.Length); return a.Length; }
+        private static Loose<int> s_last = new Loose<int>();
+        public static void Keep(Loose<int> s) { s_last = s; }
+        public static void Hidden() { s_last.N = 0; }
+    }
+    public sealed class Loose<T> { public int N { get; internal set; } public T? Of { get; set; } }
+}", @"using Acme;
+public static class C
+{
+    static void Puts(Slot<string> s) { Spec.Requires(s.Puts == 0); s.Put(""a""); s.Put(""b""); Spec.Assert(s.Get() == ""b"" && s.Puts == 2); }
+    static void PutsWrong(Slot<string> s) { Spec.Requires(s.Puts == 0); s.Put(""a""); s.Put(""b""); Spec.Assert(s.Get() == ""a""); }
+    static void PutsFalse(Slot<string> s) { Spec.Requires(s.Puts == 0); s.Put(""a""); Spec.Assert(false); }
+    static void Numbers() { var s = new Slot<decimal>(1m); s.Put(2m); Spec.Assert(s.Get() == 2m && s.Puts == 1); }
+    static void Tuples() { var s = new Slot<(int, string)>((1, ""a"")); var g = s.Get(); Spec.Assert(g.Item1 == 1); }
+    static void NumbersWrong() { var s = new Slot<decimal>(1m); s.Put(2m); Spec.Assert(s.Get() == 1m); }
+    static void TooMany(Slot<int> s) { s.Put(1); }
+    static void Other(Slot<int> a, Slot<int> b) { Spec.Requires(a != b && a.Puts == 0 && b.Get() == 5); a.Put(1); Spec.Assert(b.Get() == 5); }
+    static void OtherWrong(Slot<int> a, Slot<int> b) { Spec.Requires(a.Puts == 0 && b.Get() == 5); a.Put(1); Spec.Assert(b.Get() == 5); }
+    static void Limits(Slot<int> a) { a.Limit = 3; Spec.Assert(a.Limit == 3); }
+    static void LimitsWrong(Slot<int> a) { Spec.Requires(a.Limit == 1); a.Limit = 3; Spec.Assert(a.Limit == 1); }
+    static void AfterReset(Slot<int> a) { Spec.Requires(a.Puts == 7); a.Reset(); Spec.Assert(a.Puts == 7); }
+    static void AfterHidden(Loose<int> a) { Spec.Requires(a.N == 7); Util.Keep(a); Util.Hidden(); Spec.Assert(a.N == 7); }
+    static void AllAfter(Slot<int> a) { Spec.Requires(a.All == 0 && a.Puts == 0); a.Put(1); Spec.Assert(a.All == 0); }
+    static void Pairs() { var p = new Pair<int, string>(1, ""x""); Spec.Assert(p.Key == 1 && p.Value == ""x""); }
+    static void PairsWrong() { var p = new Pair<int, string>(1, ""x""); Spec.Assert(p.Key == 2); }
+    static void Sames() { var x = Util.Same(3); var y = Util.Same(""s""); Spec.Assert(x == 3 && y == ""s""); }
+    static void SamesWrong() { var x = Util.Same(3.5m); Spec.Assert(x == 3m); }
+    static void Picks(Animal a, Animal b) { var x = Util.Pick(true, a, b); Spec.Assert(x == a); }
+    static void PicksWrong(Animal a, Animal b) { var x = Util.Pick(true, a, b); Spec.Assert(x == b); }
+    static void Asks() { var a = Util.Is<int>(); var b = Util.Is<string>(); Spec.Assert(a == b); }
+    static void Wholes() { var a = Util.Whole(1); var b = Util.Whole(""a""); Spec.Assert(a == b); }
+    static void Moves(Slot<int> a, Slot<int> b) { Spec.Requires(a != b && b.Puts == 0 && a.Get() == 4); Util.Move(a, b); Spec.Assert(b.Get() == 4 && a.Get() == 4); }
+    static void MovesWrong(Slot<int> a, Slot<int> b) { Spec.Requires(a != b && b.Puts == 0 && b.Get() == 4); Util.Move(a, b); Spec.Assert(b.Get() == 4); }
+    static void Counts(decimal[] a) { var n = Util.Count(a); Spec.Assert(n == a.Length); }
+    static void Within<U>(Slot<U> s, U u) { Spec.Requires(s.Puts == 0); s.Put(u); Spec.Assert(s.Puts == 1 && Ghost.Of(s.Get()) == Ghost.Of(u)); }
+}");
+            Check(r, ("C.Puts", ""), ("C.PutsWrong", "CSV1004"), ("C.PutsFalse", "CSV1004"), ("C.Numbers", ""), ("C.Tuples", ""), ("C.NumbersWrong", "CSV1004"), ("C.TooMany", "CSV1001"),
+                ("C.Other", ""), ("C.OtherWrong", "CSV1004"), ("C.Limits", ""), ("C.LimitsWrong", "CSV1004"), ("C.AfterReset", "CSV1004"), ("C.AfterHidden", "CSV1901"), ("C.AllAfter", "CSV1004"),
+                ("C.Pairs", ""), ("C.PairsWrong", "CSV1004"), ("C.Sames", ""), ("C.SamesWrong", "CSV1004"), ("C.Picks", ""), ("C.PicksWrong", "CSV1004"), ("C.Asks", "CSV1004"), ("C.Wholes", "CSV1004"),
+                ("C.Moves", ""), ("C.MovesWrong", "CSV1004"), ("C.Counts", ""), ("C.Within", ""));
+        }
+
+        [Fact]
+        public void Structs_AreValues()
+        {
+            var r = Use(@"using CsVerify;
+namespace Acme
+{
+    public struct Point
+    {
+        private int _x;
+        public int Y;
+        public int Tag { get; set; }
+        public Point(int x, int y) { Spec.Ensures(_x == x && Y == y && Tag == 0); _x = x; Y = y; Tag = 0; }
+        public readonly int X => _x;
+        [Pure] public int Sum() { Spec.Requires(_x < 1000 && _x > -1000 && Y < 1000 && Y > -1000); return _x + Y; }
+        public void Move(int dx)
+        {
+            Spec.Requires(dx >= 0 && dx < 1000 && _x < 1000);
+            Spec.Ensures(_x == Spec.Old(_x) + dx && Y == Spec.Old(Y));
+            _x += dx;
+        }
+        public int Look() { Spec.Ensures(Spec.Result<int>() == _x); return _x; }
+        public void Break() { _x = 9; }
+        public readonly int Twice() { Spec.Requires(_x == 1); Spec.Ensures(Spec.Result<int>() == 2); return 2; }
+    }
+    public readonly record struct Id(int Value, string Name);
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Explicit)]
+    public struct Both { [System.Runtime.InteropServices.FieldOffset(0)] private int _a; [System.Runtime.InteropServices.FieldOffset(0)] public int B; [field: System.Runtime.InteropServices.FieldOffset(0)] public int A { get; set; } }
+    public struct Holder<T> { private T _held; public Holder(T t) { Spec.Ensures(Ghost.Of(_held) == Ghost.Of(t)); _held = t; } public readonly T Held => _held; public void Set(T t) { Spec.Ensures(Ghost.Of(_held) == Ghost.Of(t)); _held = t; } }
+    public sealed class Owner { public Point At { get; set; } public void Go() { Spec.Modifies(ObjSet.Of(this)); Spec.Ensures(At.X == 5); At = new Point(5, 5); } }
+    public static class Points { public static Point Make(int x) { Spec.Ensures<Point>(r => r.X == x); return new Point(x, 0); } }
+}", @"using Acme;
+public static class C
+{
+    static void Moves(Point p) { Spec.Requires(p.X == 1 && p.Y == 2); var q = p; q.Move(3); Spec.Assert(q.X == 4 && p.X == 1 && q.Y == 2); }
+    static void MovesWrong(Point p) { Spec.Requires(p.X == 1); var q = p; q.Move(3); Spec.Assert(q.X == 1); }
+    static void MovesFalse(Point p) { Spec.Requires(p.X == 1); p.Move(3); Spec.Assert(false); }
+    static void MovesTag(Point p) { Spec.Requires(p.X == 1 && p.Tag == 7); p.Move(3); Spec.Assert(p.Tag == 7); }
+    static void MovesFar(Point p) { p.Move(3); }
+    static void Made() { var p = new Point(1, 2); Spec.Assert(p.X == 1 && p.Y == 2 && p.Tag == 0); }
+    static void MadeWrong() { var p = new Point(1, 2); Spec.Assert(p.X == 2); }
+    static void Tags(Point p) { Spec.Requires(p.X == 1 && p.Y == 2); p.Tag = 5; Spec.Assert(p.Tag == 5 && p.X == 1 && p.Y == 2); }
+    static void TagsWrong(Point p) { Spec.Requires(p.Tag == 1); p.Tag = 5; Spec.Assert(p.Tag == 1); }
+    static void Looks(Point p) { Spec.Requires(p.X == 1); var n = p.Look(); Spec.Assert(n == 1 && p.X == 1); }
+    static void Breaks(Point p) { Spec.Requires(p.X == 1); p.Break(); Spec.Assert(p.X == 1); }
+    static void Twices(Point p) { Spec.Requires(p.X == 1); Spec.Assert(p.Twice() == 2 || true); var t = p.Twice(); Spec.Assert(t == 2 && p.X == 1); }
+    static void TwicesNot(Point p) { p.Twice(); }
+    static void Sums() { var p = new Point(1, 2); Spec.Assert(p.Sum() == 3); }
+    static void Overlap(Both b) { Spec.Requires(b.B == 1); b.A = 2; Spec.Assert(b.B == 1); }
+    static void Ids() { var i = new Id(3, ""a""); Spec.Assert(i.Value == 3 && i.Name == ""a""); }
+    static void IdsWrong() { var i = new Id(3, ""a""); Spec.Assert(i.Value == 4); }
+    static void Holds() { var h = new Holder<string>(""a""); var g = h; h.Set(""b""); Spec.Assert(h.Held == ""b"" && g.Held == ""a""); }
+    static void HoldsWrong() { var h = new Holder<int>(1); h.Set(2); Spec.Assert(h.Held == 1); }
+    static void Goes(Owner o) { o.Go(); Spec.Assert(o.At.X == 5); }
+    static void GoesWrong(Owner o) { Spec.Requires(o.At.X == 1); o.Go(); Spec.Assert(o.At.X == 1); }
+    static void Factory() { var p = Points.Make(4); Spec.Assert(p.X == 4); }
+    static void InList(System.Collections.Generic.List<Point> l) { Spec.Requires(l.Count == 1 && l[0].X == 1); var p = l[0]; p.Move(1); Spec.Assert(p.X == 2 && l[0].X == 1); }
+}");
+            Check(r, ("C.Moves", ""), ("C.MovesWrong", "CSV1004"), ("C.MovesFalse", "CSV1004"), ("C.MovesTag", "CSV1004"), ("C.MovesFar", "CSV1001"), ("C.Made", ""), ("C.MadeWrong", "CSV1004"),
+                ("C.Tags", ""), ("C.TagsWrong", "CSV1004"), ("C.Looks", ""), ("C.Breaks", "CSV1902"), ("C.TwicesNot", "CSV1001"), ("C.Sums", ""), ("C.Overlap", "CSV1004"), ("C.Ids", ""), ("C.IdsWrong", "CSV1004"),
+                ("C.Holds", ""), ("C.HoldsWrong", "CSV1004"), ("C.Goes", ""), ("C.GoesWrong", "CSV1004"), ("C.Factory", ""), ("C.InList", ""));
+            Assert.Empty(r.spec.LeftOut);
         }
 
         [Fact]
@@ -412,8 +558,8 @@ public static class C
     static void Secret() { Spec.Assert(M.Secret(1) == 7); }
 }");
             Check(r, ("C.Partly", ""), ("C.PartlyBroken", "CSV1001"), ("C.Counted", ""), ("C.Secret", "CSV1004"));
-            Assert.Equal(new[] { "GetX", "Limited", "Sum", "ByRef" }.OrderBy(x => x), new[] { "GetX", "Limited", "Sum", "ByRef" }.Where(n => r.spec.LeftOut.Any(d => d.Message.Contains(n))).OrderBy(x => x));
-            Assert.Equal(4, r.spec.LeftOut.Count);
+            Assert.Equal(new[] { "Limited", "Sum", "ByRef" }.OrderBy(x => x), new[] { "Limited", "Sum", "ByRef" }.Where(n => r.spec.LeftOut.Any(d => d.Message.Contains(n))).OrderBy(x => x));
+            Assert.Equal(3, r.spec.LeftOut.Count);
             Assert.DoesNotContain("* 7", r.spec.Source);
             Assert.DoesNotContain("s_limit", r.spec.Source);
         }
