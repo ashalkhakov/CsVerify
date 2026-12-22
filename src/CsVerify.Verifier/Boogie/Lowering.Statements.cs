@@ -91,6 +91,7 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>The struct a write of its member writes: a field's, or a property's whose setter writes this; null for anything else.</summary>
         private static IOperation WrittenThrough(IOperation t) =>
             StructMember(t) is (IOperation whole, _) ? whole
+            : t is IFieldReferenceOperation lf && LibraryStructField(lf) != null ? lf.Instance
             : t is IPropertyReferenceOperation { Instance: { } of, Property.SetMethod: { } setter } && WritesStructThis(setter) ? of : null;
 
         /// <summary>The locals a deconstruction declares or writes, in order (null for a discard); null if it is anything else.</summary>
@@ -1239,7 +1240,53 @@ namespace CsVerify.Verifier.Boogie
         {
             var was = Expr(whole);
             var parts = StructFields(whole.Type).Select((f, j) => j == k ? value : TupleItem(was, whole.Type, j)).ToArray();
-            var now = MakeTuple(whole.Type, parts);
+            StructWritten(whole, MakeTuple(whole.Type, parts));
+        }
+
+        /// <summary>A public field of a library's struct (Vector3's X), as its definition has it; null of any other field.</summary>
+        private static IFieldSymbol LibraryStructField(IFieldReferenceOperation f) =>
+            !f.Field.IsStatic && f.Instance != null && IsLibraryStruct(f.Field.ContainingType) && f.Field.RefKind == RefKind.None && InSubset(f.Field.Type) ? f.Field : null;
+
+        /// <summary>
+        /// A library struct's field of a value of it: a function of the value, as a [Model] of it is ($field.S.X), for all of
+        /// its type arguments (a T's a box). A value of the field's type; of a reference, whether it is null isn't known,
+        /// as default(S) has it null whatever the type says.
+        /// </summary>
+        private KExpr LibraryFieldOf(KExpr value, IFieldSymbol field)
+        {
+            var of = field.OriginalDefinition;
+            var name = "$field." + Ident(of.ContainingType.ToDisplayString() + "." + of.Name);
+            _p.AddFunction($"function {name}(x: Ref): {TypeOf(of.Type)};");
+            if (RangeWithin(of.Type) is var (lo, hi))
+            {
+                _p.AddFunction($"axiom (forall x: Ref :: {{ {name}(x) }} {lo} <= {name}(x) && {name}(x) <= {hi});");
+            }
+            return Unbox(new KOp(name, value), of.Type, field.Type);
+        }
+
+        /// <summary>
+        /// A library struct's field written: a value of the struct whose field is this and whose other public fields are as
+        /// they were. What its models and its members say of it isn't known, as they may be of any of its fields.
+        /// </summary>
+        private void LibraryFieldWrite(IFieldReferenceOperation target, IFieldSymbol field, KExpr value)
+        {
+            var was = Declare("t$" + _temps++, target.Instance.Type);
+            Emit(KAssign.Of(was, Expr(target.Instance)));
+            var given = Declare("t$" + _temps++, field.Type);
+            Emit(KAssign.Of(given, value));
+            var now = Declare("t$" + _temps++, target.Instance.Type);
+            Emit(KHavoc.Of(now));
+            Emit(KAssume.Of(NotNull(new KVar(now))));
+            foreach (var f in field.ContainingType.GetMembers().OfType<IFieldSymbol>().Where(f => !f.IsStatic && f.DeclaredAccessibility == Accessibility.Public && f.RefKind == RefKind.None && InSubset(f.Type)))
+            {
+                Emit(KAssume.Of(Eq(LibraryFieldOf(new KVar(now), f), SymbolEqualityComparer.Default.Equals(f, field) ? new KVar(given) : LibraryFieldOf(new KVar(was), f))));
+            }
+            StructWritten(target.Instance, new KVar(now));
+        }
+
+        /// <summary>A struct's new value, written where the value it is made of was: a variable, an array's cell, a struct around it.</summary>
+        private void StructWritten(IOperation whole, KExpr now)
+        {
             switch (whole)
             {
                 case IInstanceReferenceOperation when _p.StructThis:
@@ -1257,7 +1304,7 @@ namespace CsVerify.Verifier.Boogie
                     Emit(KAssign.Of(Capture(c.Id, c.Type), now));
                     return;
                 // (a struct in a class's field isn't written in place)
-                case IFieldReferenceOperation or IPropertyReferenceOperation when StructMember(whole) is null:
+                case IFieldReferenceOperation or IPropertyReferenceOperation when StructMember(whole) is null && !(whole is IFieldReferenceOperation lib && LibraryStructField(lib) != null):
                     Emit(KCheck.Of(
                         KLit.False,
                         "CSV1901",
@@ -1277,6 +1324,11 @@ namespace CsVerify.Verifier.Boogie
             if (StructMember(target) is (IOperation sw, int sk))
             {
                 StructWrite(sw, sk, value);
+                return;
+            }
+            if (target is IFieldReferenceOperation lf && LibraryStructField(lf) is IFieldSymbol lff)
+            {
+                LibraryFieldWrite(lf, lff, value);
                 return;
             }
             if (SpanAssign(target, value))

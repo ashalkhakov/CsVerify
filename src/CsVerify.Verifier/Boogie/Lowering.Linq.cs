@@ -2465,7 +2465,8 @@ namespace CsVerify.Verifier.Boogie
             // (a record struct whose equality is its value's, a typed id; a date's or a Guid's, the int kept for it)
             if (Scalar(t) || IsClass(t) || IsInterface(t) || t.SpecialType == SpecialType.System_Object || IsComparedStruct(t) || IsOpaqueElement(t))
             {
-                return Eq(a, b);
+                // (an object's by its Equals, where it may have one of its own)
+                return EqualAs(a, b, t);
             }
             // (strings by their content, as string.Equals has them)
             if (IsString(t))

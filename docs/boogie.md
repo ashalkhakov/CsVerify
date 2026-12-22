@@ -2070,7 +2070,8 @@ Also: delegates handed to library members (each element's precondition where the
 elements, Parallel.For's indices, totality otherwise), ref locals, `await foreach` over library streams, library
 awaits with and without stubs, tasks started inline in `Task.WhenAll` and in batches, library objects and tasks in
 fields, classes with an `Equals` of their own (an override of `Equals(object)`, or `IEquatable<C>.Equals(C)`, which
-`EqualityComparer<C>.Default` calls: an unknown equivalence), collections' `[Pure]` members and stubs'
+`EqualityComparer<C>.Default` calls: an unknown equivalence; so for a base class or an interface of one, `object`, and a
+library's classes), collections' `[Pure]` members and stubs'
 `[Model]`s as functions of the models, `Zip`, `GroupJoin`, `RightJoin`, lazy queries kept in a local, explicit
 enumerators, the Spec library's trusted lemmas.
 

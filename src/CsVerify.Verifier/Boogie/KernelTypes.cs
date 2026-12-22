@@ -139,6 +139,8 @@ namespace CsVerify.Verifier.Boogie
             .Append(new ValueKind { Name = BoxKindName, Type = "Box" })
             .Append(new ValueKind { Name = OpaqueKind, Type = "int" })
             .Append(new ValueKind { Name = GuidKind, Type = "int" })
+            .Append(new ValueKind { Name = DecimalKind, Type = "int" })
+            .Append(new ValueKind { Name = InstantKind, Type = "int" })
             .ToDictionary(k => k.Name);
 
         /// <summary>The kind of this name (Kind's, a signature's part).</summary>
@@ -147,15 +149,17 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>The program has arrays of references (its references' map, $E.Object, is declared), for the run this thread is in.</summary>
         [System.ThreadStatic] public static bool RefArrays;
 
+        /// <summary>A type made of floats: an array of them, or a type one is an argument of (a list, whose interface may be an array's).</summary>
+        private static bool OfFloats(ITypeSymbol t, int depth) =>
+            t != null && depth <= 4 && (t is IArrayTypeSymbol a ? new[] { a.ElementType } : t is INamedTypeSymbol n ? n.TypeArguments : Enumerable.Empty<ITypeSymbol>()).Any(x => IsFloating(x) || OfFloats(x, depth + 1));
+
         /// <summary>Does the program name an array of references (a type, or an array it makes)?</summary>
         public static bool NamesFloatArrays(Compilation c) =>
             c.ProgramTrees().Any(t =>
             {
                 var model = c.ModelOf(t);
                 return t.GetRoot().DescendantNodes().Any(n =>
-                    (n is Microsoft.CodeAnalysis.CSharp.Syntax.ArrayTypeSyntax || n is Microsoft.CodeAnalysis.CSharp.Syntax.ImplicitArrayCreationExpressionSyntax ||
-                     n is Microsoft.CodeAnalysis.CSharp.Syntax.CollectionExpressionSyntax) &&
-                    (model.GetTypeInfo(n).Type ?? model.GetTypeInfo(n).ConvertedType) is IArrayTypeSymbol a && IsFloating(a.ElementType));
+                    n is Microsoft.CodeAnalysis.CSharp.Syntax.ExpressionSyntax && (OfFloats(model.GetTypeInfo(n).Type, 0) || OfFloats(model.GetTypeInfo(n).ConvertedType, 0)));
             });
 
         public static bool NamesRefArrays(Compilation c) =>
@@ -173,10 +177,8 @@ namespace CsVerify.Verifier.Boogie
             t == SpecialType.System_Single ? "float24e8" : t == SpecialType.System_Double ? "float53e11" : "int";
         public static string ElementValue(string map) => MapOf(map).Value;
 
-        /// <summary>An array's element type: a scalar, or a reference (an object, an interface's, a string, object).</summary>
-        public static bool IsElement(ITypeSymbol t) => IsBoxElement(t) || Scalar(t) || FloatArrays && IsFloating(t) || RefArrays && (IsClass(t) || IsInterface(t) || IsString(t) || IsStruct(t) || IsData(t) || IsNullableValue(t) || t?.SpecialType == SpecialType.System_Object ||
-            // (an array of arrays, int[][]: its elements references, to arrays of their own)
-            IsArray(t));
+        /// <summary>An array's element type: any value's, where the program has the map its cells are in.</summary>
+        public static bool IsElement(ITypeSymbol t) => IsBoxElement(t) || t != null && !(t is ITypeParameterSymbol) && IsAnyValue(t) && (IsFloating(t) ? FloatArrays : Scalar(t) || ArraysAreBoxes(t) || RefArrays);
 
         public static bool IsIntegral(ITypeSymbol t) => t != null && Widths.ContainsKey(Sp(t));
 
@@ -194,7 +196,13 @@ namespace CsVerify.Verifier.Boogie
         /// equal as references (the lifted ==); two of a struct as their values are (IsNullableStruct).
         /// </summary>
         public static bool IsNullableValue(ITypeSymbol t) => t is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } n &&
-            (Scalar(n.TypeArguments[0]) || IsDecimal(n.TypeArguments[0]) || IsOpaqueTicks(n.TypeArguments[0]) || IsOpaqueId(n.TypeArguments[0]) || IsStruct(n.TypeArguments[0]));
+            (IsPlainNullable(n.TypeArguments[0]) || IsFloating(n.TypeArguments[0]) || IsInstant(n.TypeArguments[0]) || IsStruct(n.TypeArguments[0]) || IsTuple(n.TypeArguments[0]) || IsLibraryStruct(n.TypeArguments[0]) || IsPair(n.TypeArguments[0]));
+
+        /// <summary>
+        /// The types of which two nullable values are equal exactly where they are one reference: an int's, a decimal's, a
+        /// DateTime's, a Guid's. Not a float's (NaN, and the zeros), nor a struct's or a tuple's (of their parts).
+        /// </summary>
+        public static bool IsPlainNullable(ITypeSymbol underlying) => Scalar(underlying) || IsDecimal(underlying) || IsOpaqueTicks(underlying) || IsOpaqueId(underlying);
 
         /// <summary>A nullable struct (IsNullableValue's): its value a struct's, which == compares as the struct's does.</summary>
         public static bool IsNullableStruct(ITypeSymbol t) => IsNullableValue(t) && IsStruct(Underlying(t));
@@ -202,7 +210,7 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>A nullable value's functions' suffix: its scalar's (Int32), the opaque value's name (DateTime, Guid), or S$ and the struct's.</summary>
         public static string NullableKey(ITypeSymbol nullable) =>
             Scalar(Underlying(nullable)) ? NameOf(Sp(Underlying(nullable)))
-            : IsStruct(Underlying(nullable)) ? "S$" + Ident(Underlying(nullable).ToDisplayString()) : Underlying(nullable).Name;
+            : IsPlainNullable(Underlying(nullable)) || IsFloating(Underlying(nullable)) ? Underlying(nullable).Name : "S$" + Ident(Underlying(nullable).ToDisplayString());
 
         public static ITypeSymbol Underlying(ITypeSymbol nullable) => ((INamedTypeSymbol)nullable).TypeArguments[0];
 
@@ -282,7 +290,7 @@ namespace CsVerify.Verifier.Boogie
         {
             var u = Underlying(nullable);
             // (its values: a struct's, references; a scalar's, of the scalar's type; any other's, of its own)
-            var of = Scalar(u) ? Compilation.GetSpecialType(Sp(u)) : IsStruct(u) ? null : u;
+            var of = Scalar(u) ? Compilation.GetSpecialType(Sp(u)) : TypeOf(u) == "Ref" ? null : u;
             var (key, value) = (NullableKey(nullable), of == null ? "Ref" : TypeOf(of));
             return Declared(new TypeFunction
             {
@@ -325,7 +333,7 @@ namespace CsVerify.Verifier.Boogie
         }
 
         /// <summary>An array of references (Shape[], string?[]): its elements in $E.Object, null where it's made.</summary>
-        public static bool IsRefArray(ITypeSymbol t) => IsArray(t) && !Scalar(((IArrayTypeSymbol)t).ElementType) && !IsFloating(((IArrayTypeSymbol)t).ElementType) && !IsBoxArray(t);
+        public static bool IsRefArray(ITypeSymbol t) => IsArray(t) && !IsBoxArray(t) && TypeOf(((IArrayTypeSymbol)t).ElementType) == "Ref";
 
         /// <summary>
         /// An array of a type parameter's values: generic code reads and writes its cells as boxes, the boxes' rows of
@@ -369,6 +377,16 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>A type of the subset: a value's, an object's, a collection's, one of CsVerify's specifications', a library's the kernel models.</summary>
         public static bool InSubset(ITypeSymbol t) => IsValueType(t) || IsObjectType(t) || IsCollectionType(t) || IsSpecType(t) || IsModeledLibraryType(t);
+
+        /// <summary>
+        /// Any value the kernel has, one at a time: what a type parameter may be given, and an array or a list may hold.
+        /// Every type of the subset but those that are no value to keep or to copy: a specification's own (views, shares,
+        /// sets), what is read where it is made (a query, a group), a span, a semaphore, EF's handles.
+        /// </summary>
+        public static bool IsAnyValue(ITypeSymbol t) =>
+            t is ITypeParameterSymbol ? IsGenericParameter(t)
+            : IsValueType(t) && t.Name != "ValueTask" || IsObjectType(t) && !IsSpan(t) || IsCollectionType(t) && !IsLinqGroup(t) && !IsQueryHandle(t) ||
+              IsSealedValue(t) || IsToken(t) || IsGivenTask(t) || IsLibraryObject(t) || IsLibraryInterface(t) && !IsEfTransaction(t) && !IsEfFactory(t);
 
         /// <summary>Values: integers and bools, floats, structs, tuples, int?, data types, values the kernel knows only by equality.</summary>
         private static bool IsValueType(ITypeSymbol t) =>
@@ -645,7 +663,7 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>A data record (Dafny's datatype): a value is its constructor applied to its fields; null too, as a reference.</summary>
         public static bool IsData(ITypeSymbol t) =>
             Data != null && t is INamedTypeSymbol n && Data.IsData(n) &&
-            (!n.IsGenericType || n.TypeArguments.All(a => IsTypeParameter(a) || FuncValue(a) || IsData(a)));
+            (!n.IsGenericType || n.TypeArguments.All(a => IsTypeParameter(a) || IsAnyValue(a)));
 
         /// <summary>A type parameter without constraints (but notnull, IEquatable&lt;T&gt;, IComparable&lt;T&gt;): its values are boxes (Box), as Dafny's are.</summary>
         public static bool IsTypeParameter(ITypeSymbol t) =>
@@ -695,11 +713,11 @@ namespace CsVerify.Verifier.Boogie
         public static bool IsGenericParameter(ITypeSymbol t) => IsTypeParameter(t) || IsRefParameter(t);
 
         /// <summary>
-        /// A type whose values box: numbers and bools (a decimal and a DateTime as the integers they are kept as, a float
-        /// as itself), and what is a reference to the kernel, a struct's or a tuple's value among them.
+        /// A type whose values box: any value's. A number and a bool as what it is (a decimal and a DateTime as the
+        /// integers they are kept as), and what is a reference to the kernel, a struct's or a tuple's value among them.
         /// </summary>
         public static bool Boxes(ITypeSymbol a) =>
-            Scalar(a) || IsFloating(a) || IsDecimal(a) || IsOpaqueElement(a) || IsString(a) || IsData(a) || IsRef(a) || IsStruct(a) || IsLibraryStruct(a) || a?.TypeKind == TypeKind.Struct && IsTuple(a);
+            a != null && !(a is ITypeParameterSymbol) && IsAnyValue(a);
 
         /// <summary>A type argument for a type parameter: any that boxes for an unconstrained one, a reference for a constrained one.</summary>
         public static bool Instantiates(ITypeParameterSymbol p, ITypeSymbol a) =>
@@ -758,13 +776,29 @@ namespace CsVerify.Verifier.Boogie
             IsTypeParameter(def) && !IsTypeParameter(actual) && actual != null ? new KOp("$box." + BoxKind(actual), v) : v;
         public static KExpr Unbox(KExpr v, ITypeSymbol def, ITypeSymbol actual) =>
             IsTypeParameter(def) && !IsTypeParameter(actual) && actual != null ? new KOp("$unbox." + UnboxKind(actual), v) : v;
-        public static string BoxKind(ITypeSymbol t) => t.SpecialType == SpecialType.System_Boolean ? "bool" : Scalar(t) || IsOpaqueElement(t) || IsDecimal(t) ? "int" : IsFloating(t) ? FloatType(t) : "Ref";
+        public static string BoxKind(ITypeSymbol t) => t.SpecialType == SpecialType.System_Boolean ? "bool" : IsInstant(t) ? "instant" : Scalar(t) || IsOpaqueElement(t) || IsDecimal(t) ? "int" : IsFloating(t) ? FloatType(t) : "Ref";
 
         /// <summary>
         /// What reads a box as a type's value: an integer type's own ($unbox.Int32), whose values are within the type's
         /// range whatever the box (a box of the type's value holds one, and the code that reads it knows no more).
         /// </summary>
-        public static string UnboxKind(ITypeSymbol t) => IsOpaqueElement(t) || IsDecimal(t) ? "int" : IsFloating(t) ? FloatType(t) : KindNamed(Scalar(t) ? NameOf(Sp(t)) : "Ref").Unbox;
+        public static string UnboxKind(ITypeSymbol t) =>
+            Ranged(t) is string ranged ? ranged : IsInstant(t) ? "instant" : IsOpaqueElement(t) ? "int" : IsFloating(t) ? FloatType(t) : KindNamed(Scalar(t) ? NameOf(Sp(t)) : "Ref").Unbox;
+
+        /// <summary>The types that are kept as integers of a range and are no C# integers: their unboxes' names, and the ranges.</summary>
+        public static readonly (string name, BigInteger lo, BigInteger hi)[] RangedUnboxes =
+        {
+            ("Decimal", -Lowering.DecimalMax, Lowering.DecimalMax), ("DateTime", 0, Lowering.MaxTicks), ("TimeSpan", long.MinValue, long.MaxValue),
+        };
+        /// <summary>The integers a type's values are within, as Boogie writes them; null of a type without a range.</summary>
+        public static (string lo, string hi)? RangeWithin(ITypeSymbol t)
+        {
+            static string Text(BigInteger n) => n < 0 ? $"({n})" : n.ToString();
+            return IsIntegral(t) ? (Text(Range(t).lo), Text(Range(t).hi))
+                : RangedUnboxes.Where(r => r.name == Ranged(t)).Select(r => ((string, string)?)(Text(r.lo), Text(r.hi))).FirstOrDefault();
+        }
+
+        private static string Ranged(ITypeSymbol t) => IsDecimal(t) || t?.ToDisplayString() is "System.DateTime" or "System.TimeSpan" ? t.Name : null;
 
         /// <summary>A delegate of the subset's values: a Func or an Action, or a non-generic delegate type of the program's.</summary>
         public static bool IsDelegate(ITypeSymbol t) =>
@@ -790,7 +824,7 @@ namespace CsVerify.Verifier.Boogie
             try
             {
                 return n.OriginalDefinition.TypeParameters.All(IsGenericParameter) &&
-                       n.OriginalDefinition.TypeParameters.Zip(n.TypeArguments).All(x => !(x.Second is INamedTypeSymbol an && SymbolEqualityComparer.Default.Equals(an.OriginalDefinition, n.OriginalDefinition)) && Instantiates(x.First, x.Second));
+                       n.OriginalDefinition.TypeParameters.Zip(n.TypeArguments).All(x => Instantiates(x.First, x.Second));
             }
             finally
             {
@@ -1336,8 +1370,7 @@ namespace CsVerify.Verifier.Boogie
             (n.Name == "IEnumerable" && n.ContainingNamespace?.ToDisplayString() == "System.Collections.Generic" ||
              n.Name == "IOrderedEnumerable" && n.ContainingNamespace?.ToDisplayString() == "System.Linq") &&
             // (a reference, of whatever values of the subset: nothing is read of them but by a query, which reads each as its type's)
-            (FuncValue(n.TypeArguments[0]) || IsData(n.TypeArguments[0]) || IsOpaqueElement(n.TypeArguments[0]) || IsDecimal(n.TypeArguments[0]) || IsStruct(n.TypeArguments[0]) || IsTuple(n.TypeArguments[0]) ||
-             IsBoxElement(n.TypeArguments[0]));
+            (IsAnyValue(n.TypeArguments[0]) && !(n.TypeArguments[0] is ITypeParameterSymbol) || IsBoxElement(n.TypeArguments[0]));
 
         /// <summary>
         /// A collection's interface (IList, IReadOnlyList, ICollection, IReadOnlyCollection) of the subset's values, or of
@@ -1346,7 +1379,7 @@ namespace CsVerify.Verifier.Boogie
         public static bool IsCollectionInterface(ITypeSymbol t) =>
             t is INamedTypeSymbol { TypeKind: TypeKind.Interface, Arity: 1 } n && n.ContainingNamespace?.ToDisplayString() == "System.Collections.Generic" &&
             n.Name is "IList" or "IReadOnlyList" or "ICollection" or "IReadOnlyCollection" or "IReadOnlySet" or "ISet" &&
-            (FuncValue(n.TypeArguments[0]) || IsData(n.TypeArguments[0]) || IsOpaqueElement(n.TypeArguments[0]) || IsStruct(n.TypeArguments[0]) || IsTuple(n.TypeArguments[0]) ||
+            (IsAnyValue(n.TypeArguments[0]) && !(n.TypeArguments[0] is ITypeParameterSymbol) ||
              // (of a method's type parameter: generic code reads it as boxes, by what the object is)
              IsBoxElement(n.TypeArguments[0]) && n.Name is "IList" or "IReadOnlyList" or "ICollection" or "IReadOnlyCollection");
 
@@ -1355,6 +1388,12 @@ namespace CsVerify.Verifier.Boogie
         /// the collection compares as it is. Its kind is Value: an integer of no C# integer type's range.
         /// </summary>
         public static bool IsOpaqueElement(ITypeSymbol t) => IsOpaqueId(t) || IsOpaqueTicks(t);
+
+        /// <summary>
+        /// A DateTimeOffset: an integer the kernel keeps for it, of which it knows no more. Two that are equal (one instant)
+        /// may differ in their offset, so what == and Equals say of two isn't what their integers say.
+        /// </summary>
+        public static bool IsInstant(ITypeSymbol t) => t?.ToDisplayString() == "System.DateTimeOffset";
 
         /// <summary>
         /// A record struct a collection may compare (a dictionary's key, a set's member, a typed id): its synthesized
@@ -1409,7 +1448,7 @@ namespace CsVerify.Verifier.Boogie
             }
             var other = Ite(new KOp("$coll", x), FromItem(Sel(ModelOf("Items", list).Name, x, index), element), new KOp("$oitem." + kind, x, index, new KOp("$state")));
             // (an array of Guids has no element map: what it holds is the state's, as any other object's)
-            return IsOpaqueKind(kind) ? other : Ite(new KOp("$arr", x), FromItem(Sel(Elements((IArrayTypeSymbol)Compilation.CreateArrayTypeSymbol(element)), x, index), element), other);
+            return IsOpaqueKind(kind) && !BoxStored(element) ? other : Ite(new KOp("$arr", x), FromItem(Sel(Elements((IArrayTypeSymbol)Compilation.CreateArrayTypeSymbol(element)), x, index), element), other);
         }
 
         /// <summary>The BCL collections whose contents CsVerify.Bcl's models are (their stub contracts speak of them).</summary>
@@ -1430,15 +1469,26 @@ namespace CsVerify.Verifier.Boogie
             t is INamedTypeSymbol { IsGenericType: false } b && b.ToDisplayString() is "System.Text.StringBuilder" or "System.IO.TextWriter" ? b.Name : null;
 
         /// <summary>
-        /// A collection of the subset's values: an object, its contents its models. The keys of a dictionary and the
-        /// members of a set are compared as the verifier compares them: as values, by reference, strings by content.
+        /// A collection of any values: an object, its contents its models. A dictionary's keys and a set's members are of
+        /// a type whose values the verifier compares as they do: as values, by reference, strings by content.
         /// </summary>
         public static bool IsCollection(ITypeSymbol t) =>
-            CollectionKind(t) is string kind && ((INamedTypeSymbol)t).TypeArguments.Select((a, i) => FuncValue(a) || IsOpaqueElement(a) || IsComparedStruct(a) ||
-                // (a dictionary's values may be data, which it never compares; a list's elements too, where it doesn't
-                // compare them: Lowering refuses Contains, IndexOf and Remove of them)
+            CollectionKind(t) is string kind && ((INamedTypeSymbol)t).TypeArguments.Select((a, i) =>
                 // (a type parameter's values: boxes, a key's compared as the parameter's Equals compares them)
-                IsBoxElement(a) || kind == "Dictionary" && i == 1 && (IsData(a) || IsStruct(a)) || kind == "List" && (IsData(a) || IsTuple(a) || IsStruct(a) || IsNullableValue(a))).All(x => x);
+                IsBoxElement(a) || (kind == "HashSet" || kind == "Dictionary" && i == 0
+                    ? FuncValue(a) || IsOpaqueElement(a) || IsDecimal(a) || IsComparedStruct(a)
+                    // (what is never compared: any value. Lowering refuses a list's Contains, IndexOf and Remove where
+                    // the stubs don't compare as the type's Equals does, ComparedInLists)
+                    : IsAnyValue(a))).All(x => x);
+
+        /// <summary>
+        /// The types whose elements a list's, a stack's and a queue's stubs compare as Equals does: as the kernel's values
+        /// (numbers, a DateTime, a Guid, a typed id; an array, a class's object, whose own Equals $eqc is), strings by content.
+        /// </summary>
+        public static bool ComparedInLists(ITypeSymbol a) =>
+            Scalar(a) || IsDecimal(a) || IsOpaqueElement(a) || IsComparedStruct(a) || IsString(a) ||
+            a != null && !IsData(a) && !IsStruct(a) && a.SpecialType != SpecialType.System_Object && FuncValue(a) ||
+            IsNullableValue(a) && (IsPlainNullable(Underlying(a)) || IsComparedStruct(Underlying(a)));
 
         /// <summary>A collection's key (a dictionary's key, a set's member) as its models index it: a string marked as a key ($keyed), so that two of one content are one.</summary>
         public static KExpr Keyed(KExpr k, ITypeSymbol t) =>
@@ -1458,9 +1508,24 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>
         /// A class of the program's with an Equals of its own: which of its objects that says are equal isn't known, but it
-        /// is an equivalence ($eqc, an object's class of equals), as a dictionary or a set takes it to be.
+        /// is an equivalence ($eqc, an object's class of equals), as a dictionary or a set takes it to be. So of a type
+        /// whose object may be of one that has: a base class or an interface of such a class, of a record or of a struct;
+        /// an object; a library's class or interface, which says nothing of its Equals (a Uri's compares what it is of).
         /// </summary>
-        public static bool CustomEquality(ITypeSymbol t)
+        public static bool CustomEquality(ITypeSymbol t) =>
+            t != null && (ProgramEquality(t) || t.SpecialType == SpecialType.System_Object || IsLibraryObject(t) || IsLibraryInterface(t) || t.TypeKind == TypeKind.Interface && t.DeclaringSyntaxReferences.Length == 0);
+
+        /// <summary>Is an object of this type maybe one of a type of the program's that has an Equals of its own (or a value's: a record's, a struct's)?</summary>
+        public static bool ProgramEquality(ITypeSymbol t) =>
+            HasOwnEquals(t) || (IsClass(t) && !t.IsSealed || t?.TypeKind == TypeKind.Interface || t?.SpecialType == SpecialType.System_Object) && EqualsBelow?.Invoke(t) == true;
+
+        /// <summary>Has a type of the program's below this one an Equals of its own, or is it a record or a struct?</summary>
+        [System.ThreadStatic] public static System.Func<ITypeSymbol, bool> EqualsBelow;
+
+        /// <summary>What EqualsBelow asks of each type of the program's.</summary>
+        public static bool ComparesItself(INamedTypeSymbol s) => s.IsRecord || s.TypeKind == TypeKind.Struct || HasOwnEquals(s);
+
+        private static bool HasOwnEquals(ITypeSymbol t)
         {
             if (!(t is INamedTypeSymbol n) || !IsClass(n))
             {
@@ -1487,13 +1552,13 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>A dictionary's pair (a foreach's): a value whose Key and Value are functions of it.</summary>
         public static bool IsPair(ITypeSymbol t) =>
             t is INamedTypeSymbol { Arity: 2 } n && n.OriginalDefinition.ToDisplayString() == "System.Collections.Generic.KeyValuePair<TKey, TValue>" &&
-            n.TypeArguments.All(a => FuncValue(a) || IsBoxElement(a));
+            n.TypeArguments.All(a => IsAnyValue(a) || IsBoxElement(a));
 
         /// <summary>
         /// A value's kind, as Boogie keeps it: an integer type's name, Boolean, Guid (its id), Value (a DateTime's
         /// integer), Box (a type parameter's), or Ref.
         /// </summary>
-        public static string Kind(ITypeSymbol t) => Scalar(t) ? NameOf(Sp(t)) : IsOpaqueId(t) ? GuidKind : IsOpaqueElement(t) ? OpaqueKind : IsTypeParameter(t) ? BoxKindName : "Ref";
+        public static string Kind(ITypeSymbol t) => Scalar(t) ? NameOf(Sp(t)) : IsFloating(t) ? NameOf(Sp(t)) : IsDecimal(t) ? DecimalKind : IsInstant(t) ? InstantKind : IsOpaqueId(t) ? GuidKind : IsOpaqueElement(t) ? OpaqueKind : IsTypeParameter(t) ? BoxKindName : "Ref";
 
         public const string BoxKindName = "Box";
 
@@ -1518,8 +1583,13 @@ namespace CsVerify.Verifier.Boogie
         /// no type parameter is given.
         /// </summary>
         public static string SharedKind(ITypeSymbol element) =>
-            element == null || IsBoxElement(element) || IsOpaqueElement(element) || IsDecimal(element) ? null
-            : Scalar(element) || IsFloating(element) ? NameOf(Sp(element)) : "Ref";
+            element == null || IsBoxElement(element) ? null : Kind(element);
+
+        /// <summary>
+        /// A kind whose arrays have no map of their own cells: they are kept as boxes, in every program that has one
+        /// (SharedItems), as a decimal's or a DateTime's lists are then.
+        /// </summary>
+        public static bool ArraysAreBoxes(ITypeSymbol element) => IsDecimal(element) || IsOpaqueElement(element) || IsInstant(element);
 
         /// <summary>Is a collection of this element type kept as boxes: of a type parameter's values, or of a shared kind's?</summary>
         public static bool BoxStored(ITypeSymbol element) =>
@@ -1555,7 +1625,7 @@ namespace CsVerify.Verifier.Boogie
         public static int KindTag(int sort, IEnumerable<int> kinds) => kinds.Aggregate(sort, (tag, kind) => tag * 100 + kind);
 
         /// <summary>A type's kind as a number: an integer type's or bool's own, 0 of any reference.</summary>
-        public static int KindNumber(ITypeSymbol t) => Scalar(t) || IsFloating(t) ? (int)Sp(t) : 0;
+        public static int KindNumber(ITypeSymbol t) => Scalar(t) || IsFloating(t) || IsDecimal(t) ? (int)Sp(t) : IsInstant(t) ? 91 : IsOpaqueId(t) ? 92 : IsOpaqueElement(t) ? 93 : 0;
 
         /// <summary>
         /// The kind of a generic class's type argument, of an object of the class ($targ.C.k, a function of the
@@ -1580,8 +1650,11 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>A Guid's kind: its id, an int of no range, in maps of its own (so that what they hold are Guids, GuidThere).</summary>
         public const string GuidKind = "Guid";
 
-        /// <summary>A kind of integers that are no numbers (an id, ticks): an array of them has no element map.</summary>
-        public static bool IsOpaqueKind(string kind) => kind is OpaqueKind or GuidKind;
+        /// <summary>A decimal's kind, and a DateTimeOffset's (IsInstant).</summary>
+        public const string DecimalKind = "Decimal", InstantKind = "Instant";
+
+        /// <summary>A kind of integers that are no C# integers (an id, ticks, a decimal): an array of them has no element map, its cells are boxes (ArraysAreBoxes).</summary>
+        public static bool IsOpaqueKind(string kind) => kind is OpaqueKind or GuidKind or DecimalKind or InstantKind;
 
         /// <summary>A kind's Boogie type.</summary>
         public static string BoogieOf(string kind) => KindNamed(kind).Type;
@@ -2286,6 +2359,9 @@ namespace CsVerify.Verifier.Boogie
                   string.Join("$", m.Parameters.Select(p => (p.RefKind == RefKind.None ? "" : "ref ") + p.Type.ToDisplayString())) +
                   // (conversions of one type to several differ in what they give only)
                   (m.MethodKind == MethodKind.Conversion ? "$to$" + m.ReturnType.ToDisplayString() : ""));
+
+        /// <summary>Methods that are one procedure: of one name (a List&lt;string&gt;'s and a List&lt;string?&gt;'s are two, their contracts differing in what may be null).</summary>
+        public static readonly IEqualityComparer<IMethodSymbol> ByProcedure = EqualityComparer<IMethodSymbol>.Create((a, b) => Name(a) == Name(b), m => System.StringComparer.Ordinal.GetHashCode(Name(m)));
 
         /// <summary>A query clause's own parameter: the object its previous clause made, or the group of group ... into g (never null).</summary>
         /// <summary>A parameter of a value converter's lambda (HasConversion): EF never gives it null.</summary>

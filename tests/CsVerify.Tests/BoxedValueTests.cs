@@ -14,6 +14,8 @@ namespace Lib
     using System.Collections.Generic;
     public sealed class Box<T> { public Box(T value) { Value = value; } public T Value { get; private set; } public void Put(T value) { Value = value; } }
     public sealed class Log<T> { private readonly List<T> _all = new(); public void Add(T value) { _all.Add(value); } public int Count => _all.Count; public T Last() => _all[^1]; }
+    public struct Vec { public double Dx; public int N; public string Name; public readonly decimal D; public Vec(int n) { Dx = 0; N = n; Name = null; D = 0; } public int Twice => N * 2; }
+    public struct Tagged<T> { public T Tag; public int N; }
     public struct Point { public Point(int x) { X = x; } public int X { get; set; } public int Y { get; set; } }
     public static class Util
     {
@@ -67,6 +69,14 @@ public static class PointContracts
     public static void set_X(ref Lib.Point @this, int value) { Spec.Ensures(@this.Xs() == value && @this.Ys() == Spec.Old(@this.Ys())); throw null!; }
     public static void set_Y(ref Lib.Point @this, int value) { Spec.Ensures(@this.Ys() == value && @this.Xs() == Spec.Old(@this.Xs())); throw null!; }
 }
+[ContractsFor(typeof(Lib.Vec))]
+public static class VecContracts
+{
+    public static Lib.Vec @new(int n) { Spec.Ensures<Lib.Vec>(r => r.N == n && r.Dx == 0); throw null!; }
+    [Pure] public static int get_Twice(Lib.Vec @this) { Spec.Ensures<int>(r => r == @this.N * 2); throw null!; }
+}
+[ContractsFor(typeof(Lib.Tagged<>))]
+public static class TaggedContracts<T> { }
 [ContractsFor(typeof(Lib.Util))]
 public static class UtilContracts
 {
@@ -94,7 +104,7 @@ public static class G
 }
 ";
 
-        private static VerificationResult Check(string source) => VerifyWithLibrary(Library, Usings + Stubs + Own + source);
+        private static VerificationResult Check(string source) => VerifyWithLibrary(Library, "using System.Collections.Generic; using System.Linq;\n" + Usings + Stubs + Own + source);
 
         private static void Expect(VerificationResult r, string[] good, string[] wrong)
         {
@@ -287,6 +297,121 @@ public static class C
 }");
             Expect(r, new[] { "C.Ints", "C.Strings", "C.Doubles", "C.Decimals", "C.Pairs", "C.Open", "C.Whole", "C.Others" },
                 new[] { "C.IntsWrong", "C.IntsFalse", "C.PairsWrong", "C.OpenFalse", "C.OthersWrong" });
+        }
+
+        /// <summary>A library struct's public fields: read and written with no stub of their own, a function of its value.</summary>
+        [Fact]
+        public void LibraryStructFields()
+        {
+            var r = Check(@"
+public static class C
+{
+    static void Made() { var v = new Lib.Vec(4); Spec.Assert(v.N == 4); }
+    static void MadeWrong() { var v = new Lib.Vec(4); Spec.Assert(v.N == 5); }
+    static void Set(Lib.Vec v) { v.N = 7; v.Dx = 1.5; Spec.Assert(v.N == 7 && v.Dx == 1.5); }
+    static void SetFalse(Lib.Vec v) { v.N = 7; v.Dx = 1.5; v.Name = ""a""; Spec.Assert(false); }
+    static void Others(Lib.Vec v) { Spec.Requires(v.N == 3); v.Dx = 2; Spec.Assert(v.N == 3); }
+    static void Stale(Lib.Vec v) { Spec.Requires(v.N == 3); v.N = 4; Spec.Assert(v.N == 3); }
+    static void Added(Lib.Vec v) { Spec.Requires(v.N == 3); v.N += 2; v.N++; Spec.Assert(v.N == 6); }
+    static void Copy(Lib.Vec v) { Spec.Requires(v.N == 3); var w = v; w.N = 9; Spec.Assert(v.N == 3 && w.N == 9); }
+    static void Range(Lib.Vec v) { Spec.Assert(v.N <= int.MaxValue && v.D <= decimal.MaxValue); }
+    static void Overflows(Lib.Vec v) { v.N = v.N + 1; }
+    static void Member(Lib.Vec v) { Spec.Requires(v.N < 100 && v.N > 0); v.N = 5; var t = v.Twice; Spec.Assert(t == 10); }
+    static void MemberStale(Lib.Vec v) { Spec.Requires(v.N == 1); var t = v.Twice; v.N = 5; var u = v.Twice; Spec.Assert(t == u); }
+    static void Captured(Lib.Vec v) { Spec.Requires(v.N == 3); Action a = () => v.N = 4; a(); Spec.Assert(v.N == 3); }
+    static void InArray(Lib.Vec[] vs) { Spec.Requires(vs.Length > 1 && vs[1].N == 2); vs[0].N = 7; Spec.Assert(vs[0].N == 7 && vs[1].N == 2); }
+    static void InArrayStale(Lib.Vec[] vs) { Spec.Requires(vs.Length > 1 && vs[0].N == 2); vs[0].N = 7; Spec.Assert(vs[0].N == 2); }
+    static int Null(Lib.Vec v) { return v.Name.Length; }
+    static void Generic(Lib.Tagged<string> t) { Spec.Requires(t.N == 1); t.Tag = ""b""; Spec.Assert(t.Tag == ""b"" && t.N == 1); }
+    static void GenericInt(Lib.Tagged<int> t) { t.Tag = 3; Spec.Assert(t.Tag == 3); }
+    static void GenericWrong(Lib.Tagged<int> t) { t.Tag = 3; Spec.Assert(t.Tag == 4); }
+    static void Initialized() { var v = new Lib.Vec(1) { N = 3, Dx = 2 }; Spec.Assert(v.N == 3 && v.Dx == 2); }
+    static void InitializedStale() { var v = new Lib.Vec(1) { N = 3 }; Spec.Assert(v.N == 1); }
+    static void SameFields(Lib.Vec v, Lib.Vec w) { Spec.Requires(v.N == w.N); Spec.Assert(v.Dx == w.Dx); }
+}");
+            Expect(r, new[] { "C.Made", "C.Set", "C.Others", "C.Added", "C.Copy", "C.Range", "C.Member", "C.InArray", "C.Generic", "C.GenericInt", "C.Initialized" },
+                new[] { "C.MadeWrong", "C.SetFalse", "C.Stale", "C.MemberStale", "C.InArrayStale", "C.GenericWrong", "C.InitializedStale", "C.SameFields" });
+            foreach (var not in new[] { "C.Captured", "C.Overflows", "C.Null" })
+                Assert.False(r[not].Verified, not);
+        }
+
+        /// <summary>Arrays and lists of what has no map of its own cells: one storage, each its own collection; made with its type's default.</summary>
+        [Fact]
+        public void Collections()
+        {
+            var r = Check(@"
+public static class C
+{
+    static void Two(decimal[] a, decimal[] b) { Spec.Requires(a.Length > 0 && b.Length > 0); a[0] = 1m; b[0] = 2m; Spec.Assert(a[0] == 1m); }
+    static void Apart(decimal[] a, decimal[] b) { Spec.Requires(a != b && a.Length > 0 && b.Length > 0); a[0] = 1m; b[0] = 2m; Spec.Assert(a[0] == 1m); }
+    static void Kinds(decimal[] a, DateTime[] b, int[] c) { Spec.Requires(a.Length > 0 && b.Length > 0 && c.Length > 0); a[0] = 1m; b[0] = default; c[0] = 4; Spec.Assert(a[0] == 1m); }
+    static void Defaults() { var d = new decimal[2]; var t = new DateTime[2]; var g = new Guid[2]; var p = new (int, string)[2]; var f = new double[2];
+        Spec.Assert(d[1] == 0m && t[1] == default(DateTime) && g[1] == Guid.Empty && p[1].Item1 == 0 && f[1] == 0); }
+    static void DefaultsWrong() { var p = new (int, string)[2]; Spec.Assert(p[1].Item1 == 1); }
+    static void DefaultsFalse() { var d = new decimal[2]; var t = new DateTime[2]; var g = new Guid[2]; var p = new (int, string)[2]; var o = new DateTimeOffset[2]; var n = new double?[2]; Spec.Assert(false); }
+    static void NoneOf(int[] a) { Spec.Requires(a.Length == 0); var x = a.Select(k => new { K = k }).FirstOrDefault(); var y = a.Select(k => (k, k)).FirstOrDefault(); Spec.Assert(x == null && y.Item1 == 0); }
+    static void NoneOfWrong(int[] a) { Spec.Requires(a.Length == 0); var x = a.Select(k => new { K = k }).FirstOrDefault(); Spec.Assert(x != null); }
+    static void Nothing() { var n = new double?[2]; Spec.Assert(n[1] == null); }
+    static void InRange(decimal[] a, List<decimal> l, IReadOnlyList<decimal> i) { Spec.Requires(a.Length > 0 && l.Count > 0 && i.Count > 0); Spec.Assert(a[0] <= decimal.MaxValue && l[0] <= decimal.MaxValue); }
+    static void Each(decimal[] a) { Spec.Requires(Spec.Forall(0, a.Length, k => a[k] > 0m)); foreach (var x in a) { Spec.Assert(x > 0m); } }
+    static void EachWrong(List<double> a) { foreach (var x in a) { Spec.Assert(x > 0); } }
+    static void Entries(Dictionary<string, decimal> d) { d[""a""] = 1.5m; Spec.Assert(d[""a""] == 1.5m); }
+    static void Pairs() { var l = new List<KeyValuePair<int, string>>(); l.Add(new KeyValuePair<int, string>(1, ""a"")); Spec.Assert(l[0].Key == 1); }
+    static void New(Guid[] gs) { Spec.Requires(gs.Length > 0); var g = Guid.NewGuid(); Spec.Assert(gs[0] != g); }
+    static void NewIn(Guid[] gs) { Spec.Requires(gs.Length > 0); var g = Guid.NewGuid(); gs[0] = g; Spec.Assert(gs[0] != g); }
+    static void Called(List<Func<int, int>> fs) { Spec.Requires(fs.Count > 0); var y = fs[0](1); Spec.Assert(y == 1); }
+    static void Annotated() { var a = new List<string>(); var b = new List<string?>(); b.Add(null); Spec.Assert(b[0] == null && a.Count == 0); }
+    static void AnnotatedFalse() { var a = new List<string>(); a.Add(""x""); var b = new List<string?>(); b.Add(null); var x = a[0]; var y = b[0]; Spec.Assert(false); }
+    static void Nested() { var c = new Cell<Cell<int>>(new Cell<int>(3)); Spec.Assert(c.Value.Value == 3); }
+    static void NestedWrong() { var c = new Cell<Cell<int>>(new Cell<int>(3)); Spec.Assert(c.Value.Value == 4); }
+    static void NestedArrays(Cell<decimal[]> c) { Spec.Requires(c.Value != null && c.Value.Length > 0); c.Value[0] = 2m; Spec.Assert(c.Value[0] == 2m); }
+}");
+            Expect(r, new[] { "C.Apart", "C.Kinds", "C.Defaults", "C.NoneOf", "C.Nothing", "C.InRange", "C.Each", "C.Entries", "C.Pairs", "C.New", "C.Annotated", "C.Nested", "C.NestedArrays" },
+                new[] { "C.Two", "C.DefaultsWrong", "C.NoneOfWrong", "C.DefaultsFalse", "C.EachWrong", "C.NewIn", "C.AnnotatedFalse", "C.NestedWrong" });
+            Assert.False(r["C.Called"].Verified);
+        }
+
+        /// <summary>What is equal: a double? by its value's ==, and nothing said where the kernel's values aren't what Equals compares.</summary>
+        [Fact]
+        public void Equality()
+        {
+            var r = Check(@"
+public interface IThing { }
+public class Plain { }
+public sealed class Named : IThing { public int N; public override bool Equals(object? o) => o is Named; public override int GetHashCode() => 0; }
+public static class C
+{
+    static void Lifted(double? a, double? b) { Spec.Requires(a != null && a.Value == 1.5 && b == 1.5); Spec.Assert(a == b); }
+    static void LiftedNan() { double? a = double.NaN; Spec.Assert(a != a); }
+    static void LiftedNanWrong() { double? a = double.NaN; Spec.Assert(a == a); }
+    static void LiftedZeros() { double? a = 0.0; double? b = -0.0; Spec.Assert(a == b); }
+    static void LiftedZerosWrong() { double? a = 0.0; double? b = -0.0; Spec.Assert(a != b); }
+    static void LiftedNull(double? a) { Spec.Requires(a == null); Spec.Assert(!(a < 1.0) && !(a >= 1.0) && a != 1.0); }
+    static void LiftedLess(double? a) { Spec.Requires(a < 1.0); Spec.Assert(a != null && a.Value < 1.0); }
+    static void LiftedFalse(double? a, double? b) { Spec.Requires(a == b && a < 2.0); Spec.Assert(false); }
+    static void Instants(DateTimeOffset a, DateTimeOffset b) { Spec.Requires(Ghost.Of(a) != Ghost.Of(b)); Spec.Assert(!G.Eq(a, b)); }
+    static void InstantsSame(DateTimeOffset a, DateTimeOffset b) { Spec.Requires(G.Eq(a, b)); Spec.Assert(Ghost.Of(a) == Ghost.Of(b)); }
+    static void Holds(double x) { Spec.Requires(double.IsNaN(x)); var l = new List<double>(); l.Add(x); var h = l.Contains(double.NaN); Spec.Assert(!h); }
+    static void HoldsZero() { var l = new List<double>(); l.Add(0.0); var h = l.Contains(-0.0); Spec.Assert(!h); }
+    static void HoldsTuple(string a, string b) { Spec.Requires(a == b); var l = new List<(int, string)>(); l.Add((1, a)); var h = l.Contains((1, b)); Spec.Assert(!h); }
+    static void HoldsDecimal() { var l = new List<decimal>(); l.Add(1.0m); var h = l.Contains(1.00m); Spec.Assert(h); }
+    static void HoldsDecimalWrong() { var l = new List<decimal>(); l.Add(1.0m); var h = l.Contains(1.00m); Spec.Assert(!h); }
+    static void HoldsUri(Uri a, Uri b) { Spec.Requires(!object.ReferenceEquals(a, b)); var l = new List<Uri>(); l.Add(a); var h = l.Contains(b); Spec.Assert(!h); }
+    static void HoldsThing() { var a = new Named(); var b = new Named(); var l = new List<IThing>(); l.Add(a); var h = l.Contains(b); Spec.Assert(!h); }
+    static void InterfaceUri(IList<Uri> l, Uri b) { Spec.Requires(l.Count == 1 && !object.ReferenceEquals(l[0], b)); var h = l.Contains(b); Spec.Assert(!h); }
+    static void InterfaceThing(IList<IThing> l, IThing b) { Spec.Requires(l.Count == 1 && !object.ReferenceEquals(l[0], b)); var h = l.Contains(b); Spec.Assert(!h); }
+    static void HoldsSame() { var a = new Named(); var l = new List<IThing>(); l.Add(a); var h = l.Contains(a); Spec.Assert(h); }
+    static void HoldsPlain(Plain a, Plain b) { Spec.Requires(a != b); var l = new List<Plain>(); l.Add(a); var h = l.Contains(b); Spec.Assert(!h); }
+    static void SetThing() { var a = new Named(); var b = new Named(); var l = new HashSet<IThing>(); l.Add(a); var h = l.Contains(b); Spec.Assert(!h); }
+    static void SetObject() { var a = new Named(); var b = new Named(); var l = new HashSet<object>(); l.Add(a); var h = l.Contains(b); Spec.Assert(!h); }
+    static void HoldsObject() { var a = new Named(); var b = new Named(); var l = new List<object>(); l.Add(a); var h = l.Contains(b); Spec.Assert(!h); }
+    static void DistinctThings() { var a = new Named(); var b = new Named(); var l = new IThing[] { a, b }; var h = l.Distinct().Count(); Spec.Assert(h == 2); }
+    static void KeyThing() { var a = new Named(); var b = new Named(); var d = new Dictionary<IThing, int>(); d[a] = 1; d[b] = 2; Spec.Assert(d[a] == 1); }
+    static void TupleNullable((int, string)? a, (int, string)? b) { Spec.Requires(a != null && b != null); var e = Lib.Util.Alike(a, b); Spec.Assert(!e); }
+}");
+            Expect(r, new[] { "C.Lifted", "C.LiftedNan", "C.LiftedZeros", "C.LiftedNull", "C.LiftedLess", "C.HoldsDecimal", "C.HoldsSame", "C.HoldsPlain" },
+                new[] { "C.LiftedNanWrong", "C.LiftedZerosWrong", "C.LiftedFalse", "C.Instants", "C.InstantsSame", "C.HoldsDecimalWrong" });
+            Assert.Equal("", string.Join(", ", new[] { "C.Holds", "C.HoldsZero", "C.HoldsTuple", "C.HoldsUri", "C.HoldsThing", "C.InterfaceUri", "C.InterfaceThing", "C.TupleNullable", "C.SetThing", "C.SetObject", "C.HoldsObject", "C.DistinctThings", "C.KeyThing" }.Where(n => r[n].Verified)));
         }
 
         /// <summary>new Point(1) { X = 3 }: the constructor, then each setter, on the value being made.</summary>

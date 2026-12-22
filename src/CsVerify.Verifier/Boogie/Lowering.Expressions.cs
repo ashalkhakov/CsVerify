@@ -1157,6 +1157,15 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                         WrittenOut(written.Expressions.Count);
                     }
                     return Invoke(lo.Constructor, null, lo.Arguments, lo.Syntax, null);
+                // (a pair: a value whose Key and Value are these)
+                case IObjectCreationOperation { Initializer: null, Arguments.Length: 2 } np when IsPair(np.Type):
+                {
+                    var parts = Operands(np.Arguments.OrderBy(a => a.Parameter.Ordinal).Select(a => a.Value).ToArray());
+                    var pair = Declare("t$" + _temps++, np.Type);
+                    Emit(KHavoc.Of(pair));
+                    Emit(KAssume.Of(AndAlso(NotNull(new KVar(pair)), AndAlso(Eq(Pair(new KVar(pair), np.Type, "Key"), parts[0]), Eq(Pair(new KVar(pair), np.Type, "Value"), parts[1])))));
+                    return new KVar(pair);
+                }
                 // (a struct's constructor: the value it gives)
                 case IObjectCreationOperation sc when IsStruct(sc.Type) && sc.Initializer == null && sc.Constructor != null && !sc.Constructor.IsImplicitlyDeclared:
                     return Invoke(sc.Constructor, null, sc.Arguments, sc.Syntax, null);

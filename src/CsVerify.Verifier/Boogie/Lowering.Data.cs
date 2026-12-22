@@ -359,6 +359,9 @@ namespace CsVerify.Verifier.Boogie
                 // (a struct's member: its element)
                 case IMemberReferenceOperation sm when StructMember(sm) is (IOperation si, int sk):
                     return StructItem(sm, si, sk, mode);
+                // (a library struct's: a function of its value)
+                case IFieldReferenceOperation lf when LibraryStructField(lf) is IFieldSymbol lff:
+                    return LibraryFieldOf(Lower(lf.Instance, mode), lff);
                 case IFieldReferenceOperation { Instance: null, ConstantValue: { HasValue: true } fcv } ff when IsFloating(ff.Type):
                     return FloatLiteral(fcv.Value, ff.Type);
                 case IFieldReferenceOperation tc when TimeConstant(tc) is KExpr ticks:
@@ -418,7 +421,7 @@ namespace CsVerify.Verifier.Boogie
                 case IDefaultValueOperation gd when IsOpaqueId(gd.Type):
                     return KLit.Zero;
                 // (default(T) of another type of the kernel's, int? or a reference: null, 0, false; ?. makes one)
-                case IDefaultValueOperation dd when dd.Type != null && (IsNullableValue(dd.Type) || Scalar(dd.Type) || IsNullable(dd.Type)) && !IsMemValue(dd.Type):
+                case IDefaultValueOperation dd when dd.Type != null && (IsAnyValue(dd.Type) && !(dd.Type is ITypeParameterSymbol) || IsNullable(dd.Type)) && !IsMemValue(dd.Type):
                     return Default(dd.Type);
                 default: return DataExprCoreOther(e, mode);
             }
@@ -796,6 +799,12 @@ namespace CsVerify.Verifier.Boogie
         {
             var (l, r) = (LoweredSide(nb.LeftOperand, mode), LoweredSide(nb.RightOperand, mode));
             var t = nb.LeftOperand.Type;
+            // (of floats, a tuple or a library's struct: two references of one value aren't what == compares)
+            if ((nb.LeftOperand.Type ?? nb.RightOperand.Type) is var compared && !IsPlainNullable(Underlying(compared)) && !IsStruct(Underlying(compared)) &&
+                !(new[] { nb.LeftOperand, nb.RightOperand }.Any(x => x.Type == null || Unconverted(x).ConstantValue is { HasValue: true, Value: null })))
+            {
+                return LiftedFloats(nb, l, r, compared);
+            }
             // (in a database query's lambda, with SQL's nulls (UseRelationalNulls): == and != where either is null are
             // unknown, SQL's unknown, for each comparison; as in C# where neither is)
             if (_inDatabase > 0 && KernelTypes.Ef?.RelationalNulls == true && nb.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals &&
@@ -879,6 +888,26 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>DateTime's, TimeSpan's or Guid's own operator (==, &lt;): as the int the kernel keeps for them compares.</summary>
         private static bool OpaqueOperator(IMethodSymbol m) =>
             m.DeclaringSyntaxReferences.Length == 0 && (IsOpaqueTicks(m.ContainingType) || IsOpaqueId(m.ContainingType));
+
+        /// <summary>Two double? (float?) compared: == where both are null, or neither and their values are ==; the others false where either is null.</summary>
+        private KExpr LiftedFloats(Operator nb, KExpr l, KExpr r, ITypeSymbol t)
+        {
+            if (!IsFloating(Underlying(t)) || _inDatabase > 0 || !SymbolEqualityComparer.Default.Equals(nb.LeftOperand.Type, nb.RightOperand.Type))
+            {
+                throw new NotTranslated("the lifted operator " + nb.OperatorKind + " of " + t);
+            }
+            var n = FloatSize(Underlying(t));
+            var both = AndAlso(NotNull(l), NotNull(r));
+            KExpr Values(string op) => AndAlso(both, new KOp("$fp." + op + n, NullableValue(l, t), NullableValue(r, t)));
+            var equal = OrElse(AndAlso(IsNull(l), IsNull(r)), Values("eq"));
+            return nb.OperatorKind switch
+            {
+                BinaryOperatorKind.Equals => equal, BinaryOperatorKind.NotEquals => Not(equal),
+                BinaryOperatorKind.LessThan => Values("lt"), BinaryOperatorKind.LessThanOrEqual => Values("leq"),
+                BinaryOperatorKind.GreaterThan => Values("gt"), BinaryOperatorKind.GreaterThanOrEqual => Values("geq"),
+                _ => throw new NotTranslated("the lifted operator " + nb.OperatorKind + " of " + t),
+            };
+        }
 
         private KExpr LiftedBoth(string op, ITypeSymbol t, Operator nb, KExpr l, KExpr r) => (IsIntegral(Underlying(t)) || IsOpaqueTicks(Underlying(t))) && SymbolEqualityComparer.Default.Equals(t, nb.RightOperand.Type)
             ? AndAlso(AndAlso(NotNull(l), NotNull(r)), new KOp(op, NullableValue(l, t), NullableValue(r, t)))
@@ -1460,7 +1489,7 @@ namespace CsVerify.Verifier.Boogie
                     ? OrElse(AndAlso(IsNull(a), IsNull(b)), AndAlso(AndAlso(NotNull(a), NotNull(b)), values)) : null;
             }
             // (a DateTime's or a TimeSpan's ticks and a Guid: the ints the kernel keeps for them)
-            if (Scalar(t) || IsDecimal(t) || IsOpaqueTicks(t) || IsOpaqueId(t) || IsNullableValue(t) || IsData(t) && KernelTypes.Data.HasValueEquality((INamedTypeSymbol)t))
+            if (Scalar(t) || IsDecimal(t) || IsOpaqueTicks(t) || IsOpaqueId(t) || IsNullableValue(t) && IsPlainNullable(Underlying(t)) || IsData(t) && KernelTypes.Data.HasValueEquality((INamedTypeSymbol)t))
             {
                 return Eq(a, b);
             }

@@ -16,7 +16,7 @@ namespace CsVerify.Verifier.Boogie
         public static MExpr Number(BigInteger n) => MLit.Of(n);
 
         public static MExpr Default(ITypeSymbol t) =>
-            IsGhost(t) ? Default(GhostOf(t)) : IsStruct(t) ? StructDefault(t) : IsLibraryStruct(t) ? MathTerms.Math(LibraryStructDefault(t)) : IsObjSet(t) ? MLit.NoObjects : IsFloating(t) ? FloatLiteral(0.0, t)
+            IsGhost(t) ? Default(GhostOf(t)) : IsStruct(t) ? StructDefault(t) : IsLibraryStruct(t) ? MathTerms.Math(LibraryStructDefault(t)) : IsTuple(t) && t.IsValueType ? MathTerms.Math(MakeTuple(t, PartsOf(t).Select(p => KernelTerms.Of(Default(p))).ToList())) : IsObjSet(t) ? MLit.NoObjects : IsFloating(t) ? FloatLiteral(0.0, t)
             : IsNullable(t) || TypeOf(t) == "Ref" ? MLit.Null : t.SpecialType == SpecialType.System_Boolean ? MLit.False : MLit.Zero;
 
         /// <summary>A struct's default value: each element its type's.</summary>
@@ -249,7 +249,7 @@ namespace CsVerify.Verifier.Boogie
             }
             var other = Ite(new MOp("$coll", x), FromItem(Sel(ModelOf("Items", list).Name, x, index), element), new MOp("$oitem." + kind, x, index, new MOp("$state")));
             // (an array of Guids has no element map: what it holds is the state's, as any other object's)
-            return KernelTypes.IsOpaqueKind(kind) ? other : Ite(new MOp("$arr", x), FromItem(Sel(Elements((IArrayTypeSymbol)KernelTypes.Compilation.CreateArrayTypeSymbol(element)), x, index), element), other);
+            return KernelTypes.IsOpaqueKind(kind) && !BoxStored(element) ? other : Ite(new MOp("$arr", x), FromItem(Sel(Elements((IArrayTypeSymbol)KernelTypes.Compilation.CreateArrayTypeSymbol(element)), x, index), element), other);
         }
     }
 }

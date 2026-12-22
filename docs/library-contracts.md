@@ -108,7 +108,7 @@ public static class ListContracts<T>
   parameters included ([an example](#a-generic-class-with-state)). Where the type arguments are types whose code the
   verifier has none of (`int`, `string`), a call has exactly the effects its stub declares. Where one is a type of
   yours, or a type parameter, the member may run code of yours (its `Equals`), and is taken to do what that may do.
-  [Limitations](limitations.md) says which type arguments are not supported.
+  Any type in the subset may be a type argument: `int?`, `decimal`, a struct, a tuple, a list, a delegate.
 - **Arrays.** A stubbed member that may write arrays (one it is handed) writes only the arrays its `Spec.Modifies`
   names: `Array.Fill(a, 0)` leaves every other array as it was. A library method without a stub, handed an array, may
   still write any array.
@@ -267,6 +267,8 @@ public static void Use(Point p)
 }
 ```
 
+- Its public fields need nothing in the stub (`v.X = 2` leaves `v.Y` as it was). A field written may be one a model or a
+  member is of, so what those give is unknown after it, unless a contract says it of the fields: `r == @this.X * 2`.
 - A postcondition of a `ref @this` member says everything the caller knows of the new value: what it leaves out (`Y`
   above, had `Point` one) is unknown after the call.
 - A stub that takes `@this` by value is for a `readonly` member or a `[Pure]` one. For any other its calls are not

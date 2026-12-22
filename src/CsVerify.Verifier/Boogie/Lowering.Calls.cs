@@ -619,7 +619,7 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>Does this collection member call its elements' Equals or GetHashCode, of a class of the program's that has its own?</summary>
         private static bool RunsEquals(IMethodSymbol callee)
         {
-            if (!(callee.ContainingType is INamedTypeSymbol ct) || ct.TypeArguments.Length == 0 || !CustomEquality(ct.TypeArguments[0]))
+            if (!(callee.ContainingType is INamedTypeSymbol ct) || ct.TypeArguments.Length == 0 || !ProgramEquality(ct.TypeArguments[0]))
             {
                 return false;
             }
@@ -1200,11 +1200,45 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         private void ItemsAs(KExpr list, ITypeSymbol known, ITypeSymbol generic, bool boxes, SyntaxNode at, bool returned = false)
         {
-            var element = KnownElement(known);
-            if (IsDecimal(element) || IsFloating(element) && !(known is IArrayTypeSymbol))
+            if (known is IArrayTypeSymbol || CollectionKind(known) == "List")
             {
-                throw new NotTranslated($"a collection of {element.ToDisplayString()} handed to generic code");
+                ItemsViewed(list, known, generic, boxes, at, returned);
+                return;
             }
+            // (behind an interface, what the kernel has no model of answers by the state ($ocount, $oitem), and a view
+            // handed over writes the boxes' map, a part of it. That is no change of the program's: each collection's
+            // count and items are what they were. Not that the two states are one: a state gives its maps back, so that
+            // would say the map wasn't written)
+            var was = new KVar(LinqMap("St"));
+            Emit(KAssume.Of(Eq(was, new KOp("$state"))));
+            ItemsViewed(list, known, generic, boxes, at, returned);
+            var (o, i) = (new KVar("o$r"), new KVar("i$r"));
+            KExpr Count(KExpr state) => new KOp("$ocount", o, state);
+            void Say(KExpr fact) => Emit(KSpecStmt.AssumedFree(fact, at, argumentAt: at));
+            Say(KQuant.Over(true, "o$r", "Ref", null, Eq(Count(new KOp("$state")), Count(was)), new[] { Count(new KOp("$state")) }));
+            var kind = Kind(KnownElement(known));
+            foreach (var k in _m.Parameters.Select(p => p.Type).OfType<INamedTypeSymbol>().Where(IsCollectionInterface).Select(t => Kind(t.TypeArguments[0])).Append(kind).Append(BoxKindName).Distinct())
+            {
+                KExpr Item(KExpr state) => new KOp("$oitem." + k, o, i, state);
+                var inner = KQuant.Over(true, "i$r", "int", null, Eq(Item(new KOp("$state")), Item(was)), new[] { Item(new KOp("$state")) });
+                var each = KQuant.Over(true, "o$r", "Ref", null, inner);
+                each.Block = true;
+                Say(each);
+            }
+            Say(ItemsWithin(new KOp("$oitem." + kind, list, i, new KOp("$state")), KnownElement(known)));
+            // (and its items are one, as generic code reads them and as the code here does)
+            var parameter = ((INamedTypeSymbol)generic).TypeArguments[0];
+            var (box, own) = (new KOp("$oitem." + BoxKindName, list, i, new KOp("$state")), new KOp("$oitem." + kind, list, i, new KOp("$state")));
+            Say(KQuant.Over(true, "i$r", "int", null, Eq(box, Box(own, parameter, KnownElement(known))), new KExpr[] { box, own }));
+        }
+
+        /// <summary>A collection's item at any index (i$r) is a value of its element type: a decimal's or a DateTime's within its range, so its box is one of the type's.</summary>
+        private static KExpr ItemsWithin(KExpr item, ITypeSymbol element) => KQuant.Over(true, "i$r", "int", null,
+            RangeWithin(element) != null && MathTypes.OfType(MathTerms.Math(item), element) is MExpr within ? KernelTerms.Of(within) : KLit.True, new[] { item });
+
+        private void ItemsViewed(KExpr list, ITypeSymbol known, ITypeSymbol generic, bool boxes, SyntaxNode at, bool returned)
+        {
+            var element = KnownElement(known);
             var parameter = generic is IArrayTypeSymbol ga ? ga.ElementType : ((INamedTypeSymbol)generic).TypeArguments[0];
             // (of a shared kind: one storage for both, nothing to hand over. What the code that knows the type says of
             // it on the way in: each of its elements is a box of the type's value, as a collection of them holds)
@@ -1234,6 +1268,7 @@ namespace CsVerify.Verifier.Boogie
             if (boxes)
             {
                 var read = array ? Sel(cells, list, j) : list0 ? Sel(items, list, j) : IfcRead(list, j, element);
+                Emit(KSpecStmt.AssumedFree(ItemsWithin(read, element), at, argumentAt: at));
                 var row = new KVar(LinqMap("[int]Box"));
                 Emit(KSpecStmt.AssumedFree(KQuant.ForAll("i$r", Eq(Sel(row, j), Box(read, parameter, element))), at, argumentAt: at));
                 Emit(KRow.Of(BoxItems, list, row));
@@ -1771,11 +1806,11 @@ namespace CsVerify.Verifier.Boogie
                 // (a list of data values: its stubs compare elements as references, which data values aren't; nor are
                 // structs, but those whose equality is their value's, a typed id)
                 // (a type parameter's values in a list are compared by no stub; a set's and a dictionary's keys are, as the parameter's Equals does)
-                if (((INamedTypeSymbol)callee.ContainingType).TypeArguments.Any(a => IsData(a) || IsStruct(a) && !IsComparedStruct(a) ||
+                if (((INamedTypeSymbol)callee.ContainingType).TypeArguments.Take(1).Any(a => !IsBoxElement(a) && !ComparedInLists(a) && a.SpecialType != SpecialType.System_Object && !(CollectionKind(callee.ContainingType) is "Dictionary" or "HashSet") ||
                                                                                    IsBoxElement(a) && !(CollectionKind(callee.ContainingType) is "Dictionary" or "HashSet")) &&
                     callee.Name is "Contains" or "IndexOf" or "LastIndexOf" or "Remove" or "BinarySearch")
                 {
-                    throw new NotTranslated("a list of data values' " + callee.Name);
+                    throw new NotTranslated($"{callee.Name} of a collection of {((INamedTypeSymbol)callee.ContainingType).TypeArguments[0].ToDisplayString()}, which compares its elements");
                 }
                 // (of objects: their own Equals, any type's, which a reference's comparison isn't)
                 if (((INamedTypeSymbol)callee.ContainingType).TypeArguments.Any(a => a.SpecialType == SpecialType.System_Object) && callee.Name is "Contains" or "IndexOf" or "LastIndexOf" or "Remove" or "BinarySearch")
@@ -1999,7 +2034,7 @@ namespace CsVerify.Verifier.Boogie
                 }
                 else
                 {
-                    HandedToLibrary(callee, ordered, args);
+                    HandedToLibrary(callee, ordered, args.Select((x, k) => x == null || k >= callee.Parameters.Length ? x : Unbox(x, callee.Parameters[k].Type, constructed.Parameters[k].Type)).ToArray());
                 }
             }
             var argsAt = ordered.Select(a => a.Value.Syntax).Concat(value == null ? new SyntaxNode[0] : new[] { at }).ToArray();

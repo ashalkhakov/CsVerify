@@ -502,6 +502,10 @@ namespace CsVerify.Verifier.Boogie
                 Line($"function $unbox.{t}(b: Box): {t};");
                 Line($"axiom (forall x: {t} :: {{ $box.{t}(x) }} $unbox.{t}($box.{t}(x)) == x);");
             }
+            // (a DateTimeOffset's integer: a box of its own, as what its Equals says isn't what the integer is)
+            Line("function $box.instant(x: int): Box;");
+            Line("function $unbox.instant(b: Box): int;");
+            Line("axiom (forall x: int :: { $box.instant(x) } $unbox.instant($box.instant(x)) == x && $unbox.Ref($box.instant(x)) == null && $box.instant(x) != $box.Ref(null));");
             // (a box of an integer or a bool is no object: ObjSet.Of of a type parameter's value is then of none)
             Line("axiom (forall x: int :: { $box.int(x) } $unbox.Ref($box.int(x)) == null);");
             Line("axiom (forall x: bool :: { $box.bool(x) } $unbox.Ref($box.bool(x)) == null);");
@@ -513,26 +517,25 @@ namespace CsVerify.Verifier.Boogie
                 Line($"axiom (forall x: {t} :: {{ $box.{t}(x) }} $unbox.Ref($box.{t}(x)) == null && $box.{t}(x) != $box.Ref(null));");
             }
             // (a box read as an integer type's value: within the type's range, and the value itself of a box of one)
-            foreach (var t in Widths.Keys)
+            foreach (var (name, lo, hi) in Widths.Keys.Select(t => (NameOf(t), Range(t).lo, Range(t).hi)).Concat(RangedUnboxes))
             {
-                var name = NameOf(t);
-                var (lo, hi) = Range(t);
                 Optional(new[] { $"$unbox.{name}", $"$unrow.{name}" }, $"function $unbox.{name}(b: Box): int;");
                 Optional(new[] { $"$unbox.{name}", $"$unrow.{name}" }, $"axiom (forall b: Box :: {{ $unbox.{name}(b) }} {lo} <= $unbox.{name}(b) && $unbox.{name}(b) <= {hi});");
                 Optional(new[] { $"$unbox.{name}", $"$unrow.{name}" }, $"axiom (forall x: int :: {{ $box.int(x) }} {lo} <= x && x <= {hi} ==> $unbox.{name}($box.int(x)) == x);");
             }
             // (a collection's row of boxes as its element type's values, and a row of those as boxes: at each index)
             foreach (var (name, of, unbox) in Widths.Keys.Select(NameOf).Select(n => (n, "int", "$unbox." + n))
-                         .Append(("bool", "bool", "$unbox.bool")).Append(("Ref", "Ref", "$unbox.Ref")).Append(("int", "int", "$unbox.int")).Concat(FloatBoxes.Select(f => (f, f, "$unbox." + f))))
+                         .Append(("bool", "bool", "$unbox.bool")).Append(("Ref", "Ref", "$unbox.Ref")).Append(("int", "int", "$unbox.int")).Append(("instant", "int", "$unbox.instant"))
+                         .Concat(RangedUnboxes.Select(r => (r.name, "int", "$unbox." + r.name))).Concat(FloatBoxes.Select(f => (f, f, "$unbox." + f))))
             {
                 Optional($"$unrow.{name}", $"function $unrow.{name}(r: [int]Box): [int]{of};");
                 Optional($"$unrow.{name}", $"axiom (forall r: [int]Box, i: int :: {{ $unrow.{name}(r)[i] }} {{ {unbox}(r[i]) }} $unrow.{name}(r)[i] == {unbox}(r[i]));");
                 Optional($"$unrow.{name}", $"axiom (forall r: [int]Box, i: int, b: Box :: {{ $unrow.{name}(r[i := b]) }} $unrow.{name}(r[i := b]) == $unrow.{name}(r)[i := {unbox}(b)]);");
             }
-            foreach (var of in new[] { "int", "bool", "Ref" }.Concat(FloatBoxes))
+            foreach (var (of, type) in new[] { "int", "bool", "Ref" }.Concat(FloatBoxes).Select(t => (t, t)).Append(("instant", "int")))
             {
-                Optional($"$row.{of}", $"function $row.{of}(r: [int]{of}): [int]Box;");
-                Optional($"$row.{of}", $"axiom (forall r: [int]{of}, i: int :: {{ $row.{of}(r)[i] }} $row.{of}(r)[i] == $box.{of}(r[i]));");
+                Optional($"$row.{of}", $"function $row.{of}(r: [int]{type}): [int]Box;");
+                Optional($"$row.{of}", $"axiom (forall r: [int]{type}, i: int :: {{ $row.{of}(r)[i] }} $row.{of}(r)[i] == $box.{of}(r[i]));");
             }
 
             Line("// C#'s / and % truncate toward zero; Boogie's div and mod are Euclidean");
@@ -3430,7 +3433,7 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>The kinds of what a collection behind its interface holds ($oitem.K).</summary>
         private IEnumerable<string> HeldKinds =>
-            ElementTypes.Where(t => !(t is SpecialType.System_Single or SpecialType.System_Double)).Select(t => t == SpecialType.System_Object ? "Ref" : NameOf(t))
+            ElementTypes.Select(t => t == SpecialType.System_Object ? "Ref" : NameOf(t)).Append(DecimalKind).Append(InstantKind)
                 .Append(OpaqueKind).Append(GuidKind).Append(BoxKindName);
 
         /// <summary>Whether a call of a method may allocate ($Alloc among what it modifies); not known, it may.</summary>

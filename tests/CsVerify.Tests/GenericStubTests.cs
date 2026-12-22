@@ -357,10 +357,10 @@ public static class C
     static void SeesShared(Lib.View v, Lib.View w) { var n = v.Seen; w.Bump(); Spec.Assert(n == v.Seen); }
 }");
             Expect(r,
-                new[] { "C.Made", "C.Moves", "C.Copy", "C.Sets", "C.Nexts", "C.Reads", "C.Stands", "C.Gives", "C.Given", "C.ByRef", "C.ByRefs", "C.Loop", "C.Field", "C.ReadOnly", "C.In", "C.Inside", "C.Slots", "C.Sees", "C.Late" },
+                new[] { "C.Made", "C.Moves", "C.Copy", "C.Sets", "C.Nexts", "C.Reads", "C.Stands", "C.Gives", "C.Given", "C.ByRef", "C.ByRefs", "C.Loop", "C.Field", "C.ReadOnly", "C.In", "C.Inside", "C.Slots", "C.Sees", "C.Late", "C.Raws" },
                 new[] { "C.MadeFalse", "C.MovesWrong", "C.MovesFalse", "C.LoopWrong", "C.FieldWrong", "C.ReadOnlyWrong", "C.Unknown", "C.Same", "C.SlotsWrong", "C.SeesChange", "C.SeesShared" },
                 new[] { "C.MadeBroken", "C.MovesBroken", "C.SetsBroken" });
-            foreach (var not in new[] { "C.Captured", "C.CapturedSet", "C.CapturedLocal", "C.CapturedLocalFunction", "C.CapturedOwn", "C.CapturedOwnField", "C.CapturedPair", "C.CapturedRead", "C.Shakes", "C.Peeks", "C.Careless", "C.Raws", "C.RawsKept", "C.Compared", "C.Boxes", "C.Bares" })
+            foreach (var not in new[] { "C.Captured", "C.CapturedSet", "C.CapturedLocal", "C.CapturedLocalFunction", "C.CapturedOwn", "C.CapturedOwnField", "C.CapturedPair", "C.CapturedRead", "C.Shakes", "C.Peeks", "C.Careless", "C.RawsKept", "C.Compared", "C.Boxes", "C.Bares" })
                 Assert.False(r[not].Verified, not);
         }
 
