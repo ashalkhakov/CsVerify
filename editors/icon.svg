@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="71 86 1340 1340" role="img" aria-label="CsVerify">
+  <rect x="71" y="86" width="1340" height="1340" fill="#fff"/>
+  <!-- the extensions' icon is vscode/icon.png, made of this: rsvg-convert -w 256 icon.svg -o vscode/icon.png -->
+  <!-- C -->
+  <path fill="#f00" d="M555 543A262 276 0 1 0 555 939L477 851A146 153.5 0 1 1 477 632Z"/>
+  <!-- the sharp, lower than the C -->
+  <path fill="#f00" transform="translate(45 194)" d="M599 545L631 541L602 851L570 854ZM669 536L702 532L671 844L639 848ZM552 624L728 604V654L552 673ZM546 735L723 715V763L546 783Z"/>
+  <!-- the character -->
+  <path fill="#0010ff" fill-rule="evenodd" transform="translate(60 54)" d="M785 423H1269V519H1077V581H1272V859H1312V955H742V859H782V581H977V519H785ZM876 682V844H977V682ZM1077 682V844H1178V682Z"/>
+</svg>

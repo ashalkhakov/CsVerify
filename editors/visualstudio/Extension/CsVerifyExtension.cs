@@ -17,7 +17,11 @@ internal class CsVerifyExtension : Extension
             version: ExtensionAssemblyVersion,
             publisherName: "Artyom Shalkhakov",
             displayName: "CsVerify",
-            description: "Verifies C# with CsVerify when you save, and shows what it can't prove at the code."),
+            description: "Verifies C# with CsVerify when you save, and shows what it can't prove at the code.")
+        {
+            Icon = "icon.png",
+            PreviewImage = "icon.png",
+        },
         // (to hear of the saves; until a solution is open, nothing of it runs)
         LoadedWhen = ActivationConstraint.SolutionState(SolutionState.Exists),
     };
