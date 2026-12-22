@@ -138,7 +138,7 @@ dotnet tool install dotnet-tarp
 dotnet tarp test -p:CsVerifyErase=true
 ```
 
-In VS Code, the [CsVerify extension](docs/vscode.md) verifies a project as you save, and underlines what isn't proved.
+In [VS Code](docs/vscode.md) and [Visual Studio](docs/visual-studio.md), the CsVerify extension verifies a project as you save, and underlines what isn't proved.
 
 [Running the verifier](docs/running.md) has the options and diagnostics; [CI](docs/ci.md) shows it in GitHub
 Actions and Azure DevOps, with Tarp. Until the packages are on nuget.org, take them from a
@@ -218,7 +218,7 @@ interpreter. See [lemon/README.md](lemon/README.md).
 - [Secrets and logs](docs/taint.md): `[Sensitive]` values kept out of the logs, and sealed values unsealed only after an access check the verifier proves.
 - [Running the verifier](docs/running.md): the command line, MSBuild, diagnostics.
 - [CI](docs/ci.md): GitHub Actions, Azure DevOps, with Tarp; building and releasing CsVerify.
-- [VS Code](docs/vscode.md): the extension, which verifies a project as you save and underlines what isn't proved.
+- [VS Code](docs/vscode.md) and [Visual Studio](docs/visual-studio.md): the extensions, which verify a project as you save and underline what isn't proved.
 - [Samples](docs/samples.md).
 - [Limitations](docs/limitations.md).
 - [Soundness](docs/soundness.md): the claim, the trusted base, and the published result behind each mechanism.

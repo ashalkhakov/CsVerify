@@ -1,0 +1,17 @@
+{
+  "$schema": "http://json.schemastore.org/vsix-publish",
+  "publisher": "ashalkhakov",
+  "identity": {
+    "internalName": "CsVerifyVisualStudio"
+  },
+  "overview": "overview.md",
+  "assetFiles": [
+    { "pathOnDisk": "editor.png", "targetPath": "editor.png" },
+    { "pathOnDisk": "error-list.png", "targetPath": "error-list.png" }
+  ],
+  "categories": [ "coding", "programming languages", "testing" ],
+  "priceCategory": "free",
+  "private": false,
+  "qna": false,
+  "repo": "https://github.com/ashalkhakov/CsVerify"
+}
