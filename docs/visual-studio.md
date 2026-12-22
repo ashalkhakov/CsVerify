@@ -20,9 +20,11 @@ It is for Visual Studio 2022 17.14 and later, and Visual Studio 2026. You need w
 Visual Studio 2022 can't build a project that targets .NET 10 (`NETSDK1209` in the Error List); Visual Studio 2026 can. The
 extension verifies such a project in either, since it builds with the `dotnet` command.
 
-Each [release](https://github.com/ashalkhakov/CsVerify/releases) has the extension, `CsVerify.VisualStudio-<version>.vsix`,
-of the same version as the packages: download it and open it. It isn't on the Visual Studio Marketplace. To remove it, use
-**Extensions > Manage Extensions**.
+In Visual Studio, find **CsVerify** in **Extensions > Manage Extensions**; it is on the
+[Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=ashalkhakov.CsVerifyVisualStudio) from the
+first release after 0.5.42. Or download `CsVerify.VisualStudio-<version>.vsix` from a
+[release](https://github.com/ashalkhakov/CsVerify/releases), of the same version as the packages, and open it. To remove
+it, use **Extensions > Manage Extensions** too.
 
 ## What it does
 

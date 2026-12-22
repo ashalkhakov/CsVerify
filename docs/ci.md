@@ -171,7 +171,8 @@ This repository's workflows, in [`.github/workflows`](../.github/workflows):
   folder). It packs the [VS Code extension](vscode.md) of the same version too, attached to the GitHub release,
   and a job of its own, in the `production` environment, publishes it to the Visual Studio Marketplace by trusted
   publishing (the publisher's policy names this repository, `release.yml` and that environment; no token is kept).
-  The [Visual Studio extension](visual-studio.md), built on Windows, is attached to the GitHub release only.
+  The [Visual Studio extension](visual-studio.md), built on Windows, is attached to the GitHub release and published
+  there the same way, with its page from `editors/visualstudio/Marketplace`.
 
 To release, push a tag:
 
