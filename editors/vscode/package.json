@@ -15,21 +15,46 @@
   "engines": {
     "vscode": "^1.90.0"
   },
-  "categories": ["Programming Languages", "Linters"],
-  "keywords": ["C#", "verification", "contracts", "Z3", "proof"],
+  "categories": [
+    "Programming Languages",
+    "Linters"
+  ],
+  "keywords": [
+    "C#",
+    "verification",
+    "contracts",
+    "Z3",
+    "proof"
+  ],
   "activationEvents": [
     "workspaceContains:**/*.csproj"
   ],
   "main": "./out/src/extension.js",
   "contributes": {
     "commands": [
-      { "command": "csverify.verifyProject", "title": "Verify Project", "category": "CsVerify" },
-      { "command": "csverify.clear", "title": "Clear Diagnostics", "category": "CsVerify" },
-      { "command": "csverify.showOutput", "title": "Show Output", "category": "CsVerify" }
+      {
+        "command": "csverify.verifyProject",
+        "title": "Verify Project",
+        "category": "CsVerify"
+      },
+      {
+        "command": "csverify.clear",
+        "title": "Clear Diagnostics",
+        "category": "CsVerify"
+      },
+      {
+        "command": "csverify.showOutput",
+        "title": "Show Output",
+        "category": "CsVerify"
+      }
     ],
     "menus": {
       "explorer/context": [
-        { "command": "csverify.verifyProject", "when": "resourceExtname == .csproj || resourceExtname == .cs", "group": "csverify" }
+        {
+          "command": "csverify.verifyProject",
+          "when": "resourceExtname == .csproj || resourceExtname == .cs",
+          "group": "csverify"
+        }
       ]
     },
     "configuration": {
@@ -52,7 +77,9 @@
         },
         "csverify.buildArguments": {
           "type": "array",
-          "items": { "type": "string" },
+          "items": {
+            "type": "string"
+          },
           "default": [],
           "description": "More arguments for the build, e.g. \"-p:CsVerifyArgs=--checks null\" or \"-c\", \"Release\"."
         }
@@ -66,10 +93,10 @@
     "package": "node -e \"require('fs').copyFileSync('../../LICENSE','LICENSE')\" && vsce package --no-dependencies"
   },
   "devDependencies": {
-    "@types/node": "^20.0.0",
+    "@types/node": "^22.0.0",
     "@types/vscode": "~1.90.0",
     "@vscode/test-electron": "^2.5.0",
-    "@vscode/vsce": "^3.0.0",
+    "@vscode/vsce": "^4.1.1",
     "typescript": "~5.9.0"
   }
 }

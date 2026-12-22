@@ -3,7 +3,7 @@
 
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { projectOf, startBuild, usesCsVerify, Run } from './build';
+import { inWorkspace, projectOf, startBuild, usesCsVerify, Run } from './build';
 import { parseBuildOutput, Finding } from './output';
 
 /** What the tests ask of the extension. */
@@ -12,6 +12,8 @@ export interface Api {
     /** Resolves when no project is being verified or waiting to be. */
     idle(): Promise<void>;
     projectOf(file: string): string | undefined;
+    /** The builds' output so far, as the output channel has it. */
+    output(): string;
 }
 
 /** A project's verification: the run going on, one asked for after it, and the files its diagnostics are on. */
@@ -33,6 +35,7 @@ export function activate(context: vscode.ExtensionContext): Api {
     context.subscriptions.push(diagnostics, output, status);
 
     const projects = new Map<string, ProjectState>();
+    let log = '';
     const config = () => vscode.workspace.getConfiguration('csverify');
     const stateOf = (project: string) => {
         let s = projects.get(project);
@@ -56,9 +59,10 @@ export function activate(context: vscode.ExtensionContext): Api {
     /** The diagnostics of a run of the project: in place of its last run's. */
     const publish = (project: string, state: ProjectState, findings: Finding[]) => {
         const dir = path.dirname(project);
+        const folders = (vscode.workspace.workspaceFolders ?? []).map(f => f.uri.fsPath);
         const byFile = new Map<string, vscode.Diagnostic[]>();
         for (const f of findings) {
-            const file = f.file ? path.resolve(dir, f.file) : project;
+            const file = f.file ? inWorkspace(path.resolve(dir, f.file), folders) : project;
             const range = f.range
                 ? new vscode.Range(f.range.startLine - 1, f.range.startColumn - 1, f.range.endLine - 1, Math.max(f.range.endColumn - 1, 0))
                 : new vscode.Range(0, 0, 0, 0);
@@ -98,7 +102,7 @@ export function activate(context: vscode.ExtensionContext): Api {
         const dotnet = config().get<string>('dotnetPath', 'dotnet') || 'dotnet';
         show('sync~spin', `CsVerify: ${name}`, `Verifying ${project}`);
         output.appendLine(`> ${dotnet} build ${project} -p:CsVerifyEnabled=true ${extra.join(' ')}`.trimEnd());
-        const run = startBuild(dotnet, project, extra, text => output.append(text));
+        const run = startBuild(dotnet, project, extra, text => { output.append(text); log += text; });
         state.run = run;
         const { output: text, code } = await run.done;
         state.run = undefined;
@@ -177,6 +181,7 @@ export function activate(context: vscode.ExtensionContext): Api {
     return {
         verify,
         projectOf: findProject,
+        output: () => log,
         idle: () => busy()
             ? new Promise(resolve => {
                 const wait = () => busy() ? setTimeout(wait, 100) : resolve();

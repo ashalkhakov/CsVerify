@@ -34,6 +34,8 @@ async function main(): Promise<void> {
         fs.writeFileSync(path.join(workspace, 'Plain', 'Rows.cs'), 'public static class Rows { public static int First(int[] a) => a[0]; }\n');
         await runTests({
             version: process.env.CSVERIFY_VSCODE_VERSION ?? 'stable',
+            // (or a VS Code already installed: CSVERIFY_VSCODE_PATH, its Code executable)
+            vscodeExecutablePath: process.env.CSVERIFY_VSCODE_PATH || undefined,
             extensionDevelopmentPath: extension,
             extensionTestsPath: path.join(__dirname, 'suite.js'),
             // (no other extension: the C# extension's diagnostics aren't the test's)

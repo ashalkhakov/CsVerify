@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
-import { buildArguments, projectOf, usesCsVerify } from '../../src/build';
+import { buildArguments, inWorkspace, projectOf, usesCsVerify } from '../../src/build';
 import { parseBuildOutput } from '../../src/output';
 
 // (as dotnet build -v:m prints a failed run of CsVerify 0.5.41, the errors repeated at the end)
@@ -77,4 +77,17 @@ test('the build is the project\'s, with the verifier on and its extra arguments 
     const args = buildArguments('/src/App/App.csproj', ['-c', 'Release']);
     assert.deepEqual(args.slice(0, 3), ['build', '/src/App/App.csproj', '-p:CsVerifyEnabled=true']);
     assert.deepEqual(args.slice(-2), ['-c', 'Release']);
+});
+
+test('a reported file, spelled as the workspace folder is: its 8.3 names, its case', () => {
+    // (a pretend disk: the folder was opened by its short name, the build printed the long one)
+    const longOf = (p: string) => p.replace('/Users/RUNNER~1/', '/Users/runneradmin/').replace('/temp/', '/Temp/');
+    const folder = '/Users/RUNNER~1/AppData/Local/temp/ws';
+    const reported = '/Users/runneradmin/AppData/Local/Temp/ws/App/Calls.cs';
+    const mapped = inWorkspace(reported, [folder], longOf);
+    assert.equal(mapped, path.join(folder, 'App/Calls.cs'));
+    // (outside the folders: its real path)
+    assert.equal(inWorkspace('/Users/RUNNER~1/elsewhere/A.cs', [folder], longOf), '/Users/runneradmin/elsewhere/A.cs');
+    // (the folder's own file)
+    assert.equal(inWorkspace(reported.replace('/App/Calls.cs', ''), [folder], longOf), folder);
 });

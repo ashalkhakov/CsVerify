@@ -46,7 +46,7 @@ public static class Calls
 `);
     const byCode = (code: string) => found.find(d => d.code === code);
     const call = byCode('CSV1001');
-    assert.ok(call, `no CSV1001 in ${JSON.stringify(found.map(d => [d.code, d.message]))}`);
+    assert.ok(call, `no CSV1001 in ${JSON.stringify(found.map(d => [d.code, d.message]))}; the build's output:\n${api.output()}`);
     assert.equal(call.severity, vscode.DiagnosticSeverity.Error);
     assert.deepEqual([call.range.start.line, call.range.start.character, call.range.end.line, call.range.end.character], [7, 15, 8, 14]);
     assert.match(call.message, /^'Half\( m\)' might throw/);

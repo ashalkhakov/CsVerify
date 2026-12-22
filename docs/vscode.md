@@ -12,13 +12,15 @@ App.csproj      App is not verified: the verifier's other errors say where in th
 ## Install
 
 You need what a build with the verifier needs: the `CsVerify` package in the project, the `dotnet-csverify` tool,
-and Z3 ([Using it in your project](../README.md#using-it-in-your-project)). Then install the extension from the
-`.vsix` of a [release](https://github.com/ashalkhakov/CsVerify/releases): **Extensions: Install from VSIX...** in
-the Command Palette, or
+and Z3 ([Using it in your project](../README.md#using-it-in-your-project)). Then install **CsVerify** from the
+Extensions view, published as `ashalkhakov.csverify`:
 
 ```sh
-code --install-extension csverify-0.5.42.vsix
+code --install-extension ashalkhakov.csverify
 ```
+
+Each [release](https://github.com/ashalkhakov/CsVerify/releases) also has its `.vsix`, of the same version as the
+packages (**Extensions: Install from VSIX...**, or `code --install-extension csverify-<version>.vsix`).
 
 It sits beside the C# extension, which shows the compiler's errors and the CsVerify analyzers' (CSV0001 to CSV0032)
 as you type.

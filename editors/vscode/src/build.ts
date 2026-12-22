@@ -27,6 +27,38 @@ export function projectOf(file: string, root?: string): string | undefined {
     }
 }
 
+/** A path as it is on disk: long names for Windows' 8.3 ones, each name's own case; as given if it can't be read. */
+function realPath(file: string): string {
+    try {
+        return fs.realpathSync.native(file);
+    } catch {
+        return file;
+    }
+}
+
+/**
+ * The path VS Code knows a file the build reported by: under the workspace folder that has it, spelled as the folder
+ * is (VS Code keeps a folder as it was opened, C:\Users\RUNNER~1\... say, where MSBuild prints the long names, or
+ * another case). A diagnostic on another spelling of the path would be on another document. Outside the folders,
+ * the file's real path.
+ */
+export function inWorkspace(file: string, folders: readonly string[], real: (p: string) => string = realPath): string {
+    const actual = real(file);
+    const insensitive = process.platform === 'win32' || process.platform === 'darwin';
+    const same = (a: string, b: string) => insensitive ? a.toLowerCase() === b.toLowerCase() : a === b;
+    for (const folder of folders) {
+        const root = real(folder);
+        if (same(actual, root)) {
+            return folder;
+        }
+        const prefix = root.endsWith(path.sep) ? root : root + path.sep;
+        if (actual.length > prefix.length && same(actual.slice(0, prefix.length), prefix)) {
+            return path.join(folder, actual.slice(prefix.length));
+        }
+    }
+    return actual;
+}
+
 /** The arguments of the build: the project's own targets verify it, with its options, its tool and its cache. */
 export function buildArguments(project: string, extra: readonly string[]): string[] {
     return [
