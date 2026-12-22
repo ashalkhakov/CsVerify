@@ -127,6 +127,11 @@ namespace CsVerify.Verifier.Boogie
             {
                 Emit(KAssume.Of(NotNull(new KVar(result))));
             }
+            // (a value of its type: a decimal's or a DateTime's within its range)
+            if (result != null && RangeWithin(call.TargetMethod.ReturnType) != null && MathTypes.OfType(new MVar(result), call.TargetMethod.ReturnType) is MExpr within)
+            {
+                Emit(KAssume.Of(KernelTerms.Of(within)));
+            }
             // (where exceptions are seen: it may throw, anything)
             if (throwsTo != null)
             {

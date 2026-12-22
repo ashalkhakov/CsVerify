@@ -137,10 +137,10 @@ namespace CsVerify.Verifier.Boogie
             .Concat(Floats.Select(t => new ValueKind { Name = NameOf(t), Type = ElementValue(t), Unbox = ElementValue(t) }))
             .Append(new ValueKind { Name = "Ref", Type = "Ref", Unbox = "Ref" })
             .Append(new ValueKind { Name = BoxKindName, Type = "Box" })
-            .Append(new ValueKind { Name = OpaqueKind, Type = "int" })
-            .Append(new ValueKind { Name = GuidKind, Type = "int" })
-            .Append(new ValueKind { Name = DecimalKind, Type = "int" })
-            .Append(new ValueKind { Name = InstantKind, Type = "int" })
+            .Append(new ValueKind { Name = OpaqueKind, Type = "int", Unbox = "int" })
+            .Append(new ValueKind { Name = GuidKind, Type = "int", Unbox = "int" })
+            .Append(new ValueKind { Name = DecimalKind, Type = "int", Unbox = "Decimal" })
+            .Append(new ValueKind { Name = InstantKind, Type = "int", Unbox = "instant" })
             .ToDictionary(k => k.Name);
 
         /// <summary>The kind of this name (Kind's, a signature's part).</summary>
@@ -221,7 +221,7 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         public enum FunctionKind
         {
-            TupleMaker, TuplePart, NullableValue, NullableMaker,
+            TupleMaker, TuplePart, NullableValue, NullableMaker, EqualityClass,
             DelegatePre, DelegatePost, DelegateTotal, DelegateHas, DelegatePreIn, DelegatePostIn, DelegateReadsIn, DelegateFrame,
             TypeArgument,
         }
@@ -237,6 +237,7 @@ namespace CsVerify.Verifier.Boogie
             public FunctionKind Kind;
             public string[] Params;
             public ITypeSymbol Of;
+            public KExpr Body;
         }
 
         [System.ThreadStatic] private static Dictionary<string, TypeFunction> _typeFunctions;
@@ -314,12 +315,12 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>A span of scalars (Span&lt;T&gt;, ReadOnlySpan&lt;T&gt;): a value of a base array, an offset and a length (Lowering.Spans).</summary>
         public static bool IsSpan(ITypeSymbol t) => t is INamedTypeSymbol { Arity: 1 } n && n.ContainingNamespace?.ToDisplayString() == "System" &&
-            n.Name is "Span" or "ReadOnlySpan" or "ArraySegment" && Scalar(n.TypeArguments[0]);
+            n.Name is "Span" or "ReadOnlySpan" or "ArraySegment" && IsElement(n.TypeArguments[0]);
 
         public static ITypeSymbol SpanElement(ITypeSymbol span) => ((INamedTypeSymbol)span).TypeArguments[0];
 
-        /// <summary>A rectangular array of scalars (int[,]): a reference, a length per dimension ($dim), its cells in its element type's map at $cell of their indices.</summary>
-        public static bool IsMultiArray(ITypeSymbol t) => t is IArrayTypeSymbol { IsSZArray: false, Rank: > 1 } a && Scalar(a.ElementType);
+        /// <summary>A rectangular array (int[,]): a reference, a length per dimension ($dim), its cells in its element type's map at $cell of their indices.</summary>
+        public static bool IsMultiArray(ITypeSymbol t) => t is IArrayTypeSymbol { IsSZArray: false, Rank: > 1 } a && IsElement(a.ElementType);
 
         /// <summary>The cell of a rectangular array's indices: $cell(i, j), $cell($cell(i, j), k), an injective pairing.</summary>
         public static KExpr CellOf(IReadOnlyList<KExpr> indices)
@@ -549,7 +550,9 @@ namespace CsVerify.Verifier.Boogie
             var types = LayoutOf(tuple).Select(TypeOf).ToArray();
             return Declared(new TypeFunction
             {
-                Name = "$tupmk." + string.Join("_", types.Select(t => t.Replace("[", "-").Replace("]", "-"))),
+                // (a struct whose Equals isn't of its fields has values of its own: a tuple's or another struct's of the same
+                // fields are compared otherwise)
+                Name = "$tupmk." + (tuple is INamedTypeSymbol { TypeKind: TypeKind.Struct, IsTupleType: false } own && (!own.IsRecord || WritesEquals(own.OriginalDefinition)) ? Ident(own.OriginalDefinition.ToDisplayString()) + "." : "") + string.Join("_", types.Select(t => t.Replace("[", "-").Replace("]", "-"))),
                 Kind = FunctionKind.TupleMaker,
                 Params = types,
                 Result = "Ref",
@@ -573,10 +576,10 @@ namespace CsVerify.Verifier.Boogie
         public static KExpr TupleItem(KExpr v, ITypeSymbol tuple, int i) =>
             Unbox(new KOp(TuplePart(i, TypeOf(LayoutOf(tuple)[i])), v), LayoutOf(tuple)[i], PartsOf(tuple)[i]);
 
-        /// <summary>A task one is given (Task, Task&lt;T&gt; of the subset's values): a reference to work running elsewhere.</summary>
+        /// <summary>A task one is given (Task, Task&lt;T&gt; of any value): a reference to work running elsewhere.</summary>
         public static bool IsGivenTask(ITypeSymbol t) =>
             t is INamedTypeSymbol n && n.ContainingNamespace?.ToDisplayString() == "System.Threading.Tasks" && n.Name == "Task" &&
-            (n.Arity == 0 || n.Arity == 1 && (Scalar(n.TypeArguments[0]) || IsRef(n.TypeArguments[0]) || IsString(n.TypeArguments[0]) || IsGenericParameter(n.TypeArguments[0]) || IsData(n.TypeArguments[0])));
+            (n.Arity == 0 || n.Arity == 1 && IsAnyValue(n.TypeArguments[0]));
 
         /// <summary>
         /// ATS's manual memory: a pointer (Ptr&lt;T&gt;), a view (PointsTo, ArrayView, ArrayHole) or a token (FreeGc) of
@@ -803,7 +806,7 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>A delegate of the subset's values: a Func or an Action, or a non-generic delegate type of the program's.</summary>
         public static bool IsDelegate(ITypeSymbol t) =>
             IsFunc(t) || t is INamedTypeSymbol { TypeKind: TypeKind.Delegate, Arity: 0 } d && d.DeclaringSyntaxReferences.Length > 0 &&
-            d.DelegateInvokeMethod is IMethodSymbol inv && inv.Parameters.All(p => p.RefKind == RefKind.None && FuncValue(p.Type)) && (inv.ReturnsVoid || FuncValue(inv.ReturnType));
+            d.DelegateInvokeMethod is IMethodSymbol inv && inv.Parameters.All(p => p.RefKind == RefKind.None && DelegateValue(p.Type)) && (inv.ReturnsVoid || DelegateValue(inv.ReturnType));
 
         /// <summary>
         /// A class's type arguments: none, or a generic class's (Box&lt;T&gt;) whose type parameters are unconstrained (its
@@ -841,19 +844,11 @@ namespace CsVerify.Verifier.Boogie
             d.DelegateInvokeMethod is IMethodSymbol inv && inv.Parameters.All(p => p.RefKind == RefKind.None && DelegateValue(p.Type)) &&
             (inv.ReturnsVoid || DelegateValue(inv.ReturnType));
 
-        // (a data value, a record's, is a reference as an object is)
-        private static bool FuncValue(ITypeSymbol t) =>
-            Scalar(t) || IsArray(t) || IsClass(t) || IsInterface(t) || IsString(t) || IsToken(t) || IsGivenTask(t) || IsLibraryObject(t) || IsLibraryInterface(t) || t?.SpecialType == SpecialType.System_Object ||
-            t is INamedTypeSymbol { IsGenericType: false } && IsData(t);
-
         /// <summary>
-        /// What a Func takes or gives: a value above, a data value, or a type parameter's, a box: the delegate is then
-        /// every instantiation's, seen through the parameter (FuncKey's Box; the printer's views say what it is of each).
+        /// What a delegate takes or gives: any value, or a type parameter's, a box: the delegate is then every
+        /// instantiation's, seen through the parameter (FuncKey's Box; the printer's views say what it is of each).
         /// </summary>
-        private static bool DelegateValue(ITypeSymbol t) =>
-            FuncValue(t) || IsData(t) || IsTypeParameter(t) ||
-            // (an exception, a collection of values known here: references too; what one is handed, a call of it may change)
-            IsException(t) || (IsCollection(t) || IsCollectionInterface(t) || IsSequence(t)) && !NestsBoxCollection(t);
+        private static bool DelegateValue(ITypeSymbol t) => (IsTypeParameter(t) || IsAnyValue(t)) && !NestsBoxCollection(t) || IsSequence(t) && !NestsBoxCollection(t);
 
         /// <summary>A Func's or an Action's signature, as Boogie's types: its parameters', then its result's (or void).</summary>
         public static string FuncKey(ITypeSymbol t)
@@ -869,7 +864,7 @@ namespace CsVerify.Verifier.Boogie
             return signature.Key;
         }
 
-        private static string FunctionKey(ITypeSymbol x) => Scalar(x) ? NameOf(Sp(x)) : IsTypeParameter(x) ? "Box" : "Ref";
+        private static string FunctionKey(ITypeSymbol x) => IsTypeParameter(x) ? BoxKindName : TypeOf(x) == "Ref" ? "Ref" : Kind(x);
 
         /// <summary>A string: a value (its length, its characters), a Ref only so that null is one; never allocated.</summary>
         public static bool IsString(ITypeSymbol t) => t?.SpecialType == SpecialType.System_String;
@@ -1015,13 +1010,55 @@ namespace CsVerify.Verifier.Boogie
         public static bool IsOpaqueId(ITypeSymbol t) => t?.ToDisplayString() == "System.Guid";
 
         /// <summary>
+        /// Is a value of this type equal (Equals) to exactly those that are one value to the kernel? By the type's
+        /// structure: a number's, a date's, an id's, a reference's compared as one; a nullable, a tuple, a record or a
+        /// record struct of such. Not a string (its content), a float (the zeros), what may have an Equals of its own.
+        /// </summary>
+        public static bool ValueIsEquality(ITypeSymbol t, HashSet<string> seen = null) =>
+            t != null && !(t is ITypeParameterSymbol) && (
+            Scalar(t) || IsDecimal(t) || IsOpaqueElement(t) || IsArray(t) || IsMultiArray(t) || IsCollection(t) || IsGivenTask(t) ||
+            IsNullableValue(t) && ValueIsEquality(Underlying(t), seen) ||
+            t.IsValueType && IsTuple(t) && PartsOf(t).All(p => ValueIsEquality(p, seen)) ||
+            IsStruct(t) && (HasStructEquality(t, seen) || HasDefaultEquality(t) && StructFields((INamedTypeSymbol)t).All(f => Scalar(f.Type))) ||
+            IsData(t) && Data.HasValueEquality((INamedTypeSymbol)t, seen) ||
+            (IsClass(t) || t.TypeKind == TypeKind.Interface && t.DeclaringSyntaxReferences.Length > 0) && !CustomEquality(t));
+
+        /// <summary>
+        /// Is a value of this type made of parts: a tuple or a struct, a nullable of one, or a record with such a field? Two
+        /// of equal parts are one value, which the kernel isn't told of them (no axiom says each is what its parts make), so
+        /// they are compared part by part.
+        /// </summary>
+        public static bool HasParts(ITypeSymbol t, HashSet<string> seen = null)
+        {
+            if (t == null || IsBoxElement(t))
+            {
+                return false;
+            }
+            if (IsNullableValue(t))
+            {
+                return HasParts(Underlying(t), seen);
+            }
+            if (t.IsValueType && IsTuple(t) || IsStruct(t))
+            {
+                return true;
+            }
+            seen ??= new HashSet<string>();
+            return IsData(t) && seen.Add(t.ToDisplayString()) && Data.KnownCases(DataTypes.Def((INamedTypeSymbol)t)).Any(c => Data.Fields(c).Any(f => HasParts(f.Type, seen)));
+        }
+
+        /// <summary>A struct that is no record and writes no Equals: ValueType's, of its fields (or of their bits: a float's, a decimal's scale).</summary>
+        private static bool HasDefaultEquality(ITypeSymbol t) => t is INamedTypeSymbol { IsRecord: false } n && !WritesEquals(n);
+
+        private static bool WritesEquals(INamedTypeSymbol n) => n.GetMembers("Equals").OfType<IMethodSymbol>().Any(m => !m.IsImplicitlyDeclared && m.Parameters.Length == 1);
+
+        /// <summary>
         /// A record struct of the subset whose synthesized == is its representation's: each field compared as its value
         /// (scalars, DateTime's ticks, Guids, data of value equality, such record structs), the struct one value of them.
         /// </summary>
-        public static bool HasStructEquality(ITypeSymbol t) =>
+        public static bool HasStructEquality(ITypeSymbol t, HashSet<string> seen = null) =>
             t is INamedTypeSymbol { IsRecord: true, TypeKind: TypeKind.Struct } n && IsStruct(n) &&
             !n.GetMembers("Equals").OfType<IMethodSymbol>().Any(m => !m.IsImplicitlyDeclared && m.Parameters.Length == 1 && SymbolEqualityComparer.Default.Equals(m.Parameters[0].Type, n)) &&
-            StructFields(n).All(f => Scalar(f.Type) || IsOpaqueTicks(f.Type) || IsOpaqueId(f.Type) || IsData(f.Type) && Data.HasValueEquality((INamedTypeSymbol)f.Type));
+            StructFields(n).All(f => ValueIsEquality(f.Type, seen));
 
         /// <summary>A DateTime or a TimeSpan: the int the kernel keeps is its Ticks, which its ==, &lt; and the rest compare.</summary>
         public static bool IsOpaqueTicks(ITypeSymbol t) => t?.ToDisplayString() is "System.DateTime" or "System.TimeSpan" or "System.DateOnly" or "System.TimeOnly";
@@ -1399,7 +1436,7 @@ namespace CsVerify.Verifier.Boogie
         /// A record struct a collection may compare (a dictionary's key, a set's member, a typed id): its synthesized
         /// equality is its value's, and a struct's value is one reference, so the collection compares it as it is.
         /// </summary>
-        public static bool IsComparedStruct(ITypeSymbol t) => IsStruct(t) && HasStructEquality(t);
+        public static bool IsComparedStruct(ITypeSymbol t) => IsStruct(t) && ValueIsEquality(t);
 
         /// <summary>The program's own classes or structs that implement a collection interface: then a read through it is unknown at each read.</summary>
         public static bool ImplementedHere(INamedTypeSymbol ifc)
@@ -1469,32 +1506,49 @@ namespace CsVerify.Verifier.Boogie
             t is INamedTypeSymbol { IsGenericType: false } b && b.ToDisplayString() is "System.Text.StringBuilder" or "System.IO.TextWriter" ? b.Name : null;
 
         /// <summary>
-        /// A collection of any values: an object, its contents its models. A dictionary's keys and a set's members are of
-        /// a type whose values the verifier compares as they do: as values, by reference, strings by content.
+        /// A collection of any values: an object, its contents its models. A dictionary's keys and a set's members are
+        /// compared as their type's Equals does (Keyed).
         /// </summary>
         public static bool IsCollection(ITypeSymbol t) =>
             CollectionKind(t) is string kind && ((INamedTypeSymbol)t).TypeArguments.Select((a, i) =>
                 // (a type parameter's values: boxes, a key's compared as the parameter's Equals compares them)
-                IsBoxElement(a) || (kind == "HashSet" || kind == "Dictionary" && i == 0
-                    ? FuncValue(a) || IsOpaqueElement(a) || IsDecimal(a) || IsComparedStruct(a)
-                    // (what is never compared: any value. Lowering refuses a list's Contains, IndexOf and Remove where
-                    // the stubs don't compare as the type's Equals does, ComparedInLists)
-                    : IsAnyValue(a))).All(x => x);
-
-        /// <summary>
-        /// The types whose elements a list's, a stack's and a queue's stubs compare as Equals does: as the kernel's values
-        /// (numbers, a DateTime, a Guid, a typed id; an array, a class's object, whose own Equals $eqc is), strings by content.
-        /// </summary>
-        public static bool ComparedInLists(ITypeSymbol a) =>
-            Scalar(a) || IsDecimal(a) || IsOpaqueElement(a) || IsComparedStruct(a) || IsString(a) ||
-            a != null && !IsData(a) && !IsStruct(a) && a.SpecialType != SpecialType.System_Object && FuncValue(a) ||
-            IsNullableValue(a) && (IsPlainNullable(Underlying(a)) || IsComparedStruct(Underlying(a)));
+                IsBoxElement(a) || IsAnyValue(a)).All(x => x);
 
         /// <summary>A collection's key (a dictionary's key, a set's member) as its models index it: a string marked as a key ($keyed), so that two of one content are one.</summary>
         public static KExpr Keyed(KExpr k, ITypeSymbol t) =>
-            IsString(t) ? new KOp("$keyed", k) : CustomEquality(t) ? new KOp("$eqc", k)
+            IsString(t) ? new KOp("$keyed", k)
             // (a reference kept as a box: compared as it is, which the type says of it here; generic code compares its box)
-            : BoxStored(t) && SharedKind(t) == "Ref" ? new KOp("$refkey", k) : k;
+            : ValueIsEquality(t) ? BoxStored(t) && SharedKind(t) == "Ref" ? new KOp("$refkey", k) : k
+            : IsFloating(t) ? Ite(new KOp("$fp.isZero" + FloatSize(t), k), KernelTerms.Of(MathTypes.FloatLiteral(0.0, t)), k)
+            : IsInstant(t) ? new KOp("$eqi", k)
+            : IsByParts(t) ? new KOp(EqualityClass(t), k)
+            : new KOp("$eqc", k);
+
+        /// <summary>A value whose Equals is its parts': a tuple, a record struct with no Equals written, a nullable of one or of any other value.</summary>
+        private static bool IsByParts(ITypeSymbol t) =>
+            t.IsValueType && IsTuple(t) || IsStruct(t) && ((INamedTypeSymbol)t).IsRecord && !WritesEquals((INamedTypeSymbol)t) || IsNullableValue(t);
+
+        /// <summary>A value of parts' class of equals, as a function of it ($eqt.T): the value of its parts' classes.</summary>
+        private static string EqualityClass(ITypeSymbol t)
+        {
+            var name = "$eqt." + Ident(t.ToDisplayString());
+            if (FunctionOf(name) == null)
+            {
+                var x = new KVar("x");
+                // (declared before its body is made, which may name it: no type of these is in itself but through a reference)
+                Declared(new TypeFunction
+                {
+                    Name = name,
+                    Kind = FunctionKind.EqualityClass,
+                    Params = new[] { "Ref" },
+                    Result = "Ref",
+                    Of = t,
+                    Body = IsNullableValue(t) ? Ite(IsNull(x), KLit.Null, NullableOf(Keyed(NullableValue(x, t), Underlying(t)), t))
+                        : MakeTuple(t, PartsOf(t).Select((p, k) => IsBoxElement(p) ? new KOp("$eqk", TupleItem(x, t, k)) : Keyed(TupleItem(x, t, k), p)).ToList()),
+                });
+            }
+            return name;
+        }
 
         /// <summary>
         /// A key as a dictionary's or a set's storage has it: a type parameter's value is its class of equals ($eqk, what
@@ -1517,7 +1571,10 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>Is an object of this type maybe one of a type of the program's that has an Equals of its own (or a value's: a record's, a struct's)?</summary>
         public static bool ProgramEquality(ITypeSymbol t) =>
-            HasOwnEquals(t) || (IsClass(t) && !t.IsSealed || t?.TypeKind == TypeKind.Interface || t?.SpecialType == SpecialType.System_Object) && EqualsBelow?.Invoke(t) == true;
+            HasOwnEquals(t) || IsNullableValue(t) && ProgramEquality(Underlying(t)) || (IsTuple(t) || IsStruct(t) || IsPair(t)) && PartsCompared(t).Any(ProgramEquality) ||
+            IsStruct(t) && WritesEquals((INamedTypeSymbol)t) || IsData(t) && !Data.HasValueEquality((INamedTypeSymbol)t) || (IsClass(t) && !t.IsSealed || t?.TypeKind == TypeKind.Interface || t?.SpecialType == SpecialType.System_Object) && EqualsBelow?.Invoke(t) == true;
+
+        private static IEnumerable<ITypeSymbol> PartsCompared(ITypeSymbol t) => IsPair(t) ? ((INamedTypeSymbol)t).TypeArguments : PartsOf(t);
 
         /// <summary>Has a type of the program's below this one an Equals of its own, or is it a record or a struct?</summary>
         [System.ThreadStatic] public static System.Func<ITypeSymbol, bool> EqualsBelow;
@@ -1542,10 +1599,45 @@ namespace CsVerify.Verifier.Boogie
             return false;
         }
 
-        /// <summary>Two values equal as Equals has it: of a class with an Equals of its own, of one class of equals (null only to null).</summary>
-        public static KExpr EqualAs(KExpr a, KExpr b, ITypeSymbol t) => CustomEquality(t)
-            ? OrElse(Eq(a, b), AndAlso(AndAlso(NotNull(a), NotNull(b)), Eq(new KOp("$eqc", a), new KOp("$eqc", b))))
-            : Eq(a, b);
+        /// <summary>Two values equal as Equals has it, by the type's structure; where that isn't known, of one class of equals (null only to null).</summary>
+        public static KExpr EqualAs(KExpr a, KExpr b, ITypeSymbol t)
+        {
+            KExpr Class(string of) => OrElse(Eq(a, b), Eq(new KOp(of, a), new KOp(of, b)));
+            if (IsString(t))
+            {
+                return new KOp("streq", a, b);
+            }
+            if (IsBoxElement(t))
+            {
+                return Eq(new KOp("$eqk", a), new KOp("$eqk", b));
+            }
+            if (ValueIsEquality(t) && !(HasParts(t) && !IsData(t)))
+            {
+                return Eq(a, b);
+            }
+            // (a float's, as double.Equals has it: == but that NaN equals NaN, so equal but for a zero's sign. Said as
+            // the same magnitude, and the same value or a zero: that is the same relation, and one the solver decides
+            // from the values' equality, where "== or both NaN" has it compare two values it knows nothing of)
+            if (IsFloating(t))
+            {
+                var n = FloatSize(t);
+                return AndAlso(Eq(new KOp("$fp.abs" + n, a), new KOp("$fp.abs" + n, b)), OrElse(Eq(a, b), new KOp("$fp.isZero" + n, a)));
+            }
+            if (IsInstant(t))
+            {
+                return Class("$eqi");
+            }
+            if (IsNullableValue(t))
+            {
+                return OrElse(AndAlso(IsNull(a), IsNull(b)), AndAlso(AndAlso(NotNull(a), NotNull(b)), EqualAs(NullableValue(a, t), NullableValue(b, t), Underlying(t))));
+            }
+            if (IsTuple(t) || IsByParts(t) || IsStruct(t) && ValueIsEquality(t))
+            {
+                var parts = PartsOf(t);
+                return KOp.AndAll(parts.Select((p, k) => EqualAs(TupleItem(a, t, k), TupleItem(b, t, k), p)).DefaultIfEmpty(KLit.True).ToArray());
+            }
+            return OrElse(Eq(a, b), AndAlso(AndAlso(NotNull(a), NotNull(b)), Eq(new KOp("$eqc", a), new KOp("$eqc", b))));
+        }
 
         public static bool IsList(ITypeSymbol t) => CollectionKind(t) == "List" && IsCollection(t);
 
@@ -2322,7 +2414,7 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>The map of an array type's elements.</summary>
         public static string Elements(ITypeSymbol array) => BoxStored(((IArrayTypeSymbol)array).ElementType) ? BoxItems : ElementMap(
             // (of a library's objects too, whose list an interface reads)
-            IsRefArray(array) || Sp(((IArrayTypeSymbol)array).ElementType) == SpecialType.None ? SpecialType.System_Object : Sp(((IArrayTypeSymbol)array).ElementType));
+            TypeOf(((IArrayTypeSymbol)array).ElementType) == "Ref" || Sp(((IArrayTypeSymbol)array).ElementType) == SpecialType.None ? SpecialType.System_Object : Sp(((IArrayTypeSymbol)array).ElementType));
 
         public static (BigInteger lo, BigInteger hi) Range(SpecialType t)
         {

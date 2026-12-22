@@ -281,9 +281,9 @@ namespace CsVerify.Verifier.Boogie
             {
                 return "index";
             }
-            // (LINQ's Any, All and Count of an array or a List, with a lambda that isn't pure)
+            // (LINQ's Any, All and Count of an array or a List, with a lambda that isn't pure, a library's calls of values aside)
             if (owner == "System.Linq.Enumerable" && m.IsStatic && call.Arguments.Length == 2 && m.Name is "Any" or "All" or "Count" or "LongCount" &&
-                del[0].Parameter.Ordinal == 1 && PureLambda(del[0].Value) == null && Unconverted(call.Arguments.First(a => a.Parameter.Ordinal == 0).Value) is var ls &&
+                del[0].Parameter.Ordinal == 1 && QuietLambda(del[0].Value) == null && Unconverted(call.Arguments.First(a => a.Parameter.Ordinal == 0).Value) is var ls &&
                 (IsList(ls.Type) || ls.Type is IArrayTypeSymbol { Rank: 1 }) && ElementOf(ls.Type) is ITypeSymbol le && InSubset(le))
             {
                 return "each";
@@ -391,6 +391,13 @@ namespace CsVerify.Verifier.Boogie
                                                      : $"'{m.Name}' may call '{da.Value.Syntax}' with any arguments, but it isn't known to accept them all: say so with Spec.Requires(Spec.Total({da.Value.Syntax}))"));
                 }
             }
+            // (a count is of the elements there were: what the delegate does to a list ends the loop, or isn't seen by it)
+            string many = null;
+            if (m.Name is "Count" or "LongCount" && src != null)
+            {
+                many = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Int32));
+                Emit(KAssign.Of(many, IsArray(srcOp.Type) ? Length(src) : Sel(SizeMap, src)));
+            }
             // (what the delegate may change, and what the member writes: anything, unless the delegate changes nothing)
             // (holding permissions: the delegate is given none, so it may only be one that changes nothing)
             if (_p.UsesPerm)
@@ -420,6 +427,10 @@ namespace CsVerify.Verifier.Boogie
             }
             var r = Declare("t$" + _temps++, call.Type);
             Emit(KHavoc.Of(r));
+            if (many != null)
+            {
+                Emit(KAssume.Of(AndAlso(Le(KLit.Zero, new KVar(r)), Le(new KVar(r), new KVar(many)))));
+            }
             if (m.Name is "FindIndex" or "FindLastIndex" && src != null)
             {
                 var len = IsArray(srcOp.Type) ? Length(src) : Sel(SizeMap, src);
@@ -1010,7 +1021,7 @@ namespace CsVerify.Verifier.Boogie
         private static KExpr Compared(KExpr value, IParameterSymbol taken)
         {
             bool key = CollectionKind(taken.ContainingType) is "Dictionary" or "HashSet" && taken.OriginalDefinition.Type is ITypeParameterSymbol { Ordinal: 0 };
-            return IsBoxElement(taken.Type) ? (key ? new KOp("$eqk", value) : value) : CustomEquality(taken.Type) && !key ? value : Keyed(value, taken.Type);
+            return IsBoxElement(taken.Type) ? (key ? new KOp("$eqk", value) : value) : key || IsString(taken.Type) ? Keyed(value, taken.Type) : value;
         }
 
         private IMethodSymbol CollectionFunction(IMethodSymbol m)
@@ -1803,20 +1814,6 @@ namespace CsVerify.Verifier.Boogie
                     }
                     throw new NotTranslated("a call of List's " + callee.Name + ", which has no stub contract");
                 }
-                // (a list of data values: its stubs compare elements as references, which data values aren't; nor are
-                // structs, but those whose equality is their value's, a typed id)
-                // (a type parameter's values in a list are compared by no stub; a set's and a dictionary's keys are, as the parameter's Equals does)
-                if (((INamedTypeSymbol)callee.ContainingType).TypeArguments.Take(1).Any(a => !IsBoxElement(a) && !ComparedInLists(a) && a.SpecialType != SpecialType.System_Object && !(CollectionKind(callee.ContainingType) is "Dictionary" or "HashSet") ||
-                                                                                   IsBoxElement(a) && !(CollectionKind(callee.ContainingType) is "Dictionary" or "HashSet")) &&
-                    callee.Name is "Contains" or "IndexOf" or "LastIndexOf" or "Remove" or "BinarySearch")
-                {
-                    throw new NotTranslated($"{callee.Name} of a collection of {((INamedTypeSymbol)callee.ContainingType).TypeArguments[0].ToDisplayString()}, which compares its elements");
-                }
-                // (of objects: their own Equals, any type's, which a reference's comparison isn't)
-                if (((INamedTypeSymbol)callee.ContainingType).TypeArguments.Any(a => a.SpecialType == SpecialType.System_Object) && callee.Name is "Contains" or "IndexOf" or "LastIndexOf" or "Remove" or "BinarySearch")
-                {
-                    throw new NotTranslated("a list of objects' " + callee.Name);
-                }
                 if (_p.UsesPerm)
                 {
                     throw new NotTranslated("a list with permissions");
@@ -1982,6 +1979,12 @@ namespace CsVerify.Verifier.Boogie
             for (int k = 0; k < ins.Count; k++)
             {
                 var ordinal = ins[k].Parameter.Ordinal;
+                // (a dictionary has no null key, whatever its key's type says: its members throw)
+                if (list && CollectionKind(callee.ContainingType) == "Dictionary" && callee.OriginalDefinition.Parameters[ordinal].Type is ITypeParameterSymbol { Ordinal: 0 } &&
+                    !IsBoxElement(callee.Parameters[ordinal].Type) && IsNullable(callee.Parameters[ordinal].Type) && !NotNullParameter(callee.Parameters[ordinal]))
+                {
+                    Emit(KCheck.Of(NotNull(inValues[k]), "CSV1014", ins[k].Syntax, $"'{ins[k].Syntax}' might be null, which is no key of a dictionary"));
+                }
                 // (a collection's key, of a dictionary or a set: as it compares them; a list's elements are what they are)
                 args[ordinal] = list ? Compared(inValues[k], callee.Parameters[ordinal]) : Box(inValues[k], callee.Parameters[ordinal].Type, ins[k].Parameter.Type);
             }

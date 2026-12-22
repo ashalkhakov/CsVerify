@@ -2445,49 +2445,12 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>Two keys a join matches: equal, and a nullable one with a value (null matches nothing, in LINQ's Join and in SQL's).</summary>
         private KExpr JoinKeysEqual(KExpr a, KExpr b, ITypeSymbol t) =>
-            IsNullableValue(t) && Scalar(Underlying(t))
-                ? AndAlso(AndAlso(NotNull(a), NotNull(b)), Eq(NullableValue(a, t), NullableValue(b, t)))
+            IsNullable(t)
+                ? AndAlso(AndAlso(NotNull(a), NotNull(b)), SameValue(a, b, t))
                 : SameValue(a, b, t);
 
-        /// <summary>Elements equal as EqualityComparer&lt;T&gt;.Default has them: values and references, a tuple by its parts.</summary>
-        private static KExpr SameValue(KExpr a, KExpr b, ITypeSymbol t)
-        {
-            if (IsTuple(t))
-            {
-                var parts = PartsOf(t);
-                KExpr all = KLit.True;
-                for (int k = 0; k < parts.Count; k++)
-                {
-                    all = AndAlso(all, SameValue(TupleItem(a, t, k), TupleItem(b, t, k), parts[k]));
-                }
-                return all;
-            }
-            // (a record struct whose equality is its value's, a typed id; a date's or a Guid's, the int kept for it)
-            if (Scalar(t) || IsClass(t) || IsInterface(t) || t.SpecialType == SpecialType.System_Object || IsComparedStruct(t) || IsOpaqueElement(t))
-            {
-                // (an object's by its Equals, where it may have one of its own)
-                return EqualAs(a, b, t);
-            }
-            // (strings by their content, as string.Equals has them)
-            if (IsString(t))
-            {
-                return new KOp("streq", a, b);
-            }
-            // (a nullable scalar: one reference for each value, and null for none, so the same reference)
-            if (IsNullableValue(t) && Scalar(Underlying(t)))
-            {
-                return Eq(a, b);
-            }
-            // (a float's, as double.Equals has it: == but that NaN equals NaN, so equal but for a zero's sign. Said as
-            // the same magnitude, and the same value or a zero: that is the same relation, and one the solver decides
-            // from the values' equality, where "== or both NaN" has it compare two values it knows nothing of)
-            if (IsFloating(t))
-            {
-                var n = FloatSize(t);
-                return AndAlso(Eq(new KOp("$fp.abs" + n, a), new KOp("$fp.abs" + n, b)), OrElse(Eq(a, b), new KOp("$fp.isZero" + n, a)));
-            }
-            throw new NotTranslated("LINQ's equality of " + t);
-        }
+        /// <summary>Elements equal as EqualityComparer&lt;T&gt;.Default has them.</summary>
+        private static KExpr SameValue(KExpr a, KExpr b, ITypeSymbol t) => EqualAs(a, b, t);
 
         /// <summary>
         /// Whether no element before j is the same as it (Q.Unseen: each first occurrence), as a map of its own: where it
@@ -2864,7 +2827,7 @@ namespace CsVerify.Verifier.Boogie
                     DistinctKeys(args[0].Value, s, at);
                     var t = Declare("t$" + _temps++, callType);
                     Emit(KNew.Of(t, callType, s.Length, cells:
-                        MapLambda("j$", "int", Ite(Between(KLit.Zero, new KVar("j$"), s.Length), s.Elem.At(new KVar("j$")), Default(s.Type) as KLit ?? KLit.Zero))));
+                        MapLambda("j$", "int", Ite(Between(KLit.Zero, new KVar("j$"), s.Length), s.Elem.At(new KVar("j$")), Default(s.Type)))));
                     return new KVar(t);
                 }
                 case "ToList" when args.Count == 1 && IsList(callType):

@@ -137,5 +137,109 @@ public static class G
             }
             Assert.True(bad.Count == 0, bad.Count + " of " + types.Length * places.Length + "\n" + string.Join("\n", bad));
         }
+
+        private const string Shared = @"
+public enum Hue { Red, Green } public sealed class Item { public int N; } public interface IThing { } public sealed record Rec(int X, string S);
+public struct Pair { public int A; public string B; } public readonly record struct Id(int V); public struct Plain { public double D; }
+public sealed class Cell<T> { public T Value; public Cell(T v) { Value = v; } }
+public sealed record Gr<T>(T V);
+public readonly record struct Gs<T>(T V);
+";
+
+        /// <summary>Every kind of type (at @T), in each place of the language that holds, passes or compares a value.</summary>
+        private static readonly (string Name, string Code)[] Uses =
+        {
+            ("Field", @"static void @N(Holder@I h, @T x) { h.F = x; var y = h.F; Spec.Assert(Ghost.Of(y) == Ghost.Of(x)); }"),
+            ("Prop", @"static void @N(Holder@I h, @T x) { h.P = x; var y = h.P; Spec.Assert(Ghost.Of(y) == Ghost.Of(x)); }"),
+            ("Static", @"static @T s@I_ = default!; static void @N(@T x) { s@I_ = x; var y = s@I_; Spec.Assert(Ghost.Of(y) == Ghost.Of(x)); }"),
+            ("TaskOf", @"static async Task<@T> @N_(@T x) { Spec.Ensures<@T>(r => Ghost.Of(r) == Ghost.Of(x)); await Task.Yield(); return x; } static async Task @N(@T x) { var y = await @N_(x); Spec.Assert(Ghost.Of(y) == Ghost.Of(x)); }"),
+            ("TaskTaken", @"static async Task @N(Task<@T> k) { var y = await k; Spec.Assert(Ghost.Of(y) == Ghost.Of(y)); }"),
+            ("Delegate", @"static void @N(@T x) { Func<@T, @T> f = a => a; var y = f(x); Spec.Assert(Ghost.Of(y) == Ghost.Of(x)); }"),
+            ("DelegateTaken", @"static void @N(Func<@T, @T> f, @T x) { Spec.Requires(Spec.Total(f)); var y = f(x); Spec.Assert(Ghost.Of(y) == Ghost.Of(y)); }"),
+            ("Captured", @"static void @N(@T x, @T z) { var v = z; Action a = () => v = x; a(); v = x; Spec.Assert(Ghost.Of(v) == Ghost.Of(x)); }"),
+            ("LocalFn", @"static void @N(@T x) { @T L(@T a) { Spec.Ensures<@T>(r => Ghost.Of(r) == Ghost.Of(a)); return a; } var y = L(x); Spec.Assert(Ghost.Of(y) == Ghost.Of(x)); }"),
+            ("RefOut", @"static void @N_(@T x, out @T o, ref @T r) { o = x; Spec.Ensures(Ghost.Of(o) == Ghost.Of(x) && Ghost.Of(r) == Ghost.Of(x)); r = x; } static void @N(@T x, @T z) { @N_(x, out var o, ref z); Spec.Assert(Ghost.Of(o) == Ghost.Of(x) && Ghost.Of(z) == Ghost.Of(x)); }"),
+            ("Tuple", @"static void @N(@T x) { var p = (1, x); var (a, y) = p; Spec.Assert(Ghost.Of(y) == Ghost.Of(x) && a == 1); }"),
+            ("Record", @"static void @N(@T x) { var p = new Gr<@T>(x); var y = p.V; Spec.Assert(Ghost.Of(y) == Ghost.Of(x)); }"),
+            ("RecordWith", @"static void @N(Gr<@T> p, @T x) { var q = p with { V = x }; var y = q.V; Spec.Assert(Ghost.Of(y) == Ghost.Of(x)); }"),
+            ("RecStruct", @"static void @N(@T x) { var p = new Gs<@T>(x); var y = p.V; Spec.Assert(Ghost.Of(y) == Ghost.Of(x)); }"),
+            ("Queue", @"static void @N(@T x) { var q = new Queue<@T>(); q.Enqueue(x); var y = q.Dequeue(); Spec.Assert(Ghost.Of(y) == Ghost.Of(x)); }"),
+            ("Stack", @"static void @N(@T x) { var q = new Stack<@T>(); q.Push(x); var y = q.Pop(); Spec.Assert(Ghost.Of(y) == Ghost.Of(x)); }"),
+            ("DictValue", @"static void @N(@T x) { var q = new Dictionary<int, @T>(); q[1] = x; var y = q[1]; Spec.Assert(Ghost.Of(y) == Ghost.Of(x)); }"),
+            ("DictKey", @"static void @N(@T x) { Spec.Requires(Ghost.Of(x) != Ghost.Of(default(@T)!) || @K); var q = new Dictionary<@T, int>(); q[x] = 5; var y = q[x]; Spec.Assert(y == 5); }"),
+            ("Set", @"static void @N(@T x) { var q = new HashSet<@T>(); q.Add(x); var y = q.Contains(x); Spec.Assert(y); }"),
+            ("ListContains", @"static void @N(@T x) { var q = new List<@T>(); q.Add(x); var y = q.Contains(x); Spec.Assert(y); }"),
+            ("LinqToList", @"static void @N(@T[] a) { Spec.Requires(a.Length == 2); var q = a.Where(e => true).ToList(); Spec.Assert(q.Count == 2); var y = q[1]; Spec.Assert(Ghost.Of(y) == Ghost.Of(a[1])); }"),
+            ("LinqSelect", @"static void @N(int[] a, @T x) { Spec.Requires(a.Length == 2); var q = a.Select(e => x).ToArray(); var y = q[1]; Spec.Assert(Ghost.Of(y) == Ghost.Of(x)); }"),
+            ("LinqFirstOrDefault", @"static void @N(@T[] a) { Spec.Requires(a.Length == 2); var y = a.FirstOrDefault(); Spec.Assert(Ghost.Of(y) == Ghost.Of(a[0])); }"),
+            ("LinqDistinct", @"static void @N(@T[] a) { Spec.Requires(a.Length == 2); var y = a.Distinct().Count(); Spec.Assert(y <= 2); }"),
+            ("LinqGroupBy", @"static void @N(@T[] a) { Spec.Requires(a.Length == 2); var y = a.GroupBy(e => e).Count(); Spec.Assert(y <= 2); }"),
+            ("Span", @"static void @N(@T[] a, @T x) { Spec.Requires(a.Length == 2); Span<@T> q = a; q[1] = x; var y = q[1]; Spec.Assert(Ghost.Of(y) == Ghost.Of(x)); }"),
+            ("MultiArray", @"static void @N(@T[,] a, @T x) { Spec.Requires(a.GetLength(0) == 2 && a.GetLength(1) == 2); a[1, 1] = x; var y = a[1, 1]; Spec.Assert(Ghost.Of(y) == Ghost.Of(x)); }"),
+            ("Boxed", @"static void @N(@T x) { object? o = x; var y = (@T)o!; Spec.Assert(Ghost.Of(y) == Ghost.Of(x)); }"),
+            ("Ternary", @"static void @N(bool b, @T x, @T z) { var y = b ? x : z; Spec.Assert(!b || Ghost.Of(y) == Ghost.Of(x)); }"),
+            ("Foreach", @"static void @N(List<@T> a) { foreach (var y in a) { Spec.Assert(Ghost.Of(y) == Ghost.Of(a[Spec.Index(y)])); } }"),
+            ("ForeachArray", @"static void @N(@T[] a) { foreach (var y in a) { Spec.Assert(Ghost.Of(y) == Ghost.Of(a[Spec.Index(y)])); } }"),
+            ("CollExpr", @"static void @N(@T x) { @T[] a = [x, x]; List<@T> l = [x]; var y = a[1]; var z = l[0]; Spec.Assert(Ghost.Of(y) == Ghost.Of(x) && Ghost.Of(z) == Ghost.Of(x)); }"),
+            ("ArrayInit", @"static void @N(@T x) { var a = new @T[] { x, x }; var y = a[1]; Spec.Assert(Ghost.Of(y) == Ghost.Of(x)); }"),
+            ("Params", @"static int @N_(params @T[] a) { Spec.Ensures<int>(r => r == a.Length); return a.Length; } static void @N(@T x) { var y = @N_(x, x); Spec.Assert(y == 2); }"),
+            ("Pure", @"[Pure] static @T @N_(@T x) => x; static void @N(@T x) { Spec.Assert(Ghost.Of(@N_(x)) == Ghost.Of(x)); }"),
+            ("Lock", @"static void @N(object o, Holder@I h, @T x) { @T y; lock (o) { y = x; } Spec.Assert(Ghost.Of(y) == Ghost.Of(x)); }"),
+            ("ParamAssign", @"static void @N(@T x, @T z) { z = x; Spec.Assert(Ghost.Of(z) == Ghost.Of(x)); }"),
+            ("Loop", @"static void @N(@T x, @T z) { var y = x; for (int i = 0; i < 3; i++) { Spec.Invariant(Ghost.Of(y) == Ghost.Of(x)); y = x; } Spec.Assert(Ghost.Of(y) == Ghost.Of(x)); }"),
+        };
+
+        private static readonly string[] UsedTypes =
+        {
+            "int", "byte", "char", "bool", "Hue", "decimal", "double", "DateTime", "TimeSpan",
+            "DateOnly", "DateTimeOffset", "Guid", "string", "object", "Item", "IThing", "Rec", "Pair",
+            "Id", "Plain", "(int, string)", "Cell<int>", "KeyValuePair<int, string>", "int?", "decimal?", "double?", "DateTime?",
+            "Id?", "Pair?", "(int, string)?", "string?", "Item?", "int[]", "decimal[]", "List<int>", "List<decimal>",
+            "Dictionary<string, int>", "IReadOnlyList<int>", "Func<int, int>", "Exception", "Uri",
+        };
+
+        [Theory]
+        [InlineData(0)]
+        [InlineData(1)]
+        [InlineData(2)]
+        public void EveryTypeInEveryUse(int third)
+        {
+            var types = UsedTypes.Where((_, k) => k % 3 == third).ToArray();
+            var program = new System.Text.StringBuilder("using System; using System.Collections.Generic; using System.Linq; using System.Threading.Tasks; using CsVerify;\n" + Shared);
+            // (new (string, int)[2] has null strings, which its type says it hasn't: LINQ's operators take none)
+            bool Holds(string type, string use) => !(use == "MultiArray" && type.EndsWith("]")) && !(type == "(int, string)" && use is "LinqToList" or "LinqGroupBy");
+            for (int t = 0; t < types.Length; t++)
+            {
+                bool nullable = types[t] is "string" or "object" or "Item" or "IThing" or "Rec" or "Uri" or "Exception" || types[t].EndsWith("?") || types[t].EndsWith("]") || types[t].EndsWith(">") && !types[t].StartsWith("KeyValue");
+                program.Append($"public sealed class Holder{t} {{ public {types[t]} F = default!; public {types[t]} P {{ get; set; }} = default!; }}\npublic static class T{t} {{\n");
+                foreach (var (name, code) in Uses.Where(u => Holds(types[t], u.Name)))
+                {
+                    string Of(string n) => code.Replace("@N", n).Replace("@T", types[t]).Replace("@I", t.ToString()).Replace("@K", nullable ? "false" : "true");
+                    program.Append(Of(name)).Append('\n');
+                    // (its twin asserts false where it asserts what holds: nothing assumed on the way is contradictory)
+                    var twin = Of(name + "False").Replace($"s{t}_", $"s{t}F");
+                    var at = twin.LastIndexOf("Spec.Assert(");
+                    program.Append(twin.Substring(0, at) + "Spec.Assert(false && " + twin.Substring(at + "Spec.Assert(".Length)).Append('\n');
+                }
+                program.Append("}\n");
+            }
+            var r = Verify(program.ToString());
+            var bad = new List<string>();
+            for (int t = 0; t < types.Length; t++)
+            {
+                foreach (var (name, _) in Uses.Where(u => Holds(types[t], u.Name)))
+                {
+                    if (!r[$"T{t}.{name}"].Verified)
+                    {
+                        bad.Add($"{types[t]} | {name} | {r.Explain($"T{t}.{name}").Replace("\n", " ")}");
+                    }
+                    if (r[$"T{t}.{name}False"].Verified)
+                    {
+                        bad.Add($"{types[t]} | {name} | false verified");
+                    }
+                }
+            }
+            Assert.True(bad.Count == 0, string.Join("\n", bad));
+        }
     }
 }

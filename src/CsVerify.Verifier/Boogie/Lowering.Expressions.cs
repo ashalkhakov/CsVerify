@@ -470,7 +470,7 @@ namespace CsVerify.Verifier.Boogie
                     when quoted.ContainingNamespace?.ToDisplayString() == "System.Linq.Expressions":
                 case ITypeOfOperation:
                     return LibraryObject();
-                case IConversionOperation: return ExprOfConversion(e);
+                case IConversionOperation up: return Upcast(up, ExprOfConversion(e), inSpec: false);
                 case ILocalReferenceOperation: return ExprOfLocalReference(e);
                 case IParameterReferenceOperation: return ExprOfParameterReference(e);
                 case IFlowCaptureReferenceOperation: return ExprOfFlowCaptureReference(e);
@@ -1749,10 +1749,16 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
 
         private KExpr DataAsObject(IConversionOperation dobj)
         {
-            Evaluate(dobj.Operand);
+            var value = Declare("t$" + _temps++, dobj.Operand.Type);
+            Emit(KAssign.Of(value, Expr(dobj.Operand)));
             var t = Declare("t$" + _temps++, dobj.Type);
             Emit(KHavoc.Of(t));
-            Emit(KAssume.Of(NotNull(new KVar(t))));
+            Emit(KAssume.Of(Eq(IsNull(new KVar(t)), IsNull(new KVar(value)))));
+            // (it holds the value: what a cast back gives)
+            if (Unboxed(new KVar(t), dobj.Operand.Type) is var (isOne, held))
+            {
+                Emit(KAssume.Of(Implies(NotNull(new KVar(t)), AndAlso(isOne, Eq(held, new KVar(value))))));
+            }
             return new KVar(t);
         }
 

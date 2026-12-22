@@ -297,6 +297,23 @@ namespace CsVerify.Verifier.Boogie
         private readonly HashSet<int> _staticFacts = new HashSet<int>();
         private readonly HashSet<int> _staticTyped = new HashSet<int>();
 
+        /// <summary>The classes of equals used (KernelTypes.EqualityClass), each after those its body names.</summary>
+        private readonly List<string> _equalityClasses = new List<string>();
+
+        private void AddEqualityClass(string f)
+        {
+            if (!_equalityClasses.Contains(f))
+            {
+                // (what its axiom names is then declared too)
+                E(MathTerms.Math(FunctionOf(f).Body), InProcedure);
+                _named.Add("$eqk");
+                if (!_equalityClasses.Contains(f))
+                {
+                    _equalityClasses.Add(f);
+                }
+            }
+        }
+
         public void Tuples()
         {
 
@@ -314,6 +331,13 @@ namespace CsVerify.Verifier.Boogie
                     _tuples.Add(item);
                     Line($"axiom (forall {ps} :: {{ {app} }} {item}({app}) == x{i});");
                 }
+            }
+            // (a value of parts' class of equals: of its parts' classes, and what generic code has for it, $eqc)
+            foreach (var f in _equalityClasses)
+            {
+                var of = FunctionOf(f);
+                Line($"function {f}(x: Ref): Ref;");
+                Line($"axiom (forall x: Ref :: {{ {f}(x) }} {f}(x) == {E(MathTerms.Math(of.Body), InProcedure)} && $eqc(x) == {f}(x));");
             }
             // (a nullable value: null, or the one reference of its value)
             foreach (var (u, value) in _nullables.OrderBy(x => x.Key, System.StringComparer.Ordinal).Select(x => (x.Key, x.Value)))
@@ -630,6 +654,10 @@ namespace CsVerify.Verifier.Boogie
             // (and only an integer's box is of an integer's class: a reference's class is never one)
             Optional("$eqk", "axiom (forall b: Box :: { $eqk(b) } $eqk(b) == $box.int($unbox.int($eqk(b))) ==> b == $eqk(b));");
             Optional("$eqk", "axiom (forall b: Box :: { $eqk(b) } $eqk(b) == $box.bool($unbox.bool($eqk(b))) ==> b == $eqk(b));");
+            // (a DateTimeOffset's Equals compares instants: a class of it not known)
+            Optional(new[] { "$eqi", "$eqk" }, "function $eqi(x: int): int;");
+            Optional(new[] { "$eqi", "$eqk" }, "axiom (forall x: int :: { $eqi($eqi(x)) } $eqi($eqi(x)) == $eqi(x));");
+            Optional("$eqk", "axiom (forall x: int :: { $eqk($box.instant(x)) } $eqk($box.instant(x)) == $box.instant($eqi(x)));");
             Optional("$hash", "function $hash(b: Box): int; // of a class of equals");
             Optional("$hash", "axiom (forall b: Box :: { $hash(b) } -2147483648 <= $hash(b) && $hash(b) <= 2147483647);");
             Optional("$cmp", "function $order(b: Box): int; // a type parameter's CompareTo: its order, not known");
@@ -1488,6 +1516,7 @@ namespace CsVerify.Verifier.Boogie
                             {
                                 case FunctionKind.TuplePart: _tuples.Add(f); break;
                                 case FunctionKind.TupleMaker: _tupleMakers.Add(f); break;
+                                case FunctionKind.EqualityClass: AddEqualityClass(f); break;
                                 case FunctionKind.TypeArgument: _typeArguments.Add(f); break;
                                 // (a nullable's two functions are declared together)
                                 case FunctionKind.NullableValue or FunctionKind.NullableMaker: _nullables[made.Key] = made; break;

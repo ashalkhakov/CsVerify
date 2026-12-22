@@ -414,6 +414,118 @@ public static class C
             Assert.Equal("", string.Join(", ", new[] { "C.Holds", "C.HoldsZero", "C.HoldsTuple", "C.HoldsUri", "C.HoldsThing", "C.InterfaceUri", "C.InterfaceThing", "C.TupleNullable", "C.SetThing", "C.SetObject", "C.HoldsObject", "C.DistinctThings", "C.KeyThing" }.Where(n => r[n].Verified)));
         }
 
+        /// <summary>Keys of any type, compared as the type's Equals does, by its structure: here and in generic code alike.</summary>
+        [Fact]
+        public void Keys()
+        {
+            var r = Check(@"
+public struct Own { public int A; public override bool Equals(object? o) => true; public override int GetHashCode() => 0; }
+public struct Raw { public double D; public int N; }
+public readonly record struct Name(string First, int N);
+public sealed record Rec2(string S, int N);
+public static class G2
+{
+    public static void Put<K>(Dictionary<K, int> d, K k) where K : notnull { Spec.Requires(k != null); d[k] = 7; }
+    public static void Join<K>(HashSet<K> s, K k) { s.Add(k); }
+}
+public static class C
+{
+    static void Tuple() { var d = new Dictionary<(string, int), int>(); d[(""a"", 1)] = 1; d[(""b"", 1)] = 2; var v = d[(""a"", 1)]; Spec.Assert(v == 1); }
+    static void TupleSame(string a, string b) { Spec.Requires(a == b); var d = new Dictionary<(string, int), int>(); d[(a, 1)] = 1; d[(b, 1)] = 2; var v = d[(a, 1)]; Spec.Assert(v == 2); }
+    static void TupleSameWrong(string a, string b) { Spec.Requires(a == b); var d = new Dictionary<(string, int), int>(); d[(a, 1)] = 1; d[(b, 1)] = 2; var v = d[(a, 1)]; Spec.Assert(v == 1); }
+    static void TupleFalse(string a) { var d = new Dictionary<(string, int), int>(); d[(a, 1)] = 1; var s = new HashSet<(double, int)>(); s.Add((0.0, 1)); s.Add((-0.0, 1)); Spec.Assert(false); }
+    static void Struct() { var d = new Dictionary<Name, int>(); d[new Name(""a"", 1)] = 1; d[new Name(""b"", 1)] = 2; var v = d[new Name(""a"", 1)]; Spec.Assert(v == 1); }
+    static void StructWrong(string a, string b) { Spec.Requires(a == b); var d = new Dictionary<Name, int>(); d[new Name(a, 1)] = 1; d[new Name(b, 1)] = 2; var v = d[new Name(a, 1)]; Spec.Assert(v == 1); }
+    static void Pairs() { var s = new HashSet<(int, int)>(); s.Add((1, 2)); var h = s.Contains((2, 1)); Spec.Assert(!h); }
+    static void Floats() { var s = new HashSet<double>(); s.Add(0.0); var h = s.Contains(-0.0); Spec.Assert(h); }
+    static void FloatsWrong() { var s = new HashSet<double>(); s.Add(0.0); var h = s.Contains(-0.0); Spec.Assert(!h); }
+    static void Nan() { var s = new HashSet<double>(); s.Add(double.NaN); var h = s.Contains(double.NaN); Spec.Assert(h); }
+    static void FloatsApart() { var s = new HashSet<double>(); s.Add(1.0); var h = s.Contains(2.0); Spec.Assert(!h); }
+    static void Nullables() { var s = new HashSet<int?>(); s.Add(1); s.Add(null); var h = s.Contains(2); var n = s.Contains(null); Spec.Assert(!h && n); }
+    static void NullablesWrong(int? x) { var s = new HashSet<int?>(); s.Add(1); var h = s.Contains(x); Spec.Assert(!h); }
+    static void SomeKey(int? x, string? s) { Spec.Requires(x != null && s != null); var d = new Dictionary<int?, int>(); d[x] = 1; var e = new Dictionary<string, int>(); e[s] = 1; }
+    static void NullKey(int? x) { var d = new Dictionary<int?, int>(); d[x] = 1; }
+    static void Instants(DateTimeOffset a, DateTimeOffset b) { Spec.Requires(Ghost.Of(a) != Ghost.Of(b)); var s = new HashSet<DateTimeOffset>(); s.Add(a); var h = s.Contains(b); Spec.Assert(!h); }
+    static void InstantsHeld(DateTimeOffset a) { var s = new HashSet<DateTimeOffset>(); s.Add(a); var h = s.Contains(a); Spec.Assert(h); }
+    static void Owns(Own a, Own b) { Spec.Requires(a.A != b.A); var s = new HashSet<Own>(); s.Add(a); var h = s.Contains(b); Spec.Assert(!h); }
+    static void OwnsList(Own a, Own b) { Spec.Requires(a.A != b.A); var s = new List<Own>(); s.Add(a); var h = s.Contains(b); Spec.Assert(!h); }
+    static void OwnsPaired(Own a, Own b) { Spec.Requires(a.A != b.A); var s = new HashSet<(Own, int)>(); s.Add((a, 1)); var h = s.Contains((b, 1)); Spec.Assert(!h); }
+    static void OwnsBeside(Own a, Own b) { Spec.Requires(a.A == 1 && b.A == 2); var t = new HashSet<Id1>(); t.Add(new Id1(1)); t.Add(new Id1(2)); var s = new HashSet<Own>(); s.Add(a); var h = s.Contains(b); Spec.Assert(!h); }
+    static void Raws(Raw a, Raw b) { Spec.Requires(a.N == b.N && a.D == b.D); var s = new HashSet<Raw>(); s.Add(a); var h = s.Contains(b); Spec.Assert(h); }
+    static void Records(string a, string b) { Spec.Requires(a == b); var s = new HashSet<Rec2>(); s.Add(new Rec2(a, 1)); var h = s.Contains(new Rec2(b, 1)); Spec.Assert(!h); }
+    static void RecordsList(string a, string b) { Spec.Requires(a == b); var s = new List<Rec2>(); s.Add(new Rec2(a, 1)); var h = s.Contains(new Rec2(b, 1)); Spec.Assert(!h); }
+    static void Generic() { var d = new Dictionary<(string, int), int>(); G2.Put(d, (""a"", 1)); var h = d.ContainsKey((""a"", 1)); Spec.Assert(!h); }
+    static void GenericSet() { var s = new HashSet<(string, int)>(); G2.Join(s, (""a"", 1)); var h = s.Contains((""a"", 1)); Spec.Assert(!h); }
+    static void GenericFloat() { var s = new HashSet<double>(); G2.Join(s, 0.0); var h = s.Contains(-0.0); Spec.Assert(!h); }
+    static void DistinctDecimals() { var a = new decimal[] { 1m, 2m }; var n = a.Distinct().Count(); Spec.Assert(n == 2); }
+    static void DistinctTuples(string x, string y) { Spec.Requires(x == y); var a = new (string, int)[] { (x, 1), (y, 1) }; var n = a.Distinct().Count(); Spec.Assert(n == 2); }
+    static void DistinctOwn(Own a, Own b) { Spec.Requires(a.A != b.A); var c = new Own[] { a, b }; var n = c.Distinct().Count(); Spec.Assert(n == 2); }
+}
+public readonly record struct Id1(int N);");
+            Expect(r, new[] { "C.Tuple", "C.TupleSame", "C.Struct", "C.Pairs", "C.Floats", "C.Nan", "C.FloatsApart", "C.Nullables", "C.InstantsHeld", "C.DistinctDecimals", "C.SomeKey" },
+                new[] { "C.TupleSameWrong", "C.TupleFalse", "C.StructWrong", "C.FloatsWrong", "C.NullablesWrong", "C.Instants" });
+            Assert.Equal("", string.Join(", ", new[] { "C.NullKey", "C.Owns", "C.OwnsList", "C.OwnsPaired", "C.OwnsBeside", "C.Raws", "C.Records", "C.RecordsList", "C.Generic", "C.GenericSet", "C.GenericFloat", "C.DistinctTuples", "C.DistinctOwn" }.Where(n => r[n].Verified)));
+        }
+
+        /// <summary>Delegates, tasks, spans, rectangular arrays and casts of any type.</summary>
+        [Fact]
+        public void Places()
+        {
+            var r = Check(@"
+public sealed record Rec2(string S, int N);
+public static class C
+{
+    static void Func(decimal x) { Func<decimal, DateTime, decimal> f = (a, t) => a; var y = f(x, default); Spec.Assert(y == x); }
+    static void FuncWrong(decimal x) { Func<decimal, decimal> f = a => a; var y = f(x); Spec.Assert(y == x + 1m); }
+    static void FuncRange(Func<int, decimal> f) { Spec.Requires(Spec.Total(f)); var y = f(1); Spec.Assert(y <= decimal.MaxValue); }
+    static decimal Twice(Func<decimal, decimal> f, decimal x) { Spec.Requires(Spec.Total(f)); return f(f(x)); }
+    static async System.Threading.Tasks.Task Tasks(System.Threading.Tasks.Task<decimal> t) { var x = await t; Spec.Assert(x <= decimal.MaxValue); }
+    static async System.Threading.Tasks.Task TasksWrong(System.Threading.Tasks.Task<decimal> t) { var x = await t; Spec.Assert(x > 0m); }
+    static void Spans(decimal[] a) { Spec.Requires(a.Length == 3); Span<decimal> s = a; s[1] = 2m; Spec.Assert(a[1] == 2m && s.Length == 3); }
+    static void SpansStale(decimal[] a) { Spec.Requires(a.Length == 3 && a[1] == 1m); Span<decimal> s = a; s[1] = 2m; Spec.Assert(a[1] == 1m); }
+    static void Rect() { var a = new decimal[2, 2]; a[0, 1] = 3m; Spec.Assert(a[0, 1] == 3m && a[1, 0] == 0m); }
+    static void RectNull() { var a = new string[2, 2]; Spec.Assert(a[1, 1] == null); }
+    static void RectStale() { var a = new (int, string)[2, 2]; a[0, 1] = (3, ""a""); Spec.Assert(a[0, 1].Item1 == 0); }
+    static void Cast(decimal x) { object o = x; var y = (decimal)o; Spec.Assert(y == x); }
+    static void CastNullable() { object? o = null; var y = (decimal?)o; Spec.Assert(y == null); }
+    static void CastList(List<int> x) { object o = x; var y = (List<int>)o; Spec.Assert(x == y); }
+    static void CastRecord(Rec2 x) { object o = x; var y = (Rec2)o; Spec.Assert(y.N == x.N); }
+    static void CastRecordFalse(Rec2 x) { object o = x; var y = (Rec2)o; Spec.Assert(false); }
+    static void NullRecord() { Rec2? x = null; object? o = x; Spec.Assert(o != null); }
+    static void CastString(string x) { object o = x; var y = (string)o; Spec.Assert(y == x); }
+    static void Tested(object o) { if (o is DateTime t) { Spec.Assert(o != null); } }
+    static void TestedFalse(object o) { if (o is DateTime t) { Spec.Assert(false); } }
+    static void NoneOf() { var a = new int[0]; var b = a.Select(x => 1.5).ToArray(); Spec.Assert(b.Length == 0); }
+}");
+            Expect(r, new[] { "C.Func", "C.FuncRange", "C.Twice", "C.Tasks", "C.Spans", "C.Rect", "C.RectNull", "C.Cast", "C.CastNullable", "C.CastList", "C.CastRecord", "C.CastString", "C.Tested", "C.NoneOf" },
+                new[] { "C.FuncWrong", "C.TasksWrong", "C.SpansStale", "C.RectStale", "C.CastRecordFalse", "C.NullRecord", "C.TestedFalse" });
+        }
+
+        /// <summary>Values of equal parts are equal, wherever they are held; and a count by a library's test is of the elements.</summary>
+        [Fact]
+        public void PartByPart()
+        {
+            var r = Check(@"
+public readonly record struct Key(Guid Value);
+public readonly record struct Outer(Key K, int N);
+public sealed record Seat(Key Id, (int, int) At);
+public static class C
+{
+    static bool Nullable(Key? a, Key? b) { Spec.Requires(a != null && b != null && a.Value.Value == b.Value.Value); Spec.Ensures<bool>(r => r); return a == b; }
+    static bool Nested(Outer a, Outer b) { Spec.Requires(a.K.Value == b.K.Value && a.N == b.N); Spec.Ensures<bool>(r => r); return a == b; }
+    static bool NestedWrong(Outer a, Outer b) { Spec.Requires(a.K.Value == b.K.Value); Spec.Ensures<bool>(r => r); return a == b; }
+    static bool Record(Seat a, Seat b) { Spec.Ensures<bool>(r => r == (a.Id == b.Id && a.At.Item1 == b.At.Item1 && a.At.Item2 == b.At.Item2)); return a == b; }
+    static bool RecordWrong(Seat a, Seat b) { Spec.Ensures<bool>(r => r == (a.Id == b.Id)); return a == b; }
+    static bool Listed(List<Key> a, Key b) { Spec.Requires(a.Count == 1 && a[0].Value == b.Value); Spec.Ensures<bool>(r => r); return a.Contains(b); }
+    static bool ListedWrong(List<Key> a, Key b) { Spec.Requires(a.Count == 1); Spec.Ensures<bool>(r => r); return a.Contains(b); }
+    static int Days(List<DateTime> ts, DateOnly d) { Spec.Ensures<int>(r => 0 <= r && r <= ts.Count); return ts.Count(t => DateOnly.FromDateTime(t) == d); }
+    static int Numbers(List<int> ts, DateOnly d) { Spec.Ensures<int>(r => 0 <= r && r <= ts.Count); return ts.Count(t => DateOnly.FromDayNumber(t) == d); }
+    static int NumbersWrong(List<int> ts, DateOnly d) { Spec.Ensures<int>(r => r == ts.Count); return ts.Count(t => DateOnly.FromDayNumber(t) == d); }
+}");
+            Expect(r, new[] { "C.Nullable", "C.Nested", "C.Record", "C.Listed", "C.Days", "C.Numbers" }, new string[0]);
+            Assert.Equal("", string.Join(", ", new[] { "C.NestedWrong", "C.RecordWrong", "C.ListedWrong", "C.NumbersWrong" }.Where(n => r[n].Verified)));
+        }
+
         /// <summary>new Point(1) { X = 3 }: the constructor, then each setter, on the value being made.</summary>
         [Fact]
         public void ObjectInitializers()

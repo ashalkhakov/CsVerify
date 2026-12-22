@@ -297,7 +297,7 @@ was). A non-nullable
 array parameter is asserted not null at each call's argument (CSV1014), and assumed in the callee; a non-nullable
 result is asserted where it's returned.
 
-**Spans.** A `Span<T>` or `ReadOnlySpan<T>` of scalars is a value viewing memory: a base
+**Spans.** A `Span<T>` or `ReadOnlySpan<T>` is a value viewing memory: a base
 array (`$sbase`), an offset into it (`$soff`) and a length (`len`). `s[i]` checks `0 <= i < len` (CSV1003) and is the
 base's cell at offset + i, so what one span or the array writes, another sees. An array converted, `new Span<T>(a, start,
 length)` and `a.AsSpan(...)` have the array as their base (a null one an empty span); `Slice` moves the offset, checked
@@ -305,7 +305,7 @@ within the span (CSV1001); `CopyTo` (the destination long enough, CSV1001), `Try
 cells, as memmove does; `stackalloc` makes a new base. A span parameter's cells are some array's, within its length. A
 library's static `[Pure]` stubs over spans (`BinaryPrimitives`' reads) are functions of their contracts.
 
-**Rectangular arrays.** An `int[,]` (of any rank, of scalars) is a `Ref` as an array is, with a length per dimension
+**Rectangular arrays.** An `int[,]` (of any rank, of any element type) is a `Ref` as an array is, with a length per dimension
 (`$dim(a, d)`, `GetLength(d)` for `0 <= d < rank`, CSV1003 otherwise) and its cells in its element type's map, cell
 `[i, j]` at `$cell(i, j)` (`[i, j, k]` at `$cell($cell(i, j), k)`): an injective pairing, its inverses an axiom, so
 two cells are the same exactly when their indices are, without `i * n + j`. Each

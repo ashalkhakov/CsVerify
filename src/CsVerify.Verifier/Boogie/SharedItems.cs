@@ -80,6 +80,11 @@ namespace CsVerify.Verifier.Boogie
                         Type(a.ElementType);
                         break;
                     case INamedTypeSymbol n:
+                        // (a span's cells are an array's)
+                        if (n.Arity == 1 && n.Name is "Span" or "ReadOnlySpan" or "ArraySegment" && ArraysAreBoxes(n.TypeArguments[0]))
+                        {
+                            boxed.Add(SharedKind(n.TypeArguments[0]));
+                        }
                         for (var of = n; of != null; of = of.ContainingType)
                         {
                             for (int k = 0; k < of.TypeArguments.Length; k++)
