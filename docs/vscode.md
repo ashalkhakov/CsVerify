@@ -12,7 +12,7 @@ App.csproj      App is not verified: the verifier's other errors say where in th
 ## Install
 
 You need what a build with the verifier needs: the `CsVerify` package in the project, the `dotnet-csverify` tool,
-and Z3 ([Using it in your project](../README.md#using-it-in-your-project)). Then install **CsVerify** from the
+and Z3 ([Getting started](../README.md#getting-started)). Then install **CsVerify** from the
 Extensions view, published as `ashalkhakov.csverify`:
 
 ```sh

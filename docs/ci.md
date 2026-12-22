@@ -3,7 +3,7 @@
 CsVerify runs anywhere the .NET 10 SDK and Z3 do. A pipeline has three steps: verify the program, erase the
 proofs, and test what is left (here with [Tarp](https://github.com/ashalkhakov/Tarp)'s MC/DC coverage).
 
-The examples assume a tool manifest (`.config/dotnet-tools.json`) with `dotnet-csverify` and `dotnet-tarp`:
+The examples assume a tool manifest (`dotnet-tools.json`, or `.config/dotnet-tools.json` from an older SDK) with `dotnet-csverify` and `dotnet-tarp`:
 
 ```sh
 dotnet new tool-manifest

@@ -15,7 +15,7 @@ CSV1000  App is not verified: the verifier's other errors say where in the code 
 
 It is for Visual Studio 2022 17.14 and later, and Visual Studio 2026. You need what a build with the verifier needs: the
 `CsVerify` package in the project, the `dotnet-csverify` tool, and Z3
-([Using it in your project](../README.md#using-it-in-your-project)).
+([Getting started](../README.md#getting-started)).
 
 Visual Studio 2022 can't build a project that targets .NET 10 (`NETSDK1209` in the Error List); Visual Studio 2026 can. The
 extension verifies such a project in either, since it builds with the `dotnet` command.

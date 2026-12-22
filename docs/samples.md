@@ -1,5 +1,16 @@
 # Samples
 
+- **`samples/Good`** verifies completely. Many of its programs are ports: from ATS (the INT2PROGINATS book, libatsc,
+  ATS-playground, rtrace), Dafny's tutorial, test suite and standard library, *ACSL by Example*, and dafny-lemon.
+- **`samples/Buggy`** has a planted bug in each method, which the verifier or the analyzers must report.
+- **`samples/EntityFramework`** has a program over EF Core that verifies, and one with a bug in each method.
+- **`samples/Shop`** is a small solution using CsVerify from its package, as you would: `samples/e2e.sh` verifies it,
+  erases it and runs its tests through Tarp.
+- **[CsLemon](../lemon/README.md)** is a larger one: SQLite's parser generator, ported from C and verified.
+
+The ported samples are rewritten, not copied. The sources that carry a licence are MIT or MIT-style (Dafny, *ACSL by
+Example*, the INT2PROGINATS code, the ATS-CodeBook), and the rest are the author's own ATS repositories.
+
 `samples/Good` (verifies completely, no analyzer diagnostics):
 - `Arrays.Sum`: safe array sum against a recursive `[Pure]` definition.
 - `Arrays.BinarySearch`: binary search with invariants and the full functional spec.

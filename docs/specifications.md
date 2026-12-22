@@ -238,3 +238,13 @@ Use CsVerify in a project:
 ```
 
 `dotnet pack src/CsVerify.Spec` produces a `CsVerify` package with the analyzer under `analyzers/dotnet/cs`.
+
+## References
+
+- H. Xi, *Applied Type System* (extended abstract), TYPES 2003.
+- H. Xi, *Applied Type System: An Approach to Practical Programming with Theorem-Proving*, arXiv:1703.08683.
+- D. Zhu, H. Xi, *Safe Programming with Pointers through Stateful Views*, PADL 2005.
+- H. Xi, *Imperative Programming with Dependent Types* (Xanadu, ATS's C-like sibling, whose style CsVerify follows), LICS 2000.
+- H. Xi, F. Pfenning, *Eliminating Array Bound Checking Through Dependent Types*, PLDI 1998.
+- H. Xi, *Introduction to Programming in ATS*, https://ats-lang.github.io (INT2PROGINATS).
+- K. R. M. Leino et al., Dafny tutorial and test suite, https://github.com/dafny-lang/dafny.
