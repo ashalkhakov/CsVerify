@@ -2614,3 +2614,21 @@ public class O9 : IDisposable { public void Dispose() { throw new InvalidOperati
 int r = 0; try { A(); r = 1; } catch (Exception) { r = 2; }
 ---
 r
+=== throws, deeper: a trusted member
+[Trusted] static int T(int[] a) { return a[5]; }
+---
+int r = 0; try { int q = T(new int[1]); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws, deeper: a trusted constructor
+public class O9 { [Trusted] public O9(int[] a) { int k = a[5]; } }
+---
+int r = 0; try { var q = new O9(new int[1]); r = 1; } catch (Exception) { r = 2; }
+---
+r
+=== throws, deeper: a trusted member's caller
+[Trusted] static int T(int[] a) { return a[5]; } static int U(int[] a) { return T(a); }
+---
+int r = 0; try { int q = U(new int[1]); r = 1; } catch (Exception) { r = 2; }
+---
+r

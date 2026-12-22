@@ -2798,6 +2798,11 @@ namespace CsVerify.Verifier.Boogie
             {
                 return (false, null, false);
             }
+            // (what a context outside the frame tracks may change too: an entity in the frame is modified there)
+            if (map is TrackerState or TrackerUnsaved)
+            {
+                return (false, null, false);
+            }
             // (a default frame says nothing of what an operation of EF's writes)
             if (p.Source.FrameIsDefault && Lowering.WrittenByEf(map))
             {

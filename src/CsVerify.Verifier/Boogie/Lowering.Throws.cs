@@ -130,6 +130,11 @@ namespace CsVerify.Verifier.Boogie
 
         private bool CodeThrowsNothing(IMethodSymbol m)
         {
+            // (code whose obligations are proved: not a [Trusted] member's, nor a stub's, nor code that isn't here)
+            if (m.IsExtern || SpecSymbols.IsTrusted(m) || _contractOf?.Invoke(m) is not Contract { IsStub: false, IsTrusted: false } || m.PartialImplementationPart != null)
+            {
+                return false;
+            }
             var declared = m.DeclaringSyntaxReferences.Length == 1 ? m.DeclaringSyntaxReferences[0].GetSyntax() : null;
             return declared is ArrowExpressionClauseSyntax arrow ? TotalAt(arrow.Expression) : declared is BaseMethodDeclarationSyntax or AccessorDeclarationSyntax && TotalAt(declared);
         }
