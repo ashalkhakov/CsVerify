@@ -230,15 +230,13 @@ namespace CsVerify.Verifier.Boogie
                     try
                     {
                         // (its definition holds of arguments of its parameters' types)
-                        var domain = ConjAll(Domain(sig).Select(d => d.Substitute(given)));
+                        // (what this method's own parameters, passed on, are known to be since its entry: no guard, on which the solver would split)
+                        var domain = ConjAll(Domain(sig).Select(d => d.Substitute(given)).Where(d => !OfOwnParameters().Any(o => Same(o, d))));
                         var body = Spec(sig.FunctionBody, out _).Substitute(given);
-                        if (!(domain is MLit { Text: "true" }))
-                        {
-                            return AndAll(body.Conjuncts().Select(c => Implies(domain, c)));
-                        }
+                        MExpr In(MExpr x) => domain is MLit { Text: "true" } ? x : Implies(domain, x);
                         // (what reading the body lets one assume, a field's array allocated: known where it's asserted)
-                        _unfoldedFacts.AddRange(_facts.Select(f => f.Substitute(given)));
-                        return body;
+                        _unfoldedFacts.AddRange(_facts.Select(f => In(f.Substitute(given))));
+                        return AndAll(body.Conjuncts().Select(In));
                     }
                     catch (NotTranslated)
                     {
@@ -253,6 +251,19 @@ namespace CsVerify.Verifier.Boogie
                 default: return e;
             }
         }
+
+        /// <summary>What this method's parameters are of, by their types: assumed at its entry, and no code assigns Boogie's in-parameters.</summary>
+        private IEnumerable<MExpr> OfOwnParameters() =>
+            _p.Method.Parameters.Where(x => x.RefKind == RefKind.None).SelectMany(x => MathTypes.OfParameter(new MVar(Local(x)), x));
+
+        /// <summary>The same expression of variables, literals and operators.</summary>
+        private static bool Same(MExpr a, MExpr b) => (a, b) switch
+        {
+            (MVar x, MVar y) => x.Name == y.Name,
+            (MLit x, MLit y) => x.Text == y.Text,
+            (MOp x, MOp y) => x.Op == y.Op && x.Args.Length == y.Args.Length && x.Args.Zip(y.Args, Same).All(z => z),
+            _ => false,
+        };
 
         private void Assert(MExpr cond, Check check, bool notAssumedAfter = false)
         {
