@@ -60,9 +60,11 @@ namespace CsVerify.Tests.Fuzz
         public void Samples_AreInStatesNotProvedImpossible(int quarter)
         {
             var files = Samples();
-            var (states, asked) = Replay(files.Where((_, i) => i % 4 == quarter).ToList(), files.Where((_, i) => i % 4 != quarter).ToList(),
-                program => CallEach(program, string.Concat(files.Where((_, i) => i % 4 == quarter).Select(f => f.Item2))), perBatch: 100, timeoutMs: 3000, ends: true);
-            Assert.True(asked >= 100, $"only {asked} of {states} states");
+            // (CSVERIFY_PROBES=regex: the files whose names match)
+            var only = Environment.GetEnvironmentVariable("CSVERIFY_PROBES");
+            var these = files.Where((f, i) => i % 4 == quarter && (only == null || Regex.IsMatch(f.Item1, only))).ToList();
+            var (states, asked) = Replay(these, files.Except(these).ToList(), program => CallEach(program, string.Concat(these.Select(f => f.Item2))), perBatch: 100, timeoutMs: 3000, ends: true);
+            Assert.True(asked >= 100 || only != null, $"only {asked} of {states} states");
         }
 
         private static List<(string, string)> Samples() =>
@@ -163,18 +165,18 @@ namespace CsVerify.Tests.Fuzz
                         _out.WriteLine($"not asked: {path}: {own[0].Span.StartLinePosition.Line + 1}: {own[0].Id} {own[0].Message}");
                         continue;
                     }
-                    var methods = CSharpSyntaxTree.ParseText(text, options).GetRoot().DescendantNodes().OfType<MethodDeclarationSyntax>().Select(m => m.GetLocation().GetLineSpan()).ToList();
-                    var of = units.Where(m => m.Declared.Split(':').Length == 2).GroupBy(m => int.Parse(m.Declared.Split(':')[1]) - 1).ToDictionary(x => x.Key, x => x.First());
-                    foreach (var span in methods)
+                    var methods = CSharpSyntaxTree.ParseText(text, options).GetRoot().DescendantNodes().OfType<MethodDeclarationSyntax>().Select(m => (name: m.Identifier.Text, span: m.GetLocation().GetLineSpan())).ToList();
+                    var of = units.Where(m => m.Declared.Split(':').Length == 2).ToLookup(m => int.Parse(m.Declared.Split(':')[1]) - 1);
+                    var failed = units.SelectMany(m => m.Diagnostics).Where(d => d.IsError).Select(d => d.Span.StartLinePosition.Line).ToHashSet();
+                    foreach (var (name, span) in methods)
                     {
                         var here = Enumerable.Range(span.StartLinePosition.Line, span.EndLinePosition.Line - span.StartLinePosition.Line + 1).ToList();
-                        var unit = here.Select(l => of.TryGetValue(l, out var u) ? u : null).FirstOrDefault(u => u != null);
+                        var unit = here.SelectMany(l => of[l]).FirstOrDefault(u => u.Name.Split('<')[0].EndsWith("." + name));
                         // (one not decided in time isn't proved)
                         if (unit == null || unit.NotVerified || unit.Diagnostics.Any(Undecided))
                         {
                             continue;
                         }
-                        var failed = unit.Diagnostics.Where(d => d.IsError).Select(d => d.Span.StartLinePosition.Line).ToHashSet();
                         foreach (var l in here.Where(l => lines[l].StartsWith(Planted)))
                         {
                             asked++;
@@ -201,10 +203,18 @@ namespace CsVerify.Tests.Fuzz
         /// <summary>Is one planted state, alone, proved impossible?</summary>
         private static bool Impossible(List<(string path, string text)> files, string path, int line, string method)
         {
-            var alone = files.Select(f => (f.path, text: string.Join("\n", f.text.Split('\n').Select((x, i) => x.StartsWith(Planted) && (f.path != path || i != line) ? "" : x)))).Append(("At.cs", "public static class At__ { public static int Id; }")).ToList();
+            var alone = files.Select(f => (f.path, text: string.Join("\n", f.text.Split('\n').Select((x, i) => x.StartsWith(Planted) && (f.path != path || i != line) ? "" : x)))).Append(("At.cs", "public static class At__ { public static int Id; }")).Select(f => (path: f.Item1, text: f.Item2)).ToList();
             var limits = new VerifierOptions { CheckOverflow = true, TimeoutMs = 20000 };
             limits.Only.Add(method);
+            // (CSVERIFY_REPLAY_SAVE=directory: each program asked alone, its Boogie program and its result)
+            var to = Environment.GetEnvironmentVariable("CSVERIFY_REPLAY_SAVE") is { } root ? Directory.CreateDirectory(Path.Combine(root, $"{method}.{line}")).FullName : null;
+            limits.BoogieOut = to == null ? null : Path.Combine(to, "program.bpl");
             var units = Engine.VerifySources(alone, limits).Methods.Where(m => m.Declared?.Split(':')[0] == path).ToList();
+            if (to != null)
+            {
+                alone.ForEach(f => File.WriteAllText(Path.Combine(to, f.path), f.text));
+                File.WriteAllText(Path.Combine(to, "result.txt"), string.Join("\n", units.Select(m => $"{m.Name} {m.Declared} {m.Verified} {m.Proved}/{m.Obligations} " + string.Join("; ", m.Diagnostics.Select(d => d.Id + " " + d.Message)))));
+            }
             return units.Count > 0 && units.All(m => m.Verified);
         }
 

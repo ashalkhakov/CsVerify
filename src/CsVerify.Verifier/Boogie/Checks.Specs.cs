@@ -78,7 +78,7 @@ namespace CsVerify.Verifier.Boogie
                 cond = Implies(And(before), cond);
             }
             // (checked, not assumed after: what an ill-defined specification says is unknown)
-            Assert(cond, At("CSV1012", at, $"specification might not be well-defined: '{at}'"), true);
+            Assert(cond, At("CSV1012", at, $"specification might not be well-defined: '{at}'" + (wf.Any(w => w.Subterms().Any(_founded.Contains)) ? $" (in the proof of '{_p.Method.Name}', a use of it, or of what calls it, needs a smaller Spec.Decreases)" : "")), true);
         }
 
         // ------------------------------------------------------------------ exceptions
@@ -642,6 +642,7 @@ namespace CsVerify.Verifier.Boogie
                 defined.Add(pre);
                 need(pre);
             }
+            Founded(fn, receiver, args, need);
             // (and, of one that may throw, where it doesn't: a part of the domain of a function that reads it, too)
             if (sig.Partial && sig.FunctionBody != null && _domainOf.Add(fn.Callee))
             {

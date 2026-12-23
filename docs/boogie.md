@@ -606,8 +606,12 @@ from, to, n)`, with no definition of its own: at each fold and unfold of the ins
 its value for the instance's snapshot is its body, read then (nobody writes a folded footprint, so that is what it
 was folded with). A snapshot is the procedure's own state, so a precondition or postcondition that names one is
 checked and assumed in the body (at a call, at entry, after the call), not in Boogie's header; `old(...)` of it is of
-the snapshots at entry (`psnap$entry`), or, in a caller, of those and of the memory just before the call. Its
-postconditions that read no memory are axioms of every snapshot.
+the snapshots at entry (`psnap$entry`), or, in a caller, of those and of the memory just before the call.
+
+Its axioms (its definition, and its postconditions that read no memory) hold where it is defined: of a snapshot of the
+instance (`$snapOf(s, i)`, said only where a snapshot is made or received, with the body's facts), where its whole
+precondition holds in the snapshot's state. In its own proof its value goes by another name (`f#own`), defined where the
+instance is unfolded and by nothing else: its postconditions' axioms would prove them. What calls it isn't defined there.
 
 A function over a predicate may take more than the instance's parameters (`Key(t, i)` over `Table(t)`): at a fold or
 unfold its value is defined for every value of the others. A snapshot has a state too (`$sst(s)`, of the memory's

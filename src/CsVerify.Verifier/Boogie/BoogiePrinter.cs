@@ -2221,6 +2221,7 @@ namespace CsVerify.Verifier.Boogie
             Line("const i#none: Inst;");
             Line("function i#kind(q: Inst): int;");
             Line("axiom i#kind(i#none) == 0;");
+            Line($"function {Checks.SnapshotOf}(s: int, q: Inst): bool;");
             int kind = 0;
             foreach (var p in preds.OrderBy(x => Checks.InstanceName(x), System.StringComparer.Ordinal))
             {
@@ -2573,41 +2574,50 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>
         /// A function over a predicate: of the instance's snapshot and its arguments, its value what folding and unfolding
-        /// the instance say (no axioms but its range).
+        /// the instance say. Its axioms are of the snapshots of an instance, where its precondition holds in the
+        /// snapshot's state.
         /// </summary>
-        public void FunctionOverPredicate(HProcedure p)
+        public void FunctionOverPredicate(HProcedure p, IMethodSymbol pred, int[] map)
         {
             var m = p.Source.Method;
             var name = FunctionName(m);
             var ps = string.Join("", m.Parameters.Select(x => $", {Local(x)}: {TypeOf(x.Type)}"));
             Line($"function {name}(s: int{ps}): {TypeOf(m.ReturnType)};");
+            Line($"function {name}{Checks.BeingProved}(s: int{ps}): {TypeOf(m.ReturnType)};");
             var app = $"{name}(s{string.Join("", m.Parameters.Select(x => ", " + Local(x)))})";
             if (!p.Source.Ghost && IsIntegral(m.ReturnType))
             {
                 Line($"axiom (forall s: int{ps} :: {{ {app} }} {E(MathTypes.InRange(new MLit(app), m.ReturnType), InProcedure)});");
             }
-            // its postconditions, of every snapshot, where its precondition's facts hold (those that read no memory: an
-            // axiom is about every state)
-            var cx = new Context { Result = app };
-            // (one that may throw: within its domain; where that reads memory, no state's fact, and none is stated)
-            var domain = p.Ensures.Where(e => e.Domain).Select(e => e.Expr).ToList();
-            var pre = p.Domain.Concat(p.Requires.Select(r => r.Expr)).Where(r => !ReadsMemory(r)).Concat(domain).Select(r => E(r, cx)).DefaultIfEmpty("true");
-            // (conjunct by conjunct: those of them that read no memory)
-            foreach (var e in p.Ensures.Where(e => !e.Domain && !domain.Any(ReadsMemory)).SelectMany(e => e.Expr.Conjuncts()).Where(e => !ReadsMemory(e)))
+            // where it is defined: its arguments of its parameters' types, s a snapshot of the instance, its precondition
+            // and (one that may throw) its domain, all read in the snapshot's state
+            var vars = m.Parameters.Select(Local).ToHashSet();
+            var instance = Checks.InstanceOver(pred, map, m.Parameters.Select(x => (MExpr)new MVar(Local(x))).ToArray());
+            var own = E(instance, InProcedure);
+            MExpr OfItsOwn(MExpr e) => e.Rewrite(x => x is MOp { Op: "sel" } sel && sel.Args[0] is MVar { Name: "psnap" } && E(sel.Args[1], InProcedure) == own ? new MLit("s") : null);
+            var guard = p.Domain.Concat(p.Requires.Select(r => r.Expr)).Concat(p.Ensures.Where(e => e.Domain).Select(e => e.Expr)).Select(OfItsOwn).ToList();
+            // (one that the snapshot's state doesn't say, of another snapshot: no axioms, then)
+            if (!guard.All(g => Closed(g, vars)))
             {
-                Line($"axiom (forall s: int{ps} :: {{ {app} }} {string.Join(" && ", pre)} ==> {E(e, cx)});");
+                return;
+            }
+            UsesState = true;
+            var cx = new Context
+            {
+                Result = app,
+                MapAt = x => $"$st.{x}($sst(s))",
+            };
+            var within = string.Join(" && ", new[] { $"{Checks.SnapshotOf}(s, {own})" }.Concat(guard.Where(g => !g.IsTrue).Select(g => E(g, cx))));
+            // its postconditions (conjunct by conjunct: those of them that read no memory)
+            foreach (var e in p.Ensures.Where(e => !e.Domain).SelectMany(e => e.Expr.Conjuncts()).Where(e => !e.IsTrue && !ReadsMemory(e)))
+            {
+                Line($"axiom (forall s: int{ps} :: {{ {app} }} {within} ==> {E(e, cx)});");
             }
             // (its value is its body, read in the snapshot's state: so the functions over one snapshot agree with each
             // other; where its body reads no snapshot of its own)
-            if (p.FunctionBody != null && Closed(p.FunctionBody, m.Parameters.Select(Local).ToHashSet()))
+            if (p.FunctionBody != null && Closed(p.FunctionBody, vars))
             {
-                UsesState = true;
-                var bx = new Context
-                {
-                    Result = app,
-                    MapAt = map => $"$st.{map}($sst(s))",
-                };
-                Line($"axiom (forall s: int{ps} :: {{ {app} }} {p.Domain.Select(d => E(d, bx)).DefaultIfEmpty("true").Aggregate((a, b) => a + " && " + b)} ==> {app} == {E(p.FunctionBody, bx)});");
+                Line($"axiom (forall s: int{ps} :: {{ {app} }} {within} ==> {app} == {E(p.FunctionBody, cx)});");
             }
         }
 
@@ -2620,7 +2630,7 @@ namespace CsVerify.Verifier.Boogie
             MOp op => op.Args.All(a => Closed(a, vars)),
             MQuant q => Closed(q.Range ?? MLit.True, vars) && Closed(q.Body, vars),
             MMapLambda l => Closed(l.Body, vars),
-            MFnApp f => f.Snap == null && f.MapsAt == null && f.Args.All(a => Closed(a, vars)),
+            MFnApp f => (f.Snap == null || f.Snap is MLit) && f.MapsAt == null && f.Args.All(a => Closed(a, vars)),
             _ => false,
         };
 

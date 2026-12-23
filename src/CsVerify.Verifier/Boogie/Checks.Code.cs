@@ -193,7 +193,9 @@ namespace CsVerify.Verifier.Boogie
                     _facts.Clear();
                     foreach (var w in wf)
                     {
-                        Assert(w, At("CSV1001", fc.At, $"precondition of '{fc.Callee.Name}' might not hold in '{fc.At}'"));
+                        Assert(w, w.Subterms().Any(_founded.Contains)
+                            ? At(_p.Decreases == null ? "CSV1011" : "CSV1008", fc.At, _p.Decreases == null ? $"'{_p.Method.Name}' needs Spec.Decreases: '{fc.At}' is of itself, or of what calls it" : $"cannot prove termination: the measure at '{fc.At}' might not decrease or might be negative")
+                            : At("CSV1001", fc.At, $"precondition of '{fc.Callee.Name}' might not hold in '{fc.At}'"));
                     }
                     return app;
                 }

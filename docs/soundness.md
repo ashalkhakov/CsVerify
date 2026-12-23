@@ -160,7 +160,8 @@ conditions is where the verifier's work is, so a change to a mechanism must keep
 | Mechanism | Sound because | Condition kept |
 |---|---|---|
 | `[Pure]`, `[GhostFunction]` | Definitional extension (Shoenfield 1967); fuel (Amin, Leino & Rompf 2014) | Proved total (CSV1011), free of effects (CSV0013), unfolded within its precondition (CSV1012) |
-| Where a function's axioms hold | Functions underspecified outside their domain, as in Dafny (Leino 2010) | One guard (`Checks.Domain`) for its definition, postconditions and unfoldings ([boogie.md](boogie.md)) |
+| A function in its own proof | Induction on the measure (Floyd 1967) | Any use of its recursion group, in code or in a specification, is at a smaller one; in its postcondition, itself is its result |
+| Where a function's axioms hold | Functions underspecified outside their domain, as in Dafny (Leino 2010) | One guard (`Checks.Domain`, and its precondition; over a predicate, of the instance's snapshots) for its definition, postconditions and unfoldings ([boogie.md](boogie.md)) |
 | Data records, tuples | Algebraic data types (Barrett, Shikanian & Tinelli 2007) | The hierarchy is closed (N4) |
 | `Spec.Equal` where `Equals` is unknown | An uninterpreted relation | Fixed in one contract, fresh at each call |
 

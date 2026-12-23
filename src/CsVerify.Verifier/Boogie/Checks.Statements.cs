@@ -41,9 +41,9 @@ namespace CsVerify.Verifier.Boogie
                 {
                     Assume(AtReturn(f), Why.Stored);
                 }
-                WellDefined(e.Wf.Select(AtReturn).ToList(), e.Source.At, before);
-                Assert(AtReturn(e.Math), At("CSV1002", ret.At, $"postcondition '{e.Source.At}' might not hold on this return path"));
-                before.Add(AtReturn(e.Math));
+                WellDefined(e.Wf.Select(AtReturn).Select(OfItself).ToList(), e.Source.At, before);
+                Assert(OfItself(AtReturn(e.Math)), At("CSV1002", ret.At, $"postcondition '{e.Source.At}' might not hold on this return path"));
+                before.Add(OfItself(AtReturn(e.Math)));
             }
         }
 
