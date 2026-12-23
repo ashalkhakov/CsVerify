@@ -248,5 +248,23 @@ public static class Prices
             }
             finally { try { System.IO.Directory.Delete(dir, true); } catch (System.IO.IOException) { } }
         }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void AClassOfAnotherProject_IsNotHeldToAnInterfaceItDoesNotKnow(bool sources)
+        {
+            // (verified there, without the interface: so a class that has it answer the interface is refused)
+            const string library = "namespace Lib { public class Counter { public int Next() { return -1; } } }";
+            const string program = @"using Lib;
+public interface ISource { int Next(); }
+[ContractClassFor(typeof(ISource))] internal abstract class SourceContract : ISource { public int Next() { Spec.Ensures<int>(r => r >= 0); return 0; } }
+public sealed class Mine : Counter, ISource { BODY }
+public static class C { static void F(ISource s) { Spec.Requires(s != null); var n = s.Next(); Spec.Assert(n >= 0); } }";
+            Assert.Contains(Harness.VerifyWithLibrary(library, program.Replace("BODY", ""), sources: sources).Diagnostics, d => d.Id == "CSV1018");
+            var own = Harness.VerifyWithLibrary(library, program.Replace("BODY", "int ISource.Next() { var n = Next(); return n < 0 ? 0 : n; }"), sources: sources);
+            // (a class below one known by its assembly alone is outside the subset, whatever it writes)
+            Assert.DoesNotContain(own.Diagnostics, d => d.IsError && (sources || d.Id != "CSV1902"));
+        }
     }
 }

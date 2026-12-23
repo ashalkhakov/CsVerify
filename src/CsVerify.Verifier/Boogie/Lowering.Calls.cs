@@ -27,12 +27,12 @@ namespace CsVerify.Verifier.Boogie
             m.Parameters.All(x => x.RefKind == RefKind.None && InSubset(x.Type)) && c.Stub.Parameters.All(x => x.RefKind == RefKind.None && InSubset(x.Type));
 
         /// <summary>
-        /// A library member that isn't generic, or one with a stub of the program's or its libraries', its type parameters
+        /// A library member that isn't generic, or one with a stub of the program's or a contract of its library's own, its type parameters
         /// ones the kernel has. (CsVerify's own stubs of generic members, Array.Fill's, are read by what calls them.)
         /// </summary>
         private static bool GenericByStub(IMethodSymbol m, Contract c) =>
             !IsGenericLibraryMember(m) ||
-            c.IsStub && c.Stub != null && !c.Stub.IsAsync && !IsTaskLike(m.ReturnType) && c.Stub.ContainingAssembly?.Name != "CsVerify" && c.Stub.ContainingNamespace?.ToDisplayString().StartsWith("CsVerify") != true &&
+            (c.IsStub ? !c.Stub.IsAsync && c.Stub.ContainingAssembly?.Name != "CsVerify" && c.Stub.ContainingNamespace?.ToDisplayString().StartsWith("CsVerify") != true : c.Header != null) && !IsTaskLike(m.ReturnType) &&
             m.OriginalDefinition.ContainingType.TypeParameters.Concat(m.OriginalDefinition.TypeParameters).All(IsGenericParameter);
 
         /// <summary>
@@ -658,13 +658,16 @@ namespace CsVerify.Verifier.Boogie
         /// A library member called as a procedure: a plain one (not a [Pure] stub's, which is a function), of a stub's
         /// contract or none (its result unknown), where the effects analysis says what it may write, of the subset's
         /// types, static or of a string, a library object or interface or a token. (What a stub's Spec.Modifies names is
-        /// its frame, as a method's of the program is; a constructor or a setter is one only by a stub.)
+        /// its frame, as a method's of the program is; a constructor or a setter is one only by a stub, or its library's header.)
         /// </summary>
         private bool LibraryStub(IMethodSymbol m) =>
-            PlainLibraryMember(m) && _contractOf?.Invoke(m) is Contract c && (c.IsStub && c.Stub != null || !c.IsStub && !c.HasSource && !(m.MethodKind is MethodKind.Constructor or MethodKind.PropertySet)) && !c.IsTrusted &&
+            PlainLibraryMember(m) && _contractOf?.Invoke(m) is Contract c && (c.IsStub || !ChangesReceiver(m) && (c.Header != null || !c.HasSource && !(m.MethodKind is MethodKind.Constructor or MethodKind.PropertySet))) && !c.IsTrusted &&
             KernelTypes.MayWriteHeap != null && KernelTypes.RunsUserCode != null &&
-            m.Parameters.All(x => (x.RefKind == RefKind.None || x.RefKind == RefKind.Out && c.IsStub) && InSubset(x.Type)) && (m.ReturnsVoid || InSubset(m.ReturnType)) &&
+            m.Parameters.All(x => (x.RefKind == RefKind.None || x.RefKind == RefKind.Out && (c.IsStub || c.Header != null)) && InSubset(x.Type)) && (m.ReturnsVoid || InSubset(m.ReturnType)) &&
             (m.IsStatic || IsString(m.ContainingType) || IsLibraryObject(m.ContainingType) || IsLibraryStruct(m.ContainingType) || IsLibraryInterface(m.ContainingType) || IsToken(m.ContainingType));
+
+        /// <summary>A struct's member that may change the struct it is called on, of which only a stub's contract says how.</summary>
+        private static bool ChangesReceiver(IMethodSymbol m) => !m.IsStatic && m.MethodKind != MethodKind.Constructor && IsLibraryStruct(m.ContainingType) && !m.IsReadOnly;
 
         /// <summary>A collection of the library's that the kernel has no model of (Collection&lt;T&gt;, ObservableCollection&lt;T&gt;): a library object that can be enumerated.</summary>
         private static bool UnmodeledCollection(ITypeSymbol t) =>
@@ -712,8 +715,13 @@ namespace CsVerify.Verifier.Boogie
             {
                 return (false, null);
             }
+            // (a member whose library says what it writes is the procedure of that header)
+            if (_contractOf?.Invoke(m) is Contract { Header: not null } && LibraryStub(m.OriginalDefinition))
+            {
+                return (false, null);
+            }
             // (a library struct's member without a stub, that may change it)
-            if (call.Instance != null && IsLibraryStruct(m.ContainingType) && !m.IsReadOnly)
+            if (call.Instance != null && ChangesReceiver(m))
             {
                 throw new NotTranslated($"a call of {m.Name}, which has no stub and may change the {m.ContainingType.Name} it is called on");
             }
@@ -1566,15 +1574,17 @@ namespace CsVerify.Verifier.Boogie
             }
             // (IDisposable.Dispose of a class's object, as using calls it: that class's Dispose runs, its contract a
             // library interface's, so what it does isn't known: anything, as for a delegate)
-            // (a library object's Dispose, as using calls it: the library's, which writes nothing of the program's)
+            // (a library object's Dispose, as using calls it: the library's, which writes nothing of the program's, nor of
+            // the library's where its spec assembly doesn't say so)
             if (call.TargetMethod.ContainingType.ToDisplayString() == "System.IDisposable" && call.TargetMethod.Name == "Dispose" && call.Instance != null &&
-                IsLibraryObject(Unconverted(call.Instance).Type) && !IsSemaphore(Unconverted(call.Instance).Type) && InSubset(Unconverted(call.Instance).Type))
+                IsLibraryObject(Unconverted(call.Instance).Type) && !IsSemaphore(Unconverted(call.Instance).Type) && InSubset(Unconverted(call.Instance).Type) &&
+                KernelTypes.LibraryRuns?.Invoke(Unconverted(call.Instance).Type) != true)
             {
                 Evaluate(Unconverted(call.Instance));
                 return null;
             }
             if (call.TargetMethod.ContainingType.ToDisplayString() == "System.IDisposable" && call.TargetMethod.Name == "Dispose" && call.Instance != null &&
-                IsClass(Unconverted(call.Instance).Type))
+                (IsClass(Unconverted(call.Instance).Type) || KernelTypes.LibraryRuns?.Invoke(Unconverted(call.Instance).Type) == true))
             {
                 DelegatesHere("a call of Dispose");
                 Evaluate(Unconverted(call.Instance));

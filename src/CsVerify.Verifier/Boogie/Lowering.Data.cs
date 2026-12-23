@@ -5,6 +5,7 @@ using CsVerify.Analyzers;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.FlowAnalysis;
 using Microsoft.CodeAnalysis.Operations;
 using static CsVerify.Verifier.Boogie.KernelTypes;
 using static CsVerify.Verifier.Boogie.KOp;
@@ -168,6 +169,15 @@ namespace CsVerify.Verifier.Boogie
                     if (!mode.InSpec)
                     {
                         Emit(KCheck.Of(NotNull(v), "CSV1013", wi.Syntax, $"'{wi.Syntax}' might be null in a with expression"));
+                    }
+                    // (what the expression sets is set on it after: its invariants, true of the original, are proved then)
+                    if (!mode.InSpec && HasInvariants(wi.Type))
+                    {
+                        AssumeValid(v, wi.Type);
+                        if (e.Parent is IFlowCaptureOperation)
+                        {
+                            Initializing(e, wi.Type);
+                        }
                     }
                     return v;
                 }
@@ -1129,10 +1139,22 @@ namespace CsVerify.Verifier.Boogie
             {
                 return made;
             }
-            // (an immutable value's invariants: proved where it's built, assumed everywhere else)
+            // (an immutable value's invariants: proved where it's built, once its initializer has run, assumed everywhere else)
+            if (oc.Initializer == null && oc.Syntax is BaseObjectCreationExpressionSyntax { Initializer.Expressions.Count: > 0 })
+            {
+                Initializing(oc, oc.Type);
+                return made;
+            }
             var t = Declare("t$" + _temps++, oc.Type);
             Emit(KAssign.Of(t, made));
-            foreach (var inv in DataTypes.Invariants(DataTypes.Def(oc.Type)))
+            ProveValid(new KVar(t), oc.Type, oc.Syntax);
+            return new KVar(t);
+        }
+
+        /// <summary>The invariants of a data value just built (not null): proved, and assumed of it from here.</summary>
+        private void ProveValid(KExpr value, ITypeSymbol type, SyntaxNode at)
+        {
+            foreach (var inv in DataTypes.Invariants(DataTypes.Def(type)))
             {
                 if (!_isFunction(inv.OriginalDefinition))
                 {
@@ -1141,14 +1163,13 @@ namespace CsVerify.Verifier.Boogie
                 var holds = new KFnCall
                 {
                     Callee = inv.OriginalDefinition,
-                    Receiver = new KVar(t),
+                    Receiver = value,
                     Args = new KExpr[0],
-                    At = oc.Syntax,
+                    At = at,
                 };
-                Emit(KCheck.Of(holds, "CSV1015", oc.Syntax, $"invariant '{inv.Name}' of {oc.Type.Name} might not hold for '{oc.Syntax}'"));
+                Emit(KCheck.Of(holds, "CSV1015", at, $"invariant '{inv.Name}' of {type.Name} might not hold for '{at}'"));
             }
-            AssumeValid(new KVar(t), oc.Type);
-            return new KVar(t);
+            AssumeValid(value, type);
         }
 
         /// <summary>

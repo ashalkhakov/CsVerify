@@ -294,5 +294,14 @@ namespace CsVerify.Tests
         public void Primitives_MonitorInvariantAtExit() => Assert.Contains("CSV1024", AllErrors(
             "public class C { readonly object _l = new object(); [GuardedBy(nameof(_l))] int _n; [LockInvariant(nameof(_l)), Pure] bool Valid() => _n >= 0; public C() { } " +
             "public void M() { Monitor.Enter(_l); try { _n = -1; } finally { Monitor.Exit(_l); } } }"));
+
+        [Fact]
+        public void AnInheritedImplementation_SaidToTakeNone_IsChecked()
+        {
+            const string Source = "[TakesNoLocks] public interface I { void V(); } public class B { [LockLevel(5)] public static readonly object L = new object(); public void V() { BODY } } public class D : B, I { } " +
+                                  "public class C { [LockLevel(1)] readonly object _a = new object(); public void M(I i) { lock (_a) { i.V(); } } }";
+            Assert.Empty(AllErrors(Source.Replace("BODY", "")));
+            Assert.Contains(Order, AllErrors(Source.Replace("BODY", "lock (L) { }")));
+        }
 }
 }

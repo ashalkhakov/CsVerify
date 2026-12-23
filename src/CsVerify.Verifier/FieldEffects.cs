@@ -301,6 +301,11 @@ namespace CsVerify.Verifier
                 }
             }
             var c = _engine.ContractOf(m.OriginalDefinition);
+            if (c.Header != null)
+            {
+                ByHeader(d, m, c);
+                return d;
+            }
             if (!c.HasSource || c.IsStub)
             {
                 // a library method cannot name user fields; it can reach them only by running user code it is handed
@@ -316,6 +321,62 @@ namespace CsVerify.Verifier
             }
             Walk(d, m, bodies);
             return d;
+        }
+
+        /// <summary>
+        /// A library member whose library says what it writes: that, and what the program's own code does where the
+        /// library runs it (which it couldn't know).
+        /// </summary>
+        private void ByHeader(Direct d, IMethodSymbol m, Contract c)
+        {
+            d.All |= c.Header.WritesAnything || RunsOwnCode(m) && !c.IsPure;
+            foreach (var name in c.Header.Writes)
+            {
+                // (a model function of a library not referenced here: any)
+                if (ModelNamed(name) is ISymbol model)
+                {
+                    d.AddWrite(model);
+                }
+                else
+                {
+                    d.All = true;
+                }
+            }
+            if (m.MethodKind == MethodKind.Constructor)
+            {
+                foreach (var model in ModelsOf(m.ContainingType))
+                {
+                    d.AddSelfWrite(model);
+                }
+            }
+            if (c.IsStub)
+            {
+                AddModelReads(d, c);
+            }
+        }
+
+        /// <summary>A model function's name in a spec assembly's headers.</summary>
+        internal static string ModelName(IMethodSymbol model) => model.ContainingType.ToDisplayString() + "." + model.Name;
+
+        private Dictionary<string, ISymbol> _modelsByName;
+
+        private ISymbol ModelNamed(string name)
+        {
+            _modelsByName ??= _engine.Models.GroupBy(ModelName).ToDictionary(g => g.Key, g => (ISymbol)g.First());
+            return _modelsByName.TryGetValue(name, out var model) ? model : null;
+        }
+
+        /// <summary>
+        /// May a verified library's member run the program's code where its library didn't count on it? What it does
+        /// with a delegate, an object of any class, a type parameter's value or its own interface's, the library's
+        /// header says; that a class or a collection interface has a class of the program's below it, it can't.
+        /// </summary>
+        private bool RunsOwnCode(IMethodSymbol m)
+        {
+            bool Counted(ITypeSymbol t) => t is ITypeParameterSymbol || t.TypeKind == TypeKind.Delegate || t.SpecialType == SpecialType.System_Object ||
+                t.TypeKind == TypeKind.Interface && SymbolEqualityComparer.Default.Equals(t.ContainingAssembly, m.ContainingAssembly);
+            var definition = m.OriginalDefinition;
+            return definition.Parameters.Any(p => !Counted(p.Type) && HandsOver(p.Type, false)) || !m.IsStatic && !Counted(definition.ContainingType) && HandsOver(definition.ContainingType, false);
         }
 
         private static bool IsInstanceConstructor(IMethodSymbol m) => m.MethodKind == MethodKind.Constructor && !m.IsStatic;
@@ -462,7 +523,7 @@ namespace CsVerify.Verifier
                         var (read, write) = Usage(access, model);
                         bool library = sp.OriginalDefinition.DeclaringSyntaxReferences.Length == 0;
                         // (one that gives a reference is read to be written)
-                        if ((read || sp.RefKind != RefKind.None) && sp.GetMethod != null && (library ? _engine.HasStub(sp.GetMethod) : true))
+                        if ((read || sp.RefKind != RefKind.None) && sp.GetMethod != null && (library ? _engine.HasStub(sp.GetMethod) || _engine.HasHeader(sp.GetMethod) : true))
                         {
                             AddCallee(d, sp.GetMethod);
                         }
@@ -590,14 +651,17 @@ namespace CsVerify.Verifier
             }
         }
 
-        /// <summary>A member of the program's that code runs without naming it (a library's changes nothing of the program's by itself).</summary>
+        /// <summary>A member that code runs without naming it: one of the program's, or of a library that says what it writes (another's changes nothing of the program's by itself).</summary>
         private void AddOwn(Direct d, IMethodSymbol run)
         {
-            if (run != null && !run.IsImplicitlyDeclared && (run.ReducedFrom ?? run).OriginalDefinition.DeclaringSyntaxReferences.Length > 0)
+            if (run != null && !run.IsImplicitlyDeclared && Known(run))
             {
                 AddCallee(d, run);
             }
         }
+
+        /// <summary>Is what a member writes known: from its source, or its library's header of it?</summary>
+        private bool Known(IMethodSymbol m) => (m.ReducedFrom ?? m).OriginalDefinition.DeclaringSyntaxReferences.Length > 0 || _engine.HasHeader(m);
 
         private void AddDeconstruct(Direct d, DeconstructionInfo info)
         {
@@ -618,7 +682,7 @@ namespace CsVerify.Verifier
             for (var b = held; b != null; b = b.BaseType)
             {
                 if (b.GetMembers("Dispose").Concat(b.GetMembers("DisposeAsync")).OfType<IMethodSymbol>()
-                        .FirstOrDefault(x => x.Parameters.Length == 0 && x.DeclaringSyntaxReferences.Length > 0) is IMethodSymbol own)
+                        .FirstOrDefault(x => x.Parameters.Length == 0 && Known(x)) is IMethodSymbol own)
                 {
                     AddCallee(d, own);
                     return;
@@ -648,7 +712,7 @@ namespace CsVerify.Verifier
             }
             for (var b = t; b != null; b = b.BaseType)
             {
-                if (b.GetMembers("ToString").OfType<IMethodSymbol>().FirstOrDefault(x => x.Parameters.Length == 0 && !x.IsImplicitlyDeclared && x.DeclaringSyntaxReferences.Length > 0) is IMethodSymbol own)
+                if (b.GetMembers("ToString").OfType<IMethodSymbol>().FirstOrDefault(x => x.Parameters.Length == 0 && !x.IsImplicitlyDeclared && Known(x)) is IMethodSymbol own)
                 {
                     AddCallee(d, own);
                     return;
@@ -816,7 +880,7 @@ namespace CsVerify.Verifier
         /// May a call of this library method run user code: is it handed (as an argument, its receiver, or a type
         /// argument) a value through which it can (a delegate's Invoke, a key's Equals)?
         /// </summary>
-        public bool RunsUserCode(IMethodSymbol m) => !Guards.BuiltIn(m) && (
+        public bool RunsUserCode(IMethodSymbol m) => _engine.HasHeader(m) ? DirectOf(m).All : !Guards.BuiltIn(m) && (
             m.Parameters.Any(p => HandsOver(p.Type)) ||
             (!m.IsStatic && HandsOver(m.ContainingType) && !(m.MethodKind == MethodKind.Constructor && (m.ContainingType.SpecialType == SpecialType.System_Object || m.ContainingType.IsGenericType && m.ContainingType.DeclaringSyntaxReferences.Length == 0))) ||
             // (making an empty collection of records calls none of their methods; what it's given to fill it, above, may)
@@ -835,6 +899,10 @@ namespace CsVerify.Verifier
         public bool WritesFieldsAt(IInvocationOperation inv)
         {
             var m = inv.TargetMethod;
+            if (_engine.ContractOf(m.OriginalDefinition).Header is MemberHeader header)
+            {
+                return header.WritesHidden || WritesOf(m) is not ({ Count: 0 }, false);
+            }
             if ((m.MethodKind != MethodKind.Constructor || m.Parameters.Length > 0 && !m.Parameters.All(p => p.Type.SpecialType != SpecialType.None)) &&
                 m.ContainingType.TypeArguments.Concat(m.TypeArguments).Any(t => HandsOver(t) || ReachesModels(t)))
             {
@@ -909,12 +977,31 @@ namespace CsVerify.Verifier
         /// an object of a source class that overrides something (Equals, GetHashCode, ToString) or implements an
         /// interface (IComparable), or of a library class that a source class derives from?
         /// </summary>
-        internal bool HandsOver(ITypeSymbol t)
+        internal bool HandsOver(ITypeSymbol t) => HandsOver(t, true);
+
+        /// <summary>May the objects of a type of this compilation, or of a class below it, run code of theirs that changes something, where a library is handed one?</summary>
+        internal bool RunsBelow(INamedTypeSymbol t) => t.TypeKind == TypeKind.Struct ? !ChangesNothing(t) :
+            _engine.SourceTypes.Any(s => DataTypes.Derives(s, t) && RunsUserCode(s));
+
+        private List<INamedTypeSymbol> _libraryRuns;
+
+        /// <summary>The verified libraries' types of which the same is so, as their headers say (null: one that isn't seen from here).</summary>
+        private List<INamedTypeSymbol> LibraryRuns => _libraryRuns ??= _engine.Stubs.TypesThatRun
+            .Select(x => DocumentationCommentId.GetSymbolsForDeclarationId(x.type, _engine.Compilation).OfType<INamedTypeSymbol>().FirstOrDefault(s => s.ContainingAssembly?.Name == x.library)).ToList();
+
+        /// <summary>Is a type a verified library's, whose objects' own overrides or interface members may change something?</summary>
+        internal bool LibraryObjectRuns(ITypeSymbol t) => LibraryRuns.Any(r => SymbolEqualityComparer.Default.Equals(r, t?.OriginalDefinition));
+
+        /// <param name="t">The type a library is handed a value of.</param>
+        /// <param name="libraries">Of the verified libraries' own classes too (which each of them has counted on).</param>
+        private bool HandsOver(ITypeSymbol t, bool libraries)
         {
+            bool Implemented(INamedTypeSymbol by) => _engine.SourceTypes.Any(s => Implements(s, by) && RunsUserCode(s)) || libraries && LibraryRuns.Any(r => r == null || Implements(r, by));
+            static bool Implements(INamedTypeSymbol s, INamedTypeSymbol by) => s.AllInterfaces.Any(i => SymbolEqualityComparer.Default.Equals(i.OriginalDefinition, by.OriginalDefinition));
             switch (t)
             {
                 case null: return false;
-                case IArrayTypeSymbol a: return HandsOver(a.ElementType);
+                case IArrayTypeSymbol a: return HandsOver(a.ElementType, libraries);
                 case ITypeParameterSymbol p: return !Boogie.KernelTypes.IsQuiet(p);
             }
             // (a list interface: a library's collection, trusted to run nothing of the program's but its elements'
@@ -922,15 +1009,13 @@ namespace CsVerify.Verifier
             if (t is INamedTypeSymbol { TypeKind: TypeKind.Interface, Arity: 1 } list && list.ContainingNamespace?.ToDisplayString() == "System.Collections.Generic" &&
                 list.Name is "IList" or "IReadOnlyList" or "ICollection" or "IReadOnlyCollection" or "IReadOnlySet" or "ISet")
             {
-                return HandsOver(list.TypeArguments[0]) ||
-                       _engine.SourceTypes.Any(s => s.AllInterfaces.Any(i => SymbolEqualityComparer.Default.Equals(i.OriginalDefinition, list.OriginalDefinition)) && RunsUserCode(s));
+                return HandsOver(list.TypeArguments[0], libraries) || Implemented(list);
             }
             // (a dictionary read through its interface: a library's, trusted likewise; or the program's own)
             if (Boogie.KernelTypes.IsReadOnlyDictionary(t))
             {
                 var map = (INamedTypeSymbol)t;
-                return map.TypeArguments.Any(HandsOver) ||
-                       _engine.SourceTypes.Any(s => s.AllInterfaces.Any(i => SymbolEqualityComparer.Default.Equals(i.OriginalDefinition, map.OriginalDefinition)) && RunsUserCode(s));
+                return map.TypeArguments.Any(a => HandsOver(a, libraries)) || Implemented(map);
             }
             if (t.TypeKind == TypeKind.Delegate || t.TypeKind == TypeKind.Interface || t.SpecialType == SpecialType.System_Object)
             {
@@ -941,11 +1026,15 @@ namespace CsVerify.Verifier
             {
                 return true;
             }
+            if (libraries && LibraryObjectRuns(t))
+            {
+                return true;
+            }
             if (t.TypeKind != TypeKind.Class)
             {
-                return t is INamedTypeSymbol v && v.TypeArguments.Any(HandsOver); // a struct holding them
+                return t is INamedTypeSymbol v && v.TypeArguments.Any(a => HandsOver(a, libraries)); // a struct holding them
             } // a struct holding them
-            return _engine.SourceTypes.Any(s => DataTypes.Derives(s, t) && RunsUserCode(s)) || ((INamedTypeSymbol)t).TypeArguments.Any(HandsOver);
+            return _engine.SourceTypes.Any(s => DataTypes.Derives(s, t) && RunsUserCode(s)) || ((INamedTypeSymbol)t).TypeArguments.Any(a => HandsOver(a, libraries));
         }
 
         /// <summary>
@@ -1247,6 +1336,9 @@ namespace CsVerify.Verifier
         internal static bool IsPlain(ITypeSymbol t) =>
             t.TypeKind == TypeKind.Enum || t.SpecialType is SpecialType.System_String or SpecialType.System_DateTime or >= SpecialType.System_Boolean and <= SpecialType.System_Double ||
             t is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } n && IsPlain(n.TypeArguments[0]);
+
+        /// <summary>The members a body runs itself, by name or not.</summary>
+        public IEnumerable<IMethodSymbol> Calls(IMethodSymbol m) => DirectOf(Normal(m)) is var d && d.Chained != null ? d.Callees.Append(d.Chained) : d.Callees;
 
         /// <summary>All that a call runs of the program's, itself first.</summary>
         public IReadOnlyList<IMethodSymbol> Runs(IMethodSymbol m) => Reachable(m);

@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.Linq;
+using CsVerify.Analyzers;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
@@ -89,12 +90,11 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>The static interface member with a contract (its contract class's, or a library one's stub) that this method implements, or null.</summary>
         private IMethodSymbol StaticMemberWithContract()
         {
-            if (!(_m.IsStatic && !IsNested(_m) && _m.ContainingType is { TypeKind: TypeKind.Class or TypeKind.Struct } type))
+            if (!(_m.IsStatic && !IsNested(_m) && _m.ContainingType is { TypeKind: TypeKind.Class or TypeKind.Struct }))
             {
                 return null;
             }
-            return type.AllInterfaces.SelectMany(i => i.GetMembers()).OfType<IMethodSymbol>().Where(IsStaticInterfaceMember)
-                .Where(i => SymbolEqualityComparer.Default.Equals(type.FindImplementationForInterfaceMember(i)?.OriginalDefinition, _m.OriginalDefinition))
+            return Implementations.MembersOf(_m, KernelTypes.Compilation).Where(IsStaticInterfaceMember)
                 .FirstOrDefault(i => _contractOf?.Invoke(i.OriginalDefinition) is Contract c && Says(c));
         }
 

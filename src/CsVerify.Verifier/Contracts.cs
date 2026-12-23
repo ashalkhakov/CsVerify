@@ -93,6 +93,11 @@ namespace CsVerify.Verifier
         /// </summary>
         public IMethodSymbol Stub;
         public bool IsStub => Stub != null;
+        /// <summary>
+        /// For a library's member: the rest of its procedure's header, where the library's spec assembly gives it (what it
+        /// writes, its default frame, what no stub can say of it); null of any other.
+        /// </summary>
+        public MemberHeader Header;
         /// <summary>The stub's <c>@this</c> parameter, which stands for the receiver; null for a static member.</summary>
         public IParameterSymbol StubReceiver;
         /// <summary>

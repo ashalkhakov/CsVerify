@@ -289,9 +289,8 @@ namespace CsVerify.Verifier
                         AddCode(d, model);
                     }
                     // (a call of a marked method may reach any override)
-                    var over = m.OverriddenMethod ?? m.ContainingType.AllInterfaces.SelectMany(i => i.GetMembers().OfType<IMethodSymbol>())
-                        .FirstOrDefault(i => SymbolEqualityComparer.Default.Equals(m.ContainingType.FindImplementationForInterfaceMember(i), m));
-                    if (over != null && IsMarked(over))
+                    var over = Implementations.MembersOf(m).Append(m.OverriddenMethod).FirstOrDefault(o => o != null && IsMarked(o));
+                    if (over != null)
                     {
                         Need(d is MethodDeclarationSyntax md ? (SyntaxNode)md.ReturnType : d, m, $"it overrides '{over.Name}', which runs concurrently");
                     }

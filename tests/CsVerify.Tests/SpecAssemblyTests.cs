@@ -16,7 +16,7 @@ namespace CsVerify.Tests
     public class SpecAssemblyTests
     {
         /// <summary>A library built, its spec assembly written, and a program that references both verified.</summary>
-        private static (SpecAssemblyResult spec, VerificationResult program) Use(string library, string program, NullableContextOptions nullable = NullableContextOptions.Enable)
+        internal static (SpecAssemblyResult spec, VerificationResult program) Use(string library, string program, NullableContextOptions nullable = NullableContextOptions.Enable)
         {
             var name = "Lib" + Guid.NewGuid().ToString("N");
             var dir = Path.Combine(Path.GetTempPath(), "CsVerifySpec" + name);
@@ -145,8 +145,9 @@ public static class C
             Check(r, ("Volume", ""), ("BelowHundred", "CSV1002"), ("Swapped", "CSV1001"), ("TooHigh", "CSV1001"), ("TooLow", "CSV1001"), ("Given", ""), ("PicksWrong", "CSV1004"),
                 ("PicksRight", ""), ("Half", ""), ("HalfWrong", "CSV1004"), ("Fills", ""), ("FillsWrong", "CSV1004"), ("NotFalse", "CSV1004"));
             Assert.Empty(r.spec.LeftOut);
-            Assert.DoesNotContain("Hidden", r.spec.Source);
-            Assert.DoesNotContain("NoContract", r.spec.Source);
+            Assert.DoesNotContain("Hidden(", r.spec.Source);
+            // (no contract, and a header: what it writes)
+            Assert.Single(r.spec.Source.Split('\n'), l => l.Contains("NoContract"));
             Assert.Contains("Acme.Ranges.Clamp(int, int, int)", r.program.Assumptions);
         }
 
@@ -173,7 +174,7 @@ namespace Acme
             Spec.Ensures(Value == Spec.Old(Value) + n && _steps == Spec.Old(_steps) + 1 && this.Step == Spec.Old(Step));
             Value += n; _steps++;
         }
-        // (it says what is so after, and not what it changes)
+        // (it says what is so after; what it changes, its header does)
         public void Clear() { Spec.Ensures(Value == 0); Value = 0; }
         public void Bump() { Value = 77; }
     }
@@ -208,18 +209,14 @@ public static class C
 }");
             Check(r, ("C.Made", ""), ("C.MadeWrong", "CSV1004"), ("C.Negative", "CSV1001"), ("C.AddsNegative", "CSV1001"), ("C.Other", ""), ("C.MaySame", "CSV1004"), ("C.Sets", ""),
                 ("C.Unframed", "CSV1004"), ("C.Cleared", "CSV1004"), ("C.NotFalse", "CSV1004"), ("C.Framed", ""), ("C.OutsideFrame", "CSV1017"), ("C.Logs", ""), ("C.LogsWrong", "CSV1004"));
-            // (said to be left out, and why)
-            var clear = Assert.Single(r.spec.LeftOut);
-            Assert.Equal("CSV1038", clear.Id);
-            Assert.Contains("'Counter.Clear'", clear.Message);
-            Assert.Contains("Spec.Modifies", clear.Message);
+            Assert.Empty(r.spec.LeftOut);
         }
 
         [Fact]
         public void WhatAMemberMayChangeUnseen_IsNotSaid()
         {
-            // (Registry.Reset() has no contract and is handed nothing: a caller knows of no change, so nothing may be
-            // said of what it changes. The same of static state, and of a function of an array's elements)
+            // (Registry.Reset() has no contract and is handed nothing: its header says what it changes. Of static state,
+            // and of a function of an array's elements, nothing is said)
             var r = Use(@"using CsVerify;
 namespace Acme
 {
@@ -244,8 +241,86 @@ public static class C
 }");
             foreach (var m in new[] { "C.Shared", "C.Counts", "C.Element" })
                 Assert.True(r.program.Errors(m).Length > 0, m + " is proved\n" + r.spec.Source);
-            Assert.DoesNotContain("get_Value", r.spec.Source);
-            Assert.DoesNotContain("get_Count", r.spec.Source);
+            Assert.DoesNotContain(r.spec.Source.Split('\n'), l => l.Contains("get_Count") && !l.StartsWith("[assembly:"));
+        }
+
+        [Fact]
+        public void AMemberChangesWhatItsLibrarySays()
+        {
+            // (a setter one property; a member without a contract the fields its code writes, whoever's they are; one that
+            // runs code it is handed, anything, and the rest of the library's contracts stay)
+            var r = Use(@"using System;
+using CsVerify;
+namespace Acme
+{
+    public sealed class Person { public string Name { get; set; } = """"; public int Age { get; set; } public void Birthday() { Age++; } }
+    public sealed class Tally
+    {
+        private int _n;
+        [Pure] public int Count => _n;
+        public void Add() { Spec.Requires(_n < 100); Spec.Modifies(ObjSet.Of(this)); Spec.Ensures(_n == Spec.Old(_n) + 1); _n++; }
+    }
+    public static class Util { public static void Twice(Action a) { a(); a(); } public static int None(int x) { return x; } public static void Close(IDisposable d) { d.Dispose(); } }
+}", @"using Acme;
+public static class C
+{
+    static void Made() { var p = new Person { Name = ""a"", Age = 3 }; Spec.Assert(p.Name == ""a"" && p.Age == 3); }
+    static void Set(Person p) { Spec.Requires(p.Name == ""a""); p.Age = 4; Spec.Assert(p.Name == ""a"" && p.Age == 4); }
+    static void Uncontracted(Person p) { Spec.Requires(p.Name == ""a"" && p.Age == 1); p.Birthday(); Spec.Assert(p.Name == ""a""); }
+    static void UncontractedWrong(Person p) { Spec.Requires(p.Name == ""a"" && p.Age == 1); p.Birthday(); Spec.Assert(p.Age == 1); }
+    static void Other(Person p, Person q) { Spec.Requires(p.Age == 1); q.Age = 2; Spec.Assert(p.Age == 1); }
+    static void Counted(Tally t) { Spec.Requires(t.Count < 50); var a = t.Count; t.Add(); var b = t.Count; Spec.Assert(b == a + 1); }
+    static void CountedKept(Tally t, Person p) { var a = t.Count; p.Age = 2; Util.None(3); var b = t.Count; Spec.Assert(a == b); }
+    static void Ran(Tally t, Action f) { Spec.Requires(Spec.Total(f)); var a = t.Count; Util.Twice(f); var b = t.Count; Spec.Assert(a == b); }
+    static void Closed(Tally t, IDisposable d) { var a = t.Count; Util.Close(d); var b = t.Count; Spec.Assert(a == b); }
+}");
+            Check(r, ("C.Made", ""), ("C.Set", ""), ("C.Uncontracted", ""), ("C.UncontractedWrong", "CSV1004"), ("C.Other", "CSV1004"), ("C.Counted", ""), ("C.CountedKept", ""), ("C.Ran", "CSV1004"), ("C.Closed", "CSV1004"));
+            Assert.Empty(r.spec.LeftOut);
+        }
+
+        [Fact]
+        public void ARecordsConstructor_SetsItsProperties()
+        {
+            var r = Use(@"using CsVerify;
+namespace Acme
+{
+    public sealed record Money(int Amount, string Currency);
+    public record Open(int Amount);
+    public sealed record Span(int Low, int High) { [Invariant] [Pure] private bool Ordered() => Low <= High; public int Width => High - Low; }
+    public static class Ranges { public static int Of(Span r) { Spec.Ensures<int>(x => x == r.Low && x <= r.High); return r.Low; } }
+}", @"using Acme;
+public static class C
+{
+    static void Made() { var m = new Money(5, ""EUR""); Spec.Assert(m.Amount == 5 && m.Currency == ""EUR""); }
+    static void MadeWrong() { var m = new Money(5, ""EUR""); Spec.Assert(m.Amount == 6); }
+    static void MadeOpen() { var m = new Open(5); Spec.Assert(m.Amount == 5); }
+    static void Kept(Money m, int[] a) { Spec.Requires(m.Amount == 5 && a.Length > 0); a[0] = 1; Spec.Assert(m.Amount == 5); }
+    static void Ordered() { var r = new Span(1, 2); var x = Ranges.Of(r); Spec.Assert(x == 1); }
+    static void NotOrdered() { var r = new Span(2, 1); }
+    static void Known(Span r) { var a = r.Low; var b = r.High; Spec.Assert(a <= b); }
+}");
+            Check(r, ("C.Made", ""), ("C.MadeWrong", "CSV1004"), ("C.MadeOpen", ""), ("C.Kept", ""), ("C.Ordered", ""), ("C.NotOrdered", "CSV1001"), ("C.Known", ""));
+        }
+
+        [Fact]
+        public void AnImplementation_IsHeldToTheFrameItsLibraryAssumes()
+        {
+            var r = Use(@"using CsVerify;
+namespace Acme
+{
+    public interface ISource { int Next(); int Size { get; set; } }
+    public interface IGiven<T> { T Next(); void Put(T x); }
+    public abstract class Template { protected abstract void Hook(); public void Run() { Spec.Modifies(ObjSet.Empty); Spec.Ensures(true); Hook(); } }
+}", @"using Acme;
+public sealed class Good : ISource { public int N; public int Next() { return N; } public int Size { get { return N; } set { N = value; } } }
+public sealed class Bad : ISource { public int N; public int Next() { N = 1; return N; } public int Size { get { N = 1; return N; } set { N = value; } } }
+public sealed class GoodOf : IGiven<int> { public int N; public int Next() { return N; } public void Put(int x) { } }
+public sealed class BadOf : IGiven<int> { public int N; public int Next() { return N; } public void Put(int x) { N = x; } }
+public static class C
+{
+    static void Kept(ISource s, Good g) { Spec.Requires(g.N == 1); s.Next(); Spec.Assert(g.N == 1); }
+}");
+            Check(r, ("Good.Next", ""), ("Bad.Next", "CSV1017"), ("Good.set_Size", ""), ("Bad.get_Size", "CSV1017"), ("GoodOf.Next", ""), ("GoodOf.Put", ""), ("BadOf.Put", "CSV1017"), ("C.Kept", ""));
         }
 
         [Fact]
@@ -501,7 +576,7 @@ public static class C
     static void Within<U>(Slot<U> s, U u) { Spec.Requires(s.Puts == 0); s.Put(u); Spec.Assert(s.Puts == 1 && Ghost.Of(s.Get()) == Ghost.Of(u)); }
 }");
             Check(r, ("C.Puts", ""), ("C.PutsWrong", "CSV1004"), ("C.PutsFalse", "CSV1004"), ("C.Numbers", ""), ("C.Tuples", ""), ("C.NumbersWrong", "CSV1004"), ("C.TooMany", "CSV1001"),
-                ("C.Other", ""), ("C.OtherWrong", "CSV1004"), ("C.Limits", ""), ("C.LimitsWrong", "CSV1004"), ("C.AfterReset", "CSV1004"), ("C.AfterHidden", "CSV1901"), ("C.AllAfter", "CSV1004"),
+                ("C.Other", ""), ("C.OtherWrong", "CSV1004"), ("C.Limits", ""), ("C.LimitsWrong", "CSV1004"), ("C.AfterReset", "CSV1004"), ("C.AfterHidden", "CSV1004"), ("C.AllAfter", "CSV1004"),
                 ("C.Pairs", ""), ("C.PairsWrong", "CSV1004"), ("C.Sames", ""), ("C.SamesWrong", "CSV1004"), ("C.Picks", ""), ("C.PicksWrong", "CSV1004"), ("C.Asks", "CSV1004"), ("C.Wholes", "CSV1004"),
                 ("C.Moves", ""), ("C.MovesWrong", "CSV1004"), ("C.Counts", ""), ("C.Within", ""));
         }
@@ -598,7 +673,8 @@ public static class C
             Assert.Equal(new[] { "Limited", "Sum", "ByRef" }.OrderBy(x => x), new[] { "Limited", "Sum", "ByRef" }.Where(n => r.spec.LeftOut.Any(d => d.Message.Contains(n))).OrderBy(x => x));
             Assert.Equal(3, r.spec.LeftOut.Count);
             Assert.DoesNotContain("* 7", r.spec.Source);
-            Assert.DoesNotContain("s_limit", r.spec.Source);
+            // (named only where the spec assembly says why a call of it is refused)
+            Assert.DoesNotContain("s_limit", string.Join("\n", r.spec.Source.Split('\n').Where(l => !l.StartsWith("[assembly:"))));
         }
 
         [Fact]
