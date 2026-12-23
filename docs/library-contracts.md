@@ -73,9 +73,8 @@ public static class ListContracts<T>
 
 - **Preconditions are proved** at every call (CSV1001), like any callee's.
 - **A stub of yours replaces CsVerify's.** `ArgumentException.ThrowIfNullOrEmpty(value)` is read as code that throws
-  for a bad argument: callers may pass one, and the method knows after it that `value` is not null and not empty. If
-  your guard clauses are preconditions, whose failure is the caller's bug, say so once in a stub, and every call must
-  prove it:
+  for a bad argument, and at the start of a method as [that method's precondition](semantics.md#guard-clauses). If a
+  guard should never throw anywhere, say so once in a stub, and every call of the guard itself must prove it:
 
   ```csharp
   [ContractsFor(typeof(ArgumentException))]
@@ -91,7 +90,10 @@ public static class ListContracts<T>
   ```
 
   A method with that guard then needs `Spec.Requires(value != null && value.Length > 0)` of its own, which its callers
-  prove in turn. (`Spec.Requires(value == null)` before the guard contradicts it: the guard always throws there.)
+  prove in turn: a guard whose stub has a precondition is not taken as one for the method.
+- **A stub can make a guard.** One for a static `void` method of an exception class derived from `ArgumentException`,
+  with a postcondition and no precondition, says what holds when it returns. A method that starts with it then has that
+  as its precondition.
 - **Postconditions are assumed, never proved.** A stub's contract is trusted, like `[Trusted]`. A wrong stub makes
   wrong things provable (`StubTests.StubContracts_AreTrusted_AndCounted` shows one). CsVerify's own stubs are tested
   against the real BCL instead ([below](#conformance-tests)). Every run counts the stubbed
@@ -398,10 +400,10 @@ normal build, and the analyzers, see the model functions), and the verifier comp
 | `StringBuilder` | `Size()` (its `Length`; the characters are not modeled) | constructors, `Length` (get and set), the indexer (its range), `Append` (`char`, a repeated `char`, `string`, part of a `string`, `StringBuilder`, `int`, `long`, `object`), `AppendLine`, `Insert(int, string)`, `Remove`, `Clear`, `ToString` (whole and a range): each `Append` returns the builder |
 | `TextWriter` | | `Write`, `WriteLine` (for `string`, `char`, `int`, `long`, `bool`, `object`, format strings, a `char[]` range) and `Flush`: they change nothing modeled |
 | `Stream` | | `Read(byte[], int, int)` and `ReadAsync(byte[], int, int)` (an async stub): the range is in the buffer, only the buffer changes, at most `count` bytes are read |
-| `ArgumentException` | | `ThrowIfNullOrEmpty`, `ThrowIfNullOrWhiteSpace`: the argument is not null and not empty when they return |
+| `ArgumentException` | | `ThrowIfNullOrEmpty`, `ThrowIfNullOrWhiteSpace`: the argument is not null and not empty (not white space) when they return; at the start of a method, its [precondition](semantics.md#guard-clauses) |
 | `MemoryExtensions` | spans (built in) | `IndexOf`, `LastIndexOf`, `IndexOfAny` (their ranges), `SequenceEqual` (equal lengths when true), `StartsWith` (the prefix fits): what they say of elements would depend on `T`'s `Equals` |
 | `BinaryPrimitives` | | `Read{Int16,UInt16,Int32,UInt32,Int64}{Big,Little}Endian`: the span holds the bytes |
-| `string` | its `Length` and characters (built in) | exact on characters: `IsNullOrEmpty`, `Substring`, `Concat(string, string)`, `StartsWith` and `EndsWith` (`char`, or `StringComparison.Ordinal`), `Contains`, `IndexOf(char)`, `LastIndexOf(char)`; nothing about characters: `StartsWith(string)`, `EndsWith(string)` (culture), `Trim`, `ToUpperInvariant`, `ToLowerInvariant` |
+| `string` | its `Length` and characters (built in) | exact on characters: `IsNullOrEmpty`, `IsNullOrWhiteSpace`, `Substring`, `Concat(string, string)`, `StartsWith` and `EndsWith` (`char`, or `StringComparison.Ordinal`), `Contains`, `IndexOf(char)`, `LastIndexOf(char)`; nothing about characters: `StartsWith(string)`, `EndsWith(string)` (culture), `Trim`, `ToUpperInvariant`, `ToLowerInvariant` |
 | `int` | | `Parse(string)`, `TryParse(string, out int)` |
 | `Math` | | `Clamp` and `Sign` for `int` and `long` |
 | `Random` | | `Next()`, `Next(max)`, `Next(min, max)`: in the range asked for (an argument out of range, the precondition `Next` throws for) |

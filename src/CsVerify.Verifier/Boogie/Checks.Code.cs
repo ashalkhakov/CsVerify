@@ -211,7 +211,7 @@ namespace CsVerify.Verifier.Boogie
                     {
                         var pre = Spec(r.Expr, out _).Substitute(given);
                         _facts.Clear();
-                        Assert(pre, At("CSV1001", st.At, $"'{st.At}' might throw: its precondition '{r.At}' might not hold"));
+                        Assert(pre, At("CSV1001", st.At, $"'{st.At}' might throw: its precondition {(r.Guard == null ? $"'{r.At}'" : $"({r.Guard})")} might not hold"));
                     }
                     _p.AddStub(st.Callee);
                     return StubApp(st, receiver, args);

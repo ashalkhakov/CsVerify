@@ -343,7 +343,7 @@ namespace CsVerify.Verifier.Boogie
         }
 
         /// <summary>char's ASCII tests, static and exact.</summary>
-        private static bool AsciiTest(IMethodSymbol m) =>
+        internal static bool AsciiTest(IMethodSymbol m) =>
             m.IsStatic && m.ContainingType?.SpecialType == SpecialType.System_Char && m.Parameters.Length == 1 && m.Parameters[0].Type.SpecialType == SpecialType.System_Char &&
             m.Name is "IsAsciiDigit" or "IsAsciiLetterUpper" or "IsAsciiLetterLower" or "IsAsciiLetter" or "IsAsciiLetterOrDigit" or "IsAsciiHexDigit" or "IsAscii";
 

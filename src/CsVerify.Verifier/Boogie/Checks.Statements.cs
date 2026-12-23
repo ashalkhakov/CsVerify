@@ -653,6 +653,7 @@ namespace CsVerify.Verifier.Boogie
                     Exhale(r.Expr, given, n.At, null);
                 }
             }
+            OwnGuardPasses(n.Passes);
             var check = n.Ctor == null ? null : At("CSV1001", n.At, $"'{n.At}'");
             Emit(MNewObj.Of(n, args, check));
             if (sig != null)

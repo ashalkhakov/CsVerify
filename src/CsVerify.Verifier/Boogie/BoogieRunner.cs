@@ -64,7 +64,10 @@ namespace CsVerify.Verifier.Boogie
             var withIt = program.AppliedIn.Where(kv => kv.Value.Any(undecided.Contains) && !undecided.Contains(kv.Key))
                 .Select(kv => (kv.Key, new VerificationDiagnostic("CSV1900", false, "Boogie couldn't decide the method it is applied in, where it is checked",
                     program.Lines.Values.FirstOrDefault(c => c.Method == kv.Key)?.Span ?? default))).ToList();
-            return failures.Select(f => (Attributed.TryGetValue(f.diagnostic, out var of) ? of : f.method, f.diagnostic)).Concat(withIt).ToList();
+            // (written preconditions that a guard can't pass: no call of the method returns)
+            var never = program.Contradicted.Keys.Select(p => program.Contradictions[p]).Select(c => (c.method,
+                new VerificationDiagnostic("CSV1001", true, $"the guard '{c.at}' always throws: the written preconditions say what it throws for (boogie)", c.at.GetLocation().GetLineSpan())));
+            return failures.Select(f => (Attributed.TryGetValue(f.diagnostic, out var of) ? of : f.method, f.diagnostic)).Concat(withIt).Concat(never).ToList();
         }
 
         /// <summary>The method a failed check is of, where it isn't the method whose procedure it failed in (a lambda inlined in its caller's).</summary>
@@ -436,6 +439,10 @@ namespace CsVerify.Verifier.Boogie
             }
             foreach (var (impl, line, vc, _) in outcomes.Outcomes)
             {
+                if (vc == VcOutcome.Correct && program.Contradictions.ContainsKey(impl))
+                {
+                    program.Contradicted[impl] = true;
+                }
                 if (vc == VcOutcome.Correct || reported.Contains(impl) || !program.Lines.TryGetValue(line, out var head) || head.Id != BoogieTranslator.Undecided || head.Method == null)
                 {
                     continue;

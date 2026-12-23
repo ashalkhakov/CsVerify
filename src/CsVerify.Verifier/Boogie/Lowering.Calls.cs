@@ -1633,59 +1633,8 @@ namespace CsVerify.Verifier.Boogie
                 Emit(KCheck.Of(c, "CSV1004", call.Syntax, $"'{call.TargetMethod.ContainingType.Name}.Assert({cond.Syntax})' might not hold"));
                 return null;
             }
-            // (a guard clause, ArgumentOutOfRangeException.ThrowIfNegative(i) and the rest: it may throw, and when it returns, what it checked holds)
-            if (call.TargetMethod.ContainingType?.ToDisplayString() == "System.ArgumentOutOfRangeException" && call.TargetMethod.IsStatic &&
-                call.TargetMethod.TypeArguments.Length == 1 && IsIntegral(call.TargetMethod.TypeArguments[0]) && GuardRelation(call.TargetMethod) is string rel)
+            if (LibraryGuard(call))
             {
-                var gm = call.TargetMethod;
-                var ordered = call.Arguments.OrderBy(a => a.Parameter.Ordinal).ToList();
-                bool other = gm.Parameters.Length > 1 && SymbolEqualityComparer.Default.Equals(gm.Parameters[1].Type, gm.TypeArguments[0]);
-                if (rel != "0" && !other)
-                {
-                    goto notGuard;
-                }
-                var v = Expr(ordered[0].Value);
-                var o = other ? Expr(ordered[1].Value) : null;
-                foreach (var a in ordered.Skip(other ? 2 : 1).Where(a => a.ArgumentKind == ArgumentKind.Explicit && InSubset(a.Value.Type)))
-                {
-                    Evaluate(a.Value);
-                }
-                if (_cfgBlock != null && ThrowTarget(_cfgBlock.EnclosingRegion) is string gt)
-                {
-                    Emit(new KFork
-                    {
-                        Overflow = KLit.False,
-                        Target = gt,
-                        Exception = null,
-                    });
-                }
-                KExpr fact = gm.Name switch
-                {
-                    "ThrowIfNegative" => Ge(v, KLit.Zero),
-                    "ThrowIfNegativeOrZero" => Gt(v, KLit.Zero),
-                    "ThrowIfZero" => Ne(v, KLit.Zero),
-                    _ => new KOp(rel, v, o),
-                };
-                Emit(KAssume.Of(fact));
-                return null;
-            }
-            notGuard:
-            // (ArgumentNullException.ThrowIfNull(x): it may throw, and when it returns x isn't null; it changes nothing and
-            // runs nothing of x's, #129)
-            if (call.TargetMethod.ContainingType?.ToDisplayString() == "System.ArgumentNullException" && call.TargetMethod.IsStatic && call.TargetMethod.Name == "ThrowIfNull" &&
-                call.Arguments.OrderBy(a => a.Parameter.Ordinal).FirstOrDefault()?.Value is IOperation nullArg && Unconverted(nullArg).Type is { IsReferenceType: true } && InSubset(Unconverted(nullArg).Type))
-            {
-                var nv = Expr(Unconverted(nullArg));
-                if (_cfgBlock != null && ThrowTarget(_cfgBlock.EnclosingRegion) is string nt)
-                {
-                    Emit(new KFork
-                    {
-                        Overflow = KLit.False,
-                        Target = nt,
-                        Exception = null,
-                    });
-                }
-                Emit(KAssume.Of(NotNull(nv)));
                 return null;
             }
             if (!_isProcedure(callee) && IsStub(callee))
@@ -2104,6 +2053,8 @@ namespace CsVerify.Verifier.Boogie
                 ReceiverIsThis = onThis,
                 ReceiverAt = call.Instance?.Syntax,
                 ThrowsTo = _phase == 1 ? null : throwsTo,
+                Unguarded = ExpectsGuards(callee),
+                Passes = OwnGuard(call.Syntax),
                 Phase = _phase,
                 Args = args,
                 ArgsAt = argsAt,

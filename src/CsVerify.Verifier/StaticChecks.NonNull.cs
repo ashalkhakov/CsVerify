@@ -81,6 +81,7 @@ namespace CsVerify.Verifier
                 case InterpolatedStringExpressionSyntax _:
                     return true;
                 case LiteralExpressionSyntax l: return l.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.StringLiteralExpression);
+                case ThrowExpressionSyntax _: return true; // (it gives no value)
                 case ParenthesizedExpressionSyntax paren: return StartsNotNull(paren.Expression, model);
                 case BinaryExpressionSyntax either when either.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.CoalesceExpression): return StartsNotNull(either.Right, model);
                 case ConditionalExpressionSyntax either: return StartsNotNull(either.WhenTrue, model) && StartsNotNull(either.WhenFalse, model);

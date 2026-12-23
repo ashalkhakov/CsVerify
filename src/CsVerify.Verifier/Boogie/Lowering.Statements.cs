@@ -923,6 +923,7 @@ namespace CsVerify.Verifier.Boogie
                 Args = args,
                 ArgsAt = ordered.Select(a => a.Value.Syntax).ToArray(),
                 At = chain.Syntax,
+                Passes = OwnGuard(chain.Syntax),
             });
             return;
         }

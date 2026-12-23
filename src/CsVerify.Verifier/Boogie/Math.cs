@@ -489,6 +489,7 @@ namespace CsVerify.Verifier.Boogie
         public Check Check;
         public HashSet<ISymbol> Given;
         public string ThrowsTo;
+        public bool Unguarded;
 
         /// <summary>A kernel allocation at level 2: its constructor's arguments these, its precondition's check this.</summary>
         public static MNewObj Of(KNewObj n, MExpr[] args, Check check) => new MNewObj
@@ -502,6 +503,7 @@ namespace CsVerify.Verifier.Boogie
             At = n.At,
             Check = check,
             ThrowsTo = n.ThrowsTo,
+            Unguarded = n.Unguarded,
         };
     }
 
@@ -590,6 +592,8 @@ namespace CsVerify.Verifier.Boogie
         public Check Check;
         /// <summary>Where an exception it throws goes, where exceptions are seen (a try's handlers, or the method's exit).</summary>
         public string ThrowsTo;
+        /// <summary>A call of the procedure's twin without its guards' preconditions (KCall.Unguarded).</summary>
+        public bool Unguarded;
         /// <summary>2: a task's or thread's join, of the procedure's twin whose preconditions its start checked.</summary>
         public int Phase;
 
@@ -607,6 +611,7 @@ namespace CsVerify.Verifier.Boogie
             ArgsAt = c.ArgsAt,
             RefOuts = c.RefOuts,
             Check = check,
+            Unguarded = c.Unguarded,
         };
 
         /// <summary>
@@ -646,6 +651,7 @@ namespace CsVerify.Verifier.Boogie
             Args = n.Args,
             At = n.At,
             Check = n.Check,
+            Unguarded = n.Unguarded,
         };
     }
 
@@ -1011,6 +1017,8 @@ namespace CsVerify.Verifier.Boogie
     {
         public MExpr Expr;
         public SyntaxNode At;
+        /// <summary>For a requires: that it is a guard's (KSpec.Guard).</summary>
+        public bool Guard;
         /// <summary>For a requires: what a failure of it at a call is about.</summary>
         public Check Check;
         /// <summary>

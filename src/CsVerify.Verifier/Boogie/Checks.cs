@@ -424,7 +424,8 @@ namespace CsVerify.Verifier.Boogie
                 return;
             }
             var before = new List<MExpr>();
-            foreach (var r in contract.Requires)
+            // (a guard's clause is code, which is checked where it is)
+            foreach (var r in contract.Requires.Where(r => r.Source.Guard == null))
             {
                 foreach (var f in r.Facts)
                 {
@@ -510,7 +511,8 @@ namespace CsVerify.Verifier.Boogie
             {
                 Expr = r.Math,
                 At = r.Source.At,
-                Check = At(BoogieTranslator.Aux, r.Source.At, $"precondition '{r.Source.At}' of {(m.MethodKind == MethodKind.AnonymousFunction ? "the lambda" : $"'{m.Name}'")}", "CSV1001"),
+                Guard = r.Source.Guard != null,
+                Check = At(BoogieTranslator.Aux, r.Source.At, r.Source.Precondition(m.MethodKind == MethodKind.AnonymousFunction ? "the lambda" : $"'{m.Name}'"), "CSV1001"),
             }).ToList();
             // (a postcondition that holds is well-defined, which each return checks, with those before it holding
             // (CSV1012): promised with it, so that a caller's specification may read what it does)
