@@ -513,6 +513,19 @@ namespace CsVerify.Verifier.Boogie
 
         private static string MapParams => string.Join(", ", ElementTypes.Select(t => $"h{ElementMap(t)}: [Ref][int]{ElementValue(t)}"));
 
+        /// <summary>The prelude with every section of it, whatever a program would apply: what PreludeModel.bpl is a model of.</summary>
+        internal static string WholePrelude()
+        {
+            var printer = new BoogiePrinter();
+            printer.Prelude();
+            var lines = printer._lines.ToArray();
+            foreach (var (line, _, text) in printer._optional)
+            {
+                lines[line - 1] = text;
+            }
+            return string.Join("\n", lines);
+        }
+
         private static readonly string[] FloatBoxes = { "float24e8", "float53e11" };
 
         /// <summary>What every program has: C#'s division, fuel, and the heap of arrays (Dafny's encoding).</summary>
@@ -901,7 +914,7 @@ namespace CsVerify.Verifier.Boogie
             Optional(new[] { "$keyed", "$eqk" }, "function $key(s: Ref): bool;");
             Optional(new[] { "$keyed", "$eqk" }, "function $keyed(s: Ref): Ref;");
             Optional("$keyed", "axiom (forall s: Ref :: { $keyed(s) } $keyed(s) == s && $key(s));");
-            Optional("$keyed", "axiom (forall a: Ref, b: Ref :: { $key(a), $key(b) } a != null && b != null && a != b && slen(a) == slen(b) ==> 0 <= sdiff(a, b) && sdiff(a, b) < slen(a) && sat(a, sdiff(a, b)) != sat(b, sdiff(a, b)));");
+            Optional("$keyed", "axiom (forall a: Ref, b: Ref :: { $key(a), $key(b) } $key(a) && $key(b) && a != null && b != null && a != b && slen(a) == slen(b) ==> 0 <= sdiff(a, b) && sdiff(a, b) < slen(a) && sat(a, sdiff(a, b)) != sat(b, sdiff(a, b)));");
             Line("// what is read from memory is in its type's range");
             Line("function $InRange(" + string.Join(", ", IntegerMaps.Select(t => $"{Param(t)}: [Ref][int]int")) + "): bool { " +
                  string.Join(" && ", IntegerMaps.Select(t =>
