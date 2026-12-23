@@ -110,6 +110,18 @@ Methods are verified for partial correctness: any call may throw anything, and a
 - **Cost.** An exceptional path is explored only where something sees it: inside a try, or in a method with `EnsuresOnThrow`. Elsewhere a throw ends the path, as before.
 - **Not modeled.** Exceptions from property accessors with code, and from operations the verifier proves cannot fail (null dereference, array bounds, division by zero), are not raised. Catching a generic exception type is not supported (CSV1901). Neither are stack overflow and out-of-memory.
 
+When a call throws, what it had written by then to its `ref` and `out` arguments stays written. Its `Spec.EnsuresOnThrow` may
+say what that is; else the variables' values are unknown in the handler.
+
+### Filters
+
+A filter (`catch (E e) when (cond)`) runs before the `finally` blocks between the throw and its handler, as in .NET, so it
+sees the state of the throw. The `finally` blocks then run, and the handler sees what they did.
+
+The same goes for the cleanup of a method that was called: its `finally`, `using` and `lock`. What such a filter reads of
+the state that method may write is unknown. A filter that calls code relying on that state, or that changes state the
+method uses, is reported (CSV1041). A filter that only looks at the exception, or writes a log of its own, is fine.
+
 ### Guard clauses
 
 A method that starts by throwing an `ArgumentException` for some arguments has the precondition that it isn't given
@@ -461,6 +473,7 @@ C#'s nullable reference types are only warnings, and deliberately unsound ones: 
 - **A non-nullable parameter** (`int[] a` in an enabled nullable context) is a precondition: the method assumes it, and each caller proves its argument (CSV1014). `int[]? a` promises nothing, so the method must check before use.
 - **A non-nullable return type**, `out` or `ref` parameter is a postcondition: proved at each return (CSV1014), assumed by callers.
 - **`!` proves nothing.** It has no run-time effect, so the verifier ignores it: `Len(null!)` is reported.
+- **Static members** of non-nullable type are not null once their type is initialized: initializers run in the order they are written, then the static constructor. A member read before that, directly or by a method an initializer calls, is reported (CSV1039); write the one that is needed first. One never set is reported too (CSV1014).
 - **Array elements are maybe-null**, whatever the element type says. Say otherwise with a precondition, `Spec.Requires(Spec.Forall(0, a.Length, i => a[i] != null))`.
 - **Oblivious types** (code with nullable disabled) promise nothing, so they are maybe-null too. Only an enabled nullable context lets the verifier know anything is not null. The MSBuild target passes the project's `<Nullable>`, and the command line takes `--nullable` (default `enable`). An oblivious parameter of a method that implements or overrides one whose parameter is non-nullable (an interface in a `#nullable enable` region) is not null as that one's is: its inherited contract says so, and its callers give one.
 - **A type parameter's `Equals`, `GetHashCode` and `CompareTo`** are trusted to keep to their laws: `Equals` an equivalence, equal values hashing the same, `CompareTo` a total order. A type argument whose own members break them (an `Equals` that isn't symmetric) makes generic code's proofs wrong for it. A `T` constrained `notnull`, `IEquatable<T>` or `IComparable<T>` is taken not null.

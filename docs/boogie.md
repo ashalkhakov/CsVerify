@@ -1169,7 +1169,8 @@ names its own parameter (`where T : IKey<T>`), or a class that instantiates an i
 elements in one map, `$E.Object: [Ref][int]Ref`, beside the scalars' maps; a new one's elements are null. An element
 read in code is allocated where it isn't null, as a field's value is, and of its class's invariant. An element may be
 null whatever its type says (C# lets `new string[n]` hold nulls): a precondition rules nulls
-out. Array covariance isn't checked (a `Square[]` passed as a `Shape[]` and given a `Rectangle`). A null pattern of a reference (`x is null`, `is not null`, `is { } y`, `is C y` of its own class) is
+out. An array of static type `Shape[]` was made as one: a `Square[]` converted to it may only be read
+(CSV0040, `ArrayVarianceAnalyzer`), so a store needs no check of its own. A null pattern of a reference (`x is null`, `is not null`, `is { } y`, `is C y` of its own class) is
 a null test.
 
 A `[Pure]` member whose every override is `[Pure]` writes nothing when called, whichever override runs.
@@ -1467,7 +1468,11 @@ exception type, where classes have dynamic types too: see "Dynamic types").
 
 - An exception filter (`catch (E e) when (cond)`): the handler's type is tested, then its filter runs; false, the
   exception goes on to the next handler (or outward) as if the type hadn't matched. An exception thrown inside a filter
-  makes it false, as in .NET.
+  makes it false, as in .NET. The search for a handler comes before the `finally` blocks on the way to it, as the CLR's
+  first pass does: where a filter may run beyond a `finally`, each raise's way out carries which are still to run
+  (`Search`, `Dispatch`), and they run once a handler takes the exception (`Unwind`). A `finally` that awaits is run where
+  it is come to: the compiler makes it a catch and a new throw. A call's own cleanup hasn't run either: a filter that
+  reads what the call may write is of either value, and one that relies on it, or changes it, is reported (CSV1041).
 
 - A program's exception class is a class: its fields are on the heap, `new E(...)` runs its constructor (a library
   base's constructor, `base(message)`, keeps nothing), and it has `dtype` and `sub` like any class, so `catch`, `is`,
@@ -2047,6 +2052,13 @@ setter of its own, assigned a value that branches (`P = x ?? throw ...`), has it
 
 **Static auto-properties** are the static fields they are kept in: one without a setter a static readonly field (a
 value of the run's that never changes, not known which), one with a setter a static field.
+
+**A type's initialization** is a unit of its own (`C..cctor`): its static initializers in order, then its static
+constructor. All other code takes a static member for set: not null where its type says so, a readonly one of one
+value. So before each step of that unit, every static member of the type that the step may read, itself or by what it
+calls, must be set (`$set$F`, CSV1039; `StaticInitialization.ReadBy`), and at its end each one not nullable is
+(CSV1014). What the initialization changes outside its type happens where the type is used: a call of `C..cctor` before a
+static member or a constructor is, unless it changes nothing (`Starts`), and `FieldEffects` counts it among the user's.
 
 **A library's own operator of values** that the kernel has no model of (`TimeSpan * double`, `TimeSpan / TimeSpan`)
 reaches none of the program's objects: its operands are evaluated, it changes nothing, what it gives is a value not
