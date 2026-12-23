@@ -35,6 +35,43 @@ public static class Laws
 }";
 
         [Fact]
+        public void AMemberOfATypeParameter_StartsAsTheDefaultOfItsType()
+        {
+            // (of a class whose constructor nobody wrote, made with a type for the parameter: its own, or its base's. A
+            // null its type says it never is isn't said of it: nothing follows from the two together)
+            var r = Harness.Verify(@"
+public abstract class Keyed<T> { public T Id { get; set; } = default!; }
+public abstract class Bare<T> { public T? Id { get; set; } }
+public sealed class Number : Keyed<long> { public string Name { get; set; } = """"; }
+public sealed class Flag : Bare<bool> { }
+public sealed class Text : Keyed<string> { }
+public sealed class Maybe : Keyed<string?> { }
+public class Middle<U> : Keyed<U> { }
+public sealed class Deep : Middle<int> { }
+public class Own<T> { public T Value { get; set; } = default!; }
+public static class C
+{
+    public static void OfABase() { var x = new Number { Name = ""a"" }; Spec.Assert(x.Id == 0); }
+    public static void NotSet() { var x = new Flag(); Spec.Assert(!x.Id); }
+    public static void Null() { var x = new Maybe(); Spec.Assert(x.Id == null); }
+    public static void ThroughAnother() { var x = new Deep(); Spec.Assert(x.Id == 0); }
+    public static void OfItsOwn() { var x = new Own<int>(); Spec.Assert(x.Value == 0); }
+    public static void Set() { var x = new Number { Id = 3 }; Spec.Assert(x.Id == 3); }
+    public static void Wrong() { var x = new Number(); Spec.Assert(x.Id == 1); }
+    public static void NotFalse() { var x = new Text(); var id = x.Id; Spec.Assert(false); }
+    public static void Unknown<V>() { var x = new Own<V>(); var y = x.Value; Spec.Assert(false); }
+}");
+            foreach (var ok in new[] { "OfABase", "NotSet", "Null", "ThroughAnother", "OfItsOwn", "Set" })
+            {
+                Assert.True(r.Errors(ok).Length == 0, ok + ": " + r.Explain(ok));
+            }
+            foreach (var wrong in new[] { "Wrong", "NotFalse", "Unknown" })
+            {
+                Assert.Equal(new[] { "CSV1004" }, r.Errors(wrong));
+            }
+        }
+
+        [Fact]
         public void ATypeParametersEqualityAndOrder_KeepToTheirLaws()
         {
             var r = Harness.Verify(Laws);

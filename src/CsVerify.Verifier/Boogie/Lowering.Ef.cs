@@ -2172,7 +2172,7 @@ namespace CsVerify.Verifier.Boogie
         }
 
         /// <summary>A column of a row: the entity's property, as a field.</summary>
-        private KExpr Column(IPropertySymbol p, KExpr row) =>
+        private KExpr Column(IPropertySymbol p, KExpr row) => Held(p,
             new KField
             {
                 Field = p.OriginalDefinition,
@@ -2180,6 +2180,30 @@ namespace CsVerify.Verifier.Boogie
                 OnThis = false,
                 At = _decl,
                 InstanceAt = _decl,
-            };
+            });
+
+        /// <summary>A column of a row, as mathematics: its map's value, where a map or a quantifier holds it.</summary>
+        private static KExpr ColumnOf(IPropertySymbol p, KExpr row) => Held(p, Sel(FieldMap(p.OriginalDefinition), row));
+
+        /// <summary>What a column's field holds, as the entity has it: a generic base's (Keyed&lt;TKey&gt;.Id) holds a box.</summary>
+        private static KExpr Held(IPropertySymbol p, KExpr stored) => Unbox(stored, FieldType(p), p.Type);
+
+        /// <summary>A value of a column, as its field holds it.</summary>
+        private static KExpr ToHold(IPropertySymbol p, KExpr value) => Box(value, FieldType(p), p.Type);
+
+        /// <summary>
+        /// Is y an entity that has the column with this type? Any object where the field is of one type; a generic base's
+        /// field is every instantiation's, and what is written of one leaves the others'. (Any object too where no entity
+        /// is found to have it: then nothing is known of whose it is.)
+        /// </summary>
+        private static KExpr HasColumn(IPropertySymbol p, KExpr y)
+        {
+            if (SymbolEqualityComparer.Default.Equals(FieldType(p), p.Type))
+            {
+                return KLit.True;
+            }
+            var having = KernelTypes.Ef.Entities.Where(e => EfModel.PropertiesOf(e.Type).Contains(p, SymbolEqualityComparer.Default)).ToList();
+            return having.Count == 0 ? KLit.True : OrAny(having.Select(e => Isa(y, e)));
+        }
     }
 }

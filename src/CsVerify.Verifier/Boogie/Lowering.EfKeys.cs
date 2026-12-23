@@ -219,7 +219,7 @@ namespace CsVerify.Verifier.Boogie
                 }
                 return any;
             }
-            foreach (var key in KernelTypes.Ef.ForeignKeyLinks().Where(l => IsField(l.Column)).GroupBy(l => l.Column.OriginalDefinition, SymbolEqualityComparer.Default).OrderBy(g => g.Key.ToDisplayString(), System.StringComparer.Ordinal))
+            foreach (var key in KernelTypes.Ef.ForeignKeyLinks().Where(l => IsField(l.Column)).GroupBy(l => l.Column, SymbolEqualityComparer.Default).OrderBy(g => g.Key.ToDisplayString(), System.StringComparer.Ordinal))
             {
                 var column = (IPropertySymbol)key.Key;
                 bool nullable = !column.Type.IsValueType || IsNullableValue(column.Type);
@@ -227,9 +227,10 @@ namespace CsVerify.Verifier.Boogie
                 {
                     continue;
                 }
-                _p.AddField(column);
+                _p.AddField(column.OriginalDefinition);
                 var other = new KVar(ValueMap(column.Type));
-                var map = FieldMap(column);
+                var map = FieldMap(column.OriginalDefinition);
+                var value = ColumnOf(column, y);
                 KExpr may = KLit.False;
                 foreach (var link in key)
                 {
@@ -241,8 +242,8 @@ namespace CsVerify.Verifier.Boogie
                             _p.AddField(link.ToPrincipal.OriginalDefinition);
                             _p.AddField(link.Principal.Key[0].OriginalDefinition);
                             var held = Sel(FieldMap(link.ToPrincipal.OriginalDefinition), y);
-                            var id = Sel(FieldMap(link.Principal.Key[0].OriginalDefinition), held);
-                            var has = IsNullableValue(column.Type) ? AndAlso(NotNull(Sel(map, y)), Eq(NullableValue(Sel(map, y), column.Type), id)) : Eq(Sel(map, y), id);
+                            var id = ColumnOf(link.Principal.Key[0], held);
+                            var has = IsNullableValue(column.Type) ? AndAlso(NotNull(value), Eq(NullableValue(value, column.Type), id)) : Eq(value, id);
                             // (it isn't the key it has: it becomes that; or a temporary value, of one still to be generated)
                             may = OrElse(may, AndAlso(Ne(held, Null), OrElse(Not(has), NotSet(link.Principal.Key[0], id))));
                         }
@@ -266,7 +267,7 @@ namespace CsVerify.Verifier.Boogie
                     continue;
                 }
                 var those = AndAlso(AndAlso(c == null ? KLit.True : Ne(State(c, y), I(EfDetached)), detected?.Invoke(y) ?? KLit.True), may);
-                Emit(KRow.Of(map, null, MapLambda("y$", "Ref", Ite(those, Sel(other, y), Sel(map, y)))));
+                Emit(KRow.Of(map, null, MapLambda("y$", "Ref", Ite(AndAlso(HasColumn(column, y), those), ToHold(column, Sel(other, y)), Sel(map, y)))));
             }
         }
     }

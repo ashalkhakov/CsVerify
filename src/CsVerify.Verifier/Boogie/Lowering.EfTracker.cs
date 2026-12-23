@@ -597,7 +597,7 @@ namespace CsVerify.Verifier.Boogie
                     var given = ofKey ? AndAlso(Eq(State(c, y), I(Added)), Ne(was, I(Added))) : AndAlso(Eq(was, I(EfDetached)), Ne(State(c, y), I(EfDetached)));
                     var value = new KVar(ValueMap(p.Type));
                     GeneratedGuids(p, value, at);
-                    Emit(KRow.Of(map, null, MapLambda("y$", "Ref", Ite(AndAlso(given, NotSet(p, Sel(map, y))), Sel(value, y), Sel(map, y)))));
+                    Emit(KRow.Of(map, null, MapLambda("y$", "Ref", Ite(AndAlso(AndAlso(HasColumn(p, y), given), NotSet(p, ColumnOf(p, y))), ToHold(p, Sel(value, y)), Sel(map, y)))));
                 }
             }
         }
@@ -645,7 +645,7 @@ namespace CsVerify.Verifier.Boogie
             foreach (var p in GuidColumns(e))
             {
                 _p.AddField(p.OriginalDefinition);
-                Emit(KAssume.Of(OrElse(Eq(o, KLit.Null), AndAll(GuidsThere(Sel(FieldMap(p.OriginalDefinition), o), p.Type))), Why.Library));
+                Emit(KAssume.Of(OrElse(Eq(o, KLit.Null), AndAll(GuidsThere(ColumnOf(p, o), p.Type))), Why.Library));
             }
         }
 
@@ -838,7 +838,7 @@ namespace CsVerify.Verifier.Boogie
                     {
                         Field = p.OriginalDefinition,
                         Instance = eo,
-                        Value = v,
+                        Value = ToHold(p, v),
                         At = at,
                         InstanceAt = at,
                     });
@@ -1468,7 +1468,7 @@ namespace CsVerify.Verifier.Boogie
             foreach (var p in KernelTypes.Ef.Entities.SelectMany(e => e.RowVersions).Where(IsField).Select(p => p.OriginalDefinition).Distinct<IPropertySymbol>(SymbolEqualityComparer.Default))
             {
                 _p.AddField(p);
-                var fresh = new KVar(ValueMap(p.Type));
+                var fresh = new KVar(ValueMap(FieldType(p)));
                 Emit(KRow.Of(
                     FieldMap(p),
                     null,
@@ -1476,14 +1476,14 @@ namespace CsVerify.Verifier.Boogie
             }
             // the database gives the generated keys of what it inserts their values: none the type's default, which
             // EF takes for a key not set
-            foreach (var p in KernelTypes.Ef.Entities.SelectMany(GeneratedProperties).GroupBy(p => p.OriginalDefinition, SymbolEqualityComparer.Default).Select(g => g.First()))
+            foreach (var p in KernelTypes.Ef.Entities.SelectMany(GeneratedProperties).GroupBy(p => p, SymbolEqualityComparer.Default).Select(g => g.First()))
             {
                 var map = FieldMap(p.OriginalDefinition);
                 _p.AddField(p.OriginalDefinition);
                 var value = new KVar(ValueMap(p.Type));
                 Emit(KSpecStmt.AssumedFree(KQuant.ForAll("y$", "Ref", Not(NotSet(p, Sel(value, y)))), at, argumentAt: at));
                 GeneratedGuids(p, value, at);
-                Emit(KRow.Of(map, null, MapLambda("y$", "Ref", Ite(AndAlso(Eq(State(c, y), I(Added)), NotSet(p, Sel(map, y))), Sel(value, y), Sel(map, y)))));
+                Emit(KRow.Of(map, null, MapLambda("y$", "Ref", Ite(AndAlso(AndAlso(HasColumn(p, y), Eq(State(c, y), I(Added))), NotSet(p, ColumnOf(p, y))), ToHold(p, Sel(value, y)), Sel(map, y)))));
             }
             LinksDetected(c, at);
             SetLocal(_savedAlone, c, OrElse(Sel(_savedAlone, c), Not(InTx(c))));
@@ -1537,7 +1537,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 _p.AddField(p.OriginalDefinition);
             }
-            var match = AndAll(e.Key.Select((p, j) => IsString(p.Type) ? new KOp("streq", Sel(FieldMap(p.OriginalDefinition), rv), ks[j]) : (KExpr)Eq(Sel(FieldMap(p.OriginalDefinition), rv), ks[j])));
+            var match = AndAll(e.Key.Select((p, j) => IsString(p.Type) ? new KOp("streq", ColumnOf(p, rv), ks[j]) : (KExpr)Eq(ColumnOf(p, rv), ks[j])));
             Emit(KAssume.Of(OrElse(Eq(rv, Null), AndAlso(Isa(rv, e), match)), Why.Library));
             EntityThere(rv, e);
             // (the tracked one as the program left it, or the row the database gave)
@@ -1923,7 +1923,7 @@ namespace CsVerify.Verifier.Boogie
                 Emit(KAssign.Of(
                     map,
                     Store(map, c, MapLambda("y$", "Ref",
-            Ite(isRow, Sel(FieldMap(e.Tokens[j].OriginalDefinition), y), Sel(map, c, y))))));
+            Ite(isRow, ColumnOf(e.Tokens[j], y), Sel(map, c, y))))));
             }
         }
 

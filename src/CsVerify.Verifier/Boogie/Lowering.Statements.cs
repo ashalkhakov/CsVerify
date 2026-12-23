@@ -956,7 +956,8 @@ namespace CsVerify.Verifier.Boogie
 
         private void ImplicitConstructorOf(KExpr target, INamedTypeSymbol type, SyntaxNode at, bool made)
         {
-            for (var t = type.OriginalDefinition; ;)
+            // (the class as the object has it, Keyed<long>, and its definition, whose fields and code they are)
+            for (var (own, t) = (type, type.OriginalDefinition); ;)
             {
                 var initialized = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
                 foreach (var (member, init) in FieldEffects.Initializers(t))
@@ -966,7 +967,15 @@ namespace CsVerify.Verifier.Boogie
                         continue;
                     }
                     initialized.Add(member);
-                    Store(member, InitializerValue(member, init));
+                    Store(member, IsDefault(init) && DefaultHeld(own, member) is KExpr none
+                        ? none : InitializerValue(member, init));
+                }
+                foreach (var member in t.GetMembers().Where(x => made && !x.IsStatic && IsField(x) && !initialized.Contains(x)))
+                {
+                    if (DefaultHeld(own, member) is KExpr none)
+                    {
+                        Store(member, none);
+                    }
                 }
                 foreach (var member in t.GetMembers().Where(x => made && !x.IsStatic && IsField(x) && !initialized.Contains(x) && !IsLockObject(x) && IsNullable(FieldType(x)) && NotNullable(FieldType(x))))
                 {
@@ -979,7 +988,7 @@ namespace CsVerify.Verifier.Boogie
                 }
                 if (next.IsImplicitlyDeclared)
                 {
-                    t = next.ContainingType;
+                    (own, t) = (own.BaseType, next.ContainingType);
                     continue;
                 }
                 CallBase(target, next, at);
@@ -1000,6 +1009,35 @@ namespace CsVerify.Verifier.Boogie
                     InstanceAt = at,
                 });
             }
+        }
+
+        /// <summary>
+        /// What a member of a type parameter's type holds where nothing set it, of an object whose class has a type for
+        /// the parameter: that type's default. Null (nothing known) where the member's type is no parameter, or the class
+        /// has none for it; and where the default is the null its type says it never is.
+        /// </summary>
+        private static KExpr DefaultHeld(INamedTypeSymbol own, ISymbol member)
+        {
+            var held = FieldType(member);
+            var actual = own.GetMembers(member.Name).FirstOrDefault(x => x.Kind == member.Kind) switch
+            {
+                IFieldSymbol f => f.Type,
+                IPropertySymbol p => p.Type,
+                _ => null,
+            };
+            return !IsTypeParameter(held) || actual == null || IsGenericParameter(actual) || !InSubset(actual) || IsNullable(actual) && NotNullable(actual) ? null
+                : Box(Default(actual), held, actual);
+        }
+
+        /// <summary>Is an initializer's value its type's default (default, default!, default(T))?</summary>
+        private static bool IsDefault(EqualsValueClauseSyntax init)
+        {
+            var value = init.Value;
+            while (value is PostfixUnaryExpressionSyntax { RawKind: (int)Microsoft.CodeAnalysis.CSharp.SyntaxKind.SuppressNullableWarningExpression } sure)
+            {
+                value = sure.Operand;
+            }
+            return value is DefaultExpressionSyntax || value.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.DefaultLiteralExpression);
         }
 
         private KExpr Unknown(ITypeSymbol type)
