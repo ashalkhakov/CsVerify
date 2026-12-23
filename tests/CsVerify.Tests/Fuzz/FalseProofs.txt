@@ -2662,3 +2662,33 @@ public abstract class T { public int X { get; init; } = 1; [Invariant][Pure] pro
 T t = new D { X = -1 }; bool b = t.X > 0;
 ---
 b
+=== a lemma of a value past its parameter's range
+[Lemma, Conditional("CSVERIFY_SPEC")] static void B(int k) { Spec.Ensures(k <= int.MaxValue); } [Lemma, Conditional("CSVERIFY_SPEC")] static void M(int n) { Spec.Ensures(n < int.MaxValue); B(n + 1); }
+---
+int n = int.MaxValue; M(n);
+---
+n < int.MaxValue
+=== a lemma of a tuple past its parts' range
+[Lemma, Conditional("CSVERIFY_SPEC")] static void B((int a, int b) k) { Spec.Ensures(k.a <= int.MaxValue); } [Lemma, Conditional("CSVERIFY_SPEC")] static void M(int n) { Spec.Ensures(n < int.MaxValue); B((n + 1, 0)); }
+---
+int n = int.MaxValue; M(n);
+---
+n < int.MaxValue
+=== a lemma of an unsigned value below zero
+[Lemma, Conditional("CSVERIFY_SPEC")] static void B(uint k) { Spec.Ensures(k >= 0); } [Lemma, Conditional("CSVERIFY_SPEC")] static void M(uint n) { Spec.Ensures(n > 0); B(n - 1); }
+---
+uint n = 0; M(n);
+---
+n > 0
+=== a [Pure] method a lemma calls, past its range
+[Pure] static bool Q(int k) { Spec.Ensures<bool>(r => k <= int.MaxValue); return true; } [Lemma, Conditional("CSVERIFY_SPEC")] static void M(int n) { Spec.Ensures(n < int.MaxValue); bool b = Q(n + 1); }
+---
+int n = int.MaxValue; M(n);
+---
+n < int.MaxValue
+=== a [GhostFunction] past its parameter's range
+[GhostFunction] static bool Q(int k) { Spec.Ensures<bool>(r => r); return k <= int.MaxValue; }
+---
+int n = int.MaxValue; Spec.Assert(Q(n + 1));
+---
+n < int.MaxValue

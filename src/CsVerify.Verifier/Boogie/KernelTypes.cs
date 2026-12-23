@@ -2572,6 +2572,12 @@ namespace CsVerify.Verifier.Boogie
             return s;
         }
 
+        /// <summary>
+        /// A lemma or a [GhostFunction], or a lambda in one: its integers are mathematical, its parameters too, as what it is
+        /// given (a specification's arithmetic, a [GhostFunction]'s value) needn't be in their types' ranges.
+        /// </summary>
+        public static bool Mathematical(IMethodSymbol m) => Enclosing(m) is IMethodSymbol e && (SpecSymbols.IsLemma(e) || SpecSymbols.IsGhostFunction(e));
+
         /// <summary>Is there no this where the method runs (a static member's lambda, or a static lambda)?</summary>
         public static bool StaticContext(IMethodSymbol m) => m.IsStatic || IsNested(m) && Enclosing(m) is ISymbol e && (e.IsStatic || e is INamedTypeSymbol);
 

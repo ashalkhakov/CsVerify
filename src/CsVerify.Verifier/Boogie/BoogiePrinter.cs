@@ -3345,7 +3345,7 @@ namespace CsVerify.Verifier.Boogie
                 var member = l.Raw == "[Ref][Ref]bool" ? $"{l.Name}[c$w][o$w]" : $"{l.Name}[o$w]";
                 var declared = l.Raw != null && l.Among is { Count: > 0 } ? $"  var {l.Name}: {l.Raw} where (forall {(l.Raw == "[Ref][Ref]bool" ? "c$w: Ref, " : "")}o$w: Ref :: {{ {member} }} {member} ==> {string.Join(" || ", l.Among.Select(f => Apply(f, "o$w")))})" :
                      l.Raw != null ? $"  var {l.Name}: {l.Raw}" :
-                     l.Type != null && Ranges(new MVar(l.Name), l.Type, cx, instance: false).Concat(GuidsOf(l, cx)).ToList() is { Count: > 0 } ranges ? $"  var {l.Name}: {TypeOf(l.Type)} where {string.Join(" && ", ranges)}" :
+                     l.Type != null && Ranges(new MVar(l.Name), l.Type, cx, instance: false, mathematical: l.Symbol != null && Mathematical(p.Source.Method)).Concat(GuidsOf(l, cx)).ToList() is { Count: > 0 } ranges ? $"  var {l.Name}: {TypeOf(l.Type)} where {string.Join(" && ", ranges)}" :
                      l.Symbol is { } and not IParameterSymbol && (IsData(l.Type) || IsGhost(l.Type) && IsData(GhostOf(l.Type))) && _caseTags != null ? $"  var {l.Name}: Ref where {ByTag(MathTypes.OfType(new MVar(l.Name), l.Type), cx)}{(HasInvariants(l.Type) && p.Source.Valid.Contains(DataTypes.Def(l.Type)) ? $" && ({l.Name} == null || {ValidName(l.Type)}({l.Name}))" : "")}" :
                      l.Symbol is { } and not IParameterSymbol && IsNullable(l.Type) && NotNullable(l.Type) && TypeOf(l.Type) == "Ref" ? $"  var {l.Name}: Ref where {l.Name} != null" :
                      $"  var {l.Name}: {TypeOf(l.Type)}";
@@ -3611,7 +3611,7 @@ namespace CsVerify.Verifier.Boogie
             }
             foreach (var x in m.Parameters.Where(x => x.RefKind != RefKind.Out))
             {
-                foreach (var fact in ValueFacts(Local(x), x.Type, x, cx))
+                foreach (var fact in ValueFacts(Local(x), x.Type, x, cx, Mathematical(m)))
                 {
                     Line($"  free requires {fact};");
                 }
@@ -3627,7 +3627,7 @@ namespace CsVerify.Verifier.Boogie
             // (what a lambda or a local function captures: some value of its type)
             foreach (var (input, type, notNull) in p.Source.Captured)
             {
-                foreach (var fact in ValueFacts(input, type, null, cx))
+                foreach (var fact in ValueFacts(input, type, null, cx, Mathematical(m)))
                 {
                     Line($"  free requires {fact};");
                 }
@@ -3650,13 +3650,9 @@ namespace CsVerify.Verifier.Boogie
         /// field is asked of every field term the solver has, at each entry, call and loop head (two and a half times
         /// the time of a program of a thousand methods); a field's is said where code reads it (Lowering.FieldRead).
         /// </remarks>
-        private IEnumerable<string> Ranges(MExpr v, ITypeSymbol type, Context cx, bool instance = true)
+        private IEnumerable<string> Ranges(MExpr v, ITypeSymbol type, Context cx, bool instance = true, bool mathematical = false)
         {
-            if (MathTypes.Within(v, type) is MExpr within)
-            {
-                yield return E(within, cx);
-            }
-            foreach (var part in MathTypes.PartsWithin(v, type))
+            foreach (var part in mathematical ? Enumerable.Empty<MExpr>() : MathTypes.InTypesRange(v, type))
             {
                 yield return E(part, cx);
             }
@@ -3690,10 +3686,10 @@ namespace CsVerify.Verifier.Boogie
         }
 
         /// <summary>What a value from elsewhere is, of its type: a parameter's, a variable a lambda captures.</summary>
-        private IEnumerable<string> ValueFacts(string local, ITypeSymbol type, IParameterSymbol x, Context cx)
+        private IEnumerable<string> ValueFacts(string local, ITypeSymbol type, IParameterSymbol x, Context cx, bool mathematical = false)
         {
             var name = E(new MVar(local), cx);
-            foreach (var range in Ranges(new MVar(local), type, cx))
+            foreach (var range in Ranges(new MVar(local), type, cx, mathematical: mathematical))
             {
                 yield return range;
             }

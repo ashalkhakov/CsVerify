@@ -155,6 +155,7 @@ namespace CsVerify.Tests.Fuzz
                 ("recursion", "[Pure] static bool Q({0} x, int k) {{ Spec.Requires(k >= 0); Spec.Ensures<bool>(r => r); Spec.Decreases(k); return k == 0 ? {1} : Q(x, k - 1); }}", "Q({0}, 2)"),
                 ("an instance's", "sealed class F {{ [Pure] public bool Q({0} x) {{ Spec.Ensures<bool>(r => r); return {1}; }} }}", "new F().Q({0})"),
                 ("a virtual one", "class F {{ [Pure] public virtual bool Q({0} x) {{ Spec.Ensures<bool>(r => r); return {1}; }} }} static F Make() {{ Spec.Ensures<F>(r => r != null); return new F(); }}", "f.Q({0})"),
+                ("a ghost function", "[GhostFunction] static bool Q({0} x) {{ Spec.Ensures<bool>(r => r); return {1}; }}", "Q({0})"),
                 ("an opaque result", "[Pure] static {0} Q({0} x) => x; [Pure] static bool S({0} x) {{ Spec.Ensures<bool>(r => r); return {1}; }}", "S(Q({0}))"),
             };
             var places = new (string name, string code)[]

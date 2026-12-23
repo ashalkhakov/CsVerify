@@ -483,8 +483,9 @@ public sealed class EarlyOf
 }");
             foreach (var good in new[] { "Tray.ByGetter", "Tray.Named", "Tray.Each", "Tray.OfNull" })
                 Assert.True(r[good].Verified, good + ": " + string.Join("; ", r[good].Diagnostics.Select(d => d.Message)));
+            // (nor is the function one of it, yet: CSV1012)
             foreach (var bad in new[] { "Early..ctor", "EarlyOf..ctor" })
-                Assert.Equal(new[] { "CSV1004" }, r.Errors(bad));
+                Assert.Equal(new[] { "CSV1004", "CSV1012" }, r.Errors(bad));
         }
     }
 }

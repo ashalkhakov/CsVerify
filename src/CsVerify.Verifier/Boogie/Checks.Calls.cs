@@ -497,6 +497,14 @@ namespace CsVerify.Verifier.Boogie
                 {
                     Assert(NotNull(args[k]), At("CSV1014", at[k], $"'{at[k]}' might be null, but parameter '{param.Name}' of '{callee.Name}' is not nullable"));
                 }
+                // (mathematics handed to code's own: in its parameter's range, as the callee takes it to be)
+                if (param != null && param.RefKind == RefKind.None && Mathematical(_p.Method) && !Mathematical(callee))
+                {
+                    foreach (var within in MathTypes.InTypesRange(args[k], param.Type))
+                    {
+                        Assert(within, At("CSV1010", at[k], $"'{at[k]}' might be out of the range of parameter '{param.Name}' of '{callee.Name}', of type {param.Type.ToDisplayString()}"));
+                    }
+                }
                 if (param != null && param.RefKind != RefKind.Out)
                 {
                     foreach (var part in MathTypes.NotNullParts(args[k], param.Type))
