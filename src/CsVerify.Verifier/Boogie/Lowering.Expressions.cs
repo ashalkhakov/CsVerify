@@ -1901,7 +1901,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             });
             if (inline)
             {
-                ImplicitConstructor(new KVar(t), ctor.ContainingType, oc.Syntax, made: true);
+                ImplicitConstructor(new KVar(t), (INamedTypeSymbol)oc.Type, oc.Syntax, made: true);
             }
             // (its invariant: the constructor's to prove, where one is written; here, of one nobody wrote; and where an
             // initializer sets members after either, once that has run)

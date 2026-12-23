@@ -242,7 +242,7 @@ namespace CsVerify.Verifier.Boogie
             if (current && p != null)
             {
                 _p.AddField(p.OriginalDefinition);
-                return new KField
+                return Held(p, new KField
                 {
                     Field = p.OriginalDefinition,
                     Instance = o,
@@ -250,7 +250,7 @@ namespace CsVerify.Verifier.Boogie
                     NoNull = spec,
                     At = at,
                     InstanceAt = at,
-                };
+                });
             }
             return spec ? Sel(new KVar(ValueMap(type)), o) : Unknown(null, type, notNull: type.IsValueType || p != null && e.NotNullColumn(p));
         }
@@ -348,7 +348,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 Field = column.OriginalDefinition,
                 Instance = o,
-                Value = value,
+                Value = ToHold(column, value),
                 At = at,
                 InstanceAt = at,
             });

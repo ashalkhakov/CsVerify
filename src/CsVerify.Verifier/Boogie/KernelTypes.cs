@@ -2290,9 +2290,9 @@ namespace CsVerify.Verifier.Boogie
             s != null && FieldEffects.IsHeapField(s) && InSubset(FieldType(s)) && !IsLockObject(s) && // (a lock's object: no state of the kernel's)
             (s.IsStatic ? s.ContainingType.Arity == 0 && s.ContainingType.ContainingType == null && (!CsVerifyAttributes(s) || OnlyGuardedBy(s)) : IsClass(s.ContainingType) || MetadataEntities.IsEntity(s.ContainingType));
 
+        /// <summary>The type of the values a field holds: its definition's, or its one instantiation's (a library's generic base), whichever of its symbols is asked of.</summary>
         public static ITypeSymbol FieldType(ISymbol s) =>
-            MetadataEntities.Instantiated(s) is var i && !SymbolEqualityComparer.Default.Equals(i, s) ? (i is IFieldSymbol fi ? fi.Type : ((IPropertySymbol)i).Type)
-            : s.OriginalDefinition is IFieldSymbol f ? f.Type : ((IPropertySymbol)s.OriginalDefinition).Type;
+            MetadataEntities.Instantiated(s.OriginalDefinition) is var i && i is IFieldSymbol f ? f.Type : ((IPropertySymbol)i).Type;
 
         /// <summary>A shared variable's map: its cell to its value.</summary>
         public static HeapMap CellMap(ISymbol variable) => Declared(new HeapMap

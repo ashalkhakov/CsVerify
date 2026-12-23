@@ -1122,6 +1122,94 @@ public sealed class InAField
             Assert.Equal(new[] { "CSV1004" }, r.Errors("MayLink"));
         }
 
+        [Theory]
+        [InlineData("long", "Id != 0", "1")]
+        [InlineData("string", "Id != null", "\"a\"")]
+        public void AColumnOfAGenericBase_IsReadAndWrittenAsItsEntityHasIt(string key, string set, string value)
+        {
+            // (a class of the program's own that the entities derive from, by two instantiations: its column holds a value of
+            // any type, which each entity reads as its own)
+            var r = VerifyEf(@"
+public abstract class Keyed<TKey> { public TKey Id { get; set; } = default!; }
+public abstract class Linked<TKey> { public TKey? OwnerId { get; set; } }
+public sealed class Owner : Keyed<KEY> { public string Name { get; set; } = """"; public List<Pet> Pets { get; set; } = new(); }
+public sealed class Pet : Linked<KEY> { public long Id { get; set; } public Owner? Owner { get; set; } }
+public sealed class Tag : Keyed<Guid> { public string Name { get; set; } = """"; }
+public sealed class Db(DbContextOptions<Db> options) : DbContext(options)
+{
+    protected override void OnModelCreating(ModelBuilder b)
+    {
+        b.Entity<Owner>().Property(x => x.Id).ValueGeneratedOnAdd();
+        b.Entity<Pet>().HasOne(x => x.Owner).WithMany(x => x.Pets).HasForeignKey(x => x.OwnerId);
+        b.Entity<Tag>().Property(x => x.Id).ValueGeneratedNever();
+    }
+}
+public static class C
+{
+    public static void AddNew(Db db) => db.Set<Owner>().Add(new Owner { Name = ""x"" });
+    public static void SavedIsSet(Db db)
+    {
+        var x = new Owner();
+        db.Set<Owner>().Add(x);
+        db.SaveChanges();
+        Spec.Assert(x.SET);
+    }
+    public static void StillUnset(Db db)
+    {
+        var x = new Owner();
+        db.Set<Owner>().Add(x);
+        Spec.Assert(!(x.SET));
+    }
+    public static void AnothersKeyStays(Db db, Guid id)
+    {
+        var t = db.Set<Tag>().Find(id);
+        if (t == null) return;
+        db.Set<Owner>().Add(new Owner());
+        db.SaveChanges();
+        Spec.Assert(t.Id == id);
+    }
+    public static void Relink(Db db, Pet p, Owner o) { p.Owner = o; db.SaveChanges(); }
+    public static void KeyFollows(Db db, Pet p, Owner o)
+    {
+        var before = p.OwnerId;
+        p.Owner = o;
+        db.SaveChanges();
+        Spec.Assert(p.OwnerId == before);
+    }
+    public static Owner? Find(Db db) => db.Set<Owner>().Find(VALUE);
+    public static void SetByEntry(Db db, Pet p) { db.Entry(p).Property(x => x.OwnerId).CurrentValue = VALUE; Spec.Assert(p.OwnerId == VALUE); }
+}".Replace("KEY", key).Replace("SET", set).Replace("VALUE", key == "long" ? "1L" : value));
+            // (a new string key isn't known to be null, as its type says it never is: it may be one the context tracks)
+            string[] But(string method) => r.Errors(method).Where(x => key == "long" || x != "CSV1033").ToArray();
+            foreach (var ok in new[] { "AddNew", "SavedIsSet", "AnothersKeyStays", "Relink", "Find" })
+            {
+                Assert.True(But(ok).Length == 0, ok + ": " + r.Explain(ok));
+            }
+            Assert.Equal(new[] { "CSV1004" }, But("StillUnset"));
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("KeyFollows"));
+            Assert.DoesNotContain("CSV1902", r.Errors("SetByEntry"));
+        }
+
+        [Fact]
+        public void AnEntityRemoved_OfAnIdentityContext_IsVerified()
+        {
+            // (EF may change the foreign keys of what it tracks: Identity's, of its generic classes, among them)
+            var r = VerifyEf(@"using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
+public sealed class Other { public long Id { get; set; } public string Name { get; set; } = """"; }
+public sealed class User : IdentityUser<long> { public string Nick { get; set; } = """"; }
+public sealed class Db(DbContextOptions<Db> options) : IdentityDbContext<User, IdentityRole<long>, long>(options) { public DbSet<Other> Others => Set<Other>(); }
+public static class C
+{
+    public static void RemoveOther(Db db, Other o) { Spec.Requires(o.Id != 0); db.Remove(o); Spec.Assert(false); }
+    public static void RemoveAndSave(Db db) { foreach (var o in db.Others.ToList()) db.Remove(o); db.SaveChanges(); }
+    public static void AddUser(Db db) => db.Set<User>().Add(new User { Nick = ""x"" });
+}");
+            Assert.Contains("CSV1004", r.Errors("RemoveOther"));
+            Assert.True(r.Errors("RemoveAndSave").Length == 0, r.Explain("RemoveAndSave"));
+            Assert.True(r.Errors("AddUser").Length == 0, r.Explain("AddUser"));
+        }
+
         [Fact]
         public void ANewGuid_IsNoKeyTheContextTracks()
         {
