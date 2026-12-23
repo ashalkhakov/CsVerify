@@ -1563,7 +1563,7 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>
         /// A collection's elements, or a sequence's, are values of its element type: of a reference type that has no
-        /// null, not null (soundness.md, A10). Said where it is read as a sequence, of all of them, so that what a
+        /// null, not null (soundness.md, A9). Said where it is read as a sequence, of all of them, so that what a
         /// query makes of them (the first, a lambda's argument, a member of an object made of one) has it.
         /// </summary>
         /// <summary>Some elements, of which only their type is known (OfElementType): as many as a number not negative, each a map's made here.</summary>

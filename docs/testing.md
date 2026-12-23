@@ -40,7 +40,7 @@ every candidate assertion recorded. Then:
   specifications as run-time checks: a failed check is a soundness bug;
 - its **planted variant** adds one assertion that failed. It must not verify.
 
-What runs is the erased program, so erasure (A9) is tested too. The helpers the methods call have real contracts, and are
+What runs is the erased program, so erasure (A4) is tested too. The helpers the methods call have real contracts, and are
 verified in every batch. `BitFuzzTests` and `StringFuzzTests` do the same for bitwise operators and strings, whose answers
 .NET works out. CI runs three seeds; `CSVERIFY_FUZZ_SEEDS=from..to`, `CSVERIFY_FUZZ_METHODS`, `CSVERIFY_FUZZ_SIZE` and
 `CSVERIFY_FUZZ_LOG` run a soak.

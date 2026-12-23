@@ -24,7 +24,7 @@ preconditions, under A1 to A12, has these properties:
 3. **Total correctness of proofs.** A lemma, a `[Pure]` function or a `[GhostFunction]` terminates wherever its
    precondition holds, and doesn't throw. An ordinary method terminates where it gives `Spec.Decreases`.
 
-It is modular: each callee is taken to meet its contract, which verifying the callee proves (of a library, A5 assumes
+It is modular: each callee is taken to meet its contract, which verifying the callee proves (of a library, A8 assumes
 it). So verifying every method gives it for the program (Hoare's rule for recursive procedures).
 
 **"Unknown" is never "proved".** An obligation the solver can't decide is an error, and so is a construct the verifier
@@ -40,37 +40,37 @@ terminate ([Limitations](limitations.md)).
   unsatisfiable queries.
 - **A2. The front end.** Roslyn's operation trees and flow graphs mean what C# means. Börger, Fruja, Gervasi and Stärk
   gave early C# a formal semantics; nothing published covers async, spans, records or patterns (N1).
-- **A8. The analyzers.** The linearity, ghost, purity and array analyzers enforce their rules. A method with an analyzer
+- **A3. The analyzers.** The linearity, ghost, purity and array analyzers enforce their rules. A method with an analyzer
   error isn't verified.
-- **A9. Erasure.** The erased program is the original without its ghost code, which can't write run-time state.
-- **A12. The cache.** With `--cache`, a method proved before is proved while its key is unchanged: a hash of its
+- **A4. Erasure.** The erased program is the original without its ghost code, which can't write run-time state.
+- **A5. The cache.** With `--cache`, a method proved before is proved while its key is unchanged: a hash of its
   procedure, what its proof reaches, the options and the builds ([Faster runs](running.md#faster-runs)). An axiom that
   names nothing the proof reaches isn't in the key: it could matter only if the axioms contradicted each other.
 
 **The runtime**
-- **A3. .NET runs the program as the C# and CLI specifications say.** `float` and `double` are IEEE 754 with
+- **A6. .NET runs the program as the C# and CLI specifications say.** `float` and `double` are IEEE 754 with
   round-to-nearest-even and no extended precision (ECMA-335 permits it; RyuJIT doesn't use it).
-- **A4. Threads.** No other thread writes what a method uses while it runs
+- **A7. Threads.** No other thread writes what a method uses while it runs
   ([Async and concurrency](semantics.md#async-and-concurrency)). For fields guarded by a lock this is checked. `[Atomic]`
   fields are proved for every interleaving of the others' steps, given one order of writes for each field, and nothing
   about the order of different fields.
 
 **Libraries**
-- **A5. Library contracts.** `[ContractsFor]` stubs, LINQ's definitions, nullability annotations, and the model of
+- **A8. Library contracts.** `[ContractsFor]` stubs, LINQ's definitions, nullability annotations, and the model of
   [Entity Framework Core](entity-framework.md) describe the library: tested against it, not proved (N3). Library code
-  writes only what it is handed and runs user code only through what it is handed (to Entity Framework an expression tree is data: `EF.CompileQuery` doesn't
-  run it); a collection without a model changes
-  only by a method handed it. `Guid.NewGuid()` never repeats a value.
-- **A10. Nullable element types.** What C#'s nullable analysis says but doesn't check is assumed of a struct's field and of
-  an element of a collection or sequence. A written `default(S)` is known to hold nulls. A struct that nothing has set yet, in
-  a new array or a field, is not told apart: its non-nullable fields are assumed not null, though they are. Not of an array's elements: `new string[n]` is all
-  nulls, and the verifier says so.
-- **A11. Sequences from code that isn't verified.** Enumerating a sequence writes nothing. Of every sequence the
+  writes only what it is handed and runs user code only through what it is handed. (To Entity Framework an expression
+  tree is data: `EF.CompileQuery` doesn't run it.) A collection without a model changes only by a method handed it.
+  `Guid.NewGuid()` never repeats a value.
+- **A9. Nullable element types.** What C#'s nullable analysis says but doesn't check is assumed of a struct's field and of
+  an element of a collection or sequence, but not of an array's element: `new string[n]` is all nulls, and the verifier
+  says so. A written `default(S)` is known to hold nulls too. A struct that nothing has set yet, in a new array or an
+  object's field, isn't told apart: its non-nullable fields are null, and are assumed not to be.
+- **A10. Sequences from code that isn't verified.** Enumerating a sequence writes nothing. Of every sequence the
   program makes this is checked where it is made (CSV1037); of one from elsewhere it is assumed.
 
 **What the user asserts**
-- **A6. Explicit trust.** `[Trusted]` bodies, `Spec.Assume`, the `Ieee` lemmas, `[TakesOwnership]` and `Spec.HandOver`.
-- **A7. Options.** `--no-overflow` makes run-time integers mathematical; a check profile (`--checks`) assumes the kinds of
+- **A11. Explicit trust.** `[Trusted]` bodies, `Spec.Assume`, the `Ieee` lemmas, `[TakesOwnership]` and `Spec.HandOver`.
+- **A12. Options.** `--no-overflow` makes run-time integers mathematical; a check profile (`--checks`) assumes the kinds of
   obligation it leaves out.
 
 ## What the verifier assumes, and who proves it
@@ -92,11 +92,11 @@ Every assumption the verifier makes names its reason (`Why`, a required argument
 | `Invariant` | It was proved where the object was built, or its permission given up | The end of the initializer or constructor, or before `this` escapes it; at the return of each member (CSV1015) | What a constructor calls: it is given `this` only once the invariant is proved. A filter that relies on the state of a call only half done is reported (CSV1041) |
 | `Contract` | A callee's postcondition, or the method's own precondition | The callee's body and every override; each caller | Nothing: assumed after the call, or at entry |
 | `Stored` | Memory holds it of every value of its place: allocated, of its type, not null where that says so | Each store (CSV1014); a constructor's end | An object's fields before its constructor sets them: `this` escapes only with them set. A static field's before its type is initialized: checked in the type's initialization (CSV1039) |
-| `Typed` | The runtime keeps to C#'s types (A3) | Nowhere: the CLI | Nothing: true in every state. (An array's element type isn't what its static type says; CSV0040 checks it) |
-| `Nullable` | C#'s nullable analysis says it of an element (A10) | Nowhere: trusted | Not asked |
-| `Library` | The library's member does so (A5) | Nowhere: tested | Not asked |
-| `Linear` | Permissions to one object add up to at most one (A8) | The linearity analyzer | Nothing: true in every state |
-| `Trusted` | The program says so (A6) | Nowhere | Not asked |
+| `Typed` | The runtime keeps to C#'s types (A6) | Nowhere: the CLI | Nothing: true in every state. (An array's element type isn't what its static type says; CSV0040 checks it) |
+| `Nullable` | C#'s nullable analysis says it of an element (A9) | Nowhere: trusted | Not asked |
+| `Library` | The library's member does so (A8) | Nowhere: tested | Not asked |
+| `Linear` | Permissions to one object add up to at most one (A3) | The linearity analyzer | Nothing: true in every state |
+| `Trusted` | The program says so (A11) | Nowhere | Not asked |
 | `Unchanged` | Nothing wrote it since | The one definition of what code writes (N1) | What a use runs without naming it: a type's static initialization is among what a call may write |
 
 ## Why each mechanism is sound
@@ -148,14 +148,14 @@ conditions is where the verifier's work is, so a change to a mechanism must keep
 |---|---|---|
 | `Spec.Acc`, cells, predicates | Implicit dynamic frames (Smans, Jacobs & Piessens 2009) with fractions (Boyland 2003), encoded as in Viper (Müller, Schwerhoff & Summers 2016); abstract predicates (Parkinson & Bierman 2005) | Permissions add up to at most one; predicate bodies frame themselves |
 | Read shares | Counting permissions (Bornat et al. 2005) | A view is whole only with all its shares back |
-| Views, `Own<T>`, trees, `Mem` | Stateful views (Zhu & Xi 2005); ownership (Clarke, Potter & Noble 1998) | Views are linear (A8) |
+| Views, `Own<T>`, trees, `Mem` | Stateful views (Zhu & Xi 2005); ownership (Clarke, Potter & Noble 1998) | Views are linear (A3) |
 
 **Async and threads**
 
 | Mechanism | Sound because | Condition kept |
 |---|---|---|
 | State across `await` | Framing in concurrent separation logic (O'Hearn 2004); confinement (Vitek & Bokowski 1999; Boyland 2001) | All that isn't held or confined is forgotten at each `await` |
-| Locks | Resource invariants (O'Hearn 2004) | Proved at each release, and before anyone can take the lock |
+| Locks | Resource invariants (O'Hearn 2004) | Proved at each release, before anyone can take the lock, and at each call that may take it again while it is held, a filter's too (CSV1024) |
 
 **Pure functions and data**
 
@@ -171,7 +171,7 @@ conditions is where the verifier's work is, so a change to a mechanism must keep
 | Mechanism | Sound because | Condition kept |
 |---|---|---|
 | Bounded and mathematical integers | As in ACSL (Baudin et al.) | Each operation that can overflow is an obligation (CSV1010) |
-| `float`, `double` | The SMT-LIB theory (Brain et al. 2015) | Rounding as .NET's (A3) |
+| `float`, `double` | The SMT-LIB theory (Brain et al. 2015) | Rounding as .NET's (A6) |
 
 **LINQ, collections and quantifiers**
 
@@ -201,7 +201,7 @@ conditions is where the verifier's work is, so a change to a mechanism must keep
 - *Stronger:* the mask written out as one calculus, with the styles derived.
 
 **N3. The library.**
-- *Gap:* contracts and LINQ's definitions are trusted (A5).
+- *Gap:* contracts and LINQ's definitions are trusted (A8).
 - *Argument:* conformance tests run each against the real member. A definition may be stronger than .NET where that only
   loses proofs, and a member that depends on when .NET runs a lambda isn't read at all.
 - *Stronger:* verifying the library's own source.
