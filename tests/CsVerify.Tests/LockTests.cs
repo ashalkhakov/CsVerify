@@ -291,6 +291,15 @@ namespace CsVerify.Tests
         [Fact]
         public void Invariant_NoConstructorToProveItOf_IsReported() => Assert.Contains(Invariant, AllErrors("public class C { " + Field + " }"));
 
+        /// <summary>A constructor whose last statement is an if: at the end of the way that skips it too.</summary>
+        [Fact]
+        public void LockInvariant_IsProvedOnEveryWayOutOfTheConstructor()
+        {
+            const string c = "public class C { readonly object _l = new object(); [GuardedBy(nameof(_l))] int _b; [LockInvariant(nameof(_l)), Pure] bool Valid() => _b > 0; public C(bool c) { ";
+            Assert.Contains(Invariant, AllErrors(c + "if (c) { _b = 1; } } }"));
+            Assert.Empty(AllErrors(c + "_b = 1; if (c) { _b = 2; } } }"));
+        }
+
         [Fact]
         public void Invariant_AFieldInitializerBreakingIt_IsReported() => Assert.Contains(Invariant, AllErrors(
             "public class C { readonly object _l = new object(); [GuardedBy(nameof(_l))] int _b = -5; [LockInvariant(nameof(_l)), Pure] bool Valid() => _b >= 0; public C() { } }"));

@@ -128,6 +128,7 @@ update of the heap at the object and the field (`KMapUpdate`); an array allocati
 allocated, with its elements the default or the initializer's; `new C(...)` allocates an object the same way, sets its
 fields to their defaults and calls the constructor on it. What a procedure writes is what it modifies; a field it
 writes only at the object its constructor builds, or at objects it allocates, keeps its value at every other object.
+A constructor's `Spec.Modifies` has its own object in it, named or not: the object is allocated before its constructor runs.
 It also gives each loop its frame: what none of its statements may write is as it was when the loop was entered
 (below, "A loop keeps what it doesn't write").
 
@@ -511,7 +512,8 @@ field holds is in its container's tree, and isn't its root.
 - Any other write of an `[Owns]` field is CSV1016; a read of one in code assumes the tree fact of what it holds.
 - `Own.Tree(x)` in a specification is the set of objects in x's tree.
 - A call's frame is the trees it doesn't own: a procedure that writes `[Owned]` fields ensures each unchanged at every
-  object allocated before whose root then wasn't the root of `this` or of a view it got (`old($root[o]) !=
+  object allocated before whose root then wasn't the root of `this`, of a view it got, or of an object its precondition
+  gives it `Spec.Acc` of (one that takes a predicate says nothing itself: the caller keeps what it still holds) (`old($root[o]) !=
   old($root[this])`), and `$root` unchanged there too; a constructor's `this` is new, so its frame stays `o != this`.
 - Where a view's invariant is assumed, so is that its reference fields hold allocated objects, so a constructor called
   in between can't have changed them.
@@ -574,7 +576,8 @@ many of each instance it holds, and `owner: [Ref]Inst`, which instance each fold
 `Spec.AccRead` a read share of them (Viper's quantified permissions over a range). A procedure that exchanges cells (its
 contract names some, it folds or unfolds a predicate holding some, or it calls what takes some) keeps
 `cells: [Ref][int]real` (1.0 whole, ε a share) and `cowner: [Ref][int]Inst`:
-- one whose contract names cells holds none but those it is given; any other holds every cell, but those it gives;
+- one whose contract names cells holds none but those it is given; any other holds every cell, but those it gives (and never more than all of one: a new
+  array that comes with its `Spec.Acc` is not held twice);
 - writing `a[i]` needs the whole cell (CSV1016); a new array's cells are all in hand;
 - received cells are added (and, where it holds only what it is given, weren't whole already); given ones must be in
   hand (CSV1016); folded ones are owned by the instance, and unfolding splits them as objects are split;

@@ -3418,3 +3418,40 @@ k
 var l = new List<string>(); l.AddRange(new string[1]); int k = l[0].Length;
 ---
 k
+=== a rethrow after an if, the condition false
+
+---
+int r = 0; bool c = H.Yes && r == 1; try { try { throw new InvalidOperationException(); } catch (InvalidOperationException) { r = 1; if (c) { r = 2; } throw; } } catch (Exception) { }
+---
+r
+=== a rethrow under an if
+
+---
+int r = 0; bool c = H.Yes; try { try { throw new InvalidOperationException(); } catch (InvalidOperationException) { r = 1; if (c) throw; r = 2; } } catch (Exception) { }
+---
+r
+=== a rethrow after an if, through a finally
+
+---
+int r = 0; bool c = H.Yes && r == 1; try { try { try { throw new InvalidOperationException(); } catch (InvalidOperationException) { r = 1; if (c) { r = 5; } throw; } } finally { r += 2; } } catch (Exception) { r += 4; }
+---
+r
+=== a constructor whose frame is empty: its own field
+public sealed class Makes { public int N; public Makes(int n) { Spec.Modifies(ObjSet.Empty); N = n; } }
+---
+var m = new Makes(3); int n = m.N;
+---
+n
+=== a constructor whose frame is empty: an array it makes
+public sealed class Makes { public int[] A; public Makes(int n) { Spec.Requires(n >= 0); Spec.Modifies(ObjSet.Empty); A = new int[n]; } }
+---
+var m = new Makes(3); int n = m.A.Length;
+---
+n
+=== a cell given back with a new array, and given on
+public static int[] New() { Spec.Ensures((int[] r) => Spec.Acc(r) && Spec.Fresh(r) && r.Length == 3); return new int[3]; }
+public static void Set(int[] a) { Spec.Requires(a.Length == 3 && Spec.Acc(a, 0, 1)); Spec.Ensures(Spec.Acc(a, 0, 1)); a[0] = 5; }
+---
+var a = New(); a[0] = 1; Set(a); int n = a[0];
+---
+n

@@ -69,6 +69,7 @@ namespace CsVerify.Verifier.Boogie
 
         public static MProcedure Run(KProcedure p, IProgramFacts facts)
         {
+            AssumedAt.Of = p.Result;
             var c = new Checks(p, facts);
             c.Run();
             return c._m;
@@ -338,7 +339,7 @@ namespace CsVerify.Verifier.Boogie
             return causes;
         }
 
-        private void Assume(MExpr cond, Why why) => Emit(MAssume.Of(cond, why));
+        private void Assume(MExpr cond, Why why, [System.Runtime.CompilerServices.CallerFilePath] string file = null, [System.Runtime.CompilerServices.CallerLineNumber] int line = 0) => Emit(MAssume.Of(cond, why, file: file, line: line));
 
         /// <summary>
         /// What reading a specification lets one assume (a non-nullable field of a built object isn't null), where

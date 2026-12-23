@@ -1579,10 +1579,6 @@ namespace CsVerify.Verifier.Boogie
                     thenBlock.AddStmt(KAssume.Of(cond, Why.Path));
                     elseBlock.AddStmt(KAssume.Of(Not(cond), Why.Path));
                 }
-                thenBlock.Jump = Edge(b, b.ConditionalSuccessor);
-                elseBlock.Jump = Edge(b, fall);
-                Next(b, b.ConditionalSuccessor.Destination, thenBlock);
-                Next(b, fall?.Destination, elseBlock);
                 // (the C# condition is true on the then edge when it jumps on true)
                 if (b.ConditionKind == ControlFlowConditionKind.WhenTrue)
                 {
@@ -1592,16 +1588,12 @@ namespace CsVerify.Verifier.Boogie
                 {
                     FlagTakenOn(b, elseBlock, thenBlock);
                 }
-                if (b.ConditionalSuccessor.Destination?.Kind == BasicBlockKind.Exit)
-                {
-                    TasksAwaited(thenBlock);
-                }
-                if (fall?.Destination?.Kind == BasicBlockKind.Exit)
-                {
-                    TasksAwaited(elseBlock);
-                }
                 _p.AddBlock(thenBlock);
                 _p.AddBlock(elseBlock);
+                _block = thenBlock;
+                WayOut(b, b.ConditionalSuccessor, value: null);
+                _block = elseBlock;
+                WayOut(b, fall, value: null);
                 return;
             }
             if (fall?.Semantics == ControlFlowBranchSemantics.Return && b.BranchValue != null)
@@ -1612,13 +1604,19 @@ namespace CsVerify.Verifier.Boogie
                 KindCandidate(b.BranchValue);
                 HeldCandidate(b.BranchValue);
             }
-            else if (fall?.Semantics == ControlFlowBranchSemantics.Throw || fall?.Semantics == ControlFlowBranchSemantics.Rethrow)
+            WayOut(b, fall, b.BranchValue);
+        }
+
+        /// <summary>The way out of a block by one of its branches, from the code so far (a value: what the branch throws).</summary>
+        private void WayOut(BasicBlock b, ControlFlowBranch branch, IOperation value)
+        {
+            if (branch?.Semantics == ControlFlowBranchSemantics.Throw || branch?.Semantics == ControlFlowBranchSemantics.Rethrow)
             {
                 // (a path that throws need not meet the postcondition: it ends, or, where exceptions are seen, goes to the
                 // handlers; a rethrow, past this try's)
                 // (the throw the compiler adds to a switch expression, for a value no arm matches: the switch must cover
                 // every value it gets, a failure the program didn't write)
-                if (fall.Semantics == ControlFlowBranchSemantics.Throw && b.BranchValue?.Syntax is Microsoft.CodeAnalysis.CSharp.Syntax.SwitchExpressionSyntax missed &&
+                if (branch.Semantics == ControlFlowBranchSemantics.Throw && value?.Syntax is Microsoft.CodeAnalysis.CSharp.Syntax.SwitchExpressionSyntax missed &&
                     !InSpec(missed) && !(_p.Ghost || _contract.IsPure && !_contract.InferredPure || _contract.IsLemma))
                 {
                     Emit(KCheck.Of(
@@ -1631,7 +1629,7 @@ namespace CsVerify.Verifier.Boogie
                 }
                 var target = ThrowTarget(b.EnclosingRegion);
                 // (throw; in a handler: what it caught, whatever was thrown and caught in it since)
-                if (fall.Semantics == ControlFlowBranchSemantics.Rethrow && target != null)
+                if (branch.Semantics == ControlFlowBranchSemantics.Rethrow && target != null)
                 {
                     Rethrown(b.EnclosingRegion);
                 }
@@ -1642,42 +1640,42 @@ namespace CsVerify.Verifier.Boogie
                     Emit(KCheck.Of(
                         KLit.False,
                         "CSV1011",
-                        b.BranchValue?.Syntax ?? b.Operations.LastOrDefault()?.Syntax ?? _decl,
+                        value?.Syntax ?? b.Operations.LastOrDefault()?.Syntax ?? _decl,
                         "a lemma or [Pure] function must not throw"));
                 }
-                if (fall.Semantics == ControlFlowBranchSemantics.Throw && b.BranchValue != null)
+                if (branch.Semantics == ControlFlowBranchSemantics.Throw && value != null)
                 {
                     Emit(new KThrow
                     {
-                        Value = Expr(b.BranchValue),
+                        Value = Expr(value),
                         Seen = target != null,
-                        At = b.BranchValue.Syntax,
+                        At = value.Syntax,
                     });
                 }
                 _block.Jump = target == null ? new KStop() : new KGoto(target);
                 return;
             }
             // (a return: every task it started was awaited, else a failure in it would be lost; through a finally, once it's run)
-            if (fall?.Destination?.Kind == BasicBlockKind.Exit && !fall.FinallyRegions.Any(f => !_erased.Contains(f.EnclosingRegion)))
+            if (branch?.Destination?.Kind == BasicBlockKind.Exit && !branch.FinallyRegions.Any(f => !_erased.Contains(f.EnclosingRegion)))
             {
                 TasksAwaited(_block);
             }
             // (a constructor's end: the invariants of its object's locks hold, before anyone can take them)
             // (a static constructor's: its type's static locks')
             // (not an initializer's: the constructor's body is yet to run)
-            if (fall?.Destination?.Kind == BasicBlockKind.Exit && _graphName == "" && (_p.IsCtor || _m.MethodKind == MethodKind.StaticConstructor))
+            if (branch?.Destination?.Kind == BasicBlockKind.Exit && _graphName == "" && (_p.IsCtor || _m.MethodKind == MethodKind.StaticConstructor))
             {
                 LockInvariantsEstablished();
                 AllSet();
             }
             // (the end of a finally: on to where whatever ran it was going)
-            if (fall?.Semantics == ControlFlowBranchSemantics.StructuredExceptionHandling && FinallyOf(b.EnclosingRegion) is ControlFlowRegion fin)
+            if (branch?.Semantics == ControlFlowBranchSemantics.StructuredExceptionHandling && FinallyOf(b.EnclosingRegion) is ControlFlowRegion fin)
             {
                 _finEnds.Add((fin, _block));
                 return;
             }
-            _block.Jump = Edge(b, fall);
-            Next(b, fall?.Destination, _block);
+            _block.Jump = Edge(b, branch);
+            Next(b, branch?.Destination, _block);
         }
 
         /// <summary>A constructor's end: the invariants of its object's locks are proved (a static one's: its type's static locks').</summary>

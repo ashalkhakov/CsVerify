@@ -31,6 +31,24 @@ false proof. A program that threw must not verify at all. CI runs a sample; `CSV
 
 `CSVERIFY_PROBES=regex` runs only the kept programs whose names match.
 
+## Runs, state by state
+
+The programs above are asked about their results. `ReplayTests` asks about each step: it runs a program, notes what its
+variables hold after each statement, and asks the verifier to prove that the program is never in that state. If it can,
+some assumption on the way is contradicted by the run, whatever the result. This runs on the grids' programs and on
+every method of the samples whose preconditions can be checked as it runs, called with small arguments (the rest run
+inside those). Of a method no run was seen in, it asks whether `false` can be proved at its end. "Not decided in time"
+counts as not proved, and a state that can't be observed (proofs, permissions) isn't asked about.
+
+`CSVERIFY_ASSUMED=file` writes down which assumptions of the verifier's code the methods asked about met.
+
+## The axioms have a model
+
+A contradiction between axioms would prove anything. `PreludeModel.bpl` gives each type and function of the prelude the
+definition it is meant to have, and `PreludeModelTests` has Boogie prove every axiom of those definitions. The model has
+strings and arrays of every length, so an axiom that is only true of short ones fails. It covers the axioms every
+program gets; those made for a program's own types, functions and contracts are covered by the test above.
+
 ## Random programs
 
 `tests/CsVerify.Tests/Fuzz`, after Irfan et al. (Testing Dafny, ISSTA 2022). A generated method is run on many inputs with
@@ -72,6 +90,9 @@ rather than check.
   [Soundness](soundness.md#what-the-verifier-assumes-and-who-proves-it) asks what can run before a fact is proved.
 - **A write one analysis didn't know of.** 16 of the first 67 grid programs were proved wrongly. Hence one definition of
   what code writes, `Writes.cs`.
+- **What a callee promises to leave alone.** A constructor's empty frame said that its own object was unchanged; a callee
+  given `Spec.Acc` of an object said that the object was. Either made every caller's proof hollow, a sample's among them.
+  No result was wrong, so only asking for `false`, state by state, found them.
 - **An encoding used outside its condition.** A tuple made in a query's lambda was one constant for all elements, so
   facts about different elements contradicted each other; a data value's field, read in a specification, said which case
   the value was even where the guard was false.

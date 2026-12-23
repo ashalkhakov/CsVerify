@@ -29,7 +29,7 @@ namespace CsVerify.Tests.Fuzz
         public RuntimeGridTests(ITestOutputHelper output) { _out = output; }
 
         /// <summary>A program: members, code, and what is observed after it (an int or a bool).</summary>
-        private sealed class Probe
+        internal sealed class Probe
         {
             public string Name, Members = "", Code, Observed, Actual, Threw, Why;
             public bool Async;
@@ -57,7 +57,7 @@ namespace CsVerify.Tests.Fuzz
             Assert.True(not.Count == 0, string.Join("\n", not));
         }
 
-        private static List<Probe> Programs(string file) => File.ReadAllText(Data(file)).Replace("\r\n", "\n").Split("\n=== ").Skip(1).Select(x =>
+        internal static List<Probe> Programs(string file) => File.ReadAllText(Data(file)).Replace("\r\n", "\n").Split("\n=== ").Skip(1).Select(x =>
         {
             var parts = x.Substring(x.IndexOf('\n') + 1).Split("\n---\n");
             var name = x.Substring(0, x.IndexOf('\n'));
@@ -90,7 +90,7 @@ namespace CsVerify.Tests.Fuzz
         /// Every way to make an object of a class or record with an invariant (its own, or a base's), of a value that keeps
         /// the invariant and one that breaks it, met with every place that relies on it.
         /// </summary>
-        private static List<Probe> Promises()
+        internal static List<Probe> Promises()
         {
             const string holds = "[Invariant][Pure] protected bool V() => X > 0;";
             var kinds = new (string name, string types, string made)[]
@@ -149,7 +149,7 @@ namespace CsVerify.Tests.Fuzz
         /// null suppressed, a record its invariant refuses): what the function says of values of that type then says
         /// nothing, however it says it, and wherever it is applied.
         /// </summary>
-        private static List<Probe> Domains()
+        internal static List<Probe> Domains()
         {
             // (a parameter's type, the code before, the argument, what no value of the type satisfies)
             var arguments = new (string type, string members, string before, string argument, string fact, string never)[]
@@ -208,7 +208,7 @@ namespace CsVerify.Tests.Fuzz
         }
 
         /// <summary>Every use that may be a type's first, with everything its initialization may do; and every way to read a static member too early.</summary>
-        private static List<Probe> Starts()
+        internal static List<Probe> Starts()
         {
             var effects = new (string name, string does, string set, string observed)[]
             {
@@ -290,7 +290,7 @@ namespace CsVerify.Tests.Fuzz
         }
 
         /// <summary>Every kind of cleanup, between every kind of throw and every kind of filter.</summary>
-        private static List<Probe> Filters()
+        internal static List<Probe> Filters()
         {
             var places = new (string name, string init, string place)[] { ("a local", "int n = 0;", "n"), ("a static", "S.N = 0;", "S.N"), ("a field", "var c = new C();", "c.N") };
             var throws = new (string name, string code)[]
@@ -339,7 +339,7 @@ namespace CsVerify.Tests.Fuzz
         }
 
         /// <summary>Every way to come by an array, with every way to write one.</summary>
-        private static List<Probe> Covariance()
+        internal static List<Probe> Covariance()
         {
             var made = new (string name, string members, string code)[]
             {
@@ -393,9 +393,15 @@ namespace CsVerify.Tests.Fuzz
                     select new Probe { Name = $"{m.name}, {w.name}", Members = $"{m.members}\n{w.members}", Code = $"{m.code}\n{w.code}", Observed = "a.Length" }).ToList();
         }
 
-        /// <summary>Every way to make what a query reads (with what is done to it as it is made), with every way to read it: read once, as it is.</summary>
         [Fact]
         public void Queries_ReadWhatWasMade()
+        {
+            Run(Sample(Reads(), 110), out _, out int exact);
+            Assert.True(exact >= 20, $"only {exact} proved to be what they are");
+        }
+
+        /// <summary>Every way to make what a query reads (with what is done to it as it is made), with every way to read it: read once, as it is.</summary>
+        internal static List<Probe> Reads()
         {
             var made = new (string name, string members, string before, string value)[]
             {
@@ -432,9 +438,8 @@ namespace CsVerify.Tests.Fuzz
                 ("AddRange", "var l = new List<int>(); l.AddRange(V); int k = l.Count;"),
                 ("FirstOrDefault", "int k = V.FirstOrDefault();"),
             };
-            Run(Sample((from m in made from r in read
-                        select new Probe { Name = $"{m.name}, {r.name}", Members = m.members, Code = m.before + "\n" + r.code.Replace("V", m.value), Observed = m.members.Contains("Calls") ? "(k, Calls)" : "k" }).ToList(), 110), out _, out int exact);
-            Assert.True(exact >= 20, $"only {exact} proved to be what they are");
+            return (from m in made from r in read
+                    select new Probe { Name = $"{m.name}, {r.name}", Members = m.members, Code = m.before + "\n" + r.code.Replace("V", m.value), Observed = m.members.Contains("Calls") ? "(k, Calls)" : "k" }).ToList();
         }
 
         [Fact]
@@ -448,7 +453,7 @@ namespace CsVerify.Tests.Fuzz
         }
 
         /// <summary>Every way to come by a null (or no null) of a type that says there is none, with every way for a value to go from there to where it is read.</summary>
-        private static List<Probe> Nulls()
+        internal static List<Probe> Nulls()
         {
             var made = new (string name, string members, string value)[]
             {
@@ -531,9 +536,9 @@ namespace CsVerify.Tests.Fuzz
                     }).ToList();
         }
 
-        private static string Data(string file) => Path.Combine(Harness.RepoRoot(), "tests", "CsVerify.Tests", "Fuzz", file);
+        internal static string Data(string file) => Path.Combine(Harness.RepoRoot(), "tests", "CsVerify.Tests", "Fuzz", file);
 
-        private static List<Probe> Sample(List<Probe> all, int count)
+        internal static List<Probe> Sample(List<Probe> all, int count)
         {
             var random = new Random(7);
             all = all.OrderBy(_ => random.Next()).ToList();
@@ -541,12 +546,12 @@ namespace CsVerify.Tests.Fuzz
                 ? all.Where((_, i) => i % int.Parse(part[1]) == int.Parse(part[0])).ToList() : all.Take(count).ToList();
         }
 
-        private const string Usings = "#nullable enable annotations\nusing System; using System.Collections.Generic; using System.Diagnostics; using System.Linq; using System.Threading; using System.Threading.Tasks; using CsVerify;\n";
+        internal const string Usings = "#nullable enable annotations\nusing System; using System.Collections.Generic; using System.Diagnostics; using System.Linq; using System.Threading; using System.Threading.Tasks; using CsVerify;\n";
 
-        private static string Class(string name, Probe p, string tail, string returns) =>
+        internal static string Class(string name, Probe p, string tail, string returns) =>
             $"public static class {name}\n{{\n{p.Members}\n public static {(!p.Async ? returns : returns == "void" ? "async Task" : $"async Task<{returns}>")} Run()\n {{\n{p.Code}\n{tail}\n }}\n}}\n";
 
-        private static CSharpCompilation Compile(List<Probe> probes, string types) => CSharpCompilation.Create("Grid" + Guid.NewGuid().ToString("N"),
+        internal static CSharpCompilation Compile(List<Probe> probes, string types) => CSharpCompilation.Create("Grid" + Guid.NewGuid().ToString("N"),
             probes.Select((p, i) => CSharpSyntaxTree.ParseText(Usings + Class("K" + i, p, $"return {p.Observed};", "object"), new CSharpParseOptions(LanguageVersion.Latest), "K" + i))
                 .Append(CSharpSyntaxTree.ParseText(Usings + types, new CSharpParseOptions(LanguageVersion.Latest), "types")),
             Engine.FrameworkReferences().Append(MetadataReference.CreateFromFile(typeof(Spec).Assembly.Location)),
@@ -619,7 +624,7 @@ namespace CsVerify.Tests.Fuzz
             return proved;
         }
 
-        private static List<Probe> Writes()
+        internal static List<Probe> Writes()
         {
             // (each place: the variable it is in, which other code is handed)
             var places = new (string name, string type, string root, string init, string place)[]
@@ -705,7 +710,7 @@ namespace CsVerify.Tests.Fuzz
                         select new Probe { Name = $"{p.name} | {f.name} | {m.name}", Members = Named(m.member, p.type, p.root).Replace("X", At(f.s, p.place)), Code = $"{p.init}\n{Named(m.use, p.type, p.root)}\nint seen = {p.place};", Observed = "seen" }).ToList();
         }
 
-        private static List<Probe> Equality()
+        internal static List<Probe> Equality()
         {
             var types = new (string t, string[] vs)[]
             {

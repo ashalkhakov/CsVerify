@@ -3132,8 +3132,14 @@ namespace CsVerify.Verifier.Boogie
                 // (and the views in the packages it gets)
                 .Concat(m.Parameters.Where(x => IsPackage(x.Type) && x.RefKind is RefKind.None or RefKind.Ref)
                     .SelectMany(x => PackageViews(x.Type).Select(f => $"{FieldFunction(f)}({Local(x)}{(x.RefKind == RefKind.Ref ? "$in" : "")})"))).ToList();
-            Kept(modifies.Where(OwnedMaps.Contains), $"old($Alloc[o]){OutsideViews("o", views, p)}");
-            if (KernelTypes.Trees && modifies.Contains("$root"))
+            // (and those its precondition gives it permission to. Through a predicate, any: its callers know what they kept)
+            var given = p.Source.Requires.SelectMany(r => r.Expr.Atoms()).ToList();
+            views.AddRange(given.Select(x => x is KAcc a ? a.Obj : x is KFieldAcc f ? f.Obj : null).Where(x => x != null).Select(x => E(Old(MathTerms.Math(x)), cx)).Distinct());
+            if (!given.OfType<KInst>().Any())
+            {
+                Kept(modifies.Where(OwnedMaps.Contains), $"old($Alloc[o]){OutsideViews("o", views, p)}");
+            }
+            if (KernelTypes.Trees && modifies.Contains("$root") && !given.OfType<KInst>().Any())
             {
                 Line($"  free ensures (forall o: Ref :: {{ $root[o] }} old($Alloc[o]){OutsideViews("o", views, p)} ==> $root[o] == old($root[o]));");
             }

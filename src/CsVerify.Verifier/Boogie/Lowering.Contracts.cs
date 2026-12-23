@@ -72,16 +72,7 @@ namespace CsVerify.Verifier.Boogie
             }
             // (the permissions its postconditions give back, and a predicate's body, for folding and unfolding it)
             ContractOf(l, contract);
-            if (contract.Modifies != null)
-            {
-                l._p.Frame = l.Spec(contract.Modifies, null);
-                l.LentRoots(contract.Modifies);
-            }
-            else
-            {
-                l._p.Frame = FrameOf(contract, contract.Default, m);
-                l._p.FrameIsDefault = l._p.Frame != null;
-            }
+            l.Framed(contract);
             if ((SpecSymbols.IsPredicate(m) || isFunction(m) && !Engine.IsOverridable(m)) && contract.PureBody != null)
             {
                 // (a function whose expression is no specification's is of its contract alone, as its callers see it: its
@@ -381,6 +372,28 @@ namespace CsVerify.Verifier.Boogie
             foreach (var (b, frame) in contract.BaseDefaults.Where(x => contract.Modifies != null || x.Frame != contract.Default))
             {
                 l._p.AddBaseFrame((b.Method, FrameOf(contract, frame, l._m)));
+            }
+        }
+
+        /// <summary>
+        /// Dafny's dynamic frames: what the method may write (Spec.Modifies, or its default). A constructor's own object is
+        /// allocated before it runs, and is always one it writes: its callers may not take that object to be as it was.
+        /// </summary>
+        private void Framed(Contract contract)
+        {
+            if (contract.Modifies != null)
+            {
+                _p.Frame = Spec(contract.Modifies, null);
+                LentRoots(contract.Modifies);
+            }
+            else
+            {
+                _p.Frame = FrameOf(contract, contract.Default, _m);
+                _p.FrameIsDefault = _p.Frame != null;
+            }
+            if (_p.Frame != null && _p.IsCtor && _p.HasThis)
+            {
+                _p.Frame = new KOp("set.union", _p.Frame, new KOp("set.of", new KVar("this")));
             }
         }
 

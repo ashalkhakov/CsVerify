@@ -21,8 +21,14 @@ namespace CsVerify.Verifier.Boogie
             Emit(MAssign.Of(
                 "cells",
                 MapLambda("x$", "Ref", MapLambda("i$", "int",
-        Ite(InCells(g, c, x, i), new MOp(op, Cell(x, i), Amount(c.Read)), Cell(x, i))))));
+        Ite(InCells(g, c, x, i), op == "+" && !_p.ArrayMode ? AtMostAll(new MOp(op, Cell(x, i), Amount(c.Read))) : new MOp(op, Cell(x, i), Amount(c.Read)), Cell(x, i))))));
         }
+
+        /// <summary>
+        /// A cell given to a method that holds every cell: never more than all of it (Boyland). It held those of an array
+        /// not made yet, too, which a callee gives it with the array.
+        /// </summary>
+        private static MExpr AtMostAll(MExpr amount) => Ite(Ge(amount, MLit.FullPermission), MLit.FullPermission, amount);
 
         /// <summary>The first cells of the memory views granted so far: where a new one's room is said too.</summary>
         private readonly List<MExpr> _memLos = new List<MExpr>();

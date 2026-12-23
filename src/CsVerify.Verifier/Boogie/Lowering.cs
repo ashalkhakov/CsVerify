@@ -87,12 +87,15 @@ namespace CsVerify.Verifier.Boogie
 
         public static KProcedure Lower(IMethodSymbol m, Contract contract, SyntaxNode decl, SemanticModel model, MethodResult result,
                                        Func<IMethodSymbol, bool> isProcedure, Func<IMethodSymbol, bool> isFunction, Func<string, string> literal = null, Func<IMethodSymbol, Contract> contractOf = null,
-                                       bool contractOnly = false, ControlFlowGraph graph = null) =>
-            new Lowering(m, contract, decl, model, result, isProcedure, isFunction, literal, contractOf)
+                                       bool contractOnly = false, ControlFlowGraph graph = null)
+        {
+            AssumedAt.Of = result;
+            return new Lowering(m, contract, decl, model, result, isProcedure, isFunction, literal, contractOf)
             {
                 _contractOnly = contractOnly,
                 _graph = graph,
             }.Run();
+        }
 
         /// <summary>A lambda's or a local function's flow graph (its enclosing method's gives it).</summary>
         private ControlFlowGraph _graph;
@@ -234,22 +237,12 @@ namespace CsVerify.Verifier.Boogie
                 _p.AddBlock(KBlock.Of("b0", 0, jump: KReturn.Of(_decl)));
                 return _p;
             }
-            // (Dafny's dynamic frames: what it may write. An [Owned] class's objects are framed by their views instead)
-            if (_contract.Modifies != null)
+            // (an [Owned] class's objects change through their views, not by Spec.Modifies: CSV1017)
+            if (_contract.Modifies != null && SpecSymbols.IsOwned(_m.ContainingType))
             {
-                // (an [Owned] class's objects change through their views, not by Spec.Modifies: CSV1017)
-                if (SpecSymbols.IsOwned(_m.ContainingType))
-                {
-                    _ownedModifies = true;
-                }
-                _p.Frame = Spec(_contract.Modifies, null);
-                LentRoots(_contract.Modifies);
+                _ownedModifies = true;
             }
-            else
-            {
-                _p.Frame = FrameOf(_contract, _contract.Default, _m);
-                _p.FrameIsDefault = _p.Frame != null;
-            }
+            Framed(_contract);
             ContractOf(this, _contract);
             LibraryCalls();
             if (KernelTypes.Trees && !_m.IsStatic && SpecSymbols.IsOwned(_m.ContainingType) && _contract.Reads == null && (_contract.IsPure || _isFunction(_m)))

@@ -146,7 +146,8 @@ namespace CsVerify.Verifier.Boogie
         }
 
         /// <summary>A fact of what a query's result is (a definition, the bounds of a count or an index), whatever the rows hold.</summary>
-        private void ShapeFact(KExpr fact, SyntaxNode at, KExpr where = null) => Emit(KSpecStmt.AssumedFree(Named(Lifted(Leaving(fact), where)), at, argumentAt: at));
+        private void ShapeFact(KExpr fact, SyntaxNode at, KExpr where = null, [System.Runtime.CompilerServices.CallerFilePath] string file = null, [System.Runtime.CompilerServices.CallerLineNumber] int line = 0) =>
+            Emit(KSpecStmt.AssumedFree(Named(Lifted(Leaving(fact), where)), at, argumentAt: at, file: file, line: line));
 
         /// <summary>
         /// The bound indices a comprehension is compiled under, the outermost first, each with its range: a

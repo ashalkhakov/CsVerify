@@ -1,8 +1,12 @@
+using System;
+using System.Collections.Concurrent;
+using System.IO;
+
 namespace CsVerify.Verifier.Boogie
 {
     /// <summary>
     /// What an assumption rests on. An assumption is sound only where something proves it, or it is one of the documented
-    /// ones (docs/soundness.md, A1 to A12): each names which, so that a new one is made with its proof in mind. The table of
+    /// ones (docs/soundness.md, A1 to A11): each names which, so that a new one is made with its proof in mind. The table of
     /// docs/soundness.md has a row for each (AssumptionTests).
     /// </summary>
     internal enum Why
@@ -29,5 +33,17 @@ namespace CsVerify.Verifier.Boogie
         Trusted,
         /// <summary>Nothing wrote it since: what may have is what the method's writes are (Writes.cs).</summary>
         Unchanged,
+    }
+
+    /// <summary>Where in the verifier's code an assumption is emitted, and of which method: noted while a test asks (ReplayTests: which of them runs of real programs check).</summary>
+    internal static class AssumedAt
+    {
+        /// <summary>The places noted; null where nobody asks.</summary>
+        public static ConcurrentDictionary<(string file, int line, MethodResult of), bool> Noted;
+
+        /// <summary>The method being translated on this thread.</summary>
+        [ThreadStatic] public static MethodResult Of;
+
+        public static void Note(string file, int line) => Noted?.TryAdd((Path.GetFileName(file.Replace('\\', '/')), line, Of), true);
     }
 }

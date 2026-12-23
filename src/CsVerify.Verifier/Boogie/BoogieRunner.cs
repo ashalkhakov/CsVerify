@@ -250,6 +250,9 @@ namespace CsVerify.Verifier.Boogie
             public void Error(IToken tok, string msg) => All.Add((tok?.line ?? 0, msg));
         }
 
+        /// <summary>Each assertion of a procedure that may fail is reported, not the first five (Boogie's default): for a test that asks which may, on its thread.</summary>
+        [ThreadStatic] internal static bool EveryFailure;
+
         private static object DiagnosticKey((MethodResult method, VerificationDiagnostic diagnostic) f) => (f.diagnostic.Id, f.diagnostic.Span.StartLinePosition, f.diagnostic.Span.EndLinePosition);
 
         private static (List<(MethodResult method, VerificationDiagnostic diagnostic)> failures, List<string> undecided, List<string> facts) Run(
@@ -333,7 +336,7 @@ namespace CsVerify.Verifier.Boogie
             // the solver's input and how long it takes, so the same program verified one time and timed out the next)
             // (/prune: a procedure's proof has only the declarations it reaches, as Dafny's has, so it doesn't depend
             // on what else the program declares)
-            options.Parse(new[] { "/proverOpt:PROVER_PATH=" + z3Path, "/timeLimit:" + Math.Max(1, timeoutMs / 1000), cores, "/normalizeDeclarationOrder:0", "/prune:1" }.Concat(only).Concat(extra).ToArray());
+            options.Parse(new[] { "/proverOpt:PROVER_PATH=" + z3Path, "/timeLimit:" + Math.Max(1, timeoutMs / 1000), cores, "/normalizeDeclarationOrder:0", "/prune:1" }.Concat(EveryFailure ? new[] { "/errorLimit:0" } : new string[0]).Concat(only).Concat(extra).ToArray());
             SolverFactory.Use(options);
             using var engine = new ExecutionEngine(options, new EmptyVerificationResultCache(), scheduler, false);
             if (Parser.Parse(program.Text, "csverify.bpl", out Microsoft.Boogie.Program parsed, false) != 0 || parsed == null)

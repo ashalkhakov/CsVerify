@@ -319,11 +319,16 @@ namespace CsVerify.Verifier.Boogie
             {
                 return new KGoto(FilterEnd(filter, branch.Destination != null));
             }
-            var target = To(from, branch?.Destination);
             if (branch == null)
             {
-                return target;
+                return new KStop();
             }
+            // (a throw, a rethrow and a finally's end are WayOut's; no other branch goes nowhere)
+            if (branch.Destination == null)
+            {
+                throw new NotTranslated($"a branch with no destination ({branch.Semantics})");
+            }
+            var target = To(from, branch.Destination);
             var fins = branch.FinallyRegions.Where(f => !_erased.Contains(f.EnclosingRegion)).ToList();
             for (int k = fins.Count - 1; k >= 0; k--)
             {
@@ -370,10 +375,6 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>A jump to a block, or a return where it is to the exit.</summary>
         private KJump To(BasicBlock from, BasicBlock to)
         {
-            if (to == null)
-            {
-                return new KStop();
-            }
             if (to.Kind == BasicBlockKind.Exit)
             {
                 // (where a return is reported: the return statement or its value; a return; at its block's

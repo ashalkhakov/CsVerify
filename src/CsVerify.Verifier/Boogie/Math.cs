@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -807,12 +808,16 @@ namespace CsVerify.Verifier.Boogie
 
         public Why Why;
 
-        public static MAssume Of(MExpr cond, Why why, bool always = false) => new MAssume
+        public static MAssume Of(MExpr cond, Why why, bool always = false, [CallerFilePath] string file = null, [CallerLineNumber] int line = 0)
         {
-            Cond = cond,
-            Why = why,
-            Always = always,
-        };
+            AssumedAt.Note(file, line);
+            return new MAssume
+            {
+                Cond = cond,
+                Why = why,
+                Always = always,
+            };
+        }
     }
 
     internal sealed class MHavoc : MStmt, IHeapStmt

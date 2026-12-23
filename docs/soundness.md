@@ -29,6 +29,8 @@ it). So verifying every method gives it for the program (Hoare's rule for recurs
 
 **"Unknown" is never "proved".** An obligation the solver can't decide is an error, and so is a construct the verifier
 doesn't translate (CSV1901, CSV1902). A false proof can therefore only come from something assumed.
+Two tests look for that: the axioms every program gets have a [model](testing.md#the-axioms-have-a-model), and what is
+assumed in code is [held against real runs](testing.md#runs-state-by-state).
 
 **Out of scope:** running out of memory or stack, reflection, and whether ordinary methods without `Spec.Decreases`
 terminate ([Limitations](limitations.md)).
@@ -45,7 +47,7 @@ terminate ([Limitations](limitations.md)).
 - **A4. Erasure.** The erased program is the original without its ghost code, which can't write run-time state.
 - **A5. The cache.** With `--cache`, a method proved before is proved while its key is unchanged: a hash of its
   procedure, what its proof reaches, the options and the builds ([Faster runs](running.md#faster-runs)). An axiom that
-  names nothing the proof reaches isn't in the key: it could matter only if the axioms contradicted each other.
+  names nothing the proof reaches isn't in the key: it could matter only if the axioms contradicted each other (they have a [model](testing.md#the-axioms-have-a-model)).
 
 **The runtime**
 - **A6. .NET runs the program as the C# and CLI specifications say.** `float` and `double` are IEEE 754 with
@@ -194,6 +196,8 @@ conditions is where the verifier's work is, so a change to a mechanism must keep
 - *Argument:* all reduce to one permission mask. A write is allowed by a held permission, by the frame at entry, or because
   the method made the object ([One write rule](objects.md#mutable-objects)); every call transfers permissions as implicit
   dynamic frames do. Lending (`Spec.Modifies(Own.Tree(x))`) is the frame rule for one call.
+- *Tested:* the end of every sample's methods is asked for a proof of `false`
+  ([Runs, state by state](testing.md#runs-state-by-state)).
 - *Stronger:* the mask written out as one calculus, with the styles derived.
 
 **N3. The library.**
