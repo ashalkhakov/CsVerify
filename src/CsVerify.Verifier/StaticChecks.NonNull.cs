@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using CsVerify.Analyzers;
 
 namespace CsVerify.Verifier
 {
@@ -44,7 +45,7 @@ namespace CsVerify.Verifier
             }
             foreach (var field in FieldEffects.FieldsOf(type).Where(x => !x.IsStatic && SymbolEqualityComparer.Default.Equals(x.ContainingType, type)))
             {
-                if (!FieldEffects.IsHeapField(field) || !IsNonNullableType(FieldType(field)) || IsRequired(field))
+                if (!FieldEffects.IsHeapField(field) || !(IsNonNullableType(FieldType(field)) || StartsWithNulls(FieldType(field))) || IsRequired(field))
                 {
                     continue;
                 }
@@ -59,7 +60,14 @@ namespace CsVerify.Verifier
                     PropertyDeclarationSyntax pd => pd.Initializer?.Value,
                     _ => null,
                 };
-                if (init == null)
+                if (FieldType(field).IsValueType)
+                {
+                    if (init == null || !StartsNotNull(init, modelOf(init.SyntaxTree)))
+                    {
+                        yield return (field, init ?? decl, $"'{field.Name}' might hold null when {type.Name}'s constructor returns, in a member of {FieldType(field).ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)} that is not nullable: make it with that type's constructor, make it required, or write a constructor that sets it");
+                    }
+                }
+                else if (init == null)
                 {
                     yield return (field, decl, $"'{field.Name}' is not nullable, but {type.Name}'s constructor leaves it null: give it an initializer, make it required, or write a constructor that sets it");
                 }
@@ -70,8 +78,34 @@ namespace CsVerify.Verifier
             }
         }
 
+        /// <summary>A struct or a tuple whose default value has null where its type says there is none: in a field of it, at any depth.</summary>
+        internal static bool StartsWithNulls(ITypeSymbol t, int depth = 0) =>
+            t is INamedTypeSymbol { IsValueType: true, TypeKind: TypeKind.Struct, OriginalDefinition.SpecialType: not SpecialType.System_Nullable_T } n && depth <= 8 &&
+            (n.ToDisplayString().StartsWith("System.Collections.Generic.KeyValuePair<") ? n.TypeArguments.AsEnumerable()
+                : n.IsTupleType ? n.TupleElements.Select(e => e.Type)
+                : n.DeclaringSyntaxReferences.Length == 0 || SpecSymbols.IsOwnType(n) ? Enumerable.Empty<ITypeSymbol>()
+                : n.GetMembers().OfType<IFieldSymbol>().Where(f => !f.IsStatic).Select(f => f.Type)).Any(x => IsNonNullableType(x) || StartsWithNulls(x, depth + 1));
+
+        /// <summary>An expression whose value holds no null its type says isn't there: by its form, or as its callee's contract says.</summary>
         private static bool StartsNotNull(ExpressionSyntax init, SemanticModel model)
         {
+            if (model.GetTypeInfo(init).ConvertedType is { IsValueType: true } value && StartsWithNulls(value))
+            {
+                return init switch
+                {
+                    ParenthesizedExpressionSyntax paren => StartsNotNull(paren.Expression, model),
+                    TupleExpressionSyntax tuple => tuple.Arguments.All(a => !Matters(model.GetTypeInfo(a.Expression).ConvertedType) || StartsNotNull(a.Expression, model)),
+                    // (its constructor sets them; or the initializer does, each by name)
+                    BaseObjectCreationExpressionSyntax made when model.GetSymbolInfo(made).Symbol is IMethodSymbol ctor =>
+                        ctor.DeclaringSyntaxReferences.Length > 0 && !ctor.IsImplicitlyDeclared && !value.GetMembers().Any(IsRequired) ||
+                        value.GetMembers().Where(m => !m.IsStatic && !m.IsImplicitlyDeclared && (m is IFieldSymbol || m is IPropertySymbol p && FieldEffects.IsHeapField(p))).Where(m => Matters(FieldType(m)))
+                            .All(m => made.Initializer?.Expressions.OfType<AssignmentExpressionSyntax>().Any(a => a.Left is IdentifierNameSyntax left && left.Identifier.Text == m.Name && StartsNotNull(a.Right, model)) == true),
+                    InvocationExpressionSyntax call => model.GetSymbolInfo(call).Symbol is IMethodSymbol { DeclaringSyntaxReferences.Length: > 0 } called && !(called.OriginalDefinition.ReturnType is ITypeParameterSymbol),
+                    IdentifierNameSyntax id => model.GetSymbolInfo(id).Symbol is IParameterSymbol { RefKind: RefKind.None },
+                    _ => false,
+                };
+                static bool Matters(ITypeSymbol t) => t != null && (IsNonNullableType(t) || StartsWithNulls(t));
+            }
             switch (init)
             {
                 case BaseObjectCreationExpressionSyntax _:

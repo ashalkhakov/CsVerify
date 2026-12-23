@@ -169,11 +169,11 @@ public readonly record struct Gs<T>(T V);
             ("DictKey", @"static void @N(@T x) { Spec.Requires(Ghost.Of(x) != Ghost.Of(default(@T)!) || @K); var q = new Dictionary<@T, int>(); q[x] = 5; var y = q[x]; Spec.Assert(y == 5); }"),
             ("Set", @"static void @N(@T x) { var q = new HashSet<@T>(); q.Add(x); var y = q.Contains(x); Spec.Assert(y); }"),
             ("ListContains", @"static void @N(@T x) { var q = new List<@T>(); q.Add(x); var y = q.Contains(x); Spec.Assert(y); }"),
-            ("LinqToList", @"static void @N(@T[] a) { Spec.Requires(a.Length == 2); var q = a.Where(e => true).ToList(); Spec.Assert(q.Count == 2); var y = q[1]; Spec.Assert(Ghost.Of(y) == Ghost.Of(a[1])); }"),
+            ("LinqToList", @"static void @N(List<@T> a) { Spec.Requires(a.Count == 2); var q = a.Where(e => true).ToList(); Spec.Assert(q.Count == 2); var y = q[1]; Spec.Assert(Ghost.Of(y) == Ghost.Of(a[1])); }"),
             ("LinqSelect", @"static void @N(int[] a, @T x) { Spec.Requires(a.Length == 2); var q = a.Select(e => x).ToArray(); var y = q[1]; Spec.Assert(Ghost.Of(y) == Ghost.Of(x)); }"),
             ("LinqFirstOrDefault", @"static void @N(@T[] a) { Spec.Requires(a.Length == 2); var y = a.FirstOrDefault(); Spec.Assert(Ghost.Of(y) == Ghost.Of(a[0])); }"),
             ("LinqDistinct", @"static void @N(@T[] a) { Spec.Requires(a.Length == 2); var y = a.Distinct().Count(); Spec.Assert(y <= 2); }"),
-            ("LinqGroupBy", @"static void @N(@T[] a) { Spec.Requires(a.Length == 2); var y = a.GroupBy(e => e).Count(); Spec.Assert(y <= 2); }"),
+            ("LinqGroupBy", @"static void @N(List<@T> a) { Spec.Requires(a.Count == 2); var y = a.GroupBy(e => e).Count(); Spec.Assert(y <= 2); }"),
             ("Span", @"static void @N(@T[] a, @T x) { Spec.Requires(a.Length == 2); Span<@T> q = a; q[1] = x; var y = q[1]; Spec.Assert(Ghost.Of(y) == Ghost.Of(x)); }"),
             ("MultiArray", @"static void @N(@T[,] a, @T x) { Spec.Requires(a.GetLength(0) == 2 && a.GetLength(1) == 2); a[1, 1] = x; var y = a[1, 1]; Spec.Assert(Ghost.Of(y) == Ghost.Of(x)); }"),
             ("Boxed", @"static void @N(@T x) { object? o = x; var y = (@T)o!; Spec.Assert(Ghost.Of(y) == Ghost.Of(x)); }"),
@@ -206,8 +206,7 @@ public readonly record struct Gs<T>(T V);
         {
             var types = UsedTypes.Where((_, k) => k % 3 == third).ToArray();
             var program = new System.Text.StringBuilder("using System; using System.Collections.Generic; using System.Linq; using System.Threading.Tasks; using CsVerify;\n" + Shared);
-            // (new (string, int)[2] has null strings, which its type says it hasn't: LINQ's operators take none)
-            bool Holds(string type, string use) => !(use == "MultiArray" && type.EndsWith("]")) && !(type == "(int, string)" && use is "LinqToList" or "LinqGroupBy");
+            bool Holds(string type, string use) => !(use == "MultiArray" && type.EndsWith("]"));
             for (int t = 0; t < types.Length; t++)
             {
                 bool nullable = types[t] is "string" or "object" or "Item" or "IThing" or "Rec" or "Uri" or "Exception" || types[t].EndsWith("?") || types[t].EndsWith("]") || types[t].EndsWith(">") && !types[t].StartsWith("KeyValue");

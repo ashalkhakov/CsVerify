@@ -378,7 +378,7 @@ namespace CsVerify.Verifier.Boogie
             Implies(AndAlso(Sel("$Alloc", o), NotNull(v)), Sel("$Alloc", v));
 
         /// <summary>A field whose value, once its object is built, is never null.</summary>
-        private static bool NonNullField(ISymbol field) => (!field.IsStatic || StaticStartsWithObject(field)) && IsNullable(FieldType(field)) && NotNullable(FieldType(field));
+        private static bool NonNullField(ISymbol field) => (!field.IsStatic || StaticStartsWithObject(field)) && MathTypes.SaysNotNull(FieldType(field));
 
         /// <summary>
         /// A field read as never null: one whose type says so (NonNullField), but an entity's reference navigation. EF

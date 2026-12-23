@@ -3,7 +3,7 @@
 What "verified" means, what it rests on, and why each part of the verifier keeps it.
 
 1. [What "verified" means](#what-verified-means)
-2. [What is trusted](#what-is-trusted) (A1 to A12)
+2. [What is trusted](#what-is-trusted) (A1 to A11)
 3. [What the verifier assumes, and who proves it](#what-the-verifier-assumes-and-who-proves-it)
 4. [Why each mechanism is sound](#why-each-mechanism-is-sound)
 5. [What no published result covers](#what-no-published-result-covers) (N1 to N4)
@@ -14,7 +14,7 @@ How all of this is tested is in [Testing the verifier](testing.md).
 ## What "verified" means
 
 Let a method M be reported verified, with no errors. Then every run of M that starts in a state satisfying its
-preconditions, under A1 to A12, has these properties:
+preconditions, under A1 to A11, has these properties:
 
 1. **Safety.** No obligation is violated: no `Spec.Assert` fails; no index is out of range; no divisor is zero; no null
    is dereferenced, or passed where the type says not null; no run-time integer overflows outside `unchecked` (in
@@ -61,22 +61,18 @@ terminate ([Limitations](limitations.md)).
   writes only what it is handed and runs user code only through what it is handed. (To Entity Framework an expression
   tree is data: `EF.CompileQuery` doesn't run it.) A collection without a model changes only by a method handed it.
   `Guid.NewGuid()` never repeats a value.
-- **A9. Nullable element types.** What C#'s nullable analysis says but doesn't check is assumed of a struct's field and of
-  an element of a collection or sequence, but not of an array's element: `new string[n]` is all nulls, and the verifier
-  says so. A written `default(S)` is known to hold nulls too. A struct that nothing has set yet, in a new array or an
-  object's field, isn't told apart: its non-nullable fields are null, and are assumed not to be.
-- **A10. Sequences from code that isn't verified.** Enumerating a sequence writes nothing. Of every sequence the
+- **A9. Sequences from code that isn't verified.** Enumerating a sequence writes nothing. Of every sequence the
   program makes this is checked where it is made (CSV1037); of one from elsewhere it is assumed.
 
 **What the user asserts**
-- **A11. Explicit trust.** `[Trusted]` bodies, `Spec.Assume`, the `Ieee` lemmas, `[TakesOwnership]` and `Spec.HandOver`.
-- **A12. Options.** `--no-overflow` makes run-time integers mathematical; a check profile (`--checks`) assumes the kinds of
+- **A10. Explicit trust.** `[Trusted]` bodies, `Spec.Assume`, the `Ieee` lemmas, `[TakesOwnership]` and `Spec.HandOver`.
+- **A11. Options.** `--no-overflow` makes run-time integers mathematical; a check profile (`--checks`) assumes the kinds of
   obligation it leaves out.
 
 ## What the verifier assumes, and who proves it
 
 A verification condition assumes much that no annotation says: a new object is a fresh one, a field declared not null
-isn't null, an invariant holds. Each is sound for one of two reasons: something else proves it, or it is one of A1 to A12.
+isn't null, an invariant holds. Each is sound for one of two reasons: something else proves it, or it is one of A1 to A11.
 
 **The rule: a fact is assumed only where the code that establishes it has run.** "Something proves it" isn't enough. A
 fact proved at the end of a constructor doesn't hold in what the constructor calls before that. Most false proofs found
@@ -91,12 +87,11 @@ Every assumption the verifier makes names its reason (`Why`, a required argument
 | `Proved` | An obligation proved it on every way there | The check before it | Nothing: the check is on the same path |
 | `Invariant` | It was proved where the object was built, or its permission given up | The end of the initializer or constructor, or before `this` escapes it; at the return of each member (CSV1015) | What a constructor calls: it is given `this` only once the invariant is proved. A filter that relies on the state of a call only half done is reported (CSV1041) |
 | `Contract` | A callee's postcondition, or the method's own precondition | The callee's body and every override; each caller | Nothing: assumed after the call, or at entry |
-| `Stored` | Memory holds it of every value of its place: allocated, of its type, not null where that says so | Each store (CSV1014); a constructor's end | An object's fields before its constructor sets them: `this` escapes only with them set. A static field's before its type is initialized: checked in the type's initialization (CSV1039) |
+| `Stored` | Memory holds it of every value of its place: allocated, of its type, not null where that says so | Each store, and wherever a value or an array's elements are handed over (CSV1014); a constructor's end | An object's fields before its constructor sets them: `this` escapes only with them set. A static field's before its type is initialized: checked in the type's initialization (CSV1039). An array's elements and a struct's fields before anything sets them: of these nothing is assumed where they are read |
 | `Typed` | The runtime keeps to C#'s types (A6) | Nowhere: the CLI | Nothing: true in every state. (An array's element type isn't what its static type says; CSV0040 checks it) |
-| `Nullable` | C#'s nullable analysis says it of an element (A9) | Nowhere: trusted | Not asked |
 | `Library` | The library's member does so (A8) | Nowhere: tested | Not asked |
 | `Linear` | Permissions to one object add up to at most one (A3) | The linearity analyzer | Nothing: true in every state |
-| `Trusted` | The program says so (A11) | Nowhere | Not asked |
+| `Trusted` | The program says so (A10) | Nowhere | Not asked |
 | `Unchanged` | Nothing wrote it since | The one definition of what code writes (N1) | What a use runs without naming it: a type's static initialization is among what a call may write |
 
 ## Why each mechanism is sound
@@ -131,6 +126,7 @@ conditions is where the verifier's work is, so a change to a mechanism must keep
 |---|---|---|
 | Invariants of records and immutable classes | Data type induction (Liskov & Guttag 1986) | Proved wherever an object is finished, before `this` escapes; an unfinished object is no value of its class |
 | Static fields: not null, one value for the run | Must-initialized analysis (Hubert & Pichardie 2009; Pereira et al. 2025) | Before each step of a type's initialization, all it may read, itself or through calls, is set (CSV1039); two types that use each other are followed through both |
+| No null where a type says there is none, though `default(S)` and `new string[n]` hold nulls | A commit point, where a value's type starts to be true of it (Fähndrich & Leino 2003; Fähndrich & Xia 2007) | What the type says is proved wherever a value is handed over, stored or put in a collection, or an array becomes a sequence (CSV1014), and assumed only of what was. In generic code it is a predicate of the type argument, checked and assumed the same way |
 | What a static constructor does | A call at the use, as the CLR runs it (Börger et al. 2005) | Its effects are applied at every use that may be the first, and count as the caller's; it may throw there |
 
 **Heap and arrays**
@@ -229,6 +225,8 @@ conditions is where the verifier's work is, so a change to a mechanism must keep
 - Clarke, Potter, Noble. Ownership types for flexible alias protection. OOPSLA 1998.
 - Detlefs, Nelson, Saxe. Simplify: a theorem prover for program checking. JACM 52(3), 2005.
 - Dhara, Leavens. Forcing behavioral subtyping through specification inheritance. ICSE 1996.
+- Fähndrich, Leino. Declaring and checking non-null types in an object-oriented language. OOPSLA 2003.
+- Fähndrich, Xia. Establishing object invariants with delayed types. OOPSLA 2007.
 - Flanagan, Leino. Houdini, an annotation assistant for ESC/Java. FME 2001.
 - Floyd. Assigning meanings to programs. 1967.
 - Fruja, Börger. Modeling the .NET CLR exception handling mechanism for a mathematical analysis. Journal of Object Technology 5(3), 2006.

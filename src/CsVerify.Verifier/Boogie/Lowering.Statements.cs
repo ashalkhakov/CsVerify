@@ -353,7 +353,12 @@ namespace CsVerify.Verifier.Boogie
                 case IReturnOperation { Kind: OperationKind.YieldReturn } yr:
                     if (yr.ReturnedValue != null)
                     {
-                        Emit(KAssign.Of(Declare("t$" + _temps++, yr.ReturnedValue.Type), Expr(yr.ReturnedValue)));
+                        var given = Hoisted(Expr(yr.ReturnedValue), yr.ReturnedValue.Type);
+                        // (whoever enumerates it takes each element to be what the sequence's type says)
+                        if (_m.ReturnType is INamedTypeSymbol { TypeArguments: { Length: 1 } of } && MathTypes.SaysHeld(of[0]))
+                        {
+                            Emit(KCheck.Of(Held(given, of[0]), "CSV1014", yr.Syntax, $"'{yr.ReturnedValue.Syntax}' might be null, but '{_m.Name}' gives a sequence of {of[0].ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)}, which is not nullable"));
+                        }
                     }
                     CallersRun();
                     return;
@@ -897,10 +902,11 @@ namespace CsVerify.Verifier.Boogie
                         Emit(KAssign.Of(kept, values[k]));
                         values[k] = new KVar(kept);
                     }
-                    if (IsNullable(handed[k].Parameter.Type) && NotNullable(handed[k].Parameter.Type))
+                    NotNullTypeArgument(values[k], handed[k].Parameter, handed[k].Value.Syntax);
+                    if (MathTypes.SaysNotNull(handed[k].Parameter.Type))
                     {
                         Emit(KCheck.Of(
-                            NotNull(values[k]),
+                            NoNulls(values[k], handed[k].Parameter.Type),
                             "CSV1014",
                             handed[k].Value.Syntax,
                             $"'{handed[k].Value.Syntax}' might be null, but parameter '{handed[k].Parameter.Name}' of '{ctor.ContainingType.Name}' is not nullable"));
@@ -987,7 +993,7 @@ namespace CsVerify.Verifier.Boogie
                         Store(member, none);
                     }
                 }
-                foreach (var member in t.GetMembers().Where(x => made && !x.IsStatic && IsField(x) && !initialized.Contains(x) && !IsLockObject(x) && IsNullable(FieldType(x)) && NotNullable(FieldType(x))))
+                foreach (var member in t.GetMembers().Where(x => made && !x.IsStatic && IsField(x) && !initialized.Contains(x) && !IsLockObject(x) && MathTypes.SaysNotNull(FieldType(x))))
                 {
                     Store(member, Unknown(FieldType(member)));
                 }
@@ -1188,9 +1194,9 @@ namespace CsVerify.Verifier.Boogie
                         At = dc.Syntax,
                     });
                 }
-                else if (IsRef(parts[k].Type) && NotNullable(field.Type))
+                else if (MathTypes.SaysNotNull(field.Type))
                 {
-                    Emit(KAssume.Of(NotNull(new KVar(local)), Why.Nullable));
+                    Emit(KAssume.Of(NoNulls(new KVar(local), field.Type), Why.Invariant));
                 }
                 if (HasInvariants(parts[k].Type))
                 {
@@ -1243,10 +1249,22 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>A struct's member written: the value it's in made anew, of the others and this one, and written where it is.</summary>
         private void StructWrite(IOperation whole, int k, KExpr value)
         {
+            // (in an array's cell, which a sequence made of the array may be read through: what is written holds no null)
+            var member = StructFields(whole.Type)[k].Type;
+            if (MathTypes.SaysNotNull(member) && InCell(whole))
+            {
+                value = Hoisted(value, member);
+                Emit(KCheck.Of(NoNulls(value, member), "CSV1014", whole.Syntax.Parent ?? whole.Syntax, $"'{whole.Syntax.Parent ?? whole.Syntax}' might store null, but its type is not nullable"));
+            }
             var was = Expr(whole);
             var parts = StructFields(whole.Type).Select((f, j) => j == k ? value : TupleItem(was, whole.Type, j)).ToArray();
             StructWritten(whole, MakeTuple(whole.Type, parts));
         }
+
+        private static bool InCell(IOperation place) => place is IArrayElementReferenceOperation || StructMember(place) is var (of, _) && InCell(of);
+
+        /// <summary>The struct in a cell is being written for one member of it (StructWritten).</summary>
+        private bool _member;
 
         /// <summary>A public field of a library's struct (Vector3's X), as its definition has it; null of any other field.</summary>
         private static IFieldSymbol LibraryStructField(IFieldReferenceOperation f) =>
@@ -1319,7 +1337,15 @@ namespace CsVerify.Verifier.Boogie
                     return;
                 case IParameterReferenceOperation { Parameter.RefKind: RefKind.None } p when !_assigned.ContainsKey(p.Parameter): throw new NotTranslated("a struct parameter written");
                 default:
-                    Assign(whole, now);
+                    _member = true;
+                    try
+                    {
+                        Assign(whole, now);
+                    }
+                    finally
+                    {
+                        _member = false;
+                    }
                     return;
             }
         }
@@ -1412,9 +1438,9 @@ namespace CsVerify.Verifier.Boogie
                 {
                     var made = Capture(dcr.Id, dcr.Type);
                     var prop = dfp.Property.OriginalDefinition;
-                    if (IsNullable(prop.Type) && NotNullable(prop.Type))
+                    if (MathTypes.SaysNotNull(prop.Type))
                     {
-                        Emit(KCheck.Of(NotNull(value), "CSV1014", dfp.Syntax.Parent ?? dfp.Syntax, $"'{dfp.Syntax.Parent ?? dfp.Syntax}' might be null, but property '{prop.Name}' is not nullable"));
+                        Emit(KCheck.Of(NoNulls(value, prop.Type), "CSV1014", dfp.Syntax.Parent ?? dfp.Syntax, $"'{dfp.Syntax.Parent ?? dfp.Syntax}' might be null, but property '{prop.Name}' is not nullable"));
                     }
                     // (its constructor's arguments, each read back from the field that holds it: a value of the case only
                     // where every field is such a one, else the copy is a value no construction gives)
@@ -1480,6 +1506,7 @@ namespace CsVerify.Verifier.Boogie
                         Array = v[0],
                         Index = CellOf(ix),
                         Value = value,
+                        Member = _member,
                         ArrayType = me.ArrayReference.Type,
                         At = me.Syntax,
                         ArrayAt = me.ArrayReference.Syntax,
@@ -1495,6 +1522,7 @@ namespace CsVerify.Verifier.Boogie
                         Array = v[0],
                         Index = v[1],
                         Value = value,
+                        Member = _member,
                         ArrayType = e.ArrayReference.Type,
                         At = e.Syntax,
                         ArrayAt = e.ArrayReference.Syntax,
@@ -1503,6 +1531,12 @@ namespace CsVerify.Verifier.Boogie
                 }
                 case IParameterReferenceOperation p when p.Parameter.RefKind is RefKind.Ref or RefKind.Out && InSubset(p.Parameter.Type) && !IsShare(p.Parameter.Type):
                 {
+                    // (it may be an array's cell: no null is written there, even for a while)
+                    if (p.Parameter.RefKind == RefKind.Ref && !_member && MathTypes.SaysNotNull(p.Parameter.Type))
+                    {
+                        value = Hoisted(value, p.Parameter.Type);
+                        Emit(KCheck.Of(NoNulls(value, p.Parameter.Type), "CSV1014", p.Syntax.Parent ?? p.Syntax, $"'{p.Syntax.Parent ?? p.Syntax}' might store null, but '{p.Parameter.Name}' is not nullable"));
+                    }
                     Emit(KAssign.Of(Local(p.Parameter), value));
                     return;
                 }
@@ -1576,6 +1610,7 @@ namespace CsVerify.Verifier.Boogie
                 HelperCandidates(b.BranchValue);
                 CountCandidates(b.BranchValue);
                 KindCandidate(b.BranchValue);
+                HeldCandidate(b.BranchValue);
             }
             else if (fall?.Semantics == ControlFlowBranchSemantics.Throw || fall?.Semantics == ControlFlowBranchSemantics.Rethrow)
             {

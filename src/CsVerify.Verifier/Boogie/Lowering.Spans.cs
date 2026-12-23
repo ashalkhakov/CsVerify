@@ -20,7 +20,7 @@ namespace CsVerify.Verifier.Boogie
         private static KExpr SOff(KExpr s) => new KOp("$soff", s);
 
         /// <summary>The array type of a span's cells (whose map they are in).</summary>
-        private static ITypeSymbol CellsOf(ITypeSymbol span) => KernelTypes.Compilation.CreateArrayTypeSymbol(SpanElement(span));
+        private static ITypeSymbol CellsOf(ITypeSymbol span) => KernelTypes.Compilation.CreateArrayTypeSymbol(SpanElement(span), elementNullableAnnotation: SpanElement(span).NullableAnnotation);
 
         /// <summary>A new span: base, offset, length.</summary>
         private KExpr NewSpan(ITypeSymbol type, KExpr @base, KExpr offset, KExpr length)
@@ -210,6 +210,11 @@ AndAlso(Eq(SBase(s), a), AndAlso(Eq(SOff(s), KLit.Zero), Eq(Length(s), Length(a)
                 {
                     var s = Lower(fl.Instance, mode);
                     var v = fl.TargetMethod.Name == "Fill" ? Lower(fl.Arguments[0].Value, mode) : Default(SpanElement(fl.Instance.Type));
+                    if (SpanElement(fl.Instance.Type) is var held && MathTypes.SaysHeld(held))
+                    {
+                        v = Hoisted(v, held);
+                        Emit(KCheck.Of(Held(v, held), "CSV1014", fl.Syntax, $"'{fl.Syntax}' might store null where a {held.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)} is, which is not nullable"));
+                    }
                     var map = Elements(CellsOf(fl.Instance.Type));
                     var y = new KVar("y$");
                     var row = Ite(AndAlso(Le(SOff(s), y), Lt(y, Plus(SOff(s), Length(s)))), ToItem(v, SpanElement(fl.Instance.Type)), Sel(map, SBase(s), y));

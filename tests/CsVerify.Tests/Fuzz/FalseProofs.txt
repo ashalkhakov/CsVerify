@@ -3328,3 +3328,93 @@ public sealed class G { private readonly object _l = new object(); [GuardedBy(na
 int k = new G().Run();
 ---
 k
+=== null: an object's struct, not set
+public struct Z { public string N; public int K; } public sealed class C { public Z F; }
+---
+var c = new C(); int k = c.F.N.Length;
+---
+k
+=== null: an object's struct, handed over
+public struct Z { public string N; public int K; } public sealed class C { public Z F; } static int L(Z z) => z.N.Length;
+---
+var c = new C(); int k = L(c.F);
+---
+k
+=== null: a static struct, not set
+public struct Z { public string N; public int K; } public static class G2 { public static Z F; }
+---
+int k = G2.F.N.Length;
+---
+k
+=== null: a struct in a struct
+public struct Z { public string N; public int K; } public struct Y { public Z In; } static int L(Y y) => y.In.N.Length;
+---
+int k = L(new Y());
+---
+k
+=== null: an array of tuples
+static int L((string, int) t) => t.Item1.Length;
+---
+var a = new (string, int)[1]; int k = L(a[0]);
+---
+k
+=== null: a nullable's default
+public struct Z { public string N; public int K; }
+---
+Z? z = null; int k = z.GetValueOrDefault().N.Length;
+---
+k
+=== null: TryGetValue's struct
+public struct Z { public string N; public int K; }
+---
+var d = new Dictionary<int, Z>(); d.TryGetValue(1, out Z z); int k = z.N.Length;
+---
+k
+=== null: a struct's array, a loop
+public struct Z { public string N; public int K; }
+---
+int k = 0; foreach (var z in new Z[2]) { k = z.N.Length; }
+---
+k
+=== null: Array.Copy
+
+---
+var a = new[] { "a" }; IReadOnlyList<string> s = a; Array.Copy(new string[1], a, 1); int k = s.First().Length;
+---
+k
+=== null: SetValue
+
+---
+var a = new[] { "a" }; IReadOnlyList<string> s = a; a.SetValue(null, 0); int k = s.First().Length;
+---
+k
+=== null: a generic method made a delegate
+static X Nil<X>() => default!;
+---
+Func<string> f = Nil<string>; int k = f().Length;
+---
+k
+=== null: a delegate of a nullable one
+static string? Q() => null;
+---
+Func<string?> g = Q; Func<string> f = g!; int k = f().Length;
+---
+k
+=== null: an array's groups
+
+---
+int k = 0; foreach (var g in new string[1].GroupBy(x => 1)) { foreach (var x in g) { k = x.Length; } }
+---
+k
+=== null: a list made with an array
+
+---
+var l = new List<string>(new string[1]); int k = l[0].Length;
+---
+k
+=== null: AddRange of an array
+
+---
+var l = new List<string>(); l.AddRange(new string[1]); int k = l[0].Length;
+---
+k

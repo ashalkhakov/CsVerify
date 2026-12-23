@@ -281,7 +281,7 @@ public static class Use
     }
     public static void OfAnArray(string[] xs)
     {
-        Spec.Requires(xs.Length == 1);
+        Spec.Requires(xs.Length == 1 && xs[0] != null);
         var p = new Page<string>(xs);
         var a = p.First();
         Spec.Assert(a == xs[0]);

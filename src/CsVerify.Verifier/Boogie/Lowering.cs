@@ -596,6 +596,7 @@ namespace CsVerify.Verifier.Boogie
             }
             NewCellsOnEntry();
             SharedAtHeads();
+            StructsAtHeads();
             // (a loop fact's value on the loop's entry, taken on each way in)
             foreach (var (h, var, value) in _entryValues)
             {
@@ -842,6 +843,26 @@ namespace CsVerify.Verifier.Boogie
 
         private static KExpr Still(string variable, KExpr was, bool same) =>
             same ? Eq(new KVar(variable), was) : OrElse(NotNull(new KVar(variable)), Eq(new KVar(variable), was));
+
+        /// <summary>
+        /// At each loop's head, of each struct or tuple the loop writes: that it holds no null where its type says so
+        /// (MathTypes.NotNullParts), as Houdini's candidate. (A reference's writes are each checked; a struct may be its default.)
+        /// </summary>
+        private void StructsAtHeads()
+        {
+            foreach (var (h, last) in _p.LoopBodies)
+            {
+                var written = _p.Blocks.Where(b => b.Ordinal >= h && b.Ordinal <= last).SelectMany(b => b.Stmts).OfType<KAssign>().Select(a => a.Var).ToHashSet();
+                foreach (var l in _p.Locals.Where(l => l.Symbol != null && l.Type is { IsValueType: true } or ITypeParameterSymbol && written.Contains(l.Name) && MathTypes.SaysHeld(l.Type)).ToList())
+                {
+                    if (!_p.Candidates.TryGetValue(h, out var facts))
+                    {
+                        _p.Candidates[h] = facts = new List<KSpec>();
+                    }
+                    facts.Add(KSpec.Of(Held(new KVar(l.Name), l.Type), _p.LoopSyntax.TryGetValue(h, out var loop) ? loop : _decl));
+                }
+            }
+        }
 
         /// <summary>The same at each loop's head, given what each was where the loop was entered: of one the loop doesn't write, for the first.</summary>
         private void SharedAtHeads()

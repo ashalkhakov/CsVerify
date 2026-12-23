@@ -119,3 +119,39 @@ public sealed class G { private readonly object _l = new object(); [GuardedBy(na
 int k = new G().Run(); bool b = k >= 0;
 ---
 b
+=== null: a struct made whole
+public struct Z { public string N; public Z(string n) { N = n; } } static int L(Z z) => z.N.Length;
+---
+int k = L(new Z("ab")); bool b = k >= 0;
+---
+b
+=== null: a list's elements
+static int L(List<string> l) { int k = 0; foreach (var x in l) { k = x.Length; } return k; }
+---
+int k = L(new List<string> { "a", "b" }); bool b = k == k;
+---
+b
+=== null: an array filled, then a sequence
+static int L(IEnumerable<string> s) { int k = 0; foreach (var x in s) { k = x.Length; } return k; }
+---
+var a = new string[2]; a[0] = "a"; a[1] = "b"; int k = L(a); bool b = k == k;
+---
+b
+=== null: slots, of a type that says so
+
+---
+var a = new string?[2]; a[0] = "a"; bool b = a[0] != null;
+---
+b
+=== null: a generic list
+static List<X> One<X>(X x) { var l = new List<X>(); l.Add(x); return l; }
+---
+var l = One("a"); bool b = l != null;
+---
+b
+=== null: a query of a list
+
+---
+var l = new List<string> { "a" }.Select(x => x + "b").ToList(); bool b = l.Count == 1;
+---
+b

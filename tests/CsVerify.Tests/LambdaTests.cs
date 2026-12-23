@@ -540,7 +540,7 @@ public sealed class Held { public long Row; public Held(long row) { Row = row; }
 ";
 
         /// <summary>
-        /// A list's elements, of a type that has no null, are not null where a query reads them (soundness.md, A9): a
+        /// A list's elements, of a type that has no null, are not null where a query reads them: a
         /// query clause's range variable, whose type C# leaves without its nullability, is one of them, as a lambda's
         /// parameter is; so are the first of them, and a member of an object a clause makes of them. What a lambda's
         /// call gives is a value of the call's type, so the next lambda is given one that isn't null.

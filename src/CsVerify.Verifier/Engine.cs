@@ -1233,6 +1233,11 @@ namespace CsVerify.Verifier
             return result;
         }
 
+        /// <summary>Is a unit one of this file's? (Classes nested in different ones may have one name.)</summary>
+        private static bool In(MethodResult unit, SyntaxTree tree) => unit.Declared == null || unit.Declared.StartsWith(tree.GetRoot().GetLocation().GetLineSpan().Path + ":", StringComparison.Ordinal);
+
+        private static string LineOf(SyntaxNode at) => at.GetLocation().GetLineSpan() is var span ? span.Path + ":" + (span.StartLinePosition.Line + 1) : null;
+
         public static VerificationResult VerifySources(IEnumerable<(string path, string text)> sources, VerifierOptions options)
         {
             var clock = System.Diagnostics.Stopwatch.StartNew();
@@ -1578,6 +1583,24 @@ namespace CsVerify.Verifier
             // classes with no constructor body of their own: their fields' initializers, which no method verifies
             if (options.Checked("CSV1014"))
             {
+                foreach (var (at, message) in NullabilityMismatches.Of(compilation, userTrees, engine.HasHeader))
+                {
+                    // (the unit it is in; outside of any, the member's own)
+                    var member = at.AncestorsAndSelf().FirstOrDefault(a => a is BaseMethodDeclarationSyntax or AccessorDeclarationSyntax or BasePropertyDeclarationSyntax or VariableDeclaratorSyntax { Parent.Parent: FieldDeclarationSyntax } or TypeDeclarationSyntax);
+                    var symbol = member == null ? null : compilation.ModelOf(at.SyntaxTree).GetDeclaredSymbol(member);
+                    var holder = symbol?.ContainingType == null || symbol is ITypeSymbol ? symbol?.Name : symbol.ContainingType.Name + "." + symbol.Name;
+                    if (holder == null || !options.Selects(holder))
+                    {
+                        continue;
+                    }
+                    var unit = result.Methods.FirstOrDefault(x => x.Name == holder && In(x, at.SyntaxTree));
+                    if (unit == null)
+                    {
+                        result.Methods.Add(unit = new MethodResult { Name = holder, Declared = LineOf(member) });
+                    }
+                    unit.Obligations++;
+                    unit.AddDiagnostic(new VerificationDiagnostic("CSV1014", true, message, at.GetLocation().GetLineSpan()));
+                }
                 foreach (var tree in userTrees)
                 {
                     var model = compilation.ModelOf(tree);
@@ -1594,7 +1617,7 @@ namespace CsVerify.Verifier
                             continue;
                         }
                         // (its constructor's, where that is a unit)
-                        var mr = result.Methods.FirstOrDefault(x => x.Name == name) ?? new MethodResult { Name = name };
+                        var mr = result.Methods.FirstOrDefault(x => x.Name == name && In(x, nulls[0].Item2.SyntaxTree)) ?? new MethodResult { Name = name, Declared = LineOf(nulls[0].Item2) };
                         mr.Obligations += nulls.Count;
                         foreach (var (_, at, message) in nulls)
                         {

@@ -678,6 +678,8 @@ namespace CsVerify.Verifier.Boogie
         public SyntaxNode At, ArrayAt;
         /// <summary>A rectangular array's cell: each index checked against its dimension already, not against the length.</summary>
         public bool Unchecked;
+        /// <summary>A member of the struct in a cell is written: that member's value is checked not to hold null, not the whole struct's.</summary>
+        public bool Member;
         /// <summary>A span's cell: of its base, which a span within bounds has (no null check).</summary>
         public bool NoNull;
         /// <summary>After Checks: checked.</summary>

@@ -121,12 +121,7 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>A struct's member k, as a read of it has it: not null where its type says so.</summary>
         private KExpr StructPart(KExpr v, ITypeSymbol type, int k, ITypeSymbol member, LowerMode mode)
         {
-            var item = TupleItem(v, type, k);
-            if (!mode.InSpec && !IsData(member) && IsNullable(member) && NotNullable(member))
-            {
-                Emit(KAssume.Of(NotNull(item), Why.Nullable));
-            }
-            return item;
+            return TupleItem(v, type, k);
         }
 
         private KExpr PartPattern(IPatternOperation p, KExpr v, ITypeSymbol type, LowerMode mode) =>

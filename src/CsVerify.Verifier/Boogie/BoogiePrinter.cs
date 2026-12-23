@@ -540,6 +540,9 @@ namespace CsVerify.Verifier.Boogie
             {
                 Line($"axiom (forall x: {t} :: {{ $box.{t}(x) }} $unbox.Ref($box.{t}(x)) == null && $box.{t}(x) != $box.Ref(null));");
             }
+            // (a type parameter's value is what its type argument says of nulls: MathTypes.OfArgument)
+            Optional("$ofarg", "function $ofarg(t: int, b: Box): bool;");
+            Optional("$ofarg", "axiom (forall t: int, b: Box :: { $ofarg(t, b) } b != $box.Ref(null) ==> $ofarg(t, b));");
             // (a box read as an integer type's value: within the type's range, and the value itself of a box of one)
             foreach (var (name, lo, hi) in Widths.Keys.Select(t => (NameOf(t), Range(t).lo, Range(t).hi)).Concat(RangedUnboxes))
             {
@@ -890,9 +893,9 @@ namespace CsVerify.Verifier.Boogie
             Line("axiom (forall s: Ref, i: int :: { sat(s, i) } 0 <= sat(s, i) && sat(s, i) <= 65535);");
             Line("function sl(s: Ref): int { if s == null then 0 else slen(s) }");
             Line("function scat(a: Ref, b: Ref): Ref;");
-            Line("// (a concatenation is as long as both: one too long throws OutOfMemoryException, a path not followed)");
-            Line("axiom (forall a: Ref, b: Ref :: { scat(a, b) } scat(a, b) != null && slen(scat(a, b)) == sl(a) + sl(b));");
-            Line("axiom (forall a: Ref, b: Ref, i: int :: { sat(scat(a, b), i) } 0 <= i && i < sl(a) + sl(b) ==> sat(scat(a, b), i) == (if i < sl(a) then sat(a, i) else sat(b, i - sl(a))));");
+            Line("// (a concatenation is as long as both. There is none of two that are too long: code's throws, and a specification's is some string)");
+            Line("axiom (forall a: Ref, b: Ref :: { scat(a, b) } scat(a, b) != null && (sl(a) + sl(b) <= 2147483647 ==> slen(scat(a, b)) == sl(a) + sl(b)));");
+            Line("axiom (forall a: Ref, b: Ref, i: int :: { sat(scat(a, b), i) } 0 <= i && i < sl(a) + sl(b) && sl(a) + sl(b) <= 2147483647 ==> sat(scat(a, b), i) == (if i < sl(a) then sat(a, i) else sat(b, i - sl(a))));");
             Line("function sdiff(a: Ref, b: Ref): int;");
             Optional("$keyed", "// a collection's string key: the string itself, marked; two marked keys of one content are one key (a string is its characters)");
             Optional(new[] { "$keyed", "$eqk" }, "function $key(s: Ref): bool;");
@@ -1602,9 +1605,9 @@ namespace CsVerify.Verifier.Boogie
                 Line(Axiom($"{pre} ==> {E(e, cx)}", ps, bound, app));
             }
             // (trusted for its annotations: a non-nullable result isn't null; an integer one is in its type's range)
-            if (IsNullable(m.ReturnType) && NotNullable(m.ReturnType))
+            if (MathTypes.SaysNotNull(m.ReturnType))
             {
-                Line(Axiom($"{app} != null", ps, bound, app));
+                Line(Axiom(E(MathTypes.NoNulls(new MLit(app), m.ReturnType), InProcedure), ps, bound, app));
             }
             if (IsIntegral(m.ReturnType))
             {
@@ -2177,6 +2180,11 @@ namespace CsVerify.Verifier.Boogie
                 }
             }
             Line("  free ensures ex != null;");
+            // (each write of a ref parameter is checked, as it may be an array's cell)
+            foreach (var x in m.Parameters.Where(x => x.RefKind == RefKind.Ref && MathTypes.SaysNotNull(x.Type)))
+            {
+                Line($"  free ensures {E(MathTypes.NoNulls(new MVar(Local(x)), x.Type), new Context { Ins = ins })};");
+            }
             foreach (var (type, cond) in clauses)
             {
                 Line($"  free ensures {E(Implies(Checks.Is(new MVar("ex"), type), cond), new Context
@@ -3217,7 +3225,17 @@ namespace CsVerify.Verifier.Boogie
                     Line($"  free ensures {DataFacts(Local(x), x.Type, cx)};");
                 }
                 // (a library member's, as its nullability says: [MaybeNullWhen(b)] not null where it returns !b)
-                if (m.DeclaringSyntaxReferences.Length == 0 && IsNullable(x.Type))
+                if (m.DeclaringSyntaxReferences.Length == 0 && !IsNullable(x.Type))
+                {
+                    // (a struct's fields: where the type parameter it is for is said not to be null)
+                    if (MathTypes.SaysNotNull(x.Type) && !x.OriginalDefinition.GetAttributes().Any(a => a.AttributeClass?.Name is "MaybeNullAttribute"))
+                    {
+                        var held = E(MathTypes.NoNulls(new MVar(Local(x)), x.Type), cx);
+                        var when = x.OriginalDefinition.GetAttributes().FirstOrDefault(a => a.AttributeClass?.Name == "MaybeNullWhenAttribute")?.ConstructorArguments.FirstOrDefault().Value as bool?;
+                        Line($"  free ensures {(when == null ? "" : when == true ? "!result ==> " : "result ==> ")}{held};");
+                    }
+                }
+                else if (m.DeclaringSyntaxReferences.Length == 0)
                 {
                     if (StaticChecks.IsNonNullable(x))
                     {
@@ -3228,9 +3246,9 @@ namespace CsVerify.Verifier.Boogie
                         Line($"  free ensures {(when ? "result" : "!result")} ==> {Local(x)} != null;");
                     }
                 }
-                else if (IsNullable(x.Type) && NotNullable(x.Type))
+                else if (MathTypes.SaysNotNull(x.Type))
                 {
-                    Line($"  free ensures {Local(x)} != null;");
+                    Line($"  free ensures {E(MathTypes.NoNulls(new MVar(Local(x)), x.Type), cx)};");
                 }
             }
             // (one that speaks of snapshots of predicate instances, the procedure's own state, is checked and assumed in its body)
@@ -3295,9 +3313,13 @@ namespace CsVerify.Verifier.Boogie
                     Line($"  free ensures {Apply(built, "result")};");
                 }
             }
-            if (Returns(m) != null && IsNullable(Returns(m)) && NotNullable(Returns(m)))
+            if (MathTypes.SaysNotNull(Returns(m)))
             {
-                Line("  free ensures result != null;");
+                Line($"  free ensures {E(MathTypes.NoNulls(new MVar("result"), Returns(m)), cx)};");
+            }
+            if (Checks.StructBuilt(p.Source))
+            {
+                Line($"  free ensures {E(MathTypes.NoNulls(new MVar("this"), m.ContainingType), cx)};");
             }
             if (Returns(m) != null && IsData(Returns(m)))
             {
@@ -3306,11 +3328,11 @@ namespace CsVerify.Verifier.Boogie
             // (a constructor has set the fields that may not be null: it asserts so at each return)
             if (p.Source.IsCtor)
             {
-                foreach (var f in InstanceFields(m.ContainingType).Where(f => IsNullable(FieldType(f)) && NotNullable(FieldType(f)) &&
+                foreach (var f in InstanceFields(m.ContainingType).Where(f => MathTypes.SaysNotNull(FieldType(f)) &&
                                                                          (!Checks.IsRequired(f) || m.GetAttributes().Any(a => a.AttributeClass?.Name == "SetsRequiredMembersAttribute"))))
                 {
                     Names(FieldMap(f));
-                    Line($"  free ensures {RowAt(FieldMap(f), "this")} != null;");
+                    Line($"  free ensures {E(MathTypes.NoNulls(Sel(FieldMap(f), new MVar("this")), FieldType(f)), cx)};");
                 }
             }
             if (header || p.Source.Abstract)
@@ -3658,6 +3680,15 @@ namespace CsVerify.Verifier.Boogie
                     Line($"  free requires {fact};");
                 }
             }
+            // (what a call gives a params array holds no null where its type says so: Lowering.Filled)
+            foreach (var x in m.Parameters.Where(x => Lowering.FilledParameter(x) != null))
+            {
+                var row = KernelTypes.Elements(x.Type);
+                Names(row);
+                var (array, held) = (new MVar(Local(x)), ((IArrayTypeSymbol)x.Type).ElementType);
+                var cell = Sel(row, array, new MVar("i$p"));
+                Line($"  free requires (forall i$p: int :: {{ {E(cell, cx)} }} {Local(x)} != null && 0 <= i$p && i$p < len({Local(x)}) ==> {E(MathTypes.Held(MathTypes.FromItem(cell, held), held), cx)});");
+            }
             // (a primary constructor's parameter its members read: a value of its type, not null if it's non-nullable)
             foreach (var x in p.Source.IsCtor ? Enumerable.Empty<IParameterSymbol>() : p.Source.PrimaryParameters.OrderBy(x => x.Name, System.StringComparer.Ordinal))
             {
@@ -3762,10 +3793,15 @@ namespace CsVerify.Verifier.Boogie
             {
                 yield return $"{name} != null";
             }
-            // (a tuple's or an anonymous object's non-nullable members: as their types say, checked where a call is given one)
-            foreach (var part in MathTypes.NotNullParts(new MVar(local), type))
+            // (a type parameter's: as its type argument says, checked at each call)
+            if (x != null && x.RefKind is RefKind.None or RefKind.In && !mathematical && !MathTypes.SaysNotNull(type) && MathTypes.SaysHeld(type))
             {
-                yield return E(NotNull(part), cx);
+                yield return E(MathTypes.Held(new MVar(local), type), cx);
+            }
+            // (a struct's or a tuple's non-nullable parts: as their types say, checked where a call is given one)
+            foreach (var part in MathTypes.NotNullParts(new MVar(local), type.WithNullableAnnotation(NullableAnnotation.None)))
+            {
+                yield return E(part, cx);
             }
             // (a view's object is its tree's root)
             if (KernelTypes.Trees && x != null && HoldsView(x))

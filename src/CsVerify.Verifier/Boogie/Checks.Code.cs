@@ -55,8 +55,12 @@ namespace CsVerify.Verifier.Boogie
                 case KOp { Op: "scat" } cat:
                 {
                     var (l, r) = (Code(cat.Args[0]), Code(cat.Args[1]));
-                    // (a concatenation too long for a string throws: the path ends)
-                    Assume(Le(Plus(new MOp("sl", l), new MOp("sl", r)), MLit.Of(int.MaxValue)), Why.Path);
+                    // (a concatenation too long for a string throws: the path ends. Not a [Pure] function's or a proof's, which
+                    // is said to have a value of every argument)
+                    if (!(_p.Ghost || _p.Contract.IsPure || _p.Contract.IsLemma))
+                    {
+                        Assume(Le(Plus(new MOp("sl", l), new MOp("sl", r)), MLit.Of(int.MaxValue)), Why.Path);
+                    }
                     return new MOp("scat", l, r);
                 }
                 case KOp { Op: "streq" } eq:
@@ -88,9 +92,9 @@ namespace CsVerify.Verifier.Boogie
                     Assert(AndAlso(Le(MLit.Zero, i), Lt(i, count)), At("CSV1003", ic.At, $"index in '{ic.At}' might be out of range"));
                     var item = ic.Fresh ? Fresh(TypeOf(ic.Element)) : MathTypes.IfcRead(x, i, ic.Element);
                     // (an element of a non-nullable reference type isn't null, as C#'s nullable analysis has it)
-                    if (IsNullable(ic.Element) && NotNullable(ic.Element))
+                    if (MathTypes.SaysHeld(ic.Element))
                     {
-                        Assume(NotNull(item), Why.Nullable);
+                        Assume(MathTypes.Held(item, ic.Element), Why.Stored);
                     }
                     return item;
                 }
@@ -280,7 +284,7 @@ namespace CsVerify.Verifier.Boogie
                 var sv = Sel(FieldMap(fd.Field), MLit.Null);
                 if (ReadNonNull(fd.Field))
                 {
-                    Assume(NotNull(sv), Why.Stored);
+                    Assume(MathTypes.NoNulls(sv, FieldType(fd.Field)), Why.Stored);
                 }
                 return sv;
             }
@@ -309,7 +313,7 @@ namespace CsVerify.Verifier.Boogie
             // solver would have no term to instantiate it with)
             if (ReadNonNull(fd.Field) && !(_p.IsCtor && fd.OnThis))
             {
-                Emit(MAssume.Of(Implies(NotNull(o), NotNull(v)), Why.Stored, always: true));
+                Emit(MAssume.Of(Implies(NotNull(o), MathTypes.NoNulls(v, FieldType(fd.Field))), Why.Stored, always: true));
             }
             else if (ReadNonNull(fd.Field))
             {

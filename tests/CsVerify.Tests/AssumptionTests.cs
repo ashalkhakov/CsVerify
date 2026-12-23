@@ -27,7 +27,7 @@ namespace CsVerify.Tests
             var page = File.ReadAllText(Path.Combine(root, "docs", "soundness.md"));
             var defined = Regex.Matches(page, @"\*\*([AN]\d+)\. ").Select(m => m.Groups[1].Value).ToList();
             // (each once, in order)
-            Assert.Equal(Enumerable.Range(1, 12).Select(i => "A" + i).Concat(Enumerable.Range(1, 4).Select(i => "N" + i)), defined);
+            Assert.Equal(Enumerable.Range(1, 11).Select(i => "A" + i).Concat(Enumerable.Range(1, 4).Select(i => "N" + i)), defined);
             var files = Directory.GetFiles(Path.Combine(root, "docs"), "*.md").Concat(Directory.GetFiles(Path.Combine(root, "src"), "*.cs", SearchOption.AllDirectories));
             foreach (var file in files.Where(f => !f.Contains(Path.DirectorySeparatorChar + "obj" + Path.DirectorySeparatorChar)))
             {

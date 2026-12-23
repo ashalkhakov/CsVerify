@@ -7,11 +7,12 @@ namespace Samples.Good
 {
     public static class StringEscaping
     {
-        /// <summary>s, with esc before each character of must.</summary>
+        /// <summary>s, with esc before each character of must: twice as long at most, which has to fit in a string.</summary>
         [Pure]
         public static string Escape(string s, string must, string esc)
         {
-            Spec.Requires(esc.Length == 1);
+            Spec.Requires(esc.Length == 1 && s.Length <= 1_000_000_000);
+            Spec.Ensures<string>(r => r.Length <= 2 * s.Length);
             Spec.Decreases(s.Length);
             if (s.Length == 0) return s;
             string rest = Escape(s.Substring(1), must, esc);
@@ -39,7 +40,7 @@ namespace Samples.Good
         [Lemma, Conditional(Spec.Symbol)]
         public static void UnescapeEscape(string s, string must, string esc)
         {
-            Spec.Requires(esc.Length == 1 && must.Contains(esc[0]));
+            Spec.Requires(esc.Length == 1 && must.Contains(esc[0]) && s.Length <= 1_000_000_000);
             Spec.Ensures(Unescape(Escape(s, must, esc), esc) == s);
             Spec.Decreases(s.Length);
             if (s.Length == 0)

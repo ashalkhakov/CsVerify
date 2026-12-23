@@ -306,7 +306,7 @@ namespace CsVerify.Verifier.Boogie
                 }
                 // (a struct's member: its element)
                 case IMemberReferenceOperation sm when StructMember(sm) is (IOperation si, int sk):
-                    return StructItem(sm, si, sk, mode);
+                    return StructItem(si, sk, mode);
                 case IPropertyReferenceOperation np when np.Instance != null && IsNullableValue(np.Instance.Type) && np.Property.Name is "HasValue" or "Value":
                 {
                     var v = Lower(np.Instance, mode);
@@ -371,19 +371,8 @@ namespace CsVerify.Verifier.Boogie
             m.IsStatic && m.ContainingType?.SpecialType == SpecialType.System_Char && m.Parameters.Length == 1 && m.Parameters[0].Type.SpecialType == SpecialType.System_Char &&
             m.Name is "IsAsciiDigit" or "IsAsciiLetterUpper" or "IsAsciiLetterLower" or "IsAsciiLetter" or "IsAsciiLetterOrDigit" or "IsAsciiHexDigit" or "IsAscii";
 
-        /// <summary>
-        /// A struct's member: its element. In code, one of a non-nullable reference type is not null, as C#'s nullable
-        /// analysis has it (default(S) aside).
-        /// </summary>
-        private KExpr StructItem(IMemberReferenceOperation sm, IOperation whole, int k, LowerMode mode)
-        {
-            var item = TupleItem(Lower(whole, mode), whole.Type, k);
-            if (!mode.InSpec && !IsData(sm.Type) && IsNullable(sm.Type) && NotNullable(sm.Type))
-            {
-                Emit(KAssume.Of(NotNull(item), Why.Nullable));
-            }
-            return item;
-        }
+        /// <summary>A struct's member: its element. (Not null where the struct is known to hold no null: MathTypes.NotNullParts.)</summary>
+        private KExpr StructItem(IOperation whole, int k, LowerMode mode) => TupleItem(Lower(whole, mode), whole.Type, k);
 
         /// <summary>DataExprCore of a field reference: its forms, in order; any other as DataExprCoreOther.</summary>
         private KExpr DataExprCoreOfFieldReference(IOperation e, LowerMode mode)
@@ -392,7 +381,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 // (a struct's member: its element)
                 case IMemberReferenceOperation sm when StructMember(sm) is (IOperation si, int sk):
-                    return StructItem(sm, si, sk, mode);
+                    return StructItem(si, sk, mode);
                 // (a library struct's: a function of its value)
                 case IFieldReferenceOperation lf when LibraryStructField(lf) is IFieldSymbol lff:
                     return LibraryFieldOf(Lower(lf.Instance, mode), lff);
@@ -420,7 +409,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 // (a struct's member: its element)
                 case IMemberReferenceOperation sm when StructMember(sm) is (IOperation si, int sk):
-                    return StructItem(sm, si, sk, mode);
+                    return StructItem(si, sk, mode);
                 default: return DataExprCoreOther(e, mode);
             }
         }
@@ -432,7 +421,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 // (a struct's member: its element)
                 case IMemberReferenceOperation sm when StructMember(sm) is (IOperation si, int sk):
-                    return StructItem(sm, si, sk, mode);
+                    return StructItem(si, sk, mode);
                 default: return DataExprCoreOther(e, mode);
             }
         }
@@ -1058,9 +1047,9 @@ namespace CsVerify.Verifier.Boogie
         private KExpr InitValue(IOperation given, IPropertySymbol ip, ITypeSymbol actual, LowerMode mode)
         {
             var v = Lower(given, mode);
-            if (!mode.InSpec && IsNullable(ip.Type) && NotNullable(ip.Type))
+            if (!mode.InSpec && MathTypes.SaysNotNull(ip.Type))
             {
-                Emit(KCheck.Of(NotNull(v), "CSV1014", given.Syntax, $"'{given.Syntax}' might be null, but property '{ip.Name}' is not nullable"));
+                Emit(KCheck.Of(NoNulls(v, ip.Type), "CSV1014", given.Syntax, $"'{given.Syntax}' might be null, but property '{ip.Name}' is not nullable"));
             }
             return v;
         }
@@ -1089,10 +1078,12 @@ namespace CsVerify.Verifier.Boogie
             {
                 for (int k = 0; k < ordered.Count; k++)
                 {
-                    if (IsNullable(def.Parameters[ordered[k].Parameter.Ordinal].Type) && NotNullable(def.Parameters[ordered[k].Parameter.Ordinal].Type))
+                    // (a type parameter's isn't: what a case holds of one is read as what may be null)
+                    FilledArgument(values[k], ordered[k].Parameter, ordered[k].Value.Syntax);
+                    if (MathTypes.SaysNotNull(def.Parameters[ordered[k].Parameter.Ordinal].Type))
                     {
                         Emit(KCheck.Of(
-                            NotNull(values[k]),
+                            NoNulls(values[k], ordered[k].Parameter.Type),
                             "CSV1014",
                             ordered[k].Value.Syntax,
                             $"'{ordered[k].Value.Syntax}' might be null, but parameter '{ordered[k].Parameter.Name}' of '{oc.Type.Name}' is not nullable"));
@@ -1284,12 +1275,11 @@ namespace CsVerify.Verifier.Boogie
                 Struct = dp.Instance.Type.IsValueType,
             }, prop.Type, dp.Type);
             // (a non-nullable field isn't null: each construction checked it)
-            if (!mode.InSpec && IsNullable(dp.Type) && NotNullable(prop.Type))
+            if (!mode.InSpec && MathTypes.SaysNotNull(prop.Type))
             {
-                var nn = Declare("t$" + _temps++, dp.Type);
-                Emit(KAssign.Of(nn, read));
-                Emit(KAssume.Of(NotNull(new KVar(nn)), Why.Nullable));
-                read = new KVar(nn);
+                var nn = Hoisted(read, dp.Type);
+                Emit(KAssume.Of(NoNulls(nn, dp.Type), Why.Invariant));
+                read = nn;
             }
             if (mode.InSpec || !HasInvariants(dp.Type))
             {

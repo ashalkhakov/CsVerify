@@ -124,6 +124,11 @@ namespace CsVerify.Verifier.Boogie
             {
                 Assert(NotNull(receiver), NullAt(c.At, c.ReceiverAt, $"'{c.ReceiverAt}' might be null in '{c.At}'"));
             }
+            // (a struct's method takes its fields to be what their types say)
+            if (!c.ReceiverIsThis && IsStruct(c.Callee.ContainingType) && c.Callee.MethodKind != MethodKind.Constructor)
+            {
+                Assert(MathTypes.NoNulls(receiver, c.Callee.ContainingType), At("CSV1014", c.At, $"'{c.ReceiverAt}' might hold null in '{c.At}', in a field that is not nullable"));
+            }
             return receiver;
         }
 
@@ -526,9 +531,9 @@ namespace CsVerify.Verifier.Boogie
                 }
                 if (param != null && param.RefKind != RefKind.Out)
                 {
-                    foreach (var part in MathTypes.NotNullParts(args[k], param.Type))
+                    foreach (var part in MathTypes.NotNullParts(args[k], param.Type.WithNullableAnnotation(NullableAnnotation.None)))
                     {
-                        Assert(NotNull(part), At("CSV1014", at[k], $"'{at[k]}' might hold null, but its members of parameter '{param.Name}' of '{callee.Name}' are not nullable"));
+                        Assert(part, At("CSV1014", at[k], $"'{at[k]}' might hold null, but its members of parameter '{param.Name}' of '{callee.Name}' are not nullable"));
                     }
                 }
             }

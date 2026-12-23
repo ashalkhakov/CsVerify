@@ -929,7 +929,15 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>What a method gives back: an async one's task's result (null for none); else its return type (null for void).</summary>
         public static ITypeSymbol Returns(IMethodSymbol m) =>
-            IsTaskMethod(m) || IsTaskLike(m.ReturnType) && AsyncStub?.Invoke(m.OriginalDefinition) == true ? ((INamedTypeSymbol)m.ReturnType).TypeArguments.FirstOrDefault() : m.ReturnsVoid ? null : m.ReturnType;
+            IsTaskMethod(m) || IsTaskLike(m.ReturnType) && AsyncStub?.Invoke(m.OriginalDefinition) == true ? ((INamedTypeSymbol)ReturnType(m)).TypeArguments.FirstOrDefault() : m.ReturnsVoid ? null : ReturnType(m);
+
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IMethodSymbol, ITypeSymbol> _lambdaReturns = new System.Runtime.CompilerServices.ConditionalWeakTable<IMethodSymbol, ITypeSymbol>();
+
+        /// <summary>A method's return type; a lambda's, as the delegate type it is given to has it (one inferred says nothing of null itself).</summary>
+        private static ITypeSymbol ReturnType(IMethodSymbol m) =>
+            m.MethodKind != MethodKind.AnonymousFunction ? m.ReturnType : _lambdaReturns.GetValue(m, static l =>
+                l.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is { } at && Compilation?.HoldsTree(at.SyntaxTree) == true &&
+                Compilation.ModelOf(at.SyntaxTree).GetTypeInfo(at).ConvertedType is INamedTypeSymbol { DelegateInvokeMethod.ReturnType: { } given } && SymbolEqualityComparer.Default.Equals(given, l.ReturnType) ? given : l.ReturnType);
 
         /// <summary>A lock's object (readonly, of type object): no state of the kernel's.</summary>
         /// <summary>A field of an object that only the object's own construction writes: a readonly field, or an
@@ -1645,6 +1653,9 @@ namespace CsVerify.Verifier.Boogie
             t is INamedTypeSymbol { Arity: 2 } n && n.OriginalDefinition.ToDisplayString() == "System.Collections.Generic.KeyValuePair<TKey, TValue>" &&
             n.TypeArguments.All(a => IsAnyValue(a) || IsBoxElement(a));
 
+        /// <summary>A pair's Key (0) or Value (1), as a function of it.</summary>
+        public static string PairPart(ITypeSymbol pair, int k) => (k == 0 ? "$kvp.Key." : "$kvp.Value.") + Kind(((INamedTypeSymbol)pair).TypeArguments[k]);
+
         /// <summary>
         /// A value's kind, as Boogie keeps it: an integer type's name, Boolean, Guid (its id), Value (a DateTime's
         /// integer), Box (a type parameter's), or Ref.
@@ -2252,7 +2263,7 @@ namespace CsVerify.Verifier.Boogie
                     b = b.BaseType;
                 }
                 return b != null && (HasInvariantMethods(d) ||
-                    d.GetMembers().Any(m => !m.IsStatic && IsField(m) && IsNullable(FieldType(m)) && NotNullable(FieldType(m)) && !HasInitializer(m)));
+                    d.GetMembers().Any(m => !m.IsStatic && IsField(m) && MathTypes.SaysNotNull(FieldType(m)) && !HasInitializer(m)));
             }
             INamedTypeSymbol Find(INamespaceOrTypeSymbol scope)
             {
@@ -2544,6 +2555,8 @@ namespace CsVerify.Verifier.Boogie
         public static bool StaticStartsWithObject(ISymbol field) =>
             field.IsStatic && field.DeclaringSyntaxReferences.Select(r => r.GetSyntax())
                 .Select(d => d is VariableDeclaratorSyntax v ? v.Initializer?.Value : (d as PropertyDeclarationSyntax)?.Initializer?.Value).Any(value =>
+                // (a struct's: whatever it is, that it holds no null is proved where the type is initialized, StaticInitialization)
+                value != null && FieldType(field) is { IsValueType: true } held && MathTypes.SaysNotNull(held) ||
                 value is BaseObjectCreationExpressionSyntax || value is ArrayCreationExpressionSyntax ||
                 value is ImplicitArrayCreationExpressionSyntax || value is CollectionExpressionSyntax ||
                 value is LiteralExpressionSyntax l && l.IsKind(SyntaxKind.StringLiteralExpression) ||

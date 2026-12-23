@@ -499,7 +499,15 @@ namespace CsVerify.Verifier.Boogie
                 }
                 else
                 {
-                    values.Add(nested ? Spec(arg, null) : Expr(arg));
+                    var value = nested ? Spec(arg, null) : Expr(arg);
+                    // (one the sequence it gives has as an element: what the elements' type says)
+                    if (!nested && sequence && type is ITypeParameterSymbol && call.Syntax is ExpressionSyntax && ElementOf(TypeAt(call.Syntax).Type) is ITypeSymbol element && MathTypes.SaysHeld(element) &&
+                        ElementOf(definition.ReturnType) is ITypeSymbol gives && SymbolEqualityComparer.Default.Equals(gives, type))
+                    {
+                        value = Hoisted(value, element);
+                        PutIn(value, element, arg.Syntax, call.TargetMethod.Name);
+                    }
+                    values.Add(value);
                 }
             }
             if (Environment.GetEnvironmentVariable("CSVERIFY_TRACE") == "q")

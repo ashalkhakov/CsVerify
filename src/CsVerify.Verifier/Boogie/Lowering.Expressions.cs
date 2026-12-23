@@ -169,6 +169,27 @@ namespace CsVerify.Verifier.Boogie
             return new KVar(t);
         }
 
+        private KExpr Held(KExpr v, ITypeSymbol t) => NoNulls(v, t, held: true);
+
+        /// <summary>What a value's type says of its nulls (MathTypes.NotNullParts), true of one that says nothing. Of a value with parts, kept in a variable first.</summary>
+        private KExpr NoNulls(KExpr v, ITypeSymbol t, bool held = false)
+        {
+            if (!(held ? MathTypes.SaysHeld(t) : MathTypes.SaysNotNull(t)))
+            {
+                return KLit.True;
+            }
+            if (IsNullable(t) && NotNullable(t))
+            {
+                return NotNull(v);
+            }
+            if (IsPair(t))
+            {
+                _p.AddPair((Kind(((INamedTypeSymbol)t).TypeArguments[0]), Kind(((INamedTypeSymbol)t).TypeArguments[1])));
+            }
+            var value = MathTerms.Math(v is KVar ? v : Hoisted(v, t));
+            return KernelTerms.Of(held ? MathTypes.Held(value, t) : MathTypes.NoNulls(value, t));
+        }
+
         /// <summary>
         /// A collection: of the subset's values, or, in a collection member's stub (written over List&lt;T&gt;), the
         /// collection it is for; null for anything else.
@@ -458,6 +479,24 @@ namespace CsVerify.Verifier.Boogie
             {
                 return LentHere(lent);
             }
+            if (e != null && _filling.Add(e.Syntax))
+            {
+                try
+                {
+                    if (BecomesSequence(e) is ITypeSymbol element)
+                    {
+                        return Filled(e, Hoisted(Expr(e), e.Type), element);
+                    }
+                    if (GivesFilled(e))
+                    {
+                        return HeldBy(Hoisted(Expr(e), e.Type), (IArrayTypeSymbol)e.Type, e.Syntax);
+                    }
+                }
+                finally
+                {
+                    _filling.Remove(e.Syntax);
+                }
+            }
             Starts(e);
             _lastStarted = e;
             // (a data value's, a span's: Lowering.Data's and Lowering.Spans')
@@ -524,7 +563,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     if (StaticInitialization.IsKnownNotNull(fixedOnce))
                     {
-                        Emit(KAssume.Of(NotNull(spv), Why.Stored));
+                        Emit(KAssume.Of(NoNulls(spv, spr.Type), Why.Stored));
                     }
                     if (IsIntegral(spr.Type))
                     {
@@ -560,9 +599,9 @@ namespace CsVerify.Verifier.Boogie
                 {
                     var v = Declare("t$" + _temps++, acur.Element);
                     Emit(KHavoc.Of(v));
-                    if (IsNullable(acur.Element) && NotNullable(acur.Element))
+                    if (MathTypes.SaysHeld(acur.Element))
                     {
-                        Emit(KAssume.Of(NotNull(new KVar(v)), Why.Nullable));
+                        Emit(KAssume.Of(Held(new KVar(v), acur.Element), Why.Stored));
                     }
                     return new KVar(v);
                 }
@@ -596,12 +635,6 @@ namespace CsVerify.Verifier.Boogie
                 case IPropertyReferenceOperation kp when IsPair(kp.Instance?.Type) && kp.Property.Name is "Key" or "Value":
                 {
                     var member = Pair(Expr(kp.Instance), kp.Instance.Type, kp.Property.Name);
-                    // (a pair's Key and Value are of its type arguments: not null where those aren't nullable, as C#'s
-                    // nullable analysis has them where they're read, as a field's value is of its type)
-                    if (IsNullable(kp.Type) && kp.Syntax.SyntaxTree == _model.SyntaxTree && TypeAt(kp.Syntax).Nullability.FlowState == NullableFlowState.NotNull)
-                    {
-                        Emit(KAssume.Of(NotNull(member), Why.Nullable));
-                    }
                     return member;
                 }
                 // (a given task's Result: a value not known)
@@ -644,7 +677,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     if (StaticInitialization.IsKnownNotNull(srr))
                     {
-                        Emit(KAssume.Of(NotNull(srv), Why.Stored));
+                        Emit(KAssume.Of(NoNulls(srv, srr.Type), Why.Stored));
                     }
                     if (IsIntegral(srr.Type))
                     {
@@ -1382,6 +1415,15 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                                                         mr.Method.OriginalDefinition.TypeParameters.Zip(mr.Method.TypeArguments).All(x => Instantiates(x.First, x.Second))) &&
                                                        (mr.Method.IsStatic || mr.Instance != null && IsRef(mr.Instance.Type)) &&
                                                        !SymbolEqualityComparer.Default.Equals(mr.Method.OriginalDefinition, _m.OriginalDefinition):
+                    if (mr.Method.Parameters.Any(x => FilledParameter(x) != null))
+                    {
+                        Emit(KCheck.Of(KLit.False, "CSV1014", mg.Syntax, $"'{mg.Syntax}' takes a params array whose elements are not nullable, which a call of the delegate doesn't check: use a lambda"));
+                    }
+                    // (what a method gives of a type parameter's isn't checked: a default(T) may be returned)
+                    if (mr.Method.OriginalDefinition.ReturnType is ITypeParameterSymbol { IsValueType: false } && MathTypes.SaysHeld(((INamedTypeSymbol)mg.Type).DelegateInvokeMethod.ReturnType))
+                    {
+                        Emit(KCheck.Of(KLit.False, "CSV1014", mg.Syntax, $"'{mg.Syntax}' might return null, which {mg.Type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)} says it doesn't: its result is a type parameter's"));
+                    }
                     return MethodGroup(mg, mr.Method, mr.Method.IsStatic ? null : mr.Instance);
                 default: return ExprOther(e);
             }
@@ -1445,9 +1487,9 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             MayThrow();
             var r = Declare("t$" + _temps++, op.ReturnType);
             Emit(KHavoc.Of(r));
-            if (IsNullable(op.ReturnType) && NotNullable(op.ReturnType))
+            if (MathTypes.SaysNotNull(op.ReturnType))
             {
-                Emit(KAssume.Of(NotNull(new KVar(r)), Why.Contract));
+                Emit(KAssume.Of(NoNulls(new KVar(r), op.ReturnType), Why.Contract));
             }
             return new KVar(r);
         }
@@ -1882,6 +1924,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             // (a generic class's constructor takes boxes for its T: new Box<int>(3))
             for (int k = 0; k < args.Length; k++)
             {
+                NotNullTypeArgument(args[k], ordered[k].Parameter, ordered[k].Value.Syntax);
                 args[k] = Box(args[k], ctor.Parameters[ordered[k].Parameter.Ordinal].Type, ordered[k].Parameter.Type);
             }
             var t = Declare("t$" + _temps++, oc.Type);
@@ -2197,7 +2240,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                     message: $"'this' escapes the constructor of {type.Name}, whose invariant reads '{later.Name}', which the object's initializer may set after"));
             }
             // (where there is something to have built, or the constructor keeps its object to itself till then, OwnTillHanded)
-            else if (HasObjectInvariant(type) || InstanceFields(type).Any(f => IsNullable(FieldType(f)) && NotNullable(FieldType(f))) || _p.OwnTillHanded)
+            else if (HasObjectInvariant(type) || InstanceFields(type).Any(f => MathTypes.SaysNotNull(FieldType(f))) || _p.OwnTillHanded)
             {
                 _p.ThisEscapes = true;
                 Emit(new KBuilt { Type = type, At = at });

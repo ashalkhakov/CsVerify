@@ -142,7 +142,7 @@ namespace CsVerify.Verifier.Boogie
         {
             if (StaticInitialization.IsKnownNotNull(member))
             {
-                Emit(KCheck.Of(NotNull(value), "CSV1014", at, $"'{at}' might store null, but static member '{member.Name}' is not nullable"));
+                Emit(KCheck.Of(NoNulls(value, member is IFieldSymbol f ? f.Type : ((IPropertySymbol)member).Type), "CSV1014", at, $"'{at}' might store null, but static member '{member.Name}' is not nullable"));
             }
         }
 

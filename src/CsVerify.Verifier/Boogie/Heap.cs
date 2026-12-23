@@ -181,7 +181,7 @@ namespace CsVerify.Verifier.Boogie
                             else
                             {
                                 // an implicit constructor runs the initializers: what they make isn't known here (a non-nullable field's is set)
-                                foreach (var field in InstanceFields(n.Type).Where(f => HasInitializer(f) || IsNullable(FieldType(f)) && NotNullable(FieldType(f))))
+                                foreach (var field in InstanceFields(n.Type).Where(f => HasInitializer(f) || MathTypes.SaysNotNull(FieldType(f))))
                                 {
                                     if (n.Given?.Contains(field) == true)
                                     {

@@ -31,7 +31,22 @@ namespace CsVerify.Tests
 
         [Fact]
         public void Concat_IsAssociative() => Assert.Empty(Errors(
-            "static void M(string a, string b, string c) { Spec.Assert((a + b) + c == a + (b + c)); }"));
+            "static void M(string a, string b, string c) { Spec.Requires(a.Length <= 500000000 && b.Length <= 500000000 && c.Length <= 500000000); Spec.Assert((a + b) + c == a + (b + c)); }"));
+
+        /// <summary>No string is longer than int.MaxValue: of longer ones a specification's concatenation is some string (it was as long as both, which contradicts that: anything was proved).</summary>
+        [Theory]
+        [InlineData("static void M(string a, string b, string c) { Spec.Assert((a + b) + c == a + (b + c)); }")]
+        [InlineData("static int M(string a, string b, string c) { if (a.Length < 1000000000 || b.Length < 1000000000 || c.Length < 1000000000) return 0; Spec.Assert((a + b + c) != null); Spec.Assert(false); return 1; }")]
+        [InlineData("[Pure] static string W(string s) { Spec.Requires(s.Length < 10); return \"<\" + s; } static void M(string s) { Spec.Requires(s.Length == int.MaxValue); Spec.Assert((s + s) != null); Spec.Assert(false); }")]
+        public void Concat_TooLong_IsNoProof(string code) => Assert.Contains(Rejected, Errors(code));
+
+        [Fact]
+        public void Concat_InAPureFunction_MustFit() => Assert.NotEmpty(Errors(
+            "[Pure] static string M(string s) { Spec.Ensures<string>(r => r.Length == s.Length + 2); return \"<\" + s + \">\"; }"));
+
+        [Fact]
+        public void Concat_InAPureFunction_ThatFits() => Assert.Empty(Errors(
+            "[Pure] static string M(string s) { Spec.Requires(s.Length < 1000); Spec.Ensures<string>(r => r.Length == s.Length + 2); return \"<\" + s + \">\"; }"));
 
         [Fact]
         public void Concat_IsNotCommutative() => Assert.Equal(new[] { Rejected }, Errors(

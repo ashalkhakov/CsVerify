@@ -693,7 +693,7 @@ comparison in code does (of one length and different, they differ somewhere).
 **LINQ.** LINQ to Objects is read member by member as its definitions (`Bcl/Linq.cs`) say
 (Lowering.Linq): a source the verifier indexes (an array, a List, a list interface, a string's chars) is a sequence
 of a length and elements, read where the call is (not null, CSV1013). Where it is read, the elements of a collection or
-a sequence of a type that has no null are not null, all of them (`OfElementType`, [A9](soundness.md)); an array's are
+a sequence of a type that has no null are not null, all of them (`OfElementType`; checked where each was put in, `Lowering.Filled`); an array's are
 what the heap holds. So are the elements of a sequence of which only the type is known (`SomeOf`: what a lambda that
 is called gives, where its own procedure shows it returns none; a query's rows), and what a library's call gives in a
 lambda (`QuietValue`), by its result's type. That is where a lambda's argument gets it from: a parameter the lambda gives no type (a query

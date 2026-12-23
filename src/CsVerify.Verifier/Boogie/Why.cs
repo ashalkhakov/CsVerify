@@ -21,13 +21,11 @@ namespace CsVerify.Verifier.Boogie
         Stored,
         /// <summary>What the C# type of a value says that the runtime keeps to: its range, its dynamic type (A6).</summary>
         Typed,
-        /// <summary>What C#'s nullable analysis says of an element (A9).</summary>
-        Nullable,
         /// <summary>What a library member does (A8).</summary>
         Library,
         /// <summary>Permissions add up to at most one, as views are linear (A3).</summary>
         Linear,
-        /// <summary>The program says so (A11).</summary>
+        /// <summary>The program says so (A10).</summary>
         Trusted,
         /// <summary>Nothing wrote it since: what may have is what the method's writes are (Writes.cs).</summary>
         Unchanged,

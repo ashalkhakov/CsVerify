@@ -162,7 +162,7 @@ namespace CsVerify.Verifier
         {
             var initializers = FieldEffects.Initializers(type, ofStatic: true).Where(x => x.member is not IFieldSymbol { IsConst: true }).ToList();
             var toSet = new HashSet<ISymbol>(type.GetMembers().Where(IsSetAtStart), SymbolEqualityComparer.Default);
-            if (toSet.Any(s => IsKnownNotNull(s) && !initializers.Any(i => SymbolEqualityComparer.Default.Equals(i.member, s) && !IsNull(i.init.Value))))
+            if (toSet.Any(s => IsKnownNotNull(s) && (TypeOf(s).IsValueType || !initializers.Any(i => SymbolEqualityComparer.Default.Equals(i.member, s) && !IsNull(i.init.Value)))))
             {
                 return true;
             }
@@ -179,7 +179,9 @@ namespace CsVerify.Verifier
 
         /// <summary>A static member that code assumes is not null, once its type is initialized.</summary>
         public static bool IsKnownNotNull(ISymbol s) =>
-            IsSetAtStart(s) && s.ContainingType.OriginalDefinition.StaticConstructors.Length > 0 && (s is IFieldSymbol f ? f.Type : ((IPropertySymbol)s).Type) is { } t && KernelTypes.IsNullable(t) && KernelTypes.NotNullable(t);
+            IsSetAtStart(s) && s.ContainingType.OriginalDefinition.StaticConstructors.Length > 0 && TypeOf(s) is { } t && MathTypes.SaysNotNull(t);
+
+        private static ITypeSymbol TypeOf(ISymbol s) => s is IFieldSymbol f ? f.Type : ((IPropertySymbol)s).Type;
 
         private static bool IsNull(ExpressionSyntax value)
         {

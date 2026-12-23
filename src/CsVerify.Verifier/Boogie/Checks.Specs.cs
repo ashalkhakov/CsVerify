@@ -602,6 +602,10 @@ namespace CsVerify.Verifier.Boogie
             {
                 all.Add(NotNull(new MVar("this")));
             }
+            else if (!m.IsStatic)
+            {
+                all.AddRange(MathTypes.NotNullParts(new MVar("this"), m.ContainingType));
+            }
             foreach (var x in m.Parameters.Where(x => x.RefKind != RefKind.Out))
             {
                 all.AddRange(MathTypes.OfParameter(new MVar(Local(x)), x));

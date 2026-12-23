@@ -41,9 +41,9 @@ namespace CsVerify.Verifier.Boogie
             var now = Declare("t$" + _temps++, FieldType(field));
             Emit(KHavoc.Of(now));
             // (others store what may be stored there: not null, where the field is declared so)
-            if (IsNullable(FieldType(field)) && NotNullable(FieldType(field)))
+            if (MathTypes.SaysNotNull(FieldType(field)))
             {
-                Emit(KAssume.Of(NotNull(new KVar(now)), Why.Stored));
+                Emit(KAssume.Of(NoNulls(new KVar(now), FieldType(field)), Why.Stored));
             }
             var last = new KField
             {

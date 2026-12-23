@@ -121,7 +121,7 @@ namespace CsVerify.Verifier.Boogie
             }
             CheckPrecondition(NotNull(x), "sealedValue != null", call.Syntax, m.Name);
             value = SealedContent(x, type);
-            // (of a non-nullable type, not null: as a collection's elements are, A9)
+            // (of a non-nullable type, not null: as a collection's elements are)
             if (NotNullable(((INamedTypeSymbol)type).TypeArguments[0]))
             {
                 Assume(NotNull(value));
