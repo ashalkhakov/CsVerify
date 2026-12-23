@@ -249,10 +249,13 @@ namespace CsVerify.Verifier.Boogie
         private LSeq ReadTable(DbTable t)
         {
             _tableReads ??= new Dictionary<string, LSeq>();
-            if (_tableReads.TryGetValue(t.Key, out var known))
+            var read = t.Key;
+            if (_tableReads.TryGetValue(read, out var known))
             {
                 return known;
             }
+            // (the context is read here, once: held in a field, it is code, which no map of what the query tracks may hold)
+            t.Context = RefOnce(t.Context);
             var e = t.Entity;
             var at = t.At;
             // (a path that goes back by a navigation's inverse: a query without tracking refuses it, CSV1032)
@@ -361,7 +364,7 @@ namespace CsVerify.Verifier.Boogie
                 Elem = KAbs.Of(i6, Sel(rows, i6)),
                 Type = e.Type,
             };
-            _tableReads[t.Key] = seq;
+            _tableReads[read] = seq;
             return seq;
         }
 

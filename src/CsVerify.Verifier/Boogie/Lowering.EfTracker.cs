@@ -493,7 +493,24 @@ namespace CsVerify.Verifier.Boogie
             : e.Key.Count == 1 && IsIntegral(p.Type) && SymbolEqualityComparer.Default.Equals(e.Key[0].OriginalDefinition, p.OriginalDefinition);
 
         /// <summary>A generated property not set: at its type's default, which EF takes for no value.</summary>
-        private KExpr NotSet(IPropertySymbol p, KExpr value) => ValuesEqual(value, Default(p.Type), p.Type, _decl, 0) ?? KLit.False;
+        private KExpr NotSet(IPropertySymbol p, KExpr value) => IsDefault(value, p.Type);
+
+        /// <summary>
+        /// A value is its type's default: a class's or a nullable value's is null, whatever its Equals compares; a
+        /// struct's, each part's own. Mathematics: it reads no object, so a map or a quantifier may hold it.
+        /// </summary>
+        private KExpr IsDefault(KExpr value, ITypeSymbol t)
+        {
+            if (t.IsReferenceType || IsNullableValue(t))
+            {
+                return Eq(value, Default(t));
+            }
+            if (t is INamedTypeSymbol n && !IsTuple(n) && IsStruct(n) && (n.IsRecord || ValueIsEquality(n)) && !OwnEquals(n))
+            {
+                return AndAll(PartsOf(n).Select((part, k) => IsDefault(TupleItem(value, n, k), part)));
+            }
+            return ValuesEqual(value, Default(t), t, _decl, 0) ?? KLit.False;
+        }
 
         /// <summary>A key (the key, or an alternate key) still to be generated: a property of it that EF generates isn't set.</summary>
         private KExpr KeyUnset(EfModel.Entity e, List<IPropertySymbol> key, KExpr o) =>

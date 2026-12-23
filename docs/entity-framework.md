@@ -366,13 +366,13 @@ own initializer gives it, `public string Text { get; set; } = "";`, or its defau
 **Generated keys.** Which properties EF generates is its model's to say: a property of the key or of an alternate key
 with `ValueGenerated.OnAdd` that is no foreign key's (an integer or `Guid` key by convention, one with
 `ValueGeneratedOnAdd()` or `HasDefaultValueSql(...)`; not one with `ValueGeneratedNever()`). Left at its type's
-default (`0`, `Guid.Empty`, `default` of a struct a column converts to), which EF takes for not set, it is given a
-value: an alternate key's where EF starts tracking the entity (`Add`, `Attach`, `Update`, `Entry(e).State = ...`), the
-key's where the entity is added. So such an entity is no second instance of another's key value, and after the call
-the property holds a value not known: the one a generator made, or the default still, where EF keeps a temporary
-value to itself until the database gives the real one. After `SaveChanges` (in the method, or in one it calls) an
-added entity's generated key holds the database's value, which isn't the default. Where the model wasn't read, a
-single integer key is taken for generated, EF's convention.
+default (`0`, `Guid.Empty`, `default` of a struct a column converts to, `null` of a class one does), which EF takes
+for not set, it is given a value: an alternate key's where EF starts tracking the entity (`Add`, `Attach`, `Update`,
+`Entry(e).State = ...`), the key's where the entity is added. So such an entity is no second instance of another's key
+value, and after the call the property holds a value not known: the one a generator made, or the default still, where
+EF keeps a temporary value to itself until the database gives the real one. After `SaveChanges` (in the method, or in
+one it calls) an added entity's generated key holds the database's value, which isn't the default. Where the model
+wasn't read, a single integer key is taken for generated, EF's convention.
 
 An entry is a value: `ctx.Entry(o)` is its context and its entity, and `entry.Property(x => x.P)`, `Property("P")` or
 `Property<T>("Shadow")` of one is that and a column of the model (a property of the class, or a shadow column).
