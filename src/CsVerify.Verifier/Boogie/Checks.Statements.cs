@@ -198,6 +198,14 @@ namespace CsVerify.Verifier.Boogie
                         Callers = ha.Callers,
                     });
                     return;
+                case KInRange r:
+                {
+                    foreach (var within in MathTypes.InTypesRange(Spec(r.Value, out _), r.Type))
+                    {
+                        Assert(within, At("CSV1010", r.At, $"'{r.At}' might be out of the range of its type, {r.Type.ToDisplayString()}"));
+                    }
+                    return;
+                }
                 case KCheck ck:
                 {
                     var cond = Spec(ck.Cond, out _);

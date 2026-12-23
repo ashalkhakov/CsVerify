@@ -3340,7 +3340,8 @@ namespace CsVerify.Verifier.Boogie
             // (a variable of a type with a range is always within it, as a struct's parts are within theirs: where Boogie
             // havocs it, at a loop head, too. A variable of
             // the program's of a non-nullable reference type is never null: each write to it is checked, and it's read only
-            // once written; one of data type holds a value of its type)
+            // once written; one of data type holds a value of its type. Ghost code's are mathematical: what a temporary is
+            // assumed to be made of, (n + 1, 0), may be past the range)
             _mapIndices = p.Source.Locals.Where(l => l.Indices != null).ToDictionary(l => l.Name, l => l.Indices);
             foreach (var l in p.Source.Locals)
             {
@@ -3349,7 +3350,7 @@ namespace CsVerify.Verifier.Boogie
                 var member = l.Raw == "[Ref][Ref]bool" ? $"{l.Name}[c$w][o$w]" : $"{l.Name}[o$w]";
                 var declared = l.Raw != null && l.Among is { Count: > 0 } ? $"  var {l.Name}: {l.Raw} where (forall {(l.Raw == "[Ref][Ref]bool" ? "c$w: Ref, " : "")}o$w: Ref :: {{ {member} }} {member} ==> {string.Join(" || ", l.Among.Select(f => Apply(f, "o$w")))})" :
                      l.Raw != null ? $"  var {l.Name}: {l.Raw}" :
-                     l.Type != null && Ranges(new MVar(l.Name), l.Type, cx, instance: false, mathematical: l.Symbol != null && IsGhostCode(p.Source.Method)).Concat(GuidsOf(l, cx)).ToList() is { Count: > 0 } ranges ? $"  var {l.Name}: {TypeOf(l.Type)} where {string.Join(" && ", ranges)}" :
+                     l.Type != null && Ranges(new MVar(l.Name), l.Type, cx, instance: false, mathematical: IsGhostCode(p.Source.Method)).Concat(GuidsOf(l, cx)).ToList() is { Count: > 0 } ranges ? $"  var {l.Name}: {TypeOf(l.Type)} where {string.Join(" && ", ranges)}" :
                      l.Symbol is { } and not IParameterSymbol && (IsData(l.Type) || IsGhost(l.Type) && IsData(GhostOf(l.Type))) && _caseTags != null ? $"  var {l.Name}: Ref where {ByTag(MathTypes.OfType(new MVar(l.Name), l.Type), cx)}{(HasInvariants(l.Type) && p.Source.Valid.Contains(DataTypes.Def(l.Type)) ? $" && ({l.Name} == null || {ValidName(l.Type)}({l.Name}))" : "")}" :
                      l.Symbol is { } and not IParameterSymbol && IsNullable(l.Type) && NotNullable(l.Type) && TypeOf(l.Type) == "Ref" ? $"  var {l.Name}: Ref where {l.Name} != null" :
                      $"  var {l.Name}: {TypeOf(l.Type)}";

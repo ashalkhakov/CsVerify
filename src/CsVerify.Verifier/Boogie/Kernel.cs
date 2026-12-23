@@ -875,6 +875,14 @@ namespace CsVerify.Verifier.Boogie
         };
     }
 
+    /// <summary>A value, and each of its parts, must be within its type's range: ghost code's, mathematical, where something is to hold a value of the type (a box).</summary>
+    internal sealed class KInRange : KStmt
+    {
+        public KExpr Value;
+        public ITypeSymbol Type;
+        public SyntaxNode At;
+    }
+
     /// <summary>
     /// this, handed over in its constructor (an argument, a receiver, a value stored): it must be built already, and is
     /// an object like any other from here on (Checks.Built).

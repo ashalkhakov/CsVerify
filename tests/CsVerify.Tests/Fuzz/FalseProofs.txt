@@ -2734,3 +2734,27 @@ r
 int r = string.IsNullOrWhiteSpace(" \u00E9") ? 1 : 2;
 ---
 r
+=== a tuple made in a lemma, past its parts' range
+[Lemma, Conditional("CSVERIFY_SPEC")] static void M(int n) { Spec.Ensures(n < int.MaxValue); var t = (n + 1, 0); }
+---
+int n = int.MaxValue; M(n);
+---
+n < int.MaxValue
+=== a tuple a lemma chooses, past its parts' range
+[Lemma, Conditional("CSVERIFY_SPEC")] static void M(int n) { Spec.Ensures(n < int.MaxValue); var t = n switch { 0 => (0, 0), _ => (n + 1, 0) }; }
+---
+int n = int.MaxValue; M(n);
+---
+n < int.MaxValue
+=== an integer boxed in a lemma, past its range
+[Lemma, Conditional("CSVERIFY_SPEC")] static void M(int n) { Spec.Ensures(n < int.MaxValue); object t = n + 1; }
+---
+int n = int.MaxValue; M(n);
+---
+n < int.MaxValue
+=== a tuple boxed in a lemma, past its parts' range
+[Lemma, Conditional("CSVERIFY_SPEC")] static void M(int n) { Spec.Ensures(n < int.MaxValue); object t = (n + 1, 0); }
+---
+int n = int.MaxValue; M(n);
+---
+n < int.MaxValue

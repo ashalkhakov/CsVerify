@@ -1519,6 +1519,11 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
         {
             var value = Declare("t$" + _temps++, bx.Operand.Type);
             Emit(KAssign.Of(value, Expr(bx.Operand)));
+            // (a box is of a value of its type: ghost code's may not be one)
+            if (IsGhostCode(_m))
+            {
+                Emit(new KInRange { Value = new KVar(value), Type = bx.Operand.Type, At = bx.Syntax });
+            }
             var boxed = Declare("t$" + _temps++, bx.Type);
             Emit(KHavoc.Of(boxed));
             // (a nullable value's box: null where it has no value, else the box of its value)
