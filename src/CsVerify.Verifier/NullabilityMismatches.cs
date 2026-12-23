@@ -20,9 +20,12 @@ namespace CsVerify.Verifier
     /// </summary>
     internal static class NullabilityMismatches
     {
-        /// <summary>What the compiler reports of nested nullability: of a value, an argument, a delegate's and an override's result and parameters.</summary>
+        /// <summary>
+        /// What the compiler reports of nested nullability: of a value, an argument, a delegate's and an override's result and parameters.
+        /// (Not that a type argument is nullable where the constraint is class, CS8634: generic code takes nothing from that, its T may be null.)
+        /// </summary>
         private static readonly ImmutableHashSet<string> Mismatches = ImmutableHashSet.Create(
-            "CS8608", "CS8609", "CS8610", "CS8611", "CS8612", "CS8613", "CS8614", "CS8615", "CS8616", "CS8617", "CS8619", "CS8620", "CS8621", "CS8622", "CS8624", "CS8631", "CS8634", "CS8644", "CS8645");
+            "CS8608", "CS8609", "CS8610", "CS8611", "CS8612", "CS8613", "CS8614", "CS8615", "CS8616", "CS8617", "CS8619", "CS8620", "CS8621", "CS8622", "CS8624", "CS8631", "CS8644", "CS8645");
 
         /// <param name="verified">Is a method a verified library's, whose own casts were judged without this program's types?</param>
         public static IEnumerable<(SyntaxNode at, string message)> Of(Compilation compilation, IReadOnlyCollection<SyntaxTree> trees, System.Func<IMethodSymbol, bool> verified)
@@ -42,7 +45,7 @@ namespace CsVerify.Verifier
                 foreach (var d in changed.GetSemanticModel(without).GetDiagnostics().Where(d => Mismatches.Contains(d.Id)))
                 {
                     var at = root.FindNode(d.Location.SourceSpan, getInnermostNodeForTie: true);
-                    if (InSpec(at, compilation.ModelOf(tree)))
+                    if (InSpec(at, compilation.ModelOf(tree)) || d.Id == "CS8631" && !ConstrainsParts(compilation.ModelOf(tree).GetSymbolInfo(at).Symbol))
                     {
                         continue;
                     }
@@ -123,6 +126,14 @@ namespace CsVerify.Verifier
                     break;
             }
         }
+
+        /// <summary>Does a constraint of a generic member or type say something of what is in T's values (T : IEnumerable&lt;string&gt;)? Any, where it isn't known which it is.</summary>
+        private static bool ConstrainsParts(ISymbol used) => used switch
+        {
+            IMethodSymbol { IsGenericMethod: true } m => m.OriginalDefinition.TypeParameters,
+            INamedTypeSymbol { IsGenericType: true } t => t.OriginalDefinition.TypeParameters,
+            _ => default,
+        } is not { IsDefault: false } parameters || parameters.SelectMany(p => p.ConstraintTypes).Any(c => SaysOfParts(c) || c is IArrayTypeSymbol);
 
         /// <summary>A type that says nothing of what is in its values: it has no type argument, where the narrower type does.</summary>
         private static bool Opens(ITypeSymbol t) => t is IDynamicTypeSymbol or ITypeParameterSymbol or INamedTypeSymbol { IsGenericType: false };

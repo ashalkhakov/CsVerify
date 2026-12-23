@@ -124,7 +124,7 @@ namespace CsVerify.Tests
                 }
             }
             unused = hints.Select(h => h.of).Except(used).ToList();
-            return (text.ToString(), axioms);
+            return (text.ToString().Replace("\r\n", "\n"), axioms);
         }
 
         /// <summary>A collection's row of boxes as its element type's values, or back: at each index.</summary>

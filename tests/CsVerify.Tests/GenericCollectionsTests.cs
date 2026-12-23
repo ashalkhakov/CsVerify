@@ -655,5 +655,34 @@ public static class Use
             }
             Assert.Equal(new[] { "CSV1004" }, r.Errors("Use.Wrong"));
         }
+
+        [Fact]
+        public void AClassConstraint_SaysNothingOfNull()
+        {
+            // (C# infers M? for m once it is compared with null, and warns of the constraint: generic code takes nothing from it)
+            var r = Harness.Verify(@"#nullable enable
+using System.Collections.Generic;
+public class M { public int Id; }
+public static class T
+{
+    public static int Len<X>(X x) where X : class { return 1; }
+    public static X Same<X>(X x) where X : class { return x; }
+    public static int Compared(M m) { Spec.Requires(m != null && m.Id != 0); return Len(m); }
+    public static M Returned(M m) { Spec.Requires(m != null && m.Id != 0); return Same(m); }
+    public static int NullGiven(M? m) { return Len(m); }
+    public static M MaybeNull(M? m) { return Same(m); }
+    public static M SaidNot(M? m) { return Same<M>(m!); }
+    public static int Used<X>(X x) where X : class { return x.GetHashCode(); }
+    public static int Element<X>(List<X> xs) where X : class { Spec.Requires(xs.Count > 0); return xs[0].GetHashCode(); }
+}");
+            foreach (var ok in new[] { "T.Len", "T.Same", "T.Compared", "T.Returned", "T.NullGiven" })
+            {
+                Assert.True(r.Errors(ok).Length == 0, r.Explain(ok));
+            }
+            Assert.Equal(new[] { "CSV1014" }, r.Errors("T.MaybeNull"));
+            Assert.Equal(new[] { "CSV1014" }, r.Errors("T.SaidNot"));
+            Assert.Equal(new[] { "CSV1013" }, r.Errors("T.Used"));
+            Assert.Equal(new[] { "CSV1013" }, r.Errors("T.Element"));
+        }
     }
 }
