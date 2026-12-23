@@ -781,6 +781,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     _isa.Add(Lowering.IsaFunction(a));
                     Optional(_isa, $"function {Lowering.IsaFunction(a)}(r: Ref): bool;");
+                    Optional(_isa, $"axiom !{Lowering.IsaFunction(a)}(null);");
                 }
                 foreach (var a in entities)
                 {

@@ -462,8 +462,11 @@ namespace CsVerify.Verifier.Boogie
         private void SetLocal(string map, KExpr c, KExpr o, KExpr v) =>
             Emit(KAssign.Of(map, Store(map, c, Store(Sel(map, c), o, v))));
 
-        /// <summary>An object of the entity's type (or one derived from it).</summary>
+        /// <summary>An object of the entity's type (or one derived from it): null is none.</summary>
         private static KExpr Isa(KExpr o, EfModel.Entity e) => new KOp(IsaFunction(e.Type), o);
+
+        /// <summary>What a reference of the entity's type may be: null, or an object of it.</summary>
+        private static KExpr OfType(KExpr o, EfModel.Entity e) => OrElse(Eq(o, KLit.Null), Isa(o, e));
 
         public static string IsaFunction(ITypeSymbol t) => "$isa." + Ident(t.OriginalDefinition.ToDisplayString());
 
@@ -1104,7 +1107,7 @@ namespace CsVerify.Verifier.Boogie
         private void Track(string how, KExpr c, KExpr o, EfModel.Entity e, SyntaxNode at)
         {
             UsableContext(c, at);
-            Emit(KAssume.Of(Isa(o, e), Why.Typed));
+            Emit(KAssume.Of(OfType(o, e), Why.Typed));
             var state = State(c, o);
             var unset = KeyUnset(e, o);
             // another instance of the same row already tracked: EF throws
@@ -1179,7 +1182,7 @@ namespace CsVerify.Verifier.Boogie
             Emit(KAssign.Of(count, xs.Length));
             var n = new KVar(count);
             var each = Atom();
-            Emit(KSpecStmt.AssumedFree(Named(Over(KLit.Zero, n, each, Isa(xs.Elem.At(each), e))), at, argumentAt: at));
+            Emit(KSpecStmt.AssumedFree(Named(Over(KLit.Zero, n, each, OfType(xs.Elem.At(each), e))), at, argumentAt: at));
             if (IsNullable(xs.Type) && !NotNullable(xs.Type))
             {
                 var some = Atom();
@@ -1782,7 +1785,7 @@ namespace CsVerify.Verifier.Boogie
         private void TrackAs(KExpr c, KExpr o, EfModel.Entity e, int state, SyntaxNode at)
         {
             UsableContext(c, at);
-            Emit(KAssume.Of(Isa(o, e), Why.Typed));
+            Emit(KAssume.Of(OfType(o, e), Why.Typed));
             TrackerCheck(OrElse(Ne(State(c, o), I(EfDetached)), NoOtherWithAKey(c, o, e, generated: false)), "CSV1033", at,
                 $"'{at}' may meet another {e.Type.Name} with the same key that the context already tracks, and EF throws: use the tracked one, or a context that tracks none");
             if (state == Modified)
