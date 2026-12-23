@@ -6,7 +6,7 @@ ATS separates the **statics** (types and indices, reasoned about at compile time
 
 | ATS / Xanadu | CsVerify (plain C#) |
 |---|---|
-| static index `{n:int}`, `{n:nat}` | `Ghost<int> n` parameter, read as `n.Value` inside specs; `Ghost.Of(e)` to pass one |
+| static index `{n:int}`, `{n:nat}` | `Ghost<int> n` parameter, read as `n.Value` inside specs; `e` itself passes one, or `Ghost.Of(e)` |
 | singleton / indexed types `int(n)`, `array(T, n)` | a refinement on the value: `Spec.Requires(a.Length == n.Value)` |
 | guard `P ⊃ T` | `Spec.Requires(P)` (top-level statement of the body) |
 | assertion `∃r. P ∧ T` on the result | `Spec.Ensures<R>(r => P)`, or `Spec.Ensures(P)` with `Spec.Result<R>()` / `Spec.Old(x)` |
