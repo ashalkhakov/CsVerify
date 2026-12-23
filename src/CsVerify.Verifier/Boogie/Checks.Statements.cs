@@ -87,7 +87,9 @@ namespace CsVerify.Verifier.Boogie
                     {
                         AssumeBuilt(field);
                         Assert(MathTypes.NoNulls(Sel(FieldMap(field), new MVar("this")), FieldType(field)),
-                            At("CSV1014", ret.At, $"field '{field.Name}' is not nullable, but might be null when the constructor of {m.ContainingType.Name} returns"));
+                            At("CSV1014", ret.At, FieldType(field).IsValueType
+                                ? $"field '{field.Name}' might still be its default when the constructor of {m.ContainingType.Name} returns, which holds null where '{FieldType(field).Name}' says there is none"
+                                : $"field '{field.Name}' is not nullable, but might be null when the constructor of {m.ContainingType.Name} returns"));
                     }
                 }
             }

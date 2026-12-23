@@ -37,11 +37,12 @@ The programs above are asked about their results. `ReplayTests` asks about each 
 variables hold after each statement, and asks the verifier to prove that the program is never in that state. If it can,
 some assumption on the way is contradicted by the run, whatever the result. This runs on the grids' programs, on
 every method of the samples whose preconditions can be checked as it runs, called with small arguments (the rest run
-inside those), and on `Replayed.txt`: programs that use the library and the language widely, each of which must verify. Of a method no run was seen in, it asks whether `false` can be proved at its end. "Not decided in time"
-counts as not proved, and a state that can't be observed (proofs, permissions) isn't asked about.
+inside those), and on `Replayed.txt`: programs that use the library and the language widely, each of which must
+verify. Of a method no run was seen in, it asks whether `false` can be proved at its end. "Not decided in time" counts as
+not proved, and a state that can't be observed (proofs, permissions) isn't asked about.
 
-`CSVERIFY_ASSUMED=file` writes down which assumptions of the verifier's code the methods asked about met.
-Of the 380 places that make one, 211 were met when this was last measured. Of the others, 43 are Entity Framework's,
+`CSVERIFY_ASSUMED=file` writes down which assumptions of the verifier's code the methods asked about met. Of the
+380 places that make one, 211 were met when this was last measured. Of the others, 43 are Entity Framework's,
 whose model `EfConformanceTests` holds against a database, and 16 are of ghost views of memory, which no run has. No run
 here meets the remaining 110: mostly LINQ within other queries, calls through interfaces of generic collections,
 permissions and predicates, and tasks awaited on some paths only. A wrong assumption there is found only where the
@@ -98,6 +99,9 @@ rather than check.
 - **What a callee promises to leave alone.** A constructor's empty frame said that its own object was unchanged; a callee
   given `Spec.Acc` of an object said that the object was. Either made every caller's proof hollow, a sample's among them.
   No result was wrong, so only asking for `false`, state by state, found them.
+- **A definition that proves itself.** A function's axioms were given to its own proof, so a wrong postcondition held by
+  unfolding; and the axiom of one that reads memory dropped the preconditions that do, so it said `0 <= h` of every `h`.
+  Now a function's axioms hold only where it is defined, and its own proof uses it only at a smaller measure.
 - **An encoding used outside its condition.** A tuple made in a query's lambda was one constant for all elements, so
   facts about different elements contradicted each other; a data value's field, read in a specification, said which case
   the value was even where the guard was false.

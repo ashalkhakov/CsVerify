@@ -574,6 +574,14 @@ namespace CsVerify.Verifier
                         }
                         break;
                     case BaseObjectCreationExpressionSyntax oc when model.GetSymbolInfo(oc).Symbol is IMethodSymbol ctorCallee:
+                        // (a library's: what it may run is judged by what it is handed here, as at its calls)
+                        if (ctorCallee.OriginalDefinition.DeclaringSyntaxReferences.Length == 0 && ctorCallee.ContainingType.DeclaringSyntaxReferences.Length == 0 && !_engine.HasHeader(ctorCallee) &&
+                            model.GetOperation(oc) is IObjectCreationOperation making && !RunsOtherCodeAt(ctorCallee, null, making.Arguments, v => false))
+                        {
+                            d.AddUse(ctorCallee);
+                            LibraryModels(d, Normal(ctorCallee), _engine.ContractOf(ctorCallee.OriginalDefinition));
+                            break;
+                        }
                         AddCallee(d, ctorCallee);
                         break;
                     // (new T(): a constructor not known)
@@ -955,18 +963,19 @@ namespace CsVerify.Verifier
         /// than its delegate arguments that <paramref name="delegateOk"/> clears? Through its type arguments, its
         /// receiver, or an argument (an object whose class overrides Equals or implements IComparable), as above.
         /// </summary>
-        public bool RunsOtherCodeAt(IInvocationOperation inv, System.Func<IOperation, bool> delegateOk)
+        public bool RunsOtherCodeAt(IInvocationOperation inv, System.Func<IOperation, bool> delegateOk) => RunsOtherCodeAt(inv.TargetMethod, inv.Instance, inv.Arguments, delegateOk);
+
+        private bool RunsOtherCodeAt(IMethodSymbol m, IOperation instance, IEnumerable<IArgumentOperation> arguments, System.Func<IOperation, bool> delegateOk)
         {
-            var m = inv.TargetMethod;
             if (m.ContainingType.TypeArguments.Concat(m.TypeArguments).Any(HandsOver))
             {
                 return true;
             }
-            if (!m.IsStatic && inv.Instance != null && HandsOver(Handed(inv.Instance)))
+            if (!m.IsStatic && instance != null && HandsOver(Handed(instance)))
             {
                 return true;
             }
-            foreach (var a in inv.Arguments)
+            foreach (var a in arguments)
             {
                 if (a.Parameter == null)
                 {
