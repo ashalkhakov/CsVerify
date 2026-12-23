@@ -484,5 +484,30 @@ public static class Use
             // (a copy whose base's field is set apart from the parameter it was given: no construction's value)
             Assert.Equal(new[] { "CSV1902" }, r.Errors("Copied"));
         }
-}
+
+        [Fact]
+        public void AnInvariant_IsProvedOnceTheInitializerHasRun()
+        {
+            var r = Harness.Verify(@"
+public sealed record Span(int Low, int High) { public int Step { get; init; } = 1; [Invariant] [Pure] private bool Ordered() => Low <= High && Step > 0; }
+public static class C
+{
+    static Span Made() { return new Span(1, 2) { Step = 3 }; }
+    // (the invariant is of the whole value: what a step on the way to it is doesn't matter)
+    static Span Moved(Span s) { Spec.Requires(s.Low < 1000 && s.High < 1000); Spec.Ensures<Span>(r => r.Low == s.Low + 1000 && r.High == s.High + 1000); return s with { Low = s.Low + 1000, High = s.High + 1000 }; }
+    static Span Backwards() { return new Span(2, 1) { High = 5 }; }
+    static Span MadeWrong() { return new Span(1, 2) { Step = 0 }; }
+    static Span SetWrong() { return new Span(1, 2) { Low = 3 }; }
+    static Span CopiedWrong(Span s) { return s with { Step = -1 }; }
+    static Span CopiedMaybe(Span s, int low) { return s with { Low = low }; }
+    static Span CopiedChecked(Span s, int low) { return low <= s.High ? s with { Low = low } : s; }
+    static void InLoop(Span s) { for (int i = 0; i < 3; i++) { Spec.Invariant(0 <= i && i <= 3 && s != null && s.Low <= s.High); s = s with { Step = 2 }; } Spec.Assert(s.Low <= s.High); }
+    static void InLoopWrong(Span s) { for (int i = 0; i < 3; i++) { Spec.Invariant(0 <= i && i <= 3); s = s with { Step = -i }; } }
+}");
+            foreach (var m in new[] { "C.Made", "C.Moved", "C.Backwards", "C.CopiedChecked", "C.InLoop" })
+                Assert.True(r.Errors(m).Length == 0, r.Explain(m));
+            foreach (var m in new[] { "C.MadeWrong", "C.SetWrong", "C.CopiedWrong", "C.CopiedMaybe", "C.InLoopWrong" })
+                Assert.Contains("CSV1015", r.Errors(m));
+        }
+    }
 }

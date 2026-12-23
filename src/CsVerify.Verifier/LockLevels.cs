@@ -150,17 +150,7 @@ namespace CsVerify.Verifier
             {
                 return false;
             }
-            foreach (var iface in x.ContainingType.AllInterfaces)
-            {
-                foreach (var im in iface.GetMembers().OfType<IMethodSymbol>())
-                {
-                    if (SymbolEqualityComparer.Default.Equals(x.ContainingType.FindImplementationForInterfaceMember(im)?.OriginalDefinition, x) && Said(im, seen))
-                    {
-                        return true;
-                    }
-                }
-            }
-            return false;
+            return Implementations.MembersOf(x).Any(im => Said(im, seen));
         }
 
         public static bool TakesNoLocks(ITypeSymbol delegateType) => delegateType != null && SpecSymbols.HasAttribute(delegateType.OriginalDefinition, "TakesNoLocksAttribute");
@@ -551,21 +541,15 @@ namespace CsVerify.Verifier
                 {
                     continue;
                 }
-                foreach (var m in s.GetMembers().OfType<IMethodSymbol>())
+                // (the overrides it has, its own and its bases', and what answers its interfaces, inherited or not)
+                var run = Implementations.Of(s).Select(x => x.code);
+                for (var b = s; b != null; b = b.BaseType)
                 {
-                    if (m.DeclaringSyntaxReferences.Length == 0 || m.IsAbstract || m.IsStatic)
-                    {
-                        continue;
-                    }
-                    bool overrides = m.IsOverride ||
-                                     s.AllInterfaces.Any(i => i.GetMembers().OfType<IMethodSymbol>().Any(im => SymbolEqualityComparer.Default.Equals(s.FindImplementationForInterfaceMember(im), m)));
-                    if (overrides)
-                    {
-                        list.Add(m.OriginalDefinition);
-                    }
+                    run = run.Concat(b.GetMembers().OfType<IMethodSymbol>().Where(m => m.IsOverride));
                 }
+                list.AddRange(run.Where(m => m.DeclaringSyntaxReferences.Length > 0 && !m.IsAbstract && !m.IsStatic).Select(m => m.OriginalDefinition));
             }
-            return list;
+            return list.Distinct<IMethodSymbol>(SymbolEqualityComparer.Default).ToList();
         }
 
         private static readonly HashSet<string> Starters = new HashSet<string> { "Run", "StartNew", "ContinueWith", "QueueUserWorkItem", "UnsafeQueueUserWorkItem" };

@@ -264,6 +264,34 @@ namespace CsVerify
     }
 
     /// <summary>
+    /// In a spec assembly, what a member's stub doesn't say of its procedure: the rest of the header the library's
+    /// proof gives it (Boogie's modifies clause, the default frame) and what of its contract no stub can say. Written by
+    /// <c>csverify spec</c> for every member the library's users can call or implement; and for a type, WritesAnything:
+    /// code that is handed an object of it may change something, by an override or an interface's member of its class.
+    /// </summary>
+    [AttributeUsage(AttributeTargets.Assembly, AllowMultiple = true)]
+    public sealed class SpecHeaderAttribute : Attribute
+    {
+        public SpecHeaderAttribute(string member) { Member = member; }
+        /// <summary>The member, or the type, by its documentation comment's ID.</summary>
+        public string Member { get; }
+        /// <summary>The objects it may change where it has no Spec.Modifies: "Nothing" or "Self"; null: any that Writes allows.</summary>
+        public string Frame { get; set; }
+        /// <summary>The [Model] functions it may change, by their full names.</summary>
+        public string[] Writes { get; set; }
+        /// <summary>It runs code that isn't known (a delegate, an implementation of an interface): it may change anything its frame allows.</summary>
+        public bool WritesAnything { get; set; }
+        /// <summary>It may change the elements of arrays that it didn't make.</summary>
+        public bool WritesArrays { get; set; }
+        /// <summary>It may change state that no [Model] function gives.</summary>
+        public bool WritesHidden { get; set; }
+        /// <summary>What a call of it must prove and can't, as no stub can say it: calls of it aren't verified.</summary>
+        public string UnsaidToCallers { get; set; }
+        /// <summary>What an implementation of it must keep and can't be held to, as no stub can say it: there may be none.</summary>
+        public string UnsaidToImplementers { get; set; }
+    }
+
+    /// <summary>
     /// On a [ContractsFor] class: its methods define their members as comprehensions (<see cref="Q"/>) rather than
     /// specify them with contracts. The verifier reads each body as the member's meaning: a member returning a
     /// sequence is a query, read when it is enumerated; any other's value is its body's, where its Spec.Requires hold

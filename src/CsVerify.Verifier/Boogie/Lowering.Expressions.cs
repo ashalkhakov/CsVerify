@@ -574,6 +574,10 @@ namespace CsVerify.Verifier.Boogie
                 // (a dictionary's Keys.Count or Values.Count: its Count)
                 case IPropertyReferenceOperation { Property.Name: "Count", Instance: IPropertyReferenceOperation { Property.Name: "Keys" or "Values", Instance: { } vd } } when CollectionKind(vd.Type) == "Dictionary" && IsCollection(vd.Type):
                     return Invoke(((INamedTypeSymbol)vd.Type).GetMembers("Count").OfType<IPropertySymbol>().First().GetMethod, vd, new IArgumentOperation[0], e.Syntax, null);
+                // (one whose library says that its getter changes something, or what it gives: its getter, called)
+                case IPropertyReferenceOperation lg when lg.Property.GetMethod is IMethodSymbol get && _contractOf?.Invoke(get.OriginalDefinition) is Contract { Header: { } header, IsPure: false } gc &&
+                                                         (header.ChangesState || gc.Requires.Count > 0 || gc.Ensures.Count > 0):
+                    return Invoke(get, lg.Instance, lg.Arguments, lg.Syntax, null);
                 // (a library property without a stub, Console.Out or a stream's Position: in code, each read a value of its own,
                 // of its declared type, which warns but where it's shared state anyway)
                 case IPropertyReferenceOperation lp when LibraryProperty(lp):
@@ -1093,6 +1097,11 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                 return;
             }
             _initializing.Remove(r.Id);
+            if (IsData(made.type))
+            {
+                ProveValid(new KVar(Capture(r.Id, r.Type)), made.type, made.at);
+                return;
+            }
             Emit(new KConstructed { Var = Capture(r.Id, r.Type), Type = made.type, Prove = true, At = made.at });
         }
 
@@ -2035,6 +2044,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
         /// ([TakesOwnership]) doesn't, nor what it needs of a delegate (Spec.Pre, Spec.Total), which StoredInLibrary proves.
         /// </summary>
         private bool ConstructorSays(IMethodSymbol ctor) =>
+            _contractOf?.Invoke(ctor.OriginalDefinition) is Contract { Header.ChangesState: true } ||
             _contractOf?.Invoke(ctor.OriginalDefinition) is Contract { IsStub: true } c &&
             (c.Ensures.Count > 0 || c.ThrowEnsures.Count > 0 || c.Modifies != null ||
              c.Requires.Any(r => !(Unconverted(r) is IInvocationOperation i && SpecSymbols.IsSpecClass(i.TargetMethod.ContainingType) && i.TargetMethod.Name is "Pre" or "Total")));

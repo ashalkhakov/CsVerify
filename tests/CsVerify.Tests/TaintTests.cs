@@ -659,5 +659,24 @@ public static class Use
             // (the access check, proved at the call: DiskSec's unseal safety)
             Assert.Equal(new[] { "CSV1001" }, r.Errors("Wrong"));
         }
+
+        [Fact]
+        public void AnInheritedImplementation_LeaksAsItsClassesOwnDoes()
+        {
+            // (A, which holds the code, doesn't name the interfaces: what it returns, what it is given, what it passes on)
+            var ids = Harness.Analyze(@"public interface I { string Get(); }
+public interface IShow { void Show(string text); }
+public interface IGive<T> { T Get(); }
+public class A { [Sensitive] public string S = """"; public string Get() { return S; } public void Show(string text) { Console.WriteLine(text); } }
+public sealed class C : A, I, IShow { }
+public sealed class G : A, IGive<string> { }
+public static class U
+{
+    static void F(I s) { Spec.Requires(s != null); Console.WriteLine(s.Get()); }
+    static void H(IGive<string> s) { Spec.Requires(s != null); Console.WriteLine(s.Get()); }
+}");
+            Assert.Equal(2, ids.Count(i => i == "CSV0030"));
+        }
+
     }
 }

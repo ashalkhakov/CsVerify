@@ -202,9 +202,9 @@ namespace CsVerify.Analyzers
                         yield return o.Parameters[p.Ordinal].OriginalDefinition;
                     }
                 }
-                foreach (var i in m.ContainingType?.AllInterfaces.SelectMany(t => t.GetMembers(m.Name).OfType<IMethodSymbol>()) ?? Enumerable.Empty<IMethodSymbol>())
+                foreach (var i in Implementations.MembersOf(m, _compilation))
                 {
-                    if (SymbolEqualityComparer.Default.Equals(m.ContainingType.FindImplementationForInterfaceMember(i), m) && p.Ordinal < i.Parameters.Length)
+                    if (p.Ordinal < i.Parameters.Length)
                     {
                         yield return i.Parameters[p.Ordinal].OriginalDefinition;
                     }
@@ -402,7 +402,7 @@ namespace CsVerify.Analyzers
             private bool Returns(IMethodSymbol m, int ordinal) => _passes.TryGetValue(m.OriginalDefinition, out var set) && set.Contains(ordinal);
 
             /// <summary>Is <paramref name="s"/> this member, an override of it, or an implementation of it (an interface's)?</summary>
-            private static bool Implements(IMethodSymbol s, IMethodSymbol d)
+            private bool Implements(IMethodSymbol s, IMethodSymbol d)
             {
                 if (SymbolEqualityComparer.Default.Equals(s, d))
                 {
@@ -415,8 +415,7 @@ namespace CsVerify.Analyzers
                         return true;
                     }
                 }
-                return d.ContainingType?.TypeKind == TypeKind.Interface && s.ContainingType != null &&
-                       SymbolEqualityComparer.Default.Equals(s.ContainingType.FindImplementationForInterfaceMember(d)?.OriginalDefinition, s);
+                return Implementations.Implements(s, d, _compilation);
             }
 
             /// <summary>
@@ -557,8 +556,7 @@ namespace CsVerify.Analyzers
                             return kv.Value;
                         }
                     }
-                    if (m.ContainingType?.TypeKind == TypeKind.Interface && kv.Key.ContainingType != null &&
-                        SymbolEqualityComparer.Default.Equals(kv.Key.ContainingType.FindImplementationForInterfaceMember(m)?.OriginalDefinition, kv.Key))
+                    if (Implementations.Implements(kv.Key, m, _compilation))
                     {
                         return kv.Value;
                     }
