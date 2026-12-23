@@ -125,7 +125,22 @@ namespace CsVerify.Verifier.Boogie
                 Emit(KCheck.Of(Not(Sel(ModelOf("Members", (INamedTypeSymbol)e.Type).Name, value, Key(KLit.Null, held))), "CSV1014", e.Syntax, message));
                 return value;
             }
-            NoneNull(all, e.Syntax, message, value);
+            // (a dictionary a query makes, whose contents aren't modeled: what it is given for each element, read once more
+            // where no code of the program's runs for it; a key that is null throws)
+            if (CollectionKind(e.Type) == "Dictionary" && Unconverted(e) is IInvocationOperation { TargetMethod.Name: "ToDictionary" } made && IsEnumerableCall(made.TargetMethod) &&
+                made.Arguments.OrderBy(a => a.Parameter.Ordinal).ToList() is { Count: 2 or 3 } args && LambdaArg(made, args.Count - 1) is { p2: null } given)
+            {
+                if (!MathTypes.SaysHeld(held))
+                {
+                    return value;
+                }
+                if (!args[0].Value.DescendantsAndSelf().Any(o => o is IInvocationOperation { TargetMethod.DeclaringSyntaxReferences.Length: > 0 }))
+                {
+                    var from = Sequence(args[0].Value);
+                    all = args.Count == 2 ? from : new LSeq { Length = from.Length, Elem = KAbs.Of(i, Apply(given, from.Elem.At(i), i)), Type = held };
+                }
+            }
+            NoneNull(all, e.Syntax, message, all == null || CollectionKind(e.Type) == "Dictionary" ? null : value);
             return value;
         }
 
@@ -190,7 +205,7 @@ namespace CsVerify.Verifier.Boogie
         private void NoneNull(LSeq all, SyntaxNode at, string message, KExpr where = null)
         {
             var i = Atom();
-            KExpr none = all == null ? KLit.False : Over(KLit.Zero, all.Length, i, KernelTerms.Of(MathTypes.Held(MathTerms.Math(all.Elem.At(i)), all.Type)));
+            KExpr none = all == null ? KLit.False : Over(KLit.Zero, all.Length, i, KLet.Of("q$held", all.Elem.At(i), KernelTerms.Of(MathTypes.Held(new MVar("q$held"), all.Type))));
             Emit(KCheck.Of(where == null ? none : OrElse(IsNull(where), none), "CSV1014", at, message));
         }
     }

@@ -52,6 +52,17 @@ namespace CsVerify.Tests.Fuzz
             Assert.True(asked >= 100, $"only {asked} of {states} states");
         }
 
+        /// <summary>Replayed.txt: programs that use the library and the language widely, a class each. Each verifies, and every one is asked about.</summary>
+        [Fact]
+        public void Programs_AreInStatesNotProvedImpossible()
+        {
+            var files = Regex.Split(File.ReadAllText(RuntimeGridTests.Data("Replayed.txt")).Replace("\r\n", "\n"), "^=== ", RegexOptions.Multiline).Skip(1).Select(p => p.Split('\n', 2))
+                .Select(p => ($"{p[0]}.cs", $"{RuntimeGridTests.Usings}public static class {p[0]}\n{{\n{p[1]}}}\n")).ToList();
+            var (states, asked) = Replay(files, new List<(string, string)>(), program => CallEach(program, string.Concat(files.Select(f => f.Item2))), perBatch: 20, timeoutMs: 4000, ends: true);
+            Assert.Empty(_notAsked);
+            Assert.True(asked >= states / 2, $"only {asked} of {states} states");
+        }
+
         [Theory]
         [InlineData(0)]
         [InlineData(1)]
@@ -79,11 +90,16 @@ namespace CsVerify.Tests.Fuzz
             public List<object[]> States = new List<object[]>();
         }
 
+        private const string AskedAt = "#nullable enable annotations\npublic static class At__ { public static int Id; [CsVerify.Pure] public static bool Null<T>(T? o) where T : class => o == null; }";
+
         private const string Log = "using System; using System.Collections.Generic;\npublic static class Seen__ { public static readonly List<(int, object[])> All = new List<(int, object[])>(); public static void At(int id, params Func<object>[] f) " +
                                    "{ var v = new object[f.Length]; for (int i = 0; i < f.Length; i++) { try { v[i] = f[i](); } catch (Exception) { } } lock (All) { if (All.Count < 200000) All.Add((id, v)); } } }";
 
         /// <summary>The solver gave no answer in the time it had.</summary>
-        private static bool Undecided(VerificationDiagnostic d) => d.Id is "CSV1900" or "CSV1901" || d.Id == "CSV1902" && d.Message.Contains("couldn't decide");
+        private static bool Undecided(VerificationDiagnostic d) => d.IsError && (d.Id is "CSV1900" or "CSV1901" || d.Id == "CSV1902" && d.Message.Contains("couldn't decide"));
+
+        /// <summary>The files with an error of their own, which say nothing of what is assumed.</summary>
+        private readonly List<string> _notAsked = new List<string>();
 
         private const int MostStates = 6;
 
@@ -144,7 +160,7 @@ namespace CsVerify.Tests.Fuzz
                 BoogieRunner.EveryFailure = true;
                 try
                 {
-                    result = Engine.VerifySources(files.Concat(support).Append(("At.cs", "public static class At__ { public static int Id; }")).ToList(), limits);
+                    result = Engine.VerifySources(files.Concat(support).Append(("At.cs", AskedAt)).ToList(), limits);
                 }
                 finally
                 {
@@ -162,7 +178,8 @@ namespace CsVerify.Tests.Fuzz
                     var own = units.SelectMany(m => m.Diagnostics.Where(d => d.IsError && !Undecided(d) && !AtPlanted(d))).Concat(result.AnalyzerErrors.Where(e => Path.GetFileName(e.Span.Path) == path)).ToList();
                     if (own.Count > 0)
                     {
-                        _out.WriteLine($"not asked: {path}: {own[0].Span.StartLinePosition.Line + 1}: {own[0].Id} {own[0].Message}");
+                        _notAsked.Add($"{path}: {own[0].Span.StartLinePosition.Line + 1}: {own[0].Id} {own[0].Message}");
+                        _out.WriteLine("not asked: " + _notAsked[^1]);
                         continue;
                     }
                     var methods = CSharpSyntaxTree.ParseText(text, options).GetRoot().DescendantNodes().OfType<MethodDeclarationSyntax>().Select(m => (name: m.Identifier.Text, span: m.GetLocation().GetLineSpan())).ToList();
@@ -175,6 +192,10 @@ namespace CsVerify.Tests.Fuzz
                         // (one not decided in time isn't proved)
                         if (unit == null || unit.NotVerified || unit.Diagnostics.Any(Undecided))
                         {
+                            if (here.Any(l => lines[l].StartsWith(Planted)))
+                            {
+                                _out.WriteLine($"not decided: {path}: {name}{(unit == null ? " (no unit)" : "")}");
+                            }
                             continue;
                         }
                         foreach (var l in here.Where(l => lines[l].StartsWith(Planted)))
@@ -203,7 +224,7 @@ namespace CsVerify.Tests.Fuzz
         /// <summary>Is one planted state, alone, proved impossible?</summary>
         private static bool Impossible(List<(string path, string text)> files, string path, int line, string method)
         {
-            var alone = files.Select(f => (f.path, text: string.Join("\n", f.text.Split('\n').Select((x, i) => x.StartsWith(Planted) && (f.path != path || i != line) ? "" : x)))).Append(("At.cs", "public static class At__ { public static int Id; }")).Select(f => (path: f.Item1, text: f.Item2)).ToList();
+            var alone = files.Select(f => (f.path, text: string.Join("\n", f.text.Split('\n').Select((x, i) => x.StartsWith(Planted) && (f.path != path || i != line) ? "" : x)))).Append(("At.cs", AskedAt)).Select(f => (path: f.Item1, text: f.Item2)).ToList();
             var limits = new VerifierOptions { CheckOverflow = true, TimeoutMs = 20000 };
             limits.Only.Add(method);
             // (CSVERIFY_REPLAY_SAVE=directory: each program asked alone, its Boogie program and its result)
@@ -237,7 +258,7 @@ namespace CsVerify.Tests.Fuzz
             for (int tries = 0; ; tries++)
             {
                 var files = found.Select(f => (f.tree.FilePath, Written(f.tree, f.points, s => $"Seen__.At({s.Id}{string.Concat(s.Expressions.Select(e => $", () => (object)({e})"))});", split: true))).ToList();
-                var erased = Erasure.Erase(files.Concat(support.Select(f => (f.path, Written(CSharpSyntaxTree.ParseText(f.text), new List<(StatementSyntax, bool, Seen)>(), null, split: true)))).Append(("Seen.cs", Log)), Array.Empty<string>(), Array.Empty<string>(), checkedBuild: true);
+                var erased = Erasure.Erase(files.Concat(support.Select(f => (f.path, Written(CSharpSyntaxTree.ParseText(f.text), new List<(StatementSyntax, bool, Seen)>(), null, split: true)))).Append(("Seen.cs", Log)).Append(("At.cs", AskedAt)), Array.Empty<string>(), Array.Empty<string>(), checkedBuild: true);
                 var emitted = CSharpCompilation.Create("Replayed" + Guid.NewGuid().ToString("N"), erased.Files.Select(f => CSharpSyntaxTree.ParseText(f.Text, new CSharpParseOptions(LanguageVersion.Latest), f.OutputName)),
                     Engine.FrameworkReferences(), new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, checkOverflow: true, allowUnsafe: true));
                 var bytes = new MemoryStream();
@@ -403,6 +424,10 @@ namespace CsVerify.Tests.Fuzz
         /// <summary>A test for null; of a type that has none, in parentheses: said only where there was one (asked, C# would take it that there may be).</summary>
         private static string Null(ITypeSymbol type, string at)
         {
+            if (type.NullableAnnotation == NullableAnnotation.Annotated && type.TypeKind is TypeKind.Class or TypeKind.Array)
+            {
+                return $"At__.Null({at})";
+            }
             var test = at + (type.GetMembers("op_Equality").IsEmpty || type.SpecialType == SpecialType.System_String ? " == null" : " is null");
             return type.NullableAnnotation == NullableAnnotation.Annotated ? test : $"({test})";
         }
@@ -432,6 +457,8 @@ namespace CsVerify.Tests.Fuzz
                         .SelectMany(f => Observations(f.Type, $"{at}.{f.Name}", depth - 1));
                     return own.IsReferenceType ? members.Prepend(Null(type, at)) : members;
                 }
+                case INamedTypeSymbol { Name: "IGrouping" }:
+                    return new string[0]; // (a group is no object in a specification)
                 case { IsReferenceType: true, TypeKind: not (TypeKind.TypeParameter or TypeKind.Dynamic) }:
                     return new[] { Null(type, at) };
                 default:

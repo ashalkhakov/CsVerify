@@ -35,12 +35,17 @@ false proof. A program that threw must not verify at all. CI runs a sample; `CSV
 
 The programs above are asked about their results. `ReplayTests` asks about each step: it runs a program, notes what its
 variables hold after each statement, and asks the verifier to prove that the program is never in that state. If it can,
-some assumption on the way is contradicted by the run, whatever the result. This runs on the grids' programs and on
+some assumption on the way is contradicted by the run, whatever the result. This runs on the grids' programs, on
 every method of the samples whose preconditions can be checked as it runs, called with small arguments (the rest run
-inside those). Of a method no run was seen in, it asks whether `false` can be proved at its end. "Not decided in time"
+inside those), and on `Replayed.txt`: programs that use the library and the language widely, each of which must verify. Of a method no run was seen in, it asks whether `false` can be proved at its end. "Not decided in time"
 counts as not proved, and a state that can't be observed (proofs, permissions) isn't asked about.
 
 `CSVERIFY_ASSUMED=file` writes down which assumptions of the verifier's code the methods asked about met.
+Of the 380 places that make one, 211 were met when this was last measured. Of the others, 43 are Entity Framework's,
+whose model `EfConformanceTests` holds against a database, and 16 are of ghost views of memory, which no run has. No run
+here meets the remaining 110: mostly LINQ within other queries, calls through interfaces of generic collections,
+permissions and predicates, and tasks awaited on some paths only. A wrong assumption there is found only where the
+result of some other test depends on it.
 
 ## The axioms have a model
 

@@ -82,7 +82,8 @@ construct; in outline:
    and counted in the summary line); `[Pure]` methods are Boogie functions, unfolded one level per use, and a recursive one applied to numbers the program writes as far as it computes (`Pow(2, 10)`).
 6. **Trusted bodies** are skipped. Their contracts are still used.
 7. **Proofs are total** (CSV1011): a lemma or a `[Pure]`/`[GhostFunction]` definition must terminate, so recursion
-   and loops in proof code need `Spec.Decreases`, and a `throw` there is an error. Ordinary methods are verified for
+   and loops in proof code need `Spec.Decreases`, and a `throw` there is an error. Naming the function (or one that calls
+   it) in its own assertions, invariants or contract is recursion too, except in a postcondition at its own arguments. Ordinary methods are verified for
    partial correctness.
 8. **What it doesn't translate, or Boogie can't decide in time, is not verified** (CSV1902, an error, saying why),
    with what is checked from the syntax and the declarations alone (locking, lock levels, atomics, concurrency

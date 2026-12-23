@@ -1,0 +1,214 @@
+Programs whose runs are replayed (ReplayTests): the library and the language used widely, for the assumptions the grids and the samples don't meet.
+=== Partition
+public static int[] Xs() { return new[] { 3, 1, 4, 1, 5 }; }
+public static void TakeSkip() { var xs = new[] { 3, 1, 4, 1, 5 }; var a = xs.TakeWhile(x => x < 4).ToArray(); var b = xs.SkipWhile(x => x < 4).ToArray(); var c = xs.Take(2).ToList(); var d = xs.Skip(3).ToList(); int n = a.Length + b.Length + c.Count + d.Count; }
+public static void Chosen() { var xs = new[] { 3, 1, 4, 1, 5 }; var a = xs.Where(x => x > 1).ToArray(); var b = xs.Where((x, i) => i > 0).ToList(); int n = xs.Count(x => x == 1); bool any = xs.Any(x => x > 4); bool all = xs.All(x => x > 4); int m = a.Length; }
+=== Orders
+public static void Sorted() { var xs = new[] { 3, 1, 4 }; var a = xs.OrderBy(x => x).ToArray(); var b = xs.OrderByDescending(x => x).ToList(); var c = xs.Reverse().ToArray(); int n = a.Length; }
+public static void Distinct() { var xs = new[] { 3, 1, 3 }; var a = xs.Distinct().ToArray(); int n = xs.Distinct().Count(); var u = xs.Union(new[] { 7 }).ToArray(); var e = xs.Except(new[] { 3 }).ToArray(); var i = xs.Intersect(new[] { 3 }).ToArray(); }
+=== Firsts
+public static void One() { var xs = new[] { 3, 1, 4 }; int a = xs.First(); int b = xs.Last(); int c = xs.FirstOrDefault(x => x > 9); int d = xs.First(x => x > 3); int e = xs.ElementAt(1); int f = new[] { 8 }.Single(); int g = new int[0].SingleOrDefault(); int h = xs.LastOrDefault(x => x < 4); }
+public static void Lists() { var xs = new List<int> { 3, 1, 4 }; int a = xs.FindIndex(x => x == 4); int b = xs.FindIndex(x => x == 9); bool c = xs.Exists(x => x == 1); int d = xs.IndexOf(1); bool e = xs.Contains(7); bool g = xs.TrueForAll(x => x > 0); int h = xs.LastIndexOf(4); int i = xs.Find(x => x > 3); }
+=== Extremes
+public static void Most() { var xs = new[] { 3, 1, 4 }; int a = xs.Max(); int b = xs.Min(); int c = xs.Max(x => x); int d = xs.MaxBy(x => x); int e = xs.MinBy(x => x); }
+public static void Added() { var xs = new[] { 3, 1, 4 }; long a = xs.Sum(x => (long)x); int b = xs.Aggregate(0, (s, x) => s > x ? s : x); int c = xs.Aggregate((s, x) => s > x ? s : x); }
+=== Groups
+public static void ByParity() { var xs = new[] { 3, 1, 4 }; var gs = xs.GroupBy(x => x > 2).Select(g => g.Count()).ToArray(); int n = gs.Length; var ks = xs.GroupBy(x => x).Select(g => g.Key).ToList(); int m = ks.Count; foreach (var g in xs.GroupBy(x => x > 2)) { bool k = g.Key; int c = g.Count(); } }
+public static void Table() { var xs = new[] { 3, 1, 4 }; var d = xs.ToDictionary(x => x, x => x > 2); int n = d.Count; bool a = d.ContainsKey(3); bool b = d.TryGetValue(9, out bool v); var s = xs.ToHashSet(); int m = s.Count; bool c = s.Contains(4); }
+=== Joins
+public static void Pairs() { var xs = new[] { 3, 1 }; var ys = new[] { 1, 3, 3 }; var a = xs.Join(ys, x => x, y => y, (x, y) => x).ToArray(); var b = xs.GroupJoin(ys, x => x, y => y, (x, g) => g.Count()).ToArray(); int n = a.Length + b.Length; }
+public static void Many() { var xs = new[] { 2, 1 }; var a = new[] { new[] { 1, 2 }, new[] { 3 } }.SelectMany(x => x).ToArray(); var b = xs.Zip(new[] { 5, 6, 7 }, (x, y) => x < y).ToArray(); var c = xs.Concat(new[] { 9 }).ToArray(); var d = xs.Append(4).Prepend(5).ToArray(); int n = a.Length; }
+public static void Query() { var xs = new[] { 3, 1, 4 }; var q = (from x in xs where x > 1 let y = x > 3 orderby x descending select y).ToList(); int n = q.Count; }
+public static void Defaults() { var xs = new[] { 3, 1, 4 }; var e = xs.DefaultIfEmpty(7).ToArray(); int m = e.Length; }
+=== Objects
+public sealed class P { public int N; public P(int n) { Spec.Ensures(N == n); N = n; } }
+public static void Made() { var xs = new[] { 3, 1 }; var ps = xs.Select(x => new P(x)).ToArray(); int n = ps.Length; if (n > 0) { int k = ps[0].N; ps[0].N = 7; int j = ps[0].N; } }
+public static void MadeList() { var xs = new[] { 3, 1 }; var ps = xs.Select(x => new P(x)).ToList(); var one = ps.FirstOrDefault(p => p.N == 1); bool none = one == null; var ts = xs.Select(x => (x, x > 1)).ToArray(); int n = ts.Length; }
+=== Dictionaries
+public static void Each() { var d = new Dictionary<int, string> { [1] = "a", [2] = "b" }; int n = 0; foreach (var kv in d) { Spec.Invariant(0 <= n && n <= 100); int k = kv.Key; string v = kv.Value; if (n < 100) n++; } foreach (var k in d.Keys) { int j = k; } foreach (var v in d.Values) { string w = v; } }
+public static void Sets() { var s = new HashSet<int> { 1, 2 }; bool a = s.Add(2); bool b = s.Remove(1); int n = s.Count; foreach (var x in s) { int y = x; } }
+public static void Change() { var d = new Dictionary<string, int>(); d["a"] = 1; bool a = d.TryAdd("a", 2); bool b = d.TryAdd("b", 2); bool c = d.Remove("a"); int n = d.Count; int v = d.GetValueOrDefault("z"); bool e = d.TryGetValue("b", out int w); }
+public static void Pair() { var p = new KeyValuePair<int, string>(3, "x"); int k = p.Key; string v = p.Value; }
+=== Queues
+public static void Q() { var q = new Queue<int>(); q.Enqueue(1); q.Enqueue(2); int a = q.Dequeue(); int n = q.Count; int b = q.Peek(); foreach (var x in q) { int y = x; } }
+public static void St() { var q = new Stack<int>(); q.Push(1); q.Push(2); int a = q.Pop(); int n = q.Count; int b = q.Peek(); }
+=== ArraysOf
+public static void Copies() { var a = new[] { 3, 1, 4 }; var b = new int[3]; Array.Copy(a, b, 2); var c = (int[])a.Clone(); Array.Fill(b, 7); Array.Reverse(c); int i = Array.IndexOf(a, 4); int j = Array.IndexOf(a, 9); Array.Clear(b, 0, 1); a.CopyTo(b, 0); }
+public static void Sorts() { var a = new[] { 3, 1, 4 }; Array.Sort(a); int n = a.Length; Array.Resize(ref a, 5); int m = a.Length; bool e = Array.Exists(a, x => x == 4); int f = Array.FindIndex(a, x => x == 4); var g = Array.ConvertAll(a, x => x > 1); int h = g.Length; }
+public static void Rect() { var a = new int[2, 3]; a[1, 2] = 5; int n = a.GetLength(1); int k = a[1, 2]; int m = a.Length; }
+public static void Rows() { var a = new[] { new[] { 1 }, new[] { 2, 3 } }; int n = a[1][1]; a[0] = a[1]; int m = a[0].Length; }
+public static void Spread() { int[] a = { 1, 2 }; int[] b = [0, .. a, 9]; int n = b.Length; }
+=== ListsOf
+public static void Ops() { var a = new List<int> { 3, 1 }; a.AddRange(new[] { 5, 6 }); a.Insert(1, 9); a.RemoveAt(0); bool r = a.Remove(6); int n = a.Count; a.Reverse(); a.Sort(); int k = a.RemoveAll(x => x > 5); var b = a.ToArray(); int m = b.Length; var g = new List<int>(a); a.Clear(); int z = a.Count; }
+public static void Ranges() { var a = new List<int> { 3, 1, 4, 1 }; var b = a.GetRange(1, 2); int n = b.Count; a.RemoveRange(0, 2); int m = a.Count; }
+=== Spans
+public static void Slices() { var a = new[] { 3, 1, 4 }; Span<int> s = a; s[0] = 9; int k = a[0]; var t = s.Slice(1, 2); int n = t.Length; t[1] = 8; int m = a[2]; ReadOnlySpan<int> r = a; int i = r.IndexOf(1); int j = r.IndexOf(77); t.Fill(5); int f = a[1]; t.Clear(); int z = a[1]; s.Slice(0, 1).CopyTo(t); int c = a[1]; var u = r.ToArray(); int l = u.Length; }
+public static void Chars() { ReadOnlySpan<char> s = "abcab".AsSpan(); int n = s.Length; int i = s.IndexOf('c'); if (n > 2) { char c = s[2]; } }
+=== Boxes
+public static void Ints() { int n = 3; object o = n; int k = (int)o; object? z = null; bool d = z == null; }
+public static void Nullables() { int? n = 3; object? o = n; int? m = null; object? p = m; bool a = o == null; bool b = p == null; int k = (int)o!; }
+public static void Texts() { string? s = "a"; object? o = s; bool a = o is string; string? t = o as string; bool n = t == null; }
+public static void Arrays() { object o = new[] { 1, 2 }; var a = o as int[]; bool n = a == null; if (a != null) { int k = a.Length; } }
+=== Strings
+public static void Parts() { string s = "a,b"; var p = s.Split(','); int n = p.Length; string j = string.Join("-", p); string u = s.Substring(1); string r = s.Replace("a", "c"); string t = s.Trim(); int i = s.IndexOf("b"); bool b = s.StartsWith("a"); var c = s.ToCharArray(); int m = c.Length; string w = new string('x', 3); int l = w.Length; }
+public static void Built() { var b = new System.Text.StringBuilder(); b.Append("ab"); b.Append('c'); int n = b.Length; string s = b.ToString(); int m = s.Length; }
+public static void Shown() { int n = 12; string s = n.ToString(); string t = $"n={n}"; int m = t.Length; bool a = int.TryParse("12", out int k); bool b = int.TryParse("x", out int j); }
+=== Records
+public record R(int A, string B);
+public record struct V(int A, int B);
+public static void With() { var r = new R(1, "x"); var s = new R(2, "x"); bool e = r == s; int a = s.A; string b = s.B; var v = new V(1, 2); var w = v with { B = 3 }; bool g = v == w; int h = w.B; }
+public static string Kind(object o) => o switch { int n when n > 2 => "big", int => "int", string => "text", _ => "other" };
+public static void Kinds() { string a = Kind(3); int n = a.Length; }
+=== Numbers
+public static void Dec() { decimal a = 1.5m; decimal b = a + 2m; bool c = b > a; decimal d = b * 2m; bool e = d == 7m; }
+public static void Dbl() { double a = 1.5; double b = a * 2; bool c = b == 3.0; int n = (int)b; double d = Math.Sqrt(4.0); bool e = double.IsNaN(d); }
+public static void And(int x, int y) { int a = (x & 7) & (y & 7); }
+public static void Or(byte x, byte y) { int a = x | y; }
+public static void Shifts(int x) { int d = ~x; int e = x << 2; int f = x >> 1; uint g = unchecked((uint)x); }
+public static void Checked(int x) { try { checked { int y = x * 1000000; int z = y * 1000; } } catch (OverflowException) { int w = 1; } }
+public static void Dates() { var a = new DateTime(2024, 1, 2); int y = a.Year; var b = a.AddDays(1); bool c = b > a; var t = b - a; bool e = t > TimeSpan.Zero; int d = a.Day; }
+=== Locked
+private static readonly object Gate = new object();
+public static void L() { int n = 0; lock (Gate) { n = 1; } int m = n; }
+=== Tasks
+[RunsConcurrently]
+public static async Task<int> One(int n) { Spec.Ensures((int r) => r == n); await Task.Yield(); return n; }
+public static async Task Awaits() { int a = await One(3); var t = One(4); int b = await t; int c = await Task.FromResult(5); await Task.WhenAll(One(1), One(2)); var d = await Task.WhenAll(new[] { One(1), One(2) }); int n = d.Length; }
+public static async Task<string> Text() { await Task.CompletedTask; return "a"; }
+public static async Task Texts() { string s = await Text(); int n = s.Length; }
+=== Threads
+public sealed class C { [Atomic] public int Total; }
+public static void Inter() { var o = new C(); int a = Interlocked.Increment(ref o.Total); int b = Interlocked.Exchange(ref o.Total, 4); int c = Interlocked.CompareExchange(ref o.Total, 5, 4); }
+=== Caught
+public static void Thrown(int x) { int n = 0; try { if (x > 1) throw new ArgumentException("a"); n = 1; } catch (ArgumentException e) { n = 2; string m = e.Message; bool z = e.InnerException == null; } finally { n = n + 1; } int k = n; }
+public static void Div(int x) { int n = 0; try { if (x == 0) throw new DivideByZeroException(); n = 10 / x; } catch (DivideByZeroException) { n = -1; } int k = n; }
+public static void Index(int[] a, int i) { int n = 0; try { if (i < 0 || i >= a.Length) throw new IndexOutOfRangeException(); n = a[i]; } catch (IndexOutOfRangeException) { n = -1; } int k = n; }
+public static void Cast(object o) { int n = 0; try { string s = (string)o; n = s.Length; } catch (InvalidCastException) { n = -1; } int k = n; }
+=== Guards
+public static void G(string? s, int n) { Guarded(s ?? "a", 2); int k = 1; }
+public static int Guarded(string? s, int n) { ArgumentNullException.ThrowIfNull(s); if (n < 0) throw new ArgumentOutOfRangeException(nameof(n)); int k = s.Length; return k; }
+=== Interfaces
+public interface IShape { [Pure] int Sides(); }
+public sealed class Sq : IShape { [Pure] public int Sides() => 4; }
+public static void Through() { IShape s = new Sq(); int n = s.Sides(); bool b = s is Sq; IReadOnlyList<int> l = new List<int> { 1, 2 }; int c = l.Count; int e = l[0]; IEnumerable<int> xs = new[] { 1, 2 }; int k = 0; foreach (var x in xs) { k = x; } ICollection<int> co = new List<int>(); co.Add(4); int m = co.Count; }
+=== Lambdas
+public static void Fs() { int n = 1; Func<int, int> f = x => x; int a = f(3); Action g = () => n = 2; g(); int b = n; Func<int, bool> p = x => x > 2; bool c = p(3); int L(int x) { return x; } int d = L(4); }
+=== Disposed
+public sealed class D : IDisposable { public int N; public void Dispose() { N = 1; } }
+public static void U() { var d = new D(); using (d) { int a = d.N; } int b = d.N; using var e = new D(); int c = e.N; }
+=== Iterates
+public static IEnumerable<int> Up(int n) { for (int i = 0; i < n; i++) { Spec.Invariant(0 <= i); yield return i; } }
+public static void Sum() { int k = 0; foreach (var x in Up(3)) { k = x; } int j = k; }
+public static void Loops() { int n = 0; for (int i = 0; i < 4; i++) { Spec.Invariant(n == i && i <= 4); n++; if (n == 9) break; } do { n--; } while (n > 0); int m = n; }
+=== Guids
+public static void Gu() { var a = Guid.NewGuid(); var b = Guid.NewGuid(); bool e = a == b; bool z = a == Guid.Empty; }
+=== Iterated
+public static void Pairs() { var d = new Dictionary<int, string> { [1] = "a" }; foreach (var kv in d) { int k = kv.Key; string v = kv.Value; } }
+public static void Keys() { var d = new Dictionary<string, int> { ["a"] = 1 }; foreach (var k in d.Keys) { string j = k; } }
+public static void Values() { var d = new Dictionary<int, string> { [1] = "a" }; foreach (var v in d.Values) { string w = v; } }
+public static void Members() { var s = new HashSet<int> { 4 }; foreach (var x in s) { int y = x; } }
+public static void Listed() { var xs = new List<string> { "a", "b" }; foreach (var x in xs) { string y = x; } }
+=== Later
+[RunsConcurrently] public static async Task<string> Text(int n) { await Task.Yield(); return "a"; }
+[RunsConcurrently] public static async Task<int> Num(int n) { Spec.Ensures((int r) => r == n); await Task.Yield(); return n; }
+public static async Task Started() { var t = Text(1); string s = await t; bool b = s == "a"; }
+public static async Task Both() { var t = Num(1); var u = Num(2); int a = await t; int b = await u; }
+public static async Task Maybe(bool now) { var t = Num(1); int a = 0; if (now) { a = await t; } int b = await t; }
+public static async Task Ran() { var t = Task.Run(() => 5); int a = await t; string s = await Task.Run(() => "x"); int n = s.Length; }
+public static Task<int> Kept() { return Task.Run(() => 5); }
+public static async Task All() { var ts = await Task.WhenAll(Num(1), Num(2)); int n = ts.Length; }
+=== Selected
+public static void Index() { var xs = new[] { 3, 1 }; var a = xs.Select((x, i) => i).ToArray(); int n = a.Length; int k = a[1]; }
+public static void Named() { var xs = new[] { "b", "a" }; int i = Array.IndexOf(xs, "a"); bool c = xs.Contains("z"); var ys = xs.Where(x => x == "a").ToList(); int n = ys.Count; string m = xs.First(); string? z = xs.FirstOrDefault(x => x == "q"); bool e = z == null; }
+public static void AnyAll() { var xs = new List<int> { 3, 1 }; bool a = xs.Any(); bool b = xs.Any(x => x == 1); bool c = xs.All(x => x == 1); int n = xs.FindIndex(x => x == 1); int m = xs.FirstOrDefault(); }
+public static void Counted() { var xs = new[] { 3, 1, 3 }; int a = xs.Count(x => x == 3); long b = xs.LongCount(); int c = xs.Sum(x => x > 1 ? 1 : 0); }
+public static void Queried() { var xs = new[] { 3, 1, 3 }; var a = (from x in xs join y in new[] { 3 } on x equals y select x).ToArray(); int n = a.Length; var ys = new[] { 1, 2 }; var b = (from x in xs from y in ys where x > y select y).ToArray(); int m = b.Length; var c = (from x in xs group x by x into g select g.Key).ToArray(); int k = c.Length; }
+public static void Folded() { var xs = new[] { "a", "b" }; string s = xs.Aggregate("", (a, b) => b); bool e = s == "b"; }
+public static void Repeated() { var a = Enumerable.Range(2, 3).ToArray(); int n = a.Length; int k = a[1]; var b = Enumerable.Repeat(7, 2).ToList(); int m = b.Count; var c = Enumerable.Empty<int>().ToArray(); int z = c.Length; }
+=== Objects2
+public sealed class Node { public int V; public Node? Next; public string Name = "n"; public Node(int v) { Spec.Ensures(V == v && Next == null); V = v; } }
+public static void Linked() { var a = new Node(1); var b = new Node(2) { Next = a, Name = "b" }; int x = b.V; if (b.Next != null) { b.Next.V = 5; int y = a.V; } string s = b.Name; bool e = a == b; }
+public static void Array2() { var ns = new[] { new Node(1), new Node(2) }; ns[0].V = 4; int a = ns[0].V; int b = ns[1].V; var l = new List<Node> { ns[0] }; l[0].V = 6; int c = ns[0].V; }
+public class A { public virtual int F() { Spec.Ensures((int r) => r >= 0); return 1; } }
+public sealed class B : A { public override int F() { Spec.Ensures((int r) => r >= 0); return 2; } }
+public static void Virtual() { A a = new B(); int n = a.F(); bool b = a is B; A c = new A(); int m = c.F(); }
+public struct Pt { public int X; public int Y; public Pt(int x) { Spec.Ensures(X == x && Y == 0); X = x; Y = 0; } }
+public static void Structs() { var p = new Pt(3); var q = p; q.X = 4; int a = p.X; int b = q.X; object o = p; var r = (Pt)o; int c = r.X; var ps = new Pt[2]; ps[1].Y = 7; int d = ps[1].Y; int e = ps[0].Y; }
+public static void Generic() { int a = Id(3); string b = Id("x"); int n = b.Length; }
+public static T Id<T>(T x) { Spec.Ensures<T>(r => Equals(r, x)); return x; }
+=== Refs
+public static void Bump(ref int n) { Spec.Requires(n < 100); Spec.Ensures(n == Spec.Old(n) + 1); n++; }
+public static void Give(out string s) { s = "ab"; }
+public static void Used() { int n = 1; Bump(ref n); int a = n; Give(out string s); int b = s.Length; var h = new Dictionary<int, string> { [2] = "x" }; if (h.TryGetValue(2, out var t)) { int c = t.Length; } bool d = h.TryGetValue(0, out var u); bool e = u == null; int[] xs = { 1, 2 }; ref int r = ref xs[1]; r = 9; int f = xs[1]; Bump(ref xs[0]); int g = xs[0]; }
+=== Delegates
+public static int Apply(Func<int, int> f, int x) { Spec.Requires(Spec.Pre(f, x)); return f(x); }
+public static void Passed() { int a = Apply(x => x, 3); Func<string> g = () => "a"; string s = g(); int n = s.Length; Func<int, int>? h = null; bool b = h == null; Predicate<int> p = x => x == 2; bool c = p(2); Comparison<int> q = (x, y) => 0; int d = q(1, 2); }
+=== Texts2
+public static void Chars() { string s = "a-b"; char c = s[1]; int n = 0; foreach (var x in s) { char y = x; } bool d = char.IsDigit(c); string u = s.ToUpperInvariant(); string t = s + "c"; int k = t.Length; bool e = string.IsNullOrEmpty(s); bool f = string.Equals(s, "a-b"); int i = string.CompareOrdinal(s, "b"); bool g = s.Contains("-"); int l = s.LastIndexOf('b'); string p = s.PadLeft(5); string q = string.Concat(s, t); }
+public static void Interpolated(int n) { string s = $"{n}:{n}"; bool e = s.Length > 0; string t = string.Format("{0}", n); int m = t.Length; }
+=== Nulls
+public static string? Maybe(int n) => n > 1 ? "a" : null;
+public static void Chain() { string? s = Maybe(0); int? n = s?.Length; bool a = n == null; string t = s ?? "zz"; int k = t.Length; s ??= "q"; int m = s.Length; string u = Maybe(5)!; int v = u.Length; int? w = 4; int x = w ?? 0; int y = w.GetValueOrDefault(); }
+=== Enums
+public enum E { A, B, C }
+public static int Of(E e) { switch (e) { case E.A: return 1; case E.B: return 2; default: return 3; } }
+public static void En() { E e = E.B; int n = (int)e; bool b = e == E.C; E f = (E)2; int m = Of(f); string s = e switch { E.A => "a", _ => "z" }; int k = s.Length; }
+=== Iterators
+public static IEnumerable<string> Words(string a) { yield return a; if (a.Length > 1) { yield return "b"; } }
+public static void Used() { int n = 0; foreach (var w in Words("ab")) { n = w.Length; } string f = ""; foreach (var w in Words("c")) { f = w; } }
+public static void ByHand() { var d = new Dictionary<int, int> { [1] = 2, [2] = 3 }; int n = 0; foreach (var kv in d) { if (kv.Value == 3) { n = kv.Key; } } int m = n; }
+=== Grouped
+public static void Words() { var xs = new[] { "a", "b", "a" }; var ks = xs.GroupBy(x => x).Select(g => g.Key).ToArray(); int n = ks.Length; foreach (var g in xs.GroupBy(x => x)) { string k = g.Key; int c = g.Count(); string f = g.First(); } }
+public static void Sums() { var xs = new[] { 3, 1, 3 }; var ks = xs.GroupBy(x => x).Select(g => (g.Key, g.Count())).ToArray(); int n = ks.Length; int f = xs.GroupBy(x => x).First().Key; }
+public static void ToTable() { var xs = new[] { "a", "bb" }; var d = xs.ToDictionary(x => x, x => x.Length); int n = d.Count; bool k = d.ContainsKey("a"); foreach (var v in d.Values) { int l = v; }  }
+public static void OrNone(int[]? given) { int n = 0; foreach (var x in given ?? new[] { 7 }) { n = x; } int m = n; var a = (given ?? new int[0]).Select(x => x > 1).ToArray(); int k = a.Length; }
+=== ListQueries
+public static void Exists() { var xs = new List<int> { 3, 1 }; bool a = xs.Exists(x => x == 1); }
+public static void ForAll() { var xs = new List<int> { 3, 1 }; bool a = xs.TrueForAll(x => x > 0); }
+public static void Find() { var xs = new List<int> { 3, 1 }; int a = xs.Find(x => x < 3); int b = xs.Find(x => x > 9); }
+public static void FindIndex() { var xs = new List<int> { 3, 1 }; int a = xs.FindIndex(x => x < 3); int b = xs.FindIndex(x => x > 9); }
+public static void RemoveAll() { var xs = new List<int> { 3, 1, 4 }; int a = xs.RemoveAll(x => x > 2); int n = xs.Count; }
+public static void TakesWhile() { var xs = new[] { 1, 2, 5, 1 }; var a = xs.TakeWhile(x => x < 3).ToArray(); int n = a.Length; }
+public static void SkipsWhile() { var xs = new[] { 1, 2, 5, 1 }; var a = xs.SkipWhile(x => x < 3).ToArray(); int n = a.Length; int f = a[0]; }
+public static void WithIndex() { var xs = new[] { 1, 2, 5 }; var a = xs.Where((x, i) => i > 0).ToArray(); int n = a.Length; var b = xs.Select((x, i) => (x, i)).ToArray(); int m = b.Length; }
+public static void Joined() { var xs = new[] { 1, 2 }; var ys = new[] { 2, 2, 3 }; var a = xs.GroupJoin(ys, x => x, y => y, (x, g) => g.Count()).ToArray(); int n = a.Length; int k = a[1]; }
+=== MadeOfEach
+public sealed class Row { public int A { get; set; } public string B { get; set; } = "z"; public int C; }
+public static void Projected() { var xs = new[] { 3, 1 }; var rs = xs.Select(x => new Row { A = x, B = "q" }).ToArray(); int n = rs.Length; if (n > 1) { int a = rs[0].A; string b = rs[1].B; int c = rs[0].C; rs[0].A = 9; int d = rs[1].A; bool same = rs[0] == rs[1]; } }
+public static void Anonymous() { var xs = new[] { 3, 1 }; var rs = xs.Select(x => new { x, Big = x > 2 }).ToArray(); int n = rs.Length; if (n > 0) { int a = rs[0].x; bool b = rs[0].Big; } var one = new { N = 4, S = "s" }; int k = one.N; string t = one.S; }
+=== Fixed
+public sealed class Box { private readonly int[] _cells = new int[4]; public readonly string Name; public Box(string n) { Name = n; _cells[0] = 1; } public int Last() { return _cells[3]; } public int Len() { Spec.Ensures((int r) => r == 4); return _cells.Length; } }
+public static void Read() { var b = new Box("a"); int n = b.Last(); int k = b.Len(); string s = b.Name; int m = s.Length; }
+public static class Settings { public static string Name { get; } = "abc"; public static int Size { get; } = 4; }
+public static void Statics() { string s = Settings.Name; int n = s.Length; int k = Settings.Size; }
+=== Listing
+public sealed class Items { private readonly List<string> _xs = new List<string>(); public IReadOnlyList<string> All => _xs; public void Add(string s) { Spec.Requires(_xs.Count < 100); _xs.Add(s); } public int Count() { return _xs.Count; } }
+public static void Views() { IReadOnlyList<string> l = new List<string> { "a", "b" }; string s = l[1]; int n = l.Count; int k = 0; for (int i = 0; i < l.Count; i++) { Spec.Invariant(i >= 0); k = l[i].Length; } IReadOnlyCollection<int> c = new[] { 1, 2 }; int m = c.Count; IEnumerable<string> e = new[] { "q" }; foreach (var x in e) { string y = x; } }
+public static void Sequenced(IEnumerable<int> xs) { int n = 0; foreach (var x in xs) { n = x; } int m = n; bool any = xs.Any(); int c = xs.Count(); var l = xs.ToList(); int k = l.Count; }
+public static void Interfaced(IReadOnlyList<int> xs) { int n = xs.Count; if (n > 0) { int f = xs[0]; } var a = xs.Where(x => x > 1).ToArray(); int m = a.Length; }
+=== Captured
+public static void Counts() { int n = 0; string s = "a"; Action f = () => { n = n < 5 ? n + 1 : 0; }; f(); int a = n; f(); int b = n; string t = s; for (int i = 0; i < 3; i++) { Spec.Invariant(i >= 0); f(); } int c = n; int d = s.Length; }
+public static void Lent(Func<int, int> f) { Spec.Requires(Spec.Total(f)); Func<int, int> g = x => f(x); int a = g(3); }
+public static void Uses() { Lent(x => x); Func<int, string> n = x => "a"; string s = n(1); int k = s.Length; }
+=== Values2
+public static void Boxed() { (int, int) p = (1, 2); object o = p; bool a = o != null; string s = "n" + p.Item1; int n = s.Length; string t = "x" + 'c' + true; int m = t.Length; int[] c = (int[])new[] { 4, 5 }.Clone(); bool k = c == null; var e = new[] { 1, 2, 3 }.AsSpan(1).ToArray(); int j = e.Length; }
+public static void Floats() { double a = 2.5; int n = (int)a; float f = 1.5f; int m = (int)f; long l = (long)a; }
+public static void Money(decimal x) { decimal a = x + 1m; decimal b = Math.Round(a, 1); bool c = b >= a; decimal d = Math.Abs(-a); }
+public static void Spans3() { var a = new[] { 1, 2, 3, 4 }; var s = a.AsSpan(); a.AsSpan(0, 2).CopyTo(s.Slice(2)); int n = a[2]; int m = a[3]; ReadOnlySpan<int> r = new[] { 1, 1, 2 }; int t = r.IndexOf(1); }
+=== Awaited
+[RunsConcurrently] public static async Task<string> Text(int n) { await Task.Yield(); return "a"; }
+public static async Task Once() { var t = Text(1); string s = await t; int n = s.Length; }
+public static async Task Branch(bool now) { var t = Text(1); string s = "b"; if (now) { s = await t; } else { s = await t; } int n = s.Length; }
+public static async Task Rounds() { string s = ""; for (int i = 0; i < 2; i++) { Spec.Invariant(i >= 0); var t = Text(i); s = await t; } int n = s.Length; }
+public static async Task Running() { var t = Task.Run(() => "x"); string s = await t; int n = s.Length; var u = Task.Run(() => { }); await u; int k = 1; }
+public static async Task Several() { var t = Text(1); var u = Text(2); await Task.WhenAll(t, u); string s = await t; int n = s.Length; }
+public static Task<string> Given() { return Task.FromResult("q"); }
+public static async Task FromGiven() { string s = await Given(); int n = s.Length; }
+=== Gated
+public sealed class Meter { private readonly object _gate = new object(); [GuardedBy("_gate")] private int _n; public void Up() { lock (_gate) { if (_n < 100) { _n++; } } } public int Now() { lock (_gate) { return _n; } } }
+public static void Metered() { var m = new Meter(); m.Up(); int n = m.Now(); }
+=== Generics
+public sealed class Cell<T> { public T Value; public Cell(T v) { Spec.Ensures(Equals(Value, v)); Value = v; } public T Get() { Spec.Ensures((T r) => Equals(r, Value)); return Value; } }
+public static void Cells() { var c = new Cell<int>(4); int n = c.Get(); var d = new Cell<string>("a"); string? s = d.Get(); bool z = s == null; }
+public static T[] Two<T>(T a, T b) { Spec.Ensures<T[]>(r => r.Length == 2); return new[] { a, b }; }
+public static void Arrays() { var a = Two(1, 2); int n = a.Length; var b = Two("a", "b"); int m = b.Length; }
