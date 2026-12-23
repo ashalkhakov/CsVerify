@@ -463,7 +463,6 @@ namespace CsVerify.Verifier.Boogie
                 _p.AddBlock(_block);
                 _cfgBlock = b;
                 NewCells(b);
-                // (its data values are valid: their invariants hold)
                 if (b.Ordinal == 0)
                 {
                     foreach (var (param, local) in _assigned.Where(a => !_captures.Contains(a.Key)))
@@ -523,14 +522,6 @@ namespace CsVerify.Verifier.Boogie
                     foreach (var cl in Confined())
                     {
                         Emit(KAssign.Of(Declare(cl, cl.Type), KLit.Null));
-                    }
-                    if (_p.HasThis && HasInvariants(_m.ContainingType))
-                    {
-                        AssumeValid(new KVar("this"), _m.ContainingType);
-                    }
-                    foreach (var dp in _m.Parameters.Where(x => x.RefKind != RefKind.Out && HasInvariants(x.Type)))
-                    {
-                        AssumeValid(new KVar(Local(dp)), dp.Type);
                     }
                 }
                 // (the delegates it takes to be steady are: its callers prove it)
@@ -771,6 +762,11 @@ namespace CsVerify.Verifier.Boogie
                 _p.Cells[name] = (variable, name + "$cell");
                 _p.Models[CellMap(variable).Name] = CellMap(variable);
                 Declare(name + "$cell", KernelTypes.Compilation.GetSpecialType(SpecialType.System_Object));
+            }
+            // (what it holds is valid, as every data value is)
+            if (HasInvariants(type))
+            {
+                Valid(new KVar(name), type);
             }
             return Declare(name, type, variable);
         }

@@ -620,7 +620,7 @@ namespace CsVerify.Verifier.Boogie
                     var given = app.Callee.Parameters.Select((x, k) => (x, k)).ToDictionary(x => Local(x.x), x => app.Args[x.k]);
                     // (the facts so far kept: the definition's own are left out)
                     var saved = _facts.ToList();
-                    var pre = ConjAll(sig.Requires.Select(r => SpecGiven(r.Expr, given)));
+                    var pre = ConjAll(Domain(sig).Select(d => d.Substitute(given)).Concat(sig.Requires.Select(r => SpecGiven(r.Expr, given))));
                     var definition = Eq(app, SpecGiven(sig.FunctionBody, given));
                     _facts.Clear();
                     _facts.AddRange(saved);

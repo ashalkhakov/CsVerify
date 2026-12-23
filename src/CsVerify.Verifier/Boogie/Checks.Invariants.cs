@@ -9,36 +9,22 @@ namespace CsVerify.Verifier.Boogie
     /// <summary>Object invariants: proved and assumed.</summary>
     internal sealed partial class Checks
     {
-        /// <summary>
-        /// An invariant, or what one of its class's invariants calls: while it is verified, the invariant isn't assumed
-        /// (a helper could otherwise be proved from the very invariant it defines).
-        /// </summary>
-        private static bool DefinesInvariant(IMethodSymbol m)
-        {
-            var invariants = DataTypes.Invariants(m.ContainingType).Select(i => i.OriginalDefinition).ToList();
-            if (invariants.Any(i => SymbolEqualityComparer.Default.Equals(i, m.OriginalDefinition)))
-            {
-                return true;
-            }
-            return invariants.SelectMany(i => i.DeclaringSyntaxReferences).Select(r => r.GetSyntax())
-                .Any(n => n.DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.IdentifierNameSyntax>().Any(id => id.Identifier.Text == m.Name));
-        }
-
         /// <summary>An immutable object (or null) of a class with invariants: they hold, as they did when it was built.</summary>
         private void ObjectInvariant(MExpr o, ITypeSymbol type)
         {
-            if (!HasObjectInvariant(type) || !(Invariant(type, o) is MExpr inv))
+            if (Invariants(ObjectInvariants(type), o) is MExpr inv)
             {
-                return;
+                Assume(OrElse(IsNull(o), inv));
             }
-            Assume(OrElse(IsNull(o), inv));
         }
 
         /// <summary>The class's [Invariant]s of o (null if it has none).</summary>
-        private MExpr Invariant(ITypeSymbol type, MExpr o)
+        private MExpr Invariant(ITypeSymbol type, MExpr o) => Invariants(DataTypes.Invariants(type), o);
+
+        private MExpr Invariants(IEnumerable<IMethodSymbol> invariants, MExpr o)
         {
             var parts = new List<MExpr>();
-            foreach (var inv in DataTypes.Invariants(type))
+            foreach (var inv in invariants)
             {
                 var m = inv.OriginalDefinition;
                 if (!_program.IsFunction(m))
@@ -56,12 +42,32 @@ namespace CsVerify.Verifier.Boogie
             return parts.Count == 0 ? null : And(parts);
         }
 
-        private void ProveInvariant(ITypeSymbol type, MExpr o, SyntaxNode at, string when)
+        private void ProveInvariant(ITypeSymbol type, MExpr o, SyntaxNode at, string when) => Prove(Invariant(type, o), type, at, when);
+
+        /// <summary>What is assumed of every object of the class (ObjectInvariant), proved of one being built.</summary>
+        private void ProveObjectInvariant(ITypeSymbol type, MExpr o, SyntaxNode at, string when) => Prove(Invariants(ObjectInvariants(type), o), type, at, when);
+
+        private void Prove(MExpr invariant, ITypeSymbol type, SyntaxNode at, string when)
         {
-            if (Invariant(type, o) is MExpr inv)
+            if (invariant != null)
             {
-                Assert(inv, At("CSV1015", at, $"invariant of {type.Name} might not hold {when}"));
+                Assert(invariant, At("CSV1015", at, $"invariant of {type.Name} might not hold {when}"));
             }
+        }
+
+        /// <summary>
+        /// Is a constructor's object built already, so that what is known of every object of its class is so of it: each
+        /// non-nullable field set, and (but for what an invariant is made of) its invariants holding.
+        /// </summary>
+        private MExpr IsBuilt(bool forInvariant)
+        {
+            var type = _p.Method.ContainingType;
+            var fields = InstanceFields(type).Where(ReadNonNull).Select(f =>
+            {
+                _p.AddField(f);
+                return NotNull(Sel(FieldMap(f), new MVar("this")));
+            });
+            return ConjAll(fields.Append(forInvariant ? null : Invariants(ObjectInvariants(type), new MVar("this"))).Where(x => x != null));
         }
 
         private void AssumeInvariant(ITypeSymbol type, MExpr o)

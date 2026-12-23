@@ -30,20 +30,44 @@ namespace CsVerify.Verifier.Boogie
             }
         }
 
-        /// <summary>A value of a type with invariants: valid (where it isn't null).</summary>
-        private void AssumeValid(KExpr v, ITypeSymbol t)
+        /// <summary>
+        /// The data values a method is given are valid, each proved so where it was built; but not of what an invariant
+        /// is made of, which would then be proved from itself.
+        /// </summary>
+        private void ValidParameters()
         {
-            if (!HasInvariants(t))
+            if (UnderInvariant?.Invoke(_m) == true)
             {
                 return;
             }
+            if (!_m.IsStatic && _m.MethodKind != MethodKind.Constructor && _m.ContainingType is { } own && HasInvariants(own))
+            {
+                _p.ValidParameters.Add(Valid(new KVar("this"), own));
+            }
+            foreach (var x in _m.Parameters.Where(x => x.RefKind != RefKind.Out && HasInvariants(x.Type)))
+            {
+                _p.ValidParameters.Add(Valid(new KVar(Local(x)), x.Type));
+            }
+        }
+
+        /// <summary>A value of a type with invariants: valid (where it isn't null).</summary>
+        private void AssumeValid(KExpr v, ITypeSymbol t)
+        {
+            if (HasInvariants(t))
+            {
+                Emit(KAssume.Of(Valid(v, t)));
+            }
+        }
+
+        private KExpr Valid(KExpr v, ITypeSymbol t)
+        {
             foreach (var inv in DataTypes.Invariants(DataTypes.Def(t)))
             {
                 InvariantBody(inv.OriginalDefinition, _isFunction, _literal, _contractOf);
             }
             Data(t);
             _p.AddValid(DataTypes.Def(t));
-            Emit(KAssume.Of(OrElse(IsNull(v), new KOp(ValidName(t), v))));
+            return OrElse(IsNull(v), new KOp(ValidName(t), v));
         }
 
         private void Data(ITypeSymbol t)

@@ -48,6 +48,27 @@ namespace CsVerify.Verifier.Boogie
             }
         }
 
+        /// <summary>
+        /// What a parameter's type says of its argument that a specification's term of that type needn't be: not null
+        /// (it may be suppressed, s!), and in its type's range (a specification's arithmetic is mathematical), it and its
+        /// parts. (Of what class it is, and which case of a data type, C#'s types have checked of the term itself.)
+        /// </summary>
+        public static IEnumerable<MExpr> OfParameter(MExpr v, IParameterSymbol x)
+        {
+            if (IsNullable(x.Type) && (NotNullable(x.Type) || NotNullParameter(x)))
+            {
+                yield return NotNull(v);
+            }
+            if (Within(v, x.Type) is MExpr within)
+            {
+                yield return within;
+            }
+            foreach (var part in PartsWithin(v, x.Type).Concat(NotNullParts(v, x.Type).Select(NotNull)))
+            {
+                yield return part;
+            }
+        }
+
         /// <summary>A tuple's or an anonymous object's members of a non-nullable reference type.</summary>
         public static IEnumerable<MExpr> NotNullParts(MExpr v, ITypeSymbol t)
         {

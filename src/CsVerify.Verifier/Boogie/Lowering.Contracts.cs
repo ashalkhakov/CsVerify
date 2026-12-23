@@ -269,6 +269,7 @@ namespace CsVerify.Verifier.Boogie
                 l._p.AddEnsures(KSpec.Of(Eq(new KField { Field = property, Instance = new KVar("this"), OnThis = true, At = at, InstanceAt = at },
                     value is IParameterSymbol handed ? new KVar(Local(handed)) : l.Constant(value, property.Type)), at));
             }
+            l.ValidParameters();
             foreach (var r in contract.Requires)
             {
                 var held = l.Spec(r, null);

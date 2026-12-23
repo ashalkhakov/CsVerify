@@ -63,7 +63,7 @@ namespace CsVerify.Verifier.Boogie
             // (of one nobody wrote, whoever makes the object proves it, once its initializer has run)
             if (_p.IsCtor && !m.IsImplicitlyDeclared && HasObjectInvariant(m.ContainingType) && !BuiltByInitializer(m))
             {
-                ProveInvariant(m.ContainingType, new MVar("this"), ret.At, $"when the constructor of {m.ContainingType.Name} returns");
+                ProveObjectInvariant(m.ContainingType, new MVar("this"), ret.At, $"when the constructor of {m.ContainingType.Name} returns");
             }
         }
 
@@ -277,9 +277,9 @@ namespace CsVerify.Verifier.Boogie
                     Emit(MMapUpdate.Of("perm", Code(drop.Obj), MLit.False));
                     return;
                 case KConstructed made:
-                    if (made.Prove && HasObjectInvariant(made.Type))
+                    if (made.Prove)
                     {
-                        ProveInvariant(made.Type, new MVar(made.Var), made.At, $"of the object '{made.At}' builds");
+                        ProveObjectInvariant(made.Type, new MVar(made.Var), made.At, $"of the object '{made.At}' builds");
                     }
                     ObjectInvariant(new MVar(made.Var), made.Type);
                     break;
@@ -381,7 +381,7 @@ namespace CsVerify.Verifier.Boogie
                 case KAssumeInvariant ai:
                 {
                     var o = Code(ai.Obj);
-                    if (HasObjectInvariant(ai.Type) && Invariant(ai.Type, o) is MExpr inv)
+                    if (Invariants(ObjectInvariants(ai.Type), o) is MExpr inv)
                     {
                         Assume(Implies(Code(ai.When), OrElse(IsNull(o), inv)));
                     }
@@ -503,10 +503,7 @@ namespace CsVerify.Verifier.Boogie
                 Assert(NotNull(Sel(FieldMap(field), new MVar("this"))),
                     At("CSV1015", b.At, $"'this' escapes the constructor of {b.Type.Name} before its field '{field.Name}', which is not nullable, is set"));
             }
-            if (HasObjectInvariant(b.Type))
-            {
-                ProveInvariant(b.Type, new MVar("this"), b.At, $"when 'this' escapes the constructor of {b.Type.Name}");
-            }
+            ProveObjectInvariant(b.Type, new MVar("this"), b.At, $"when 'this' escapes the constructor of {b.Type.Name}");
             Emit(MAssign.Of(BuiltFlag, MLit.True));
         }
 

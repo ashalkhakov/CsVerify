@@ -229,7 +229,13 @@ namespace CsVerify.Verifier.Boogie
                     _facts.Clear();
                     try
                     {
+                        // (its definition holds of arguments of its parameters' types)
+                        var domain = ConjAll(Domain(sig).Select(d => d.Substitute(given)));
                         var body = Spec(sig.FunctionBody, out _).Substitute(given);
+                        if (!(domain is MLit { Text: "true" }))
+                        {
+                            return AndAll(body.Conjuncts().Select(c => Implies(domain, c)));
+                        }
                         // (what reading the body lets one assume, a field's array allocated: known where it's asserted)
                         _unfoldedFacts.AddRange(_facts.Select(f => f.Substitute(given)));
                         return body;
@@ -506,6 +512,7 @@ namespace CsVerify.Verifier.Boogie
                 var math = OldAtEntry(Spec(e.Expr, out var wf));
                 return new Clause(e, math, wf.Select(OldAtEntry).ToList(), Take().Select(OldAtEntry).ToList());
             }).ToList();
+            _m.Domain = Domain(_p);
             _m.Requires = requires.Select(r => new MSpec
             {
                 Expr = r.Math,
@@ -644,12 +651,19 @@ namespace CsVerify.Verifier.Boogie
                 }
                 _unfoldedFacts.Clear();
             }
-            // (immutable objects received hold their invariants: not this, in its constructor or its invariant)
-            foreach (var param in _p.Method.Parameters.Where(x => x.RefKind != RefKind.Out))
+            // (the data values received are valid)
+            foreach (var valid in _p.ValidParameters)
+            {
+                Assume(Spec(valid, out _));
+            }
+            // (immutable objects received hold their invariants: not this in its constructor, nor any in what an invariant
+            // is made of, which would be proved from itself)
+            bool under = UnderInvariant?.Invoke(_p.Method) == true;
+            foreach (var param in _p.Method.Parameters.Where(x => x.RefKind != RefKind.Out && !under))
             {
                 ObjectInvariant(new MVar(Local(param)), param.Type);
             }
-            if (_p.HasThis && !_p.IsCtor && !DefinesInvariant(_p.Method))
+            if (_p.HasThis && !_p.IsCtor && !under)
             {
                 ObjectInvariant(new MVar("this"), _p.Method.ContainingType);
             }

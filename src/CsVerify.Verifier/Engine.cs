@@ -1110,6 +1110,7 @@ namespace CsVerify.Verifier
             Boogie.KernelTypes.StaticReadonlyTypes = new Dictionary<int, ITypeSymbol>();
             Boogie.KernelTypes.Locks = engine.Locks;
             Boogie.KernelTypes.SteppedBy = m => engine.Atomics.SteppedBy(m).Where(f => Atomics.StepOf(f) != null);
+            Boogie.KernelTypes.UnderInvariant = engine.IsUnderInvariant;
             Boogie.KernelTypes.Started = engine.StartedDelegates;
             Boogie.KernelTypes.Levels = engine.Levels;
             Boogie.KernelTypes.MayWriteHeap = engine.MayWriteHeap;
@@ -1351,7 +1352,8 @@ namespace CsVerify.Verifier
                         .Where(x => MayFail(compilation.ModelOf(x.SyntaxTree).GetOperation(x) as ISymbolInitializerOperation)).ToList();
                     var decl = primary ?? inits.FirstOrDefault()?.Ancestors().OfType<TypeDeclarationSyntax>().First() ?? parts[0];
                     var contract = engine.ContractOf(ctor);
-                    bool code = inits.Count > 0 || engine.Locks.InvariantsIn(type).Any(x => x.lockField.IsStatic == ctor.IsStatic) ||
+                    // (what is assumed of every object of the class is a primary constructor's to prove)
+                    bool code = inits.Count > 0 || primary != null && !ctor.IsStatic && Boogie.KernelTypes.HasObjectInvariant(type) || engine.Locks.InvariantsIn(type).Any(x => x.lockField.IsStatic == ctor.IsStatic) ||
                                 !ctor.IsStatic && (primary?.BaseList?.Types.OfType<PrimaryConstructorBaseTypeSyntax>().Any(b => b.ArgumentList.Arguments.Count > 0) == true ||
                                                    FieldEffects.ImplicitBase(type) is { IsImplicitlyDeclared: false } based && engine.ContractOf(based).Requires.Count > 0);
                     var where = decl.Identifier.GetLocation().GetLineSpan();

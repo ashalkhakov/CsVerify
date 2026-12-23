@@ -1215,6 +1215,11 @@ namespace CsVerify.Verifier.Boogie
         // ---- its contract, as kernel expressions: by Lowering (Checks makes level 2's of them)
 
         public List<KSpec> Requires = new List<KSpec>(), Ensures = new List<KSpec>();
+        /// <summary>
+        /// Its data parameters (and this) are valid values of their types: what its body assumes at entry, and so, of a
+        /// function, a part of where its axioms hold (Checks.Domain).
+        /// </summary>
+        public List<KExpr> ValidParameters = new List<KExpr>();
         /// <summary>Spec.Decreases of the method: its parameters' measure.</summary>
         public List<KExpr> Decreases;
         /// <summary>Spec.EnsuresOnThrow&lt;E&gt;(Cond): what holds where it leaves by throwing an E.</summary>

@@ -2172,6 +2172,13 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                 Emit(KCheck.Of(KLit.False, "CSV1015", ti.Syntax, notAssumedAfter: true,
                     message: $"'this' escapes the constructor of {type.Name} before the constructor of {derived.Name}, which derives from it, has built the object"));
             }
+            // (and one whose initializer may yet set what its invariants read)
+            else if (ObjectInvariants(type).SelectMany(i => FieldReads?.Invoke(i.OriginalDefinition) ?? Enumerable.Empty<ISymbol>())
+                         .FirstOrDefault(f => f is IPropertySymbol { SetMethod.IsInitOnly: true }) is ISymbol later)
+            {
+                Emit(KCheck.Of(KLit.False, "CSV1015", ti.Syntax, notAssumedAfter: true,
+                    message: $"'this' escapes the constructor of {type.Name}, whose invariant reads '{later.Name}', which the object's initializer may set after"));
+            }
             // (where there is something to have built, or the constructor keeps its object to itself till then, OwnTillHanded)
             else if (HasObjectInvariant(type) || InstanceFields(type).Any(f => IsNullable(FieldType(f)) && NotNullable(FieldType(f))) || _p.OwnTillHanded)
             {
