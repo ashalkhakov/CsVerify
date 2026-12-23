@@ -3310,3 +3310,21 @@ b
 string[] q = new string[2]; object[] a = q ?? new object[2]; a[0] = new object();
 ---
 1
+=== filter: takes the lock the throw is under, its invariant broken
+public sealed class G { private readonly object _l = new object(); [GuardedBy(nameof(_l))] private int _g; [LockInvariant(nameof(_l))][Pure] private bool Ok() => _g >= 0; public G() { _g = 0; } int Get() { Spec.Ensures<int>(r => r >= 0); lock (_l) { return _g; } } public int Run() { Spec.Ensures<int>(r => r >= 0); int seen = 0; try { lock (_l) { try { _g = -1; throw new InvalidOperationException(); } finally { _g = 0; } } } catch (InvalidOperationException) when ((seen = Get()) > -5) { } return seen; } }
+---
+int k = new G().Run();
+---
+k
+=== filter: takes the lock the throw is under, Monitor.Enter's
+public sealed class G { private readonly object _l = new object(); [GuardedBy(nameof(_l))] private int _g; [LockInvariant(nameof(_l))][Pure] private bool Ok() => _g >= 0; public G() { _g = 0; } int Get() { Spec.Ensures<int>(r => r >= 0); lock (_l) { return _g; } } public int Run() { Spec.Ensures<int>(r => r >= 0); int seen = 0; try { Monitor.Enter(_l); try { try { _g = -1; throw new InvalidOperationException(); } finally { _g = 0; } } finally { Monitor.Exit(_l); } } catch (InvalidOperationException) when ((seen = Get()) > -5) { } return seen; } }
+---
+int k = new G().Run();
+---
+k
+=== a lock entered again under Monitor.Enter, its invariant broken
+public sealed class G { private readonly object _l = new object(); [GuardedBy(nameof(_l))] private int _g; [LockInvariant(nameof(_l))][Pure] private bool Ok() => _g >= 0; public G() { _g = 0; } int Get() { Spec.Ensures<int>(r => r >= 0); lock (_l) { return _g; } } public int Run() { Spec.Ensures<int>(r => r >= 0); int seen = 0; Monitor.Enter(_l); try { try { _g = -1; seen = Get(); } finally { _g = 0; } } finally { Monitor.Exit(_l); } return seen; } }
+---
+int k = new G().Run();
+---
+k

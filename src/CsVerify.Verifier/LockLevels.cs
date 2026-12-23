@@ -351,7 +351,7 @@ namespace CsVerify.Verifier
             return null;
         }
 
-        /// <summary>The locks held at a node, by the code around it in its function (not outside a lambda or local function, which run who knows when), innermost first.</summary>
+        /// <summary>The locks held at a node, by the code around it in its function (not outside a lambda or local function, which run who knows when), innermost first. An exception filter runs before the locks its try takes are given back: they may be held there.</summary>
         public IEnumerable<Acquired> HeldAt(SyntaxNode n, SyntaxNode root, SemanticModel model)
         {
             for (var p = n.Parent; p != null; p = p.Parent)
@@ -382,6 +382,15 @@ namespace CsVerify.Verifier
                             if (AcquiredAt(at, model) is Acquired ad)
                             {
                                 yield return ad;
+                            }
+                        }
+                        break;
+                    case CatchFilterClauseSyntax { Parent.Parent: TryStatementSyntax tried }:
+                        foreach (var inside in tried.Block.DescendantNodes(x => x is not (AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax)))
+                        {
+                            if (AcquiredAt(inside, model) is Acquired taken)
+                            {
+                                yield return taken;
                             }
                         }
                         break;

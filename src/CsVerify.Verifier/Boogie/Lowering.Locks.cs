@@ -720,8 +720,8 @@ namespace CsVerify.Verifier.Boogie
             OrAny(Confined().Select(l => (KExpr)Eq(o, new KVar(Declare(l, l.Type)))));
 
         /// <summary>
-        /// A call under a lock of what may enter it again, which relies on its invariants: they hold at the call (CSV1024),
-        ///. A [GuardedBy] callee of that lock is under it all along.
+        /// A call under a lock of what may enter it again, which relies on its invariants: they hold at the call (CSV1024).
+        /// A [GuardedBy] callee of that lock is under it all along.
         /// </summary>
         private void ReentryUnderLock(IMethodSymbol callee, SyntaxNode at)
         {
@@ -737,22 +737,15 @@ namespace CsVerify.Verifier.Boogie
             {
                 return;
             }
-            for (var p = at.Parent; p != null && p != _decl; p = p.Parent)
+            foreach (var held in KernelTypes.Levels?.HeldAt(at, _decl, _model) ?? Enumerable.Empty<LockLevels.Acquired>())
             {
-                if (p is AnonymousFunctionExpressionSyntax || p is LocalFunctionStatementSyntax)
-                {
-                    return;
-                }
-                if (!(p is LockStatementSyntax ls) || !(LockGuards.LockOf(ls.Expression, ModelAt(ls.Expression)) is IFieldSymbol guard))
+                // (a semaphore isn't entered again by who has it: it waits)
+                if (held is not { Element: false, Lock: IFieldSymbol guard } || KernelTypes.Locks.IsSemaphore(guard) || SymbolEqualityComparer.Default.Equals(KernelTypes.Locks.GuardOf(callee), guard))
                 {
                     continue;
                 }
-                if (SymbolEqualityComparer.Default.Equals(KernelTypes.Locks.GuardOf(callee), guard))
-                {
-                    continue;
-                }
-                KExpr owner = guard.IsStatic ? null : OperationAt(ls.Expression) is IFieldReferenceOperation { Instance: { } li } && !(li is IInstanceReferenceOperation)
-                    ? (Fixed(li) ? Spec(li, null) : throw new NotTranslated("a lock's owner that may change, at a call under it")) : new KVar("this");
+                KExpr owner = guard.IsStatic ? null : held.Owner is null or ThisExpressionSyntax ? new KVar("this")
+                    : OperationAt(held.Owner) is { } li && Fixed(li) ? Spec(li, null) : throw new NotTranslated("a lock's owner that may change, at a call under it");
                 foreach (var inv in KernelTypes.Locks.InvariantsOf(guard))
                 {
                     Emit(KCheck.Of(

@@ -120,7 +120,8 @@ sees the state of the throw. The `finally` blocks then run, and the handler sees
 
 The same goes for the cleanup of a method that was called: its `finally`, `using` and `lock`. What such a filter reads of
 the state that method may write is unknown. A filter that calls code relying on that state, or that changes state the
-method uses, is reported (CSV1041). A filter that only looks at the exception, or writes a log of its own, is fine.
+method uses, is reported (CSV1041). Locks taken in the `try` may still be held when the filter runs, so if it calls code that
+may take one of them again, the lock's invariants must hold there (CSV1024). A filter that only looks at the exception, or writes a log of its own, is fine.
 
 ### Guard clauses
 

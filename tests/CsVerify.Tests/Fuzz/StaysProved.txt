@@ -113,3 +113,9 @@ public interface IRule { int Go(); } public sealed class Rule : IRule { public i
 Log.N = 0; bool k = B.L != null;
 ---
 Log.N
+=== filter: takes a lock, none held
+public sealed class G { private readonly object _l = new object(); [GuardedBy(nameof(_l))] private int _g; [LockInvariant(nameof(_l))][Pure] private bool Ok() => _g >= 0; public G() { _g = 0; } int Get() { Spec.Ensures<int>(r => r >= 0); lock (_l) { return _g; } } public int Run() { Spec.Ensures<int>(r => r >= 0); int seen = 0; try { throw new InvalidOperationException(); } catch (InvalidOperationException) when ((seen = Get()) > -5) { } return seen; } }
+---
+int k = new G().Run(); bool b = k >= 0;
+---
+b
