@@ -721,10 +721,15 @@ namespace CsVerify.Verifier.Boogie
         public static string CaseTest(INamedTypeSymbol c) => "$is." + CaseKey(c);
         public static string FieldFunction(IPropertySymbol p) => "$d." + Ident(p.OriginalDefinition.ContainingType.OriginalDefinition.ToDisplayString() + "." + p.Name);
 
-        /// <summary>A data type with [Invariant]s (its own or its bases'): its values are valid ($valid.T).</summary>
-        /// <summary>A data type with invariants: its own, or (a base's) one of its cases'.</summary>
-        public static bool HasInvariants(ITypeSymbol t) => IsData(t) && (DataTypes.Invariants(DataTypes.Def(t)).Any() ||
-            (Data.KnownCases(DataTypes.Def(t))?.Any(c => !SymbolEqualityComparer.Default.Equals(c, DataTypes.Def(t)) && DataTypes.Invariants(c).Any()) ?? false));
+        /// <summary>
+        /// A data type of whose values something is proved where they are built, and assumed after ($valid.T): with an
+        /// invariant, its own or a base's, or (a base's) one of its cases', or with such a part, at any depth.
+        /// </summary>
+        public static bool HasInvariants(ITypeSymbol t) => HasInvariants(t, new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default));
+
+        private static bool HasInvariants(ITypeSymbol t, HashSet<INamedTypeSymbol> seen) => IsData(t) && seen.Add(DataTypes.Def(t)) &&
+            (Data.KnownCases(DataTypes.Def(t)) ?? Enumerable.Empty<INamedTypeSymbol>()).Append(DataTypes.Def(t))
+                .Any(c => DataTypes.Invariants(c).Any() || Data.Fields(c).Any(f => HasInvariants(f.Type, seen)));
         public static string ValidName(ITypeSymbol t) => "$valid." + Ident(DataTypes.Def(t).ToDisplayString());
 
         /// <summary>A data value is of this type: not null, and its tag one of the type's cases'.</summary>
@@ -947,6 +952,9 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>The [Atomic] fields a method is the step of (it's proved transitive), for the run this thread is in.</summary>
         [System.ThreadStatic] public static System.Func<IMethodSymbol, IEnumerable<IFieldSymbol>> SteppedBy;
+
+        /// <summary>Does an [Invariant] depend on this method (Engine.IsUnderInvariant)? For the run this thread is in.</summary>
+        [System.ThreadStatic] public static System.Func<IMethodSymbol, bool> UnderInvariant;
 
         /// <summary>The flow graphs of the lambdas and local functions (their methods' give them), for the run this thread is in.</summary>
         [System.ThreadStatic] public static Dictionary<IMethodSymbol, Microsoft.CodeAnalysis.FlowAnalysis.ControlFlowGraph> NestedGraphs;
@@ -2191,11 +2199,23 @@ namespace CsVerify.Verifier.Boogie
         }
 
         /// <summary>
-        /// An immutable class with invariants (not [Owned]): proved where each object is built, and assumed of every
-        /// object of it after, as its fields never change.
+        /// The invariants proved of each object of a class where it is built, and assumed of it after, as the fields they
+        /// read never change: of the class, where it is immutable (not [Owned]), and its bases'; else of its nearest base
+        /// that is. An object of a class is one of its bases', whose invariants it so has wherever it is taken for one.
         /// </summary>
-        public static bool HasObjectInvariant(ITypeSymbol t) =>
-            t is INamedTypeSymbol n && IsClass(n) && !SpecSymbols.IsOwned(n) && HasInvariantMethods(n) && Immutable(n);
+        public static IEnumerable<IMethodSymbol> ObjectInvariants(ITypeSymbol t)
+        {
+            for (var n = t as INamedTypeSymbol; n != null && n.SpecialType != SpecialType.System_Object; n = n.BaseType)
+            {
+                if (IsClass(n) && !SpecSymbols.IsOwned(n) && Immutable(n))
+                {
+                    return DataTypes.Invariants(n);
+                }
+            }
+            return Enumerable.Empty<IMethodSymbol>();
+        }
+
+        public static bool HasObjectInvariant(ITypeSymbol t) => ObjectInvariants(t).Any();
 
         /// <summary>
         /// A mutable class with invariants (not [Owned]): its invariant is the contract of trusted code about it.
@@ -2551,6 +2571,16 @@ namespace CsVerify.Verifier.Boogie
             }
             return s;
         }
+
+        /// <summary>
+        /// A [GhostFunction], or a lambda in one: its integers are mathematical, its parameters too, as what a specification
+        /// applies it to (its arithmetic, another's value) needn't be in their types' ranges. (A lemma's variables are too,
+        /// but not its parameters: each call proves they are in range. One of any integer takes a Ghost&lt;int&gt;.)
+        /// </summary>
+        public static bool Mathematical(IMethodSymbol m) => Enclosing(m) is IMethodSymbol e && SpecSymbols.IsGhostFunction(e);
+
+        /// <summary>Ghost code, whose variables are mathematical: a [GhostFunction] or a lemma, or a lambda in one.</summary>
+        public static bool IsGhostCode(IMethodSymbol m) => Mathematical(m) || Enclosing(m) is IMethodSymbol e && SpecSymbols.IsLemma(e);
 
         /// <summary>Is there no this where the method runs (a static member's lambda, or a static lambda)?</summary>
         public static bool StaticContext(IMethodSymbol m) => m.IsStatic || IsNested(m) && Enclosing(m) is ISymbol e && (e.IsStatic || e is INamedTypeSymbol);

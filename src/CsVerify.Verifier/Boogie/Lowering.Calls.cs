@@ -152,7 +152,7 @@ namespace CsVerify.Verifier.Boogie
             if (!mode.InSpec && value is KOp or KVar && IsNullable(called.ReturnType) && NotNullResult(called))
             {
                 value = Hoisted(value, called.ReturnType);
-                Emit(KAssume.Of(NotNull(value)));
+                Emit(KAssume.Of(NotNull(value), Why.Contract));
             }
             return value;
         }
@@ -429,12 +429,12 @@ namespace CsVerify.Verifier.Boogie
             Emit(KHavoc.Of(r));
             if (many != null)
             {
-                Emit(KAssume.Of(AndAlso(Le(KLit.Zero, new KVar(r)), Le(new KVar(r), new KVar(many)))));
+                Emit(KAssume.Of(AndAlso(Le(KLit.Zero, new KVar(r)), Le(new KVar(r), new KVar(many))), Why.Library));
             }
             if (m.Name is "FindIndex" or "FindLastIndex" && src != null)
             {
                 var len = IsArray(srcOp.Type) ? Length(src) : Sel(SizeMap, src);
-                Emit(KAssume.Of(AndAlso(Le(KLit.MinusOne, new KVar(r)), Lt(new KVar(r), len))));
+                Emit(KAssume.Of(AndAlso(Le(KLit.MinusOne, new KVar(r)), Lt(new KVar(r), len)), Why.Library));
             }
             return new KVar(r);
         }
@@ -500,7 +500,7 @@ namespace CsVerify.Verifier.Boogie
             }
             if (SizeModelOf(callee) is string size)
             {
-                Emit(KAssume.Of(Ge(Sel(size, recv), KLit.Zero)));
+                Emit(KAssume.Of(Ge(Sel(size, recv), KLit.Zero), Why.Library));
             }
             if (callee.ReturnsVoid)
             {
@@ -541,7 +541,7 @@ namespace CsVerify.Verifier.Boogie
                 Evaluate(ordered[1].Value);
                 var r = Declare("t$" + _temps++, m.ReturnType);
                 Emit(KHavoc.Of(r));
-                Emit(KAssume.Of(AndAlso(Le(KLit.MinusOne, new KVar(r)), Lt(new KVar(r), Length(a)))));
+                Emit(KAssume.Of(AndAlso(Le(KLit.MinusOne, new KVar(r)), Lt(new KVar(r), Length(a))), Why.Library));
                 return (true, new KVar(r));
             }
             if (m.Name == "Reverse" && ordered.Count == 1 && IsArray(Unconverted(ordered[0].Value).Type))
@@ -960,7 +960,7 @@ namespace CsVerify.Verifier.Boogie
                 Emit(KHavoc.Of(v));
                 if (StaticChecks.IsNonNullable(a.Parameter) && IsNullable(a.Parameter.Type))
                 {
-                    Emit(KAssume.Of(NotNull(new KVar(v))));
+                    Emit(KAssume.Of(NotNull(new KVar(v)), Why.Contract));
                 }
                 else if (StaticChecks.NotNullWhen(a.Parameter) is bool when && IsNullable(a.Parameter.Type))
                 {
@@ -976,7 +976,7 @@ namespace CsVerify.Verifier.Boogie
                     var value = Expr(Unconverted(a.Value));
                     if (name == "System.Diagnostics.CodeAnalysis.NotNullAttribute")
                     {
-                        Emit(KAssume.Of(NotNull(value)));
+                        Emit(KAssume.Of(NotNull(value), Why.Library));
                     }
                     else if (name == "System.Diagnostics.CodeAnalysis.NotNullWhenAttribute" && m.ReturnType.SpecialType == SpecialType.System_Boolean &&
                              attr.ConstructorArguments.Length == 1 && attr.ConstructorArguments[0].Value is bool w)
@@ -1003,7 +1003,7 @@ namespace CsVerify.Verifier.Boogie
             Emit(KHavoc.Of(r));
             if (IsNullable(call.Type) && NotNullResult(m))
             {
-                Emit(KAssume.Of(NotNull(new KVar(r))));
+                Emit(KAssume.Of(NotNull(new KVar(r)), Why.Library));
                 // (an array of a type not nullable that the library hands back, Split's: none of what it holds is null, as it
                 // says; as it is now, whatever is stored in it after)
                 if (call.Type is IArrayTypeSymbol { Rank: 1, ElementType: { IsReferenceType: true, NullableAnnotation: NullableAnnotation.NotAnnotated } } filled && IsArray(filled))
@@ -1014,7 +1014,7 @@ namespace CsVerify.Verifier.Boogie
             }
             foreach (var (value, when) in whenNotNull)
             {
-                Emit(KAssume.Of(Implies(when ? new KVar(r) : Not(new KVar(r)), NotNull(value))));
+                Emit(KAssume.Of(Implies(when ? new KVar(r) : Not(new KVar(r)), NotNull(value)), Why.Library));
             }
             return (true, new KVar(r));
         }
@@ -1125,7 +1125,7 @@ namespace CsVerify.Verifier.Boogie
             if (!mode.InSpec && value is KOp or KVar && IsNullable(called.ReturnType) && NotNullResult(called))
             {
                 value = Hoisted(value, called.ReturnType);
-                Emit(KAssume.Of(NotNull(value)));
+                Emit(KAssume.Of(NotNull(value), Why.Contract));
             }
             return value;
         }
@@ -1237,7 +1237,7 @@ namespace CsVerify.Verifier.Boogie
             // count and items are what they were. Not that the two states are one: a state gives its maps back, so that
             // would say the map wasn't written)
             var was = new KVar(LinqMap("St"));
-            Emit(KAssume.Of(Eq(was, new KOp("$state"))));
+            Emit(KAssume.Of(Eq(was, new KOp("$state")), Why.Unchanged));
             ItemsViewed(list, known, generic, boxes, at, returned);
             var (o, i) = (new KVar("o$r"), new KVar("i$r"));
             KExpr Count(KExpr state) => new KOp("$ocount", o, state);
@@ -1550,7 +1550,7 @@ namespace CsVerify.Verifier.Boogie
                 Detach(keptRun, keptLambda, kept: true);
                 var kt = Declare("t$" + _temps++, call.Type);
                 Emit(KHavoc.Of(kt));
-                Emit(KAssume.Of(NotNull(new KVar(kt))));
+                Emit(KAssume.Of(NotNull(new KVar(kt)), Why.Library));
                 return new KVar(kt);
             }
             // (a task returned as it is made, return F(...) or a lambda's () => F(...): whoever has it awaits it)
@@ -1951,7 +1951,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     _p.AddDelegateKey(FuncKey(taken));
                     _p.AddDelegateKey(FuncKey(given));
-                    Emit(KAssume.Of(OrElse(Eq(inValues[k], Null), new KOp(DelegateFunction(FunctionKind.DelegateHas, FuncKey(given)), inValues[k]))));
+                    Emit(KAssume.Of(OrElse(Eq(inValues[k], Null), new KOp(DelegateFunction(FunctionKind.DelegateHas, FuncKey(given)), inValues[k])), Why.Proved));
                 }
                 if (ThroughTypeParameter(taken, given))
                 {
@@ -2119,7 +2119,7 @@ namespace CsVerify.Verifier.Boogie
                     ReceiverAt = call.Instance?.Syntax,
                     Args = args,
                     At = call.Syntax,
-                })));
+                }), Why.Contract));
             }
             foreach (var (_, rv) in refOuts)
             {
@@ -2134,7 +2134,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 if (IsMemView(callee.Parameters[ordinal].Type))
                 {
-                    Emit(KAssume.Of(MemTie(new KVar(rv), callee.Parameters[ordinal].Type)));
+                    Emit(KAssume.Of(MemTie(new KVar(rv), callee.Parameters[ordinal].Type), Why.Contract));
                     MemLive(new KVar(rv), callee.Parameters[ordinal].Type, at, true);
                 }
             }
@@ -2142,12 +2142,12 @@ namespace CsVerify.Verifier.Boogie
             {
                 if (ins[k].Parameter.RefKind == RefKind.In && IsMemView(ins[k].Parameter.Type))
                 {
-                    Emit(KAssume.Of(MemTie(inValues[k], ins[k].Parameter.Type)));
+                    Emit(KAssume.Of(MemTie(inValues[k], ins[k].Parameter.Type), Why.Contract));
                 }
             }
             if (result != null && gives != null && IsMemView(gives))
             {
-                Emit(KAssume.Of(MemTie(new KVar(result), gives)));
+                Emit(KAssume.Of(MemTie(new KVar(result), gives), Why.Contract));
             }
             if (result == null)
             {
@@ -2165,7 +2165,7 @@ namespace CsVerify.Verifier.Boogie
             // (a T given back as an integer or a bool: a box of one, which its laws read)
             if (!list && gives != null && IsTypeParameter(Returns(callee)) && Scalar(gives))
             {
-                Emit(KAssume.Of(Eq(new KVar(result), Box(Unbox(new KVar(result), Returns(callee), gives), Returns(callee), gives))));
+                Emit(KAssume.Of(Eq(new KVar(result), Box(Unbox(new KVar(result), Returns(callee), gives), Returns(callee), gives)), Why.Typed));
             }
             if (list || gives == null)
             {
@@ -2197,7 +2197,7 @@ namespace CsVerify.Verifier.Boogie
             }
             foreach (var fact in facts)
             {
-                Emit(KAssume.Of(fact));
+                Emit(KAssume.Of(fact, Why.Contract));
             }
         }
 

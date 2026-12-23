@@ -10,6 +10,9 @@ namespace CsVerify
     {
         public T Value => throw GhostException.Instance;
 
+        /// <summary>Ghost.Of(value): what a lemma of a Ghost&lt;T&gt; is handed is written as it is.</summary>
+        public static implicit operator Ghost<T>(T value) => default;
+
         public static bool operator ==(Ghost<T> left, Ghost<T> right) => throw GhostException.Instance;
         public static bool operator !=(Ghost<T> left, Ghost<T> right) => throw GhostException.Instance;
         public bool Equals(Ghost<T> other) => throw GhostException.Instance;

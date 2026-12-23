@@ -533,5 +533,42 @@ public interface IPet { }
             Assert.Contains("$under(T#Mammal, t) == T#Dog", text);
             Assert.DoesNotMatch(@"\{ sub\([^}]*\), sub\(", text);
         }
+
+        [Fact]
+        public void AnInheritedInvariant_IsProvedOfADerivedObject()
+        {
+            const string types = @"
+public class B { public int X { get; init; } = 1; [Invariant, Pure] protected bool V() => X > 0; }
+public sealed class D : B { public int Y; public D(int x) { Spec.Requires(x > 0); X = x; Y = 1; } }
+public sealed class E : B { }
+public class P(int x) { public int X { get; } = x; [Invariant, Pure] protected bool V() => X > 0; }
+";
+            string[] Errors(string body) => Harness.Verify(types + "public static class C { " + body + " }").Errors("M");
+            Assert.Empty(Errors("static B M() => new D(3);"));
+            Assert.Empty(Errors("static B M() => new E { X = 2 };"));
+            Assert.Empty(Errors("static void M(D d) { Spec.Requires(d != null); Spec.Assert(d.X > 0); }"));
+            Assert.Equal(new[] { "CSV1015" }, Errors("static B M() => new E { X = -1 };"));
+            // (a primary constructor promises it of what it is given, so asks it)
+            Assert.Contains("CSV1015", Harness.Verify(types).Errors("P..ctor"));
+        }
+
+        [Fact]
+        public void AFunction_IsOfItsParametersValues()
+        {
+            const string types = @"
+public sealed record R(int X) { [Invariant, Pure] private bool V() => X > 0; }
+public sealed record W(R P);
+public sealed class H { public R Z { get; } = new R(1); }
+";
+            string[] Errors(string body) => Harness.Verify(types + "public static class C { [Pure] static int Q(R r) { Spec.Requires(r != null); Spec.Ensures<int>(v => v > 0); return r.X; } [Pure] static int Id(int x) => x; " + body + " }").Errors("M");
+            // (what code made, or was given, is one: its invariant was proved where it was built)
+            Assert.Empty(Errors("static void M(R q, W w, H h) { Spec.Requires(q != null && w != null && w.P != null && h != null); Spec.Assert(Q(q) > 0); Spec.Assert(Q(w.P) > 0); Spec.Assert(h.Z == null || Q(h.Z) > 0); }"));
+            Assert.Empty(Errors("static void M(R[] a) { Spec.Requires(a != null); Spec.Requires(Spec.Forall(0, a.Length, i => a[i] != null)); Spec.Assert(Spec.Forall(0, a.Length, i => Q(a[i]) > 0)); }"));
+            Assert.Empty(Errors("static void M() { Spec.Assert(Q(new R(1)) == 1); var z = new R(4); Spec.Assert(Q(z) == 4); }"));
+            Assert.Empty(Errors("static void M(int n) { Spec.Requires(n < int.MaxValue); Spec.Assert(Id(n + 1) == n + 1); }"));
+            // (what a specification makes needn't be)
+            Assert.Equal(new[] { "CSV1004" }, Errors("static void M(int x) { Spec.Assert(x <= 0 || Q(new R(x)) > 0); Spec.Assert(x > 0); }"));
+            Assert.Equal(new[] { "CSV1004" }, Errors("static void M(int n) { Spec.Assert(Id(n + 1) == n + 1); }"));
+        }
     }
 }

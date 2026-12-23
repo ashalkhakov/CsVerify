@@ -781,6 +781,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     _isa.Add(Lowering.IsaFunction(a));
                     Optional(_isa, $"function {Lowering.IsaFunction(a)}(r: Ref): bool;");
+                    Optional(_isa, $"axiom !{Lowering.IsaFunction(a)}(null);");
                 }
                 foreach (var a in entities)
                 {
@@ -1593,7 +1594,9 @@ namespace CsVerify.Verifier.Boogie
             var app = $"{name}({string.Join(", ", ps.Select(x => x.name))})";
             Line($"function {name}({bound}): {TypeOf(m.ReturnType)};");
             var cx = new Context { Result = app, MapAt = state ? map => $"$st.{map}(s$)" : null };
-            var pre = requires.Count == 0 ? "true" : string.Join(" && ", requires.Select(r => E(r, cx)));
+            // (of arguments of its parameters' types: its receiver, the first, is one)
+            var typed = contract.Stub.Parameters.Skip(m.IsStatic ? 0 : 1).SelectMany(x => MathTypes.OfParameter(new MVar(Local(x)), x));
+            var pre = string.Join(" && ", typed.Concat(requires).Select(r => E(r, cx)).DefaultIfEmpty("true"));
             foreach (var e in ensures)
             {
                 Line(Axiom($"{pre} ==> {E(e, cx)}", ps, bound, app));
@@ -1659,6 +1662,7 @@ namespace CsVerify.Verifier.Boogie
                 }
             }
             _tags = null;
+            _cases = cases;
             foreach (var c in cases)
             {
                 Line($"function {c.Test}(d: Ref): bool {{ $tag(d) == {c.Tag} }}");
@@ -1684,6 +1688,9 @@ namespace CsVerify.Verifier.Boogie
             }
         }
 
+        /// <summary>The program's data cases, as Data declared them.</summary>
+        private List<DataCase> _cases = new List<DataCase>();
+
         /// <summary>e with each case's test as its tag (as a field's case is: a test would make the case's value its constructor).</summary>
         private string ByTag(MExpr e, Context cx)
         {
@@ -1700,20 +1707,30 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>
         /// Valid values of data types with invariants: their invariants hold; and, of each case, the parts with
-        /// invariants are valid (where the case is tested, so the parts aren't unfolded without end).
+        /// invariants are valid (where the case is tested, so the parts aren't unfolded without end). And a case made of
+        /// valid parts, whose invariants hold, is valid (of a constructor's application, whose parts are its arguments:
+        /// a specification may make one).
         /// </summary>
-        public void Valid(List<(string name, MExpr invariant, List<(string isCase, MExpr part)> parts)> types)
+        public void Valid(List<(string name, INamedTypeSymbol[] of, MExpr invariant, List<(string isCase, MExpr part)> parts)> types)
         {
-            foreach (var (name, _, _) in types)
+            foreach (var (name, _, _, _) in types)
             {
                 Line($"function {name}(d: Ref): bool;");
             }
-            foreach (var (name, invariant, parts) in types)
+            foreach (var (name, of, invariant, parts) in types)
             {
                 Line($"axiom (forall d: Ref :: {{ {name}(d) }} {name}(d) && d != null ==> {E(invariant, InProcedure)});");
                 foreach (var (isCase, part) in parts)
                 {
                     Line($"axiom (forall d: Ref :: {{ {name}(d), {isCase}(d) }} {name}(d) && {isCase}(d) ==> {E(part, InProcedure)});");
+                }
+                foreach (var c in _cases.Where(c => of.Any(t => SymbolEqualityComparer.Default.Equals(t, c.Type))))
+                {
+                    var made = new MLit($"{c.Name}({string.Join(", ", c.Params.Select(x => x.name))})");
+                    var holds = string.Join(" && ", c.Guards.Select(g => ByTag(g, InProcedure))
+                        .Concat(parts.Where(p => p.isCase == c.Test).Select(p => p.part).Prepend(invariant).Select(x => "(" + E(x.Substitute("d", made), InProcedure) + ")")));
+                    Line(c.Params.Count == 0 ? $"axiom {holds} ==> {name}({made.Text});"
+                        : $"axiom (forall {string.Join(", ", c.Params.Select(x => $"{x.name}: {x.type}"))} :: {{ {name}({made.Text}) }} {holds} ==> {name}({made.Text}));");
                 }
             }
         }
@@ -2549,7 +2566,7 @@ namespace CsVerify.Verifier.Boogie
             var cx = new Context { Result = app };
             // (one that may throw: within its domain; where that reads memory, no state's fact, and none is stated)
             var domain = p.Ensures.Where(e => e.Domain).Select(e => e.Expr).ToList();
-            var pre = p.Requires.Select(r => r.Expr).Where(r => !ReadsMemory(r)).Concat(domain).Select(r => E(r, cx)).DefaultIfEmpty("true");
+            var pre = p.Domain.Concat(p.Requires.Select(r => r.Expr)).Where(r => !ReadsMemory(r)).Concat(domain).Select(r => E(r, cx)).DefaultIfEmpty("true");
             // (conjunct by conjunct: those of them that read no memory)
             foreach (var e in p.Ensures.Where(e => !e.Domain && !domain.Any(ReadsMemory)).SelectMany(e => e.Expr.Conjuncts()).Where(e => !ReadsMemory(e)))
             {
@@ -2565,7 +2582,7 @@ namespace CsVerify.Verifier.Boogie
                     Result = app,
                     MapAt = map => $"$st.{map}($sst(s))",
                 };
-                Line($"axiom (forall s: int{ps} :: {{ {app} }} {app} == {E(p.FunctionBody, bx)});");
+                Line($"axiom (forall s: int{ps} :: {{ {app} }} {p.Domain.Select(d => E(d, bx)).DefaultIfEmpty("true").Aggregate((a, b) => a + " && " + b)} ==> {app} == {E(p.FunctionBody, bx)});");
             }
         }
 
@@ -2658,7 +2675,9 @@ namespace CsVerify.Verifier.Boogie
                 Elems = own?.ToDictionary(o => o.param, o => "e" + o.param),
                 Group = callee => callee != null && Recursive(m, callee),
             };
-            var guard = p.Requires.Count == 0 ? "true" : string.Join(" && ", p.Requires.Select(r => E(r.Expr, cx)));
+            // (where it is defined: its arguments of its parameters' types, and its precondition)
+            string Guard(Context at) => string.Join(" && ", p.Domain.Concat(p.Requires.Select(r => r.Expr)).Select(r => E(r, at)).DefaultIfEmpty("true"));
+            var guard = Guard(cx);
             // (its Spec.Reads, Dafny's frame axiom: two memories that agree on every object it reads give one value)
             var reads = p.ReadsFrame ?? p.InferredReads;
             if (reads != null && own == null)
@@ -2724,7 +2743,7 @@ namespace CsVerify.Verifier.Boogie
                             Elems = cx.Elems,
                             Group = cx.Group,
                         };
-                        var given = p.Requires.Count == 0 ? "true" : string.Join(" && ", p.Requires.Select(r => E(r.Expr, at)));
+                        var given = Guard(at);
                         Line($"axiom (forall {bound} :: {{ {FunctionAt("$LS(ly)", name, memoryArgs, marked)} }} {given} ==> {FunctionAt("$LS(ly)", name, memoryArgs, args)} == {E(p.FunctionBody, at)});");
                     }
                     finally
@@ -3322,7 +3341,8 @@ namespace CsVerify.Verifier.Boogie
             // (a variable of a type with a range is always within it, as a struct's parts are within theirs: where Boogie
             // havocs it, at a loop head, too. A variable of
             // the program's of a non-nullable reference type is never null: each write to it is checked, and it's read only
-            // once written; one of data type holds a value of its type)
+            // once written; one of data type holds a value of its type. Ghost code's are mathematical: what a temporary is
+            // assumed to be made of, (n + 1, 0), may be past the range)
             _mapIndices = p.Source.Locals.Where(l => l.Indices != null).ToDictionary(l => l.Name, l => l.Indices);
             foreach (var l in p.Source.Locals)
             {
@@ -3331,8 +3351,8 @@ namespace CsVerify.Verifier.Boogie
                 var member = l.Raw == "[Ref][Ref]bool" ? $"{l.Name}[c$w][o$w]" : $"{l.Name}[o$w]";
                 var declared = l.Raw != null && l.Among is { Count: > 0 } ? $"  var {l.Name}: {l.Raw} where (forall {(l.Raw == "[Ref][Ref]bool" ? "c$w: Ref, " : "")}o$w: Ref :: {{ {member} }} {member} ==> {string.Join(" || ", l.Among.Select(f => Apply(f, "o$w")))})" :
                      l.Raw != null ? $"  var {l.Name}: {l.Raw}" :
-                     l.Type != null && Ranges(new MVar(l.Name), l.Type, cx, instance: false).Concat(GuidsOf(l, cx)).ToList() is { Count: > 0 } ranges ? $"  var {l.Name}: {TypeOf(l.Type)} where {string.Join(" && ", ranges)}" :
-                     l.Symbol is { } and not IParameterSymbol && (IsData(l.Type) || IsGhost(l.Type) && IsData(GhostOf(l.Type))) && _caseTags != null ? $"  var {l.Name}: Ref where {ByTag(MathTypes.OfType(new MVar(l.Name), l.Type), cx)}" :
+                     l.Type != null && Ranges(new MVar(l.Name), l.Type, cx, instance: false, mathematical: IsGhostCode(p.Source.Method)).Concat(GuidsOf(l, cx)).ToList() is { Count: > 0 } ranges ? $"  var {l.Name}: {TypeOf(l.Type)} where {string.Join(" && ", ranges)}" :
+                     l.Symbol is { } and not IParameterSymbol && (IsData(l.Type) || IsGhost(l.Type) && IsData(GhostOf(l.Type))) && _caseTags != null ? $"  var {l.Name}: Ref where {ByTag(MathTypes.OfType(new MVar(l.Name), l.Type), cx)}{(HasInvariants(l.Type) && p.Source.Valid.Contains(DataTypes.Def(l.Type)) ? $" && ({l.Name} == null || {ValidName(l.Type)}({l.Name}))" : "")}" :
                      l.Symbol is { } and not IParameterSymbol && IsNullable(l.Type) && NotNullable(l.Type) && TypeOf(l.Type) == "Ref" ? $"  var {l.Name}: Ref where {l.Name} != null" :
                      $"  var {l.Name}: {TypeOf(l.Type)}";
                 // (and an instance of its static type, or null: with whichever of those it has)
@@ -3629,7 +3649,7 @@ namespace CsVerify.Verifier.Boogie
             }
             foreach (var x in m.Parameters.Where(x => x.RefKind != RefKind.Out))
             {
-                foreach (var fact in ValueFacts(Local(x), x.Type, x, cx))
+                foreach (var fact in ValueFacts(Local(x), x.Type, x, cx, Mathematical(m)))
                 {
                     Line($"  free requires {fact};");
                 }
@@ -3645,7 +3665,7 @@ namespace CsVerify.Verifier.Boogie
             // (what a lambda or a local function captures: some value of its type)
             foreach (var (input, type, notNull) in p.Source.Captured)
             {
-                foreach (var fact in ValueFacts(input, type, null, cx))
+                foreach (var fact in ValueFacts(input, type, null, cx, Mathematical(m)))
                 {
                     Line($"  free requires {fact};");
                 }
@@ -3668,13 +3688,9 @@ namespace CsVerify.Verifier.Boogie
         /// field is asked of every field term the solver has, at each entry, call and loop head (two and a half times
         /// the time of a program of a thousand methods); a field's is said where code reads it (Lowering.FieldRead).
         /// </remarks>
-        private IEnumerable<string> Ranges(MExpr v, ITypeSymbol type, Context cx, bool instance = true)
+        private IEnumerable<string> Ranges(MExpr v, ITypeSymbol type, Context cx, bool instance = true, bool mathematical = false)
         {
-            if (MathTypes.Within(v, type) is MExpr within)
-            {
-                yield return E(within, cx);
-            }
-            foreach (var part in MathTypes.PartsWithin(v, type))
+            foreach (var part in mathematical ? Enumerable.Empty<MExpr>() : MathTypes.InTypesRange(v, type))
             {
                 yield return E(part, cx);
             }
@@ -3708,10 +3724,10 @@ namespace CsVerify.Verifier.Boogie
         }
 
         /// <summary>What a value from elsewhere is, of its type: a parameter's, a variable a lambda captures.</summary>
-        private IEnumerable<string> ValueFacts(string local, ITypeSymbol type, IParameterSymbol x, Context cx)
+        private IEnumerable<string> ValueFacts(string local, ITypeSymbol type, IParameterSymbol x, Context cx, bool mathematical = false)
         {
             var name = E(new MVar(local), cx);
-            foreach (var range in Ranges(new MVar(local), type, cx))
+            foreach (var range in Ranges(new MVar(local), type, cx, mathematical: mathematical))
             {
                 yield return range;
             }

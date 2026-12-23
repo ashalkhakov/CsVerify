@@ -39,7 +39,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 foreach (var f in e.Facts)
                 {
-                    Assume(AtReturn(f));
+                    Assume(AtReturn(f), Why.Stored);
                 }
                 WellDefined(e.Wf.Select(AtReturn).ToList(), e.Source.At, before);
                 Assert(AtReturn(e.Math), At("CSV1002", ret.At, $"postcondition '{e.Source.At}' might not hold on this return path"));
@@ -63,7 +63,7 @@ namespace CsVerify.Verifier.Boogie
             // (of one nobody wrote, whoever makes the object proves it, once its initializer has run)
             if (_p.IsCtor && !m.IsImplicitlyDeclared && HasObjectInvariant(m.ContainingType) && !BuiltByInitializer(m))
             {
-                ProveInvariant(m.ContainingType, new MVar("this"), ret.At, $"when the constructor of {m.ContainingType.Name} returns");
+                ProveObjectInvariant(m.ContainingType, new MVar("this"), ret.At, $"when the constructor of {m.ContainingType.Name} returns");
             }
         }
 
@@ -121,7 +121,7 @@ namespace CsVerify.Verifier.Boogie
                 }
                 var same = new MOp(ObjectKept, new MExpr[] { new MVar(was), new MVar("this") }
                     .Concat(mine.Select(FieldMap).OrderBy(x => x, System.StringComparer.Ordinal).Select(x => (MExpr)new MLit(x))).ToArray());
-                Emit(MAssume.Of(_p.ThisEscapes ? Implies(Not(new MVar(BuiltFlag)), same) : same));
+                Emit(MAssume.Of(_p.ThisEscapes ? Implies(Not(new MVar(BuiltFlag)), same) : same, Why.Stored));
                 return;
             }
             switch (s)
@@ -198,6 +198,14 @@ namespace CsVerify.Verifier.Boogie
                         Callers = ha.Callers,
                     });
                     return;
+                case KInRange r:
+                {
+                    foreach (var within in MathTypes.InTypesRange(Spec(r.Value, out _), r.Type))
+                    {
+                        Assert(within, At("CSV1010", r.At, $"'{r.At}' might be out of the range of its type, {r.Type.ToDisplayString()}"));
+                    }
+                    return;
+                }
                 case KCheck ck:
                 {
                     var cond = Spec(ck.Cond, out _);
@@ -217,7 +225,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     var check = At(FactUse, use.At, "a callee's inferred fact");
                     check.Key = use.Key;
-                    Emit(new MAssume { Cond = Code(use.Cond), Check = check });
+                    Emit(new MAssume { Cond = Code(use.Cond), Check = check, Why = Why.Proved });
                     return;
                 }
                 case KLambda lam:
@@ -277,9 +285,9 @@ namespace CsVerify.Verifier.Boogie
                     Emit(MMapUpdate.Of("perm", Code(drop.Obj), MLit.False));
                     return;
                 case KConstructed made:
-                    if (made.Prove && HasObjectInvariant(made.Type))
+                    if (made.Prove)
                     {
-                        ProveInvariant(made.Type, new MVar(made.Var), made.At, $"of the object '{made.At}' builds");
+                        ProveObjectInvariant(made.Type, new MVar(made.Var), made.At, $"of the object '{made.At}' builds");
                     }
                     ObjectInvariant(new MVar(made.Var), made.Type);
                     break;
@@ -381,9 +389,9 @@ namespace CsVerify.Verifier.Boogie
                 case KAssumeInvariant ai:
                 {
                     var o = Code(ai.Obj);
-                    if (HasObjectInvariant(ai.Type) && Invariant(ai.Type, o) is MExpr inv)
+                    if (Invariants(ObjectInvariants(ai.Type), o) is MExpr inv)
                     {
-                        Assume(Implies(Code(ai.When), OrElse(IsNull(o), inv)));
+                        Assume(Implies(Code(ai.When), OrElse(IsNull(o), inv)), Why.Invariant);
                     }
                     return;
                 }
@@ -391,7 +399,7 @@ namespace CsVerify.Verifier.Boogie
                     Code(ev.Value);
                     return;
                 case KAssume a:
-                    Emit(MAssume.Of(Code(a.Cond)));
+                    Emit(MAssume.Of(Code(a.Cond), a.Why));
                     return;
                 case KSpecStmt ss:
                 {
@@ -487,7 +495,7 @@ namespace CsVerify.Verifier.Boogie
         {
             if (_p.ThisEscapes)
             {
-                Emit(MAssume.Of(Implies(new MVar(BuiltFlag), NotNull(Sel(FieldMap(field), new MVar("this"))))));
+                Emit(MAssume.Of(Implies(new MVar(BuiltFlag), NotNull(Sel(FieldMap(field), new MVar("this")))), Why.Proved));
             }
         }
 
@@ -503,10 +511,7 @@ namespace CsVerify.Verifier.Boogie
                 Assert(NotNull(Sel(FieldMap(field), new MVar("this"))),
                     At("CSV1015", b.At, $"'this' escapes the constructor of {b.Type.Name} before its field '{field.Name}', which is not nullable, is set"));
             }
-            if (HasObjectInvariant(b.Type))
-            {
-                ProveInvariant(b.Type, new MVar("this"), b.At, $"when 'this' escapes the constructor of {b.Type.Name}");
-            }
+            ProveObjectInvariant(b.Type, new MVar("this"), b.At, $"when 'this' escapes the constructor of {b.Type.Name}");
             Emit(MAssign.Of(BuiltFlag, MLit.True));
         }
 
@@ -542,7 +547,7 @@ namespace CsVerify.Verifier.Boogie
             var child = new MVar(take.View);
             // (what an [Owns] field holds is in its container's tree, and isn't its root)
             var root = new MVar("$root");
-            Assume(AndAlso(Eq(Sel(root, child), Sel(root, c)), Ne(Sel(root, child), child)));
+            Assume(AndAlso(Eq(Sel(root, child), Sel(root, c)), Ne(Sel(root, child), child)), Why.Linear);
             var siblings = InstanceFields(take.Field.ContainingType).Where(g => SpecSymbols.IsOwnsField(g) && !SymbolEqualityComparer.Default.Equals(g, take.Field.OriginalDefinition)).Select(FieldMap).ToList();
             // (and so is what the container's other [Owns] fields hold, each a different object: they stay in its tree)
             foreach (var g in siblings)
@@ -550,7 +555,7 @@ namespace CsVerify.Verifier.Boogie
                 var held = Sel(g, c);
                 Assume(OrElse(IsNull(held),
                     AndAlso(AndAlso(Eq(Sel(root, held), Sel(root, c)), Ne(Sel(root, held), held)),
-                        Ne(held, child))));
+                        Ne(held, child))), Why.Linear);
             }
             Emit(MFieldStore.InContainer(take.Field, c, MLit.Null, take.At));
             _p.AddModifies("$root");
@@ -629,13 +634,13 @@ namespace CsVerify.Verifier.Boogie
         {
             // a view taken out of its package: in hand again, its invariant holding
             var x = Code(unpack.Obj);
-            Assume(NotNull(x));
+            Assume(NotNull(x), Why.Contract);
             Emit(MMapUpdate.Of("pkg", x, MLit.False));
             Emit(MMapUpdate.Of("perm", x, MLit.True));
             AssumeInvariant(unpack.Type, x);
             if (KernelTypes.Trees)
             {
-                Assume(Eq(Sel("$root", x), x));
+                Assume(Eq(Sel("$root", x), x), Why.Linear);
             }
             return;
         }
@@ -668,7 +673,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 foreach (var f in InstanceFields(n.Type).Where(f => IsRef(FieldType(f)) && _p.Fields.Contains(f)))
                 {
-                    Assume(Allocated(new MVar(n.Var), Sel(FieldMap(f), new MVar(n.Var))));
+                    Assume(Allocated(new MVar(n.Var), Sel(FieldMap(f), new MVar(n.Var))), Why.Stored);
                 }
             }
             // (and its ghost sets of objects hold allocated ones)
@@ -676,7 +681,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 foreach (var f in InstanceFields(n.Type).Where(f => IsObjSet(IsGhost(FieldType(f)) ? GhostOf(FieldType(f)) : FieldType(f)) && _p.Fields.Contains(f)))
                 {
-                    Assume(new MOp("set.subset", Sel(FieldMap(f), new MVar(n.Var)), new MVar("$Alloc")));
+                    Assume(new MOp("set.subset", Sel(FieldMap(f), new MVar(n.Var)), new MVar("$Alloc")), Why.Stored);
                 }
             }
             if (n.Given == null && !n.Initialized)
@@ -804,7 +809,7 @@ namespace CsVerify.Verifier.Boogie
             }
             if (ss.Assume)
             {
-                Assume(term);
+                Assume(term, Why.Trusted);
             }
             else
             {

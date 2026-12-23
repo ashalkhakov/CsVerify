@@ -27,7 +27,7 @@ namespace CsVerify.Verifier.Boogie
         {
             var t = Declare("t$" + _temps++, type);
             Emit(KHavoc.Of(t));
-            Emit(KAssume.Of(AndAlso(Eq(SBase(new KVar(t)), @base), AndAlso(Eq(SOff(new KVar(t)), offset), Eq(Length(new KVar(t)), length)))));
+            Emit(KAssume.Of(AndAlso(Eq(SBase(new KVar(t)), @base), AndAlso(Eq(SOff(new KVar(t)), offset), Eq(Length(new KVar(t)), length))), Why.Made));
             return new KVar(t);
         }
 
@@ -39,7 +39,7 @@ namespace CsVerify.Verifier.Boogie
             Emit(KHavoc.Of(t));
             Emit(KAssume.Of(
             Ite(IsNull(a), Eq(Length(s), KLit.Zero),
-AndAlso(Eq(SBase(s), a), AndAlso(Eq(SOff(s), KLit.Zero), Eq(Length(s), Length(a)))))));
+AndAlso(Eq(SBase(s), a), AndAlso(Eq(SOff(s), KLit.Zero), Eq(Length(s), Length(a))))), Why.Made));
             return s;
         }
 
@@ -185,8 +185,8 @@ AndAlso(Eq(SBase(s), a), AndAlso(Eq(SOff(s), KLit.Zero), Eq(Length(s), Length(a)
                             return null;
                         }
                         var v = Lower(ordered[1].Value, mode);
-                        Emit(KAssume.Of(AndAlso(Le(KLit.MinusOne, rv), Lt(rv, Length(sp)))));
-                        Emit(KAssume.Of(Implies(Ge(rv, KLit.Zero), Eq(SpanElementAt(sp, rv, map, st), v))));
+                        Emit(KAssume.Of(AndAlso(Le(KLit.MinusOne, rv), Lt(rv, Length(sp))), Why.Library));
+                        Emit(KAssume.Of(Implies(Ge(rv, KLit.Zero), Eq(SpanElementAt(sp, rv, map, st), v)), Why.Library));
                         Emit(KSpecStmt.AssumedFree(
                             Within(KLit.Zero, Ite(Lt(rv, KLit.Zero), Length(sp), rv), Ne(SpanElementAt(sp, i, map, st), v), i),
                             se.Syntax,

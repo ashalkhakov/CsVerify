@@ -10,6 +10,7 @@ Run-time integers are C#'s, and specifications are mathematics, as with ACSL's `
 - **Proofs.** A `[Pure]` function or lemma may not throw, so there `checked` is no excuse and the bound must be proved.
 - **Specifications and ghost code are mathematical:** `Spec.*` arguments, `Ghost.Of(...)` arguments, and lemma and `[GhostFunction]` bodies. So the usual pattern is ACSL's:
   - definitions used only in specifications are `[GhostFunction]` (`Fact`, `Sum`, `Accumulate`, `Length`, `Bh`), mathematical and unbounded;
+  - a lemma's `int` parameter is an `int`: a call proves that what it hands over is in range (CSV1010). A lemma of any integer (`Length(xs)`, however long) takes a `Ghost<int>`, as ACSL's takes an `integer`;
   - run-time code computes with checked arithmetic or bounds preconditions (ACSL's `AccumulateBounds`), proved to agree with them (`Count` vs `Length`, `Evaluate` vs `Eval`, `BlackHeight` vs `Bh`).
 - **Values from memory are in range:** what is read from a field, an array element, or a run-time `[Pure]` function is within its type's range.
 

@@ -1188,13 +1188,13 @@ namespace CsVerify.Verifier.Boogie
             foreach (var of in kept.Where(k => InHeap(k.map)).GroupBy(k => (k.snapshot, k.whole)))
             {
                 Emit(KAssume.Of(new KOp(HeapKept, new KExpr[] { new KVar(of.Key.snapshot), of.Key.whole ? KLit.True : new KVar(_unshared) }
-                    .Concat(of.Select(k => (KExpr)new KLit(k.map)).OrderBy(k => ((KLit)k).Text, System.StringComparer.Ordinal)).ToArray())));
+                    .Concat(of.Select(k => (KExpr)new KLit(k.map)).OrderBy(k => ((KLit)k).Text, System.StringComparer.Ordinal)).ToArray()), Why.Unchanged));
             }
             foreach (var (map, snap, whole) in kept.Where(k => !InHeap(k.map)))
             {
                 if (whole)
                 {
-                    Emit(KAssume.Of(Eq(new KVar(map), new KVar(snap))));
+                    Emit(KAssume.Of(Eq(new KVar(map), new KVar(snap)), Why.Unchanged));
                 }
                 else
                 {

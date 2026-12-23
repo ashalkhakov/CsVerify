@@ -337,6 +337,7 @@ namespace CsVerify.Verifier.Boogie
                     AddWellDefinedness(le.Domain != null
                         ? AndAlso(NotNull(a), Sel(le.Domain, a, i))
                         : AndAlso(AndAlso(NotNull(a), Le(MLit.Zero, i)), Lt(i, Sel(SizeMap, a))), wf, guard, read);
+                    Kept(MathTypes.FromItem(read, le.ItemType), le.ItemType);
                     return read;
                 }
                 case KElem el:
@@ -345,7 +346,13 @@ namespace CsVerify.Verifier.Boogie
                     var i = Spec(el.Index, wf, guard);
                     var read = el.String ? new MOp("sat", a, i) : Sel(Elements(el.ArrayType), a, i);
                     AddWellDefinedness(el.Unchecked ? (el.NoNull ? MLit.True : NotNull(a)) : AndAlso(AndAlso(NotNull(a), Le(MLit.Zero, i)), Lt(i, new MOp(el.String ? "slen" : "len", a))), wf, guard, read);
-                    return el.String ? read : MathTypes.FromItem(read, ((IArrayTypeSymbol)el.ArrayType).ElementType);
+                    if (el.String)
+                    {
+                        return read;
+                    }
+                    var element = MathTypes.FromItem(read, ((IArrayTypeSymbol)el.ArrayType).ElementType);
+                    Kept(element, ((IArrayTypeSymbol)el.ArrayType).ElementType);
+                    return element;
                 }
                 case KDataField df:
                 {
@@ -457,6 +464,7 @@ namespace CsVerify.Verifier.Boogie
                     {
                         _facts.Add(Allocated(o, v));
                     }
+                    Kept(v, FieldType(fd.Field));
                     return v;
                 }
                 case KQuant q when q.Range == null:
@@ -578,14 +586,52 @@ namespace CsVerify.Verifier.Boogie
 
         private void InDomain(MExpr cond, List<MExpr> guard) => _domain?.Add(guard.Count == 0 ? cond : Implies(And(guard), cond));
 
+        /// <summary>
+        /// Where a function's axioms hold: its arguments are of its parameters' types, which is what its body is verified
+        /// assuming of them at entry (as Dafny's axioms are guarded by $Is). An argument that isn't has some value, unknown.
+        /// </summary>
+        private List<MExpr> Domain(KProcedure p)
+        {
+            var m = p.Method;
+            var all = new List<MExpr>();
+            if (!_program.IsFunction(m) || p.IsPredicate)
+            {
+                return all;
+            }
+            if (!m.IsStatic && !m.ContainingType.IsValueType)
+            {
+                all.Add(NotNull(new MVar("this")));
+            }
+            foreach (var x in m.Parameters.Where(x => x.RefKind != RefKind.Out))
+            {
+                all.AddRange(MathTypes.OfParameter(new MVar(Local(x)), x));
+            }
+            all.AddRange(p.ValidParameters.Select(v => Spec(v, out _)));
+            return all;
+        }
+
         /// <summary>A function's application, its receiver and arguments made: what it needs, its precondition at them, and (a function that may throw) its domain.</summary>
         private MExpr FunctionApp(KFnCall fn, MExpr receiver, MExpr[] args, Action<MExpr> need, Action<MExpr> inDomain = null)
         {
+            // (a constructor's object, handed over before it is built, is no object of its class yet: the function, whose
+            // facts are of those, is of it where it is one, and else of none)
+            if (_p.IsCtor && args.Append(receiver).Any(a => a != null && a.Mentions(This)))
+            {
+                var built = IsBuilt(UnderInvariant?.Invoke(fn.Callee) == true);
+                if (!(built is MLit { Text: "true" }))
+                {
+                    need(built);
+                    var self = new Dictionary<string, MExpr> { ["this"] = Ite(built, new MVar("this"), MLit.Null) };
+                    receiver = receiver?.Substitute(self);
+                    args = args.Select((a, k) => IsRef(fn.Callee.Parameters[k].Type) ? a.Substitute(self) : a).ToArray();
+                }
+            }
             // (well-defined where its precondition holds, at the arguments)
             var given = Given(fn.Callee, receiver, args);
             var saved = _facts.ToList();
             var sig = _program.Signature(fn.Callee);
             var defined = receiver == null || IsStruct(fn.Callee.ContainingType) ? new List<MExpr>() : new List<MExpr> { NotNull(receiver) };
+            defined.AddRange(Domain(sig).Select(d => d.Substitute(given)));
             foreach (var r in sig.Requires)
             {
                 var pre = Spec(r.Expr, out _).Substitute(given);
@@ -636,6 +682,27 @@ namespace CsVerify.Verifier.Boogie
             return app;
         }
 
+        /// <summary>
+        /// A data value that code made (kept in memory, or what a function gives where it is defined) is valid: its
+        /// invariants were proved where it was built. (Not in what an invariant is made of, which is what is proved there.)
+        /// </summary>
+        private void Kept(MExpr v, ITypeSymbol type, MExpr where = null)
+        {
+            if (type == null || !HasInvariants(type) || UnderInvariant?.Invoke(_p.Method) == true)
+            {
+                return;
+            }
+            var def = DataTypes.Def(type);
+            _p.AddDataType(def);
+            foreach (var c in KernelTypes.Data.KnownCases(def))
+            {
+                _p.AddDataType(c);
+            }
+            _p.AddValid(def);
+            var valid = OrElse(IsNull(v), new MOp(ValidName(type), v));
+            (v.Mentions(_bound) ? _boundFacts : _facts).Add(where == null ? valid : Implies(where, valid));
+        }
+
         private static readonly HashSet<string> This = new HashSet<string> { "this" };
 
         /// <summary>
@@ -644,6 +711,7 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         private void ResultFacts(IMethodSymbol callee, MExpr app, List<MExpr> defined)
         {
+            Kept(app, callee.ReturnType, And(defined));
             if (!IsNullable(callee.ReturnType) || !NotNullResult(callee))
             {
                 return;

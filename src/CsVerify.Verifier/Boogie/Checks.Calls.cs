@@ -106,10 +106,10 @@ namespace CsVerify.Verifier.Boogie
             var math = Spec(passes, out _);
             foreach (var f in _facts.ToList())
             {
-                Assume(f);
+                Assume(f, Why.Stored);
             }
             _facts.Clear();
-            Assume(math);
+            Assume(math, Why.Path);
         }
 
         /// <summary>A call's receiver, checked not null (a struct's member's is a value, never null; this is never null).</summary>
@@ -204,7 +204,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 if (type != null && HasTrustedInvariant(type) && Invariant(type, o) is MExpr inv)
                 {
-                    Assume(OrElse(IsNull(o), inv));
+                    Assume(OrElse(IsNull(o), inv), Why.Invariant);
                 }
             }
             if (c.Result != null)
@@ -230,7 +230,7 @@ namespace CsVerify.Verifier.Boogie
                 Spec(r.Expr, out _).Substitute(call.Given);
                 foreach (var f in _facts.ToList())
                 {
-                    Assume(f.Substitute(call.Given));
+                    Assume(f.Substitute(call.Given), Why.Stored);
                 }
                 _facts.Clear();
             }
@@ -386,7 +386,7 @@ namespace CsVerify.Verifier.Boogie
             foreach (var (ordinal, var) in c.RefOuts.Where(x => IsView(callee.Parameters[x.param].Type)))
             {
                 var v = new MVar(var);
-                Assume(NotNull(v));
+                Assume(NotNull(v), Why.Contract);
                 AssumeInvariant(ViewOf(callee.Parameters[ordinal].Type), v);
                 Receive(v);
             }
@@ -456,7 +456,7 @@ namespace CsVerify.Verifier.Boogie
                 _facts.Clear();
                 if (math.Mentions(Snaps))
                 {
-                    Assume(OldBefore(math, frame));
+                    Assume(OldBefore(math, frame), Why.Contract);
                 }
             }
         }
@@ -515,6 +515,14 @@ namespace CsVerify.Verifier.Boogie
                 if (param != null && param.RefKind != RefKind.Out && IsNullable(param.Type) && NotNullParameter(param) && !(applies && IsInferredParameter(param)))
                 {
                     Assert(NotNull(args[k]), At("CSV1014", at[k], $"'{at[k]}' might be null, but parameter '{param.Name}' of '{callee.Name}' is not nullable"));
+                }
+                // (a mathematical value, one of ghost code or handed to a lemma: in its parameter's range, as the callee takes it to be)
+                if (param != null && param.RefKind == RefKind.None && (IsGhostCode(_p.Method) || IsGhostCode(callee)) && !Mathematical(callee))
+                {
+                    foreach (var within in MathTypes.InTypesRange(args[k], param.Type))
+                    {
+                        Assert(within, At("CSV1010", at[k], $"'{at[k]}' might be out of the range of parameter '{param.Name}' of '{callee.Name}', of type {param.Type.ToDisplayString()}"));
+                    }
                 }
                 if (param != null && param.RefKind != RefKind.Out)
                 {

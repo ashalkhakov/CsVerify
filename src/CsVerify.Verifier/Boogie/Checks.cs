@@ -183,7 +183,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 foreach (var into in _headInto)
                 {
-                    into.AddStmt(MAssume.Of(always.Cond, always: true));
+                    into.AddStmt(MAssume.Of(always.Cond, Why.Stored, always: true));
                 }
             }
         }
@@ -229,10 +229,14 @@ namespace CsVerify.Verifier.Boogie
                     _facts.Clear();
                     try
                     {
+                        // (its definition holds of arguments of its parameters' types)
+                        // (what this method's own parameters, passed on, are known to be since its entry: no guard, on which the solver would split)
+                        var domain = ConjAll(Domain(sig).Select(d => d.Substitute(given)).Where(d => !OfOwnParameters().Any(o => Same(o, d))));
                         var body = Spec(sig.FunctionBody, out _).Substitute(given);
+                        MExpr In(MExpr x) => domain is MLit { Text: "true" } ? x : Implies(domain, x);
                         // (what reading the body lets one assume, a field's array allocated: known where it's asserted)
-                        _unfoldedFacts.AddRange(_facts.Select(f => f.Substitute(given)));
-                        return body;
+                        _unfoldedFacts.AddRange(_facts.Select(f => In(f.Substitute(given))));
+                        return AndAll(body.Conjuncts().Select(In));
                     }
                     catch (NotTranslated)
                     {
@@ -248,6 +252,19 @@ namespace CsVerify.Verifier.Boogie
             }
         }
 
+        /// <summary>What this method's parameters are of, by their types: assumed at its entry, and no code assigns Boogie's in-parameters.</summary>
+        private IEnumerable<MExpr> OfOwnParameters() =>
+            _p.Method.Parameters.Where(x => x.RefKind == RefKind.None).SelectMany(x => MathTypes.OfParameter(new MVar(Local(x)), x));
+
+        /// <summary>The same expression of variables, literals and operators.</summary>
+        private static bool Same(MExpr a, MExpr b) => (a, b) switch
+        {
+            (MVar x, MVar y) => x.Name == y.Name,
+            (MLit x, MLit y) => x.Text == y.Text,
+            (MOp x, MOp y) => x.Op == y.Op && x.Args.Length == y.Args.Length && x.Args.Zip(y.Args, Same).All(z => z),
+            _ => false,
+        };
+
         private void Assert(MExpr cond, Check check, bool notAssumedAfter = false)
         {
             // (a postcondition or a loop invariant that is a function, Wf(p), of no precondition: its body asserted
@@ -261,7 +278,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     foreach (var f in _unfoldedFacts)
                     {
-                        Assume(f);
+                        Assume(f, Why.Stored);
                     }
                     _unfoldedFacts.Clear();
                     _unfoldingAssert++;
@@ -321,7 +338,7 @@ namespace CsVerify.Verifier.Boogie
             return causes;
         }
 
-        private void Assume(MExpr cond) => Emit(MAssume.Of(cond));
+        private void Assume(MExpr cond, Why why) => Emit(MAssume.Of(cond, why));
 
         /// <summary>
         /// What reading a specification lets one assume (a non-nullable field of a built object isn't null), where
@@ -341,7 +358,7 @@ namespace CsVerify.Verifier.Boogie
         {
             foreach (var f in _facts)
             {
-                Assume(f);
+                Assume(f, Why.Stored);
             }
             _facts.Clear();
         }
@@ -429,7 +446,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 foreach (var f in r.Facts)
                 {
-                    Assume(f);
+                    Assume(f, Why.Stored);
                 }
                 WellDefined(r.Wf, r.Source.At, before);
                 before.Add(r.Math);
@@ -507,6 +524,7 @@ namespace CsVerify.Verifier.Boogie
                 var math = OldAtEntry(Spec(e.Expr, out var wf));
                 return new Clause(e, math, wf.Select(OldAtEntry).ToList(), Take().Select(OldAtEntry).ToList());
             }).ToList();
+            _m.Domain = Domain(_p);
             _m.Requires = requires.Select(r => new MSpec
             {
                 Expr = r.Math,
@@ -620,7 +638,7 @@ namespace CsVerify.Verifier.Boogie
                 Emit(MAssign.Of("psnap$entry", new MVar("psnap")));
                 foreach (var r in contract.Requires.Where(r => r.Math.Mentions(Snaps)))
                 {
-                    Assume(r.Math);
+                    Assume(r.Math, Why.Contract);
                 }
             }
             if (_m.ReadsFrame != null)
@@ -637,21 +655,28 @@ namespace CsVerify.Verifier.Boogie
                 {
                     foreach (var f in _unfoldedFacts)
                     {
-                        Assume(f);
+                        Assume(f, Why.Stored);
                     }
                     foreach (var c in unfolded.Conjuncts())
                     {
-                        Assume(c);
+                        Assume(c, Why.Contract);
                     }
                 }
                 _unfoldedFacts.Clear();
             }
-            // (immutable objects received hold their invariants: not this, in its constructor or its invariant)
-            foreach (var param in _p.Method.Parameters.Where(x => x.RefKind != RefKind.Out))
+            // (the data values received are valid)
+            foreach (var valid in _p.ValidParameters)
+            {
+                Assume(Spec(valid, out _), Why.Contract);
+            }
+            // (immutable objects received hold their invariants: not this in its constructor, nor any in what an invariant
+            // is made of, which would be proved from itself)
+            bool under = UnderInvariant?.Invoke(_p.Method) == true;
+            foreach (var param in _p.Method.Parameters.Where(x => x.RefKind != RefKind.Out && !under))
             {
                 ObjectInvariant(new MVar(Local(param)), param.Type);
             }
-            if (_p.HasThis && !_p.IsCtor && !DefinesInvariant(_p.Method))
+            if (_p.HasThis && !_p.IsCtor && !under)
             {
                 ObjectInvariant(new MVar("this"), _p.Method.ContainingType);
             }
@@ -697,12 +722,12 @@ namespace CsVerify.Verifier.Boogie
                     {
                         foreach (var f in inv.Facts)
                         {
-                            into.AddStmt(MAssume.Of(f));
+                            into.AddStmt(MAssume.Of(f, Why.Stored));
                         }
                     }
                     foreach (var f in inv.Facts)
                     {
-                        Assume(f);
+                        Assume(f, Why.Stored);
                     }
                     WellDefined(inv.Wf, inv.Source.At, null);
                     Assert(inv.Math, At("CSV1005", inv.Source.At, $"loop invariant '{inv.Source.At}'"));

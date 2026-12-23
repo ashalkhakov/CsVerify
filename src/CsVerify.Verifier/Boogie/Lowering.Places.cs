@@ -317,7 +317,7 @@ namespace CsVerify.Verifier.Boogie
                     // twice, nothing to go on with)
                     if (lent[j].Place.Type is var type && (IsView(type) || IsMemView(type) || IsPackage(type)))
                     {
-                        Emit(KAssume.Of(KLit.False));
+                        Emit(KAssume.Of(KLit.False, Why.Path));
                     }
                     else
                     {

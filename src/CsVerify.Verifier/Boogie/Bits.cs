@@ -239,15 +239,15 @@ namespace CsVerify.Verifier.Boogie
             string op = kind == BinaryOperatorKind.And ? "and" : kind == BinaryOperatorKind.Or ? "or" : "xor";
             var app = new KVar(Declare("t$" + _temps++, _model.Compilation.GetSpecialType(SpecialType.System_Int64)));
             Emit(KAssign.Of(app.Name, new KOp($"$bit.{op}{width}", x, y)));
-            Emit(KAssume.Of(InRange(app, type)));
+            Emit(KAssume.Of(InRange(app, type), Why.Typed));
             int xz = LowZeros(x), yz = LowZeros(y);
             if (xz == 0 && yz == 0)
             {
                 // nothing suggests how they fit together: bit by bit
-                Emit(KAssume.Of(BitFacts(op, x, y, app, width)));
+                Emit(KAssume.Of(BitFacts(op, x, y, app, width), Why.Made));
                 return app;
             }
-            Emit(KAssume.Of(RangeFacts(op, x, y, app)));
+            Emit(KAssume.Of(RangeFacts(op, x, y, app), Why.Made));
             KExpr disjoint = kind == BinaryOperatorKind.And ? Number(0) : Plus(x, y);
             KExpr value = app;
             if (yz > 0)

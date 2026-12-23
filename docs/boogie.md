@@ -456,7 +456,10 @@ named. A pass that asks whether a name is a field's or the cells', or what a mod
   not be written again (CSV1015), as the invariant is relied on already. An object of a derived class isn't built
   while its base's constructor runs, where its own constructor is yet to set a non-nullable field (one with no
   initializer, which would run first) or to establish an invariant: `this` may not leave the base's constructor
-  then (CSV1015, naming the derived class). An object
+  then (CSV1015, naming the derived class). Nor may it leave a constructor where an invariant reads an init-only
+  property, which the object's initializer may set after (CSV1015, naming the property). A function a specification in the
+  constructor applies to `this` (`Spec.Ensures(Get() == x)`) is of it where it is built, and well-defined only there
+  (CSV1012). An object
   initializer's assignments are field stores on the new object (the control-flow graph spells them out).
 - A constructor nobody wrote is checked too, though no declaration of its own says so. Where an initializer may fail
   (a call, an index, a division, a dereference: `Engine.MayFail`) or the base's constructor has something to prove, the
@@ -1134,7 +1137,9 @@ have `[Invariant]`s, as a data type does. They are proved where an object has be
 a constructor ("when the constructor of C returns"); at `new C()` of a constructor nobody wrote, which has no
 procedure; and, where an initializer sets init-only members after the constructor (an object initializer, a `with`),
 once it has run, at the next read of the object (`KConstructed`, "of the object '...' builds"). A class with a
-`required` member is built only by its initializers, so its constructor proves nothing. They are assumed of every object of the
+`required` member is built only by its initializers, so its constructor proves nothing. What is proved, and assumed, of
+an object of a class is `KernelTypes.ObjectInvariants`: the class's own invariants and its bases', and, of a mutable class,
+those of its nearest immutable base. They are assumed of every object of the
 class that comes in: a parameter, `this` (except in an invariant, or what one calls), a field read, a call's result,
 a new object. `object` is a reference type of the subset.
 
@@ -1764,6 +1769,10 @@ and a record's `==` (where its fields compare as values: integers, booleans, enu
   read no arrays, so its axiom names no memory. An invariant that reads mutable state is reported from its
   declaration by `StaticChecks` (CSV1015). A value's validity then says nothing of it,
   which is sound, and a construction still checks it.
+  A case applied to valid parts, whose invariants hold, is valid (an axiom of each case, triggered on `$valid.`*T* of the
+  case), which is how a record a specification makes is one of its type's values, where it is (`Q(new R(1))`).
+- A function's axioms hold of arguments of its parameters' types (`Checks.Domain`: not null, in range, `$valid`), which is
+  what its body assumes of them (`KProcedure.ValidParameters`). What an invariant is made of assumes no validity.
 - A record as an `object` is an object of its own: a reference not null, which no other is known to be, even when
   their values are equal (records have no identity CsVerify models).
 - A closed base's constructor that does nothing (`private Avl() { }`) is a procedure of no statements.

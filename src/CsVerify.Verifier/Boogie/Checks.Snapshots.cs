@@ -50,7 +50,7 @@ namespace CsVerify.Verifier.Boogie
             foreach (var (gg, f) in body.Facts.Where(x => IsPlain(x.f) && IsPlain(x.g)))
             {
                 _p.UsesState = true;
-                Assume(Implication(InSnapshot(gg, snap), InSnapshot(f, snap)));
+                Assume(Implication(InSnapshot(gg, snap), InSnapshot(f, snap)), Why.Proved);
             }
         }
 
@@ -82,7 +82,7 @@ namespace CsVerify.Verifier.Boogie
                 // (its parameters not of the instance: for every value of them)
                 var args = map.Select((j, k) => j >= 0 ? instArgs[j] : new MVar($"q$x{k}")).ToArray();
                 var given = f.Parameters.Select((x, k) => (x, k)).ToDictionary(x => Local(x.x), x => args[x.k]);
-                var pre = ConjAll(sig.Requires.Select(r => SpecGiven(r.Expr, given)));
+                var pre = ConjAll(Domain(sig).Select(d => d.Substitute(given)).Concat(sig.Requires.Select(r => SpecGiven(r.Expr, given))));
                 var app = new MFnApp
                 {
                     Callee = f,
@@ -98,7 +98,7 @@ namespace CsVerify.Verifier.Boogie
                         fact = MQuant.ForAll($"q$x{k}", TypeOf(f.Parameters[k].Type), fact);
                     }
                 }
-                Assume(fact);
+                Assume(fact, Why.Contract);
             }
         }
 

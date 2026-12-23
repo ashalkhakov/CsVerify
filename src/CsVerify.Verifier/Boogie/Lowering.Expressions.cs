@@ -522,11 +522,11 @@ namespace CsVerify.Verifier.Boogie
                 {
                     if (IsNullable(spr.Type) && NotNullable(spr.Type))
                     {
-                        Emit(KAssume.Of(NotNull(spv)));
+                        Emit(KAssume.Of(NotNull(spv), Why.Stored));
                     }
                     if (IsIntegral(spr.Type))
                     {
-                        Emit(KAssume.Of(InRange(spv, spr.Type)));
+                        Emit(KAssume.Of(InRange(spv, spr.Type), Why.Typed));
                     }
                     return spv;
                 }
@@ -560,7 +560,7 @@ namespace CsVerify.Verifier.Boogie
                     Emit(KHavoc.Of(v));
                     if (IsNullable(acur.Element) && NotNullable(acur.Element))
                     {
-                        Emit(KAssume.Of(NotNull(new KVar(v))));
+                        Emit(KAssume.Of(NotNull(new KVar(v)), Why.Nullable));
                     }
                     return new KVar(v);
                 }
@@ -598,7 +598,7 @@ namespace CsVerify.Verifier.Boogie
                     // nullable analysis has them where they're read, as a field's value is of its type)
                     if (IsNullable(kp.Type) && kp.Syntax.SyntaxTree == _model.SyntaxTree && TypeAt(kp.Syntax).Nullability.FlowState == NullableFlowState.NotNull)
                     {
-                        Emit(KAssume.Of(NotNull(member)));
+                        Emit(KAssume.Of(NotNull(member), Why.Nullable));
                     }
                     return member;
                 }
@@ -642,16 +642,16 @@ namespace CsVerify.Verifier.Boogie
                 {
                     if (IsNullable(srr.Type) && NotNullable(srr.Type))
                     {
-                        Emit(KAssume.Of(NotNull(srv)));
+                        Emit(KAssume.Of(NotNull(srv), Why.Stored));
                     }
                     if (IsIntegral(srr.Type))
                     {
-                        Emit(KAssume.Of(InRange(srv, srr.Type)));
+                        Emit(KAssume.Of(InRange(srv, srr.Type), Why.Typed));
                     }
                     // (an array only its initializer makes: of the length that says)
                     if (InitializedLength(srr) is int length)
                     {
-                        Emit(KAssume.Of(AndAlso(NotNull(srv), Eq(Length(srv), KLit.Of(length)))));
+                        Emit(KAssume.Of(AndAlso(NotNull(srv), Eq(Length(srv), KLit.Of(length))), Why.Made));
                     }
                     return srv;
                 }
@@ -695,7 +695,7 @@ namespace CsVerify.Verifier.Boogie
                 var r = new KVar("$root");
                 Emit(KAssume.Of(
                 OrElse(IsNull(new KVar(t)),
-AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new KVar(t))))));
+AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new KVar(t)))), Why.Linear));
                 return new KVar(t);
             }
             return Read(Unbox(new KField
@@ -752,7 +752,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             var t = Unknown(null, made.Type, notNull: false);
             if (IsRefParameter(made.Type))
             {
-                Emit(KAssume.Of(NotNull(t)));
+                Emit(KAssume.Of(NotNull(t), Why.Library));
             }
             return t;
         }
@@ -807,7 +807,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                         }
                     }
                     var size = Unknown(_model.Compilation.GetSpecialType(SpecialType.System_Int32));
-                    Emit(KAssume.Of(Le(KLit.Of(made.Elements.Length - spreads.Count), size)));
+                    Emit(KAssume.Of(Le(KLit.Of(made.Elements.Length - spreads.Count), size), Why.Made));
                     var map = Elements(type);
                     Emit(KNew.Of(t, type, size));
                     Emit(KRow.Of(map, new KVar(t), new KVar(LinqMap("[int]" + ElementValue(map)))));
@@ -898,8 +898,8 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             if (fv.Size0 != null)
             {
                 var (i, n0) = (new KVar(fv.Index), new KVar(fv.Size0));
-                Emit(KAssume.Of(Implies(new KVar(more), Lt(i, n0))));
-                Emit(KAssume.Of(Implies(AndAlso(Not(new KVar(more)), Eq(LengthOf(fv), n0)), Eq(i, n0))));
+                Emit(KAssume.Of(Implies(new KVar(more), Lt(i, n0)), Why.Library));
+                Emit(KAssume.Of(Implies(AndAlso(Not(new KVar(more)), Eq(LengthOf(fv), n0)), Eq(i, n0)), Why.Library));
             }
             return new KVar(more);
         }
@@ -912,13 +912,16 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                 // (a throw expression's value, as the control flow graph has it after the branch that throws: never reached)
                 case IConversionOperation { Operand.Kind: OperationKind.None, Syntax: Microsoft.CodeAnalysis.CSharp.Syntax.ThrowExpressionSyntax } th:
                 {
-                    Emit(KAssume.Of(KLit.False));
+                    Emit(KAssume.Of(KLit.False, Why.Path));
                     return Unknown(null, th.Type, false);
                 }
                 // (one of an EF entry's values by its column's name, cast to its type)
                 case IConversionOperation when KernelTypes.Ef != null && NamedValueRead(e, null, spec: false) is KExpr named:
                     return named;
                 // (a conversion the program declares: a call of its method)
+                // (a value as a ghost one: ghost code, mathematics in code too)
+                case IConversionOperation { OperatorMethod: { } toGhost } gc when IsGhost(toGhost.ContainingType):
+                    return Spec(gc.Operand, null);
                 case IConversionOperation uc when UserConversion(uc.OperatorMethod):
                     if (uc.OperatorMethod.Parameters[0].Type.IsValueType && !SymbolEqualityComparer.Default.Equals(uc.OperatorMethod.Parameters[0].Type, uc.Operand.Type))
                     {
@@ -937,7 +940,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                     _p.AddFunction($"axiom (forall d: Ref :: {{ {of}(d) }} {of}(d) != null && !$arr({of}(d)) && !$coll({of}(d)));", "$arr", "$coll");
                     var view = Declare("t$" + _temps++, vc.Type);
                     Emit(KHavoc.Of(view));
-                    Emit(KAssume.Of(Eq(new KVar(view), new KOp(of, d))));
+                    Emit(KAssume.Of(Eq(new KVar(view), new KOp(of, d)), Why.Made));
                     return new KVar(view);
                 }
                 // (a transaction as an object, compared with null: itself)
@@ -1006,7 +1009,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                     var box = Unknown(tb.Type);
                     if (((ITypeParameterSymbol)tb.Operand.Type).HasNotNullConstraint && tb.Operand.Type.NullableAnnotation != NullableAnnotation.Annotated)
                     {
-                        Emit(KAssume.Of(NotNull(box)));
+                        Emit(KAssume.Of(NotNull(box), Why.Typed));
                     }
                     return box;
                 }
@@ -1171,7 +1174,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                     var parts = Operands(np.Arguments.OrderBy(a => a.Parameter.Ordinal).Select(a => a.Value).ToArray());
                     var pair = Declare("t$" + _temps++, np.Type);
                     Emit(KHavoc.Of(pair));
-                    Emit(KAssume.Of(AndAlso(NotNull(new KVar(pair)), AndAlso(Eq(Pair(new KVar(pair), np.Type, "Key"), parts[0]), Eq(Pair(new KVar(pair), np.Type, "Value"), parts[1])))));
+                    Emit(KAssume.Of(AndAlso(NotNull(new KVar(pair)), AndAlso(Eq(Pair(new KVar(pair), np.Type, "Key"), parts[0]), Eq(Pair(new KVar(pair), np.Type, "Value"), parts[1]))), Why.Made));
                     return new KVar(pair);
                 }
                 // (a struct's constructor: the value it gives)
@@ -1401,7 +1404,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             {
                 var q = Declare("t$" + _temps++, e.Type);
                 Emit(KHavoc.Of(q));
-                Emit(KAssume.Of(NotNull(new KVar(q))));
+                Emit(KAssume.Of(NotNull(new KVar(q)), Why.Library));
                 return new KVar(q);
             }
             // (a library's own operator of a value, which the kernel has no model of: -TimeSpan)
@@ -1437,7 +1440,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             Emit(KHavoc.Of(r));
             if (IsNullable(op.ReturnType) && NotNullable(op.ReturnType))
             {
-                Emit(KAssume.Of(NotNull(new KVar(r))));
+                Emit(KAssume.Of(NotNull(new KVar(r)), Why.Contract));
             }
             return new KVar(r);
         }
@@ -1453,7 +1456,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             Emit(KHavoc.Of(lt));
             if (NotNullable(lockRead.Field.Type))
             {
-                Emit(KAssume.Of(NotNull(new KVar(lt))));
+                Emit(KAssume.Of(NotNull(new KVar(lt)), Why.Stored));
             }
             return new KVar(lt);
         }
@@ -1473,7 +1476,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             Emit(KCheck.Of(NotNull(cv), "CSV1013", ctx.Syntax, $"'{ctx.Syntax}' might be null in '{e.Syntax}'"));
             var table = Declare("t$" + _temps++, e.Type);
             Emit(KHavoc.Of(table));
-            Emit(KAssume.Of(NotNull(new KVar(table))));
+            Emit(KAssume.Of(NotNull(new KVar(table)), Why.Library));
             return new KVar(table);
         }
 
@@ -1508,7 +1511,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             }
             var t = Declare("t$" + _temps++, cg.Type);
             Emit(KHavoc.Of(t));
-            Emit(KAssume.Of(NotNull(new KVar(t))));
+            Emit(KAssume.Of(NotNull(new KVar(t)), Why.Made));
             return new KVar(t);
         }
 
@@ -1516,24 +1519,29 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
         {
             var value = Declare("t$" + _temps++, bx.Operand.Type);
             Emit(KAssign.Of(value, Expr(bx.Operand)));
+            // (a box is of a value of its type: ghost code's may not be one)
+            if (IsGhostCode(_m))
+            {
+                Emit(new KInRange { Value = new KVar(value), Type = bx.Operand.Type, At = bx.Syntax });
+            }
             var boxed = Declare("t$" + _temps++, bx.Type);
             Emit(KHavoc.Of(boxed));
             // (a nullable value's box: null where it has no value, else the box of its value)
             if (IsNullableValue(bx.Operand.Type))
             {
                 var some = NotNull(new KVar(value));
-                Emit(KAssume.Of(Eq(NotNull(new KVar(boxed)), some)));
+                Emit(KAssume.Of(Eq(NotNull(new KVar(boxed)), some), Why.Made));
                 if (Unboxed(new KVar(boxed), Underlying(bx.Operand.Type)) is var (isValueBox, valueHeld))
                 {
-                    Emit(KAssume.Of(Implies(some, AndAlso(isValueBox, Eq(valueHeld, NullableValue(new KVar(value), bx.Operand.Type))))));
+                    Emit(KAssume.Of(Implies(some, AndAlso(isValueBox, Eq(valueHeld, NullableValue(new KVar(value), bx.Operand.Type)))), Why.Made));
                 }
                 return new KVar(boxed);
             }
-            Emit(KAssume.Of(NotNull(new KVar(boxed))));
+            Emit(KAssume.Of(NotNull(new KVar(boxed)), Why.Made));
             // (a box of its type, holding the value: what a pattern that unboxes it reads, Unboxed)
             if (Unboxed(new KVar(boxed), bx.Operand.Type) is var (isBox, held))
             {
-                Emit(KAssume.Of(AndAlso(isBox, Eq(held, new KVar(value)))));
+                Emit(KAssume.Of(AndAlso(isBox, Eq(held, new KVar(value))), Why.Made));
             }
             return new KVar(boxed);
         }
@@ -1582,7 +1590,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             }
             var str = Declare("t$" + _temps++, istr.Type);
             Emit(KHavoc.Of(str));
-            Emit(KAssume.Of(NotNull(new KVar(str))));
+            Emit(KAssume.Of(NotNull(new KVar(str)), Why.Library));
             return new KVar(str);
         }
 
@@ -1606,7 +1614,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
         /// literal, though no number in the text, and a running value over that many elements unfolds without fuel
         /// (Lowering.Linq's Recurs).
         /// </summary>
-        private void WrittenOut(int elements) => Emit(KAssume.Of(Eq(Literal(Number(elements)), Number(elements))));
+        private void WrittenOut(int elements) => Emit(KAssume.Of(Eq(Literal(Number(elements)), Number(elements)), Why.Made));
 
         /// <summary>A term marked a literal, Dafny's LitInt: the term itself, for the triggers that ask for one.</summary>
         private static KExpr Literal(KExpr term) => new KOp("$lit", term);
@@ -1641,7 +1649,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             Emit(KNew.Of(t, mc.Type, Product(sizes)));
             for (int d = 0; d < sizes.Length; d++)
             {
-                Emit(KAssume.Of(Eq(new KOp("$dim", new KVar(t), KLit.Of(d)), sizes[d])));
+                Emit(KAssume.Of(Eq(new KOp("$dim", new KVar(t), KLit.Of(d)), sizes[d]), Why.Made));
             }
             if (mc.Initializer != null)
             {
@@ -1709,7 +1717,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             MadeString(other);
             var text = Declare("t$" + _temps++, so.Type);
             Emit(KHavoc.Of(text));
-            Emit(KAssume.Of(NotNull(new KVar(text))));
+            Emit(KAssume.Of(NotNull(new KVar(text)), Why.Library));
             return stringLeft ? StringBinary(BinaryOperatorKind.Add, str, new KVar(text)) : StringBinary(BinaryOperatorKind.Add, new KVar(text), str);
         }
 
@@ -1768,7 +1776,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
         {
             var t = Declare("t$" + _temps++, ci.Type);
             Emit(KAssign.Of(t, Expr(ci.Operand)));
-            Emit(KAssume.Of(OrElse(IsNull(new KVar(t)), new KOp(IsArray(ci.Operand.Type) ? "$arr" : "$coll", new KVar(t)))));
+            Emit(KAssume.Of(OrElse(IsNull(new KVar(t)), new KOp(IsArray(ci.Operand.Type) ? "$arr" : "$coll", new KVar(t))), Why.Typed));
             return new KVar(t);
         }
 
@@ -1778,11 +1786,11 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             Emit(KAssign.Of(value, Expr(dobj.Operand)));
             var t = Declare("t$" + _temps++, dobj.Type);
             Emit(KHavoc.Of(t));
-            Emit(KAssume.Of(Eq(IsNull(new KVar(t)), IsNull(new KVar(value)))));
+            Emit(KAssume.Of(Eq(IsNull(new KVar(t)), IsNull(new KVar(value))), Why.Made));
             // (it holds the value: what a cast back gives)
             if (Unboxed(new KVar(t), dobj.Operand.Type) is var (isOne, held))
             {
-                Emit(KAssume.Of(Implies(NotNull(new KVar(t)), AndAlso(isOne, Eq(held, new KVar(value))))));
+                Emit(KAssume.Of(Implies(NotNull(new KVar(t)), AndAlso(isOne, Eq(held, new KVar(value)))), Why.Made));
             }
             return new KVar(t);
         }
@@ -1909,7 +1917,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             if (IsModeledClass(oc.Type))
             {
                 _p.AddClassType(oc.Type.OriginalDefinition);
-                Emit(KAssume.Of(Eq(new KOp("dtype", new KVar(t)), new KLit(TypeConst(oc.Type)))));
+                Emit(KAssume.Of(Eq(new KOp("dtype", new KVar(t)), new KLit(TypeConst(oc.Type))), Why.Made));
             }
             // (a context made: it tracks nothing, and has nothing open)
             if (IsContext(oc.Type))
@@ -1956,7 +1964,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                 (model.Name, same ? Sel(model.Name, new KVar(from)) : (KExpr)new KVar(LinqMap(model.Row)))).ToArray()));
             if (ModelsOf(type).Any(model => model.Name == SizeMap))
             {
-                Emit(KAssume.Of(Ge(Sel(SizeMap, new KVar(t)), KLit.Zero)));
+                Emit(KAssume.Of(Ge(Sel(SizeMap, new KVar(t)), KLit.Zero), Why.Library));
             }
             return new KVar(t);
         }
@@ -2036,7 +2044,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             if (IsModeledClass(type))
             {
                 _p.AddClassType(type.OriginalDefinition);
-                Emit(KAssume.Of(Eq(new KOp("dtype", new KVar(t)), new KLit(TypeConst(type)))));
+                Emit(KAssume.Of(Eq(new KOp("dtype", new KVar(t)), new KLit(TypeConst(type))), Why.Made));
             }
             return new KVar(t);
         }
@@ -2100,11 +2108,11 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             var vs = ns.Arguments.OrderBy(x => x.Parameter.Ordinal).Select(x => Operand(x.Value, LowerMode.Code)).ToList();
             var t = Declare("t$" + _temps++, ns.Type);
             Emit(KHavoc.Of(t));
-            Emit(KAssume.Of(NotNull(new KVar(t))));
+            Emit(KAssume.Of(NotNull(new KVar(t)), Why.Library));
             if (ns.Arguments.Length == 2 && IsIntegral(ns.Arguments[1].Value.Type) && ns.Arguments[0].Value.Type?.SpecialType == SpecialType.System_Char)
             {
                 Emit(KCheck.Of(Ge(vs[1], KLit.Zero), "CSV1001", ns.Syntax, $"'{ns.Syntax}' might throw: its count might be negative"));
-                Emit(KAssume.Of(Eq(new KOp("slen", new KVar(t)), vs[1])));
+                Emit(KAssume.Of(Eq(new KOp("slen", new KVar(t)), vs[1]), Why.Library));
             }
             return new KVar(t);
         }
@@ -2115,7 +2123,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             var t = "t$" + _temps++;
             _p.AddLocal(KLocal.Of(t, "Ref"));
             Emit(KHavoc.Of(t));
-            Emit(KAssume.Of(NotNull(new KVar(t))));
+            Emit(KAssume.Of(NotNull(new KVar(t)), Why.Made));
             return new KVar(t);
         }
 
@@ -2156,7 +2164,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             // (a group's Key: what the key selector gave its elements, of TKey's nullability, which its return is checked against)
             if (IsNullable(lp.Type) && (NotNullable(prop.OriginalDefinition.Type) || prop.Name == "Key" && IsLinqGroup(prop.ContainingType) && NotNullable(lp.Type)))
             {
-                Emit(KAssume.Of(NotNull(new KVar(lv))));
+                Emit(KAssume.Of(NotNull(new KVar(lv)), Why.Library));
             }
             return new KVar(lv);
         }
@@ -2173,6 +2181,13 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             {
                 Emit(KCheck.Of(KLit.False, "CSV1015", ti.Syntax, notAssumedAfter: true,
                     message: $"'this' escapes the constructor of {type.Name} before the constructor of {derived.Name}, which derives from it, has built the object"));
+            }
+            // (and one whose initializer may yet set what its invariants read)
+            else if (ObjectInvariants(type).SelectMany(i => FieldReads?.Invoke(i.OriginalDefinition) ?? Enumerable.Empty<ISymbol>())
+                         .FirstOrDefault(f => f is IPropertySymbol { SetMethod.IsInitOnly: true }) is ISymbol later)
+            {
+                Emit(KCheck.Of(KLit.False, "CSV1015", ti.Syntax, notAssumedAfter: true,
+                    message: $"'this' escapes the constructor of {type.Name}, whose invariant reads '{later.Name}', which the object's initializer may set after"));
             }
             // (where there is something to have built, or the constructor keeps its object to itself till then, OwnTillHanded)
             else if (HasObjectInvariant(type) || InstanceFields(type).Any(f => IsNullable(FieldType(f)) && NotNullable(FieldType(f))) || _p.OwnTillHanded)

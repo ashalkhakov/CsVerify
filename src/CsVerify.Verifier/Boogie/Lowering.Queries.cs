@@ -1318,7 +1318,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 var some = Declare("t$" + _temps++, made.Type);
                 Emit(KHavoc.Of(some));
-                Emit(KAssume.Of(NotNull(new KVar(some))));
+                Emit(KAssume.Of(NotNull(new KVar(some)), Why.Library));
                 return new KVar(some);
             }
             var one = NewOfEach(at);
@@ -1897,7 +1897,7 @@ namespace CsVerify.Verifier.Boogie
                 SideBegins();
                 var any = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Int32));
                 Emit(KHavoc.Of(any));
-                Emit(KAssume.Of(Between(KLit.Zero, new KVar(any), length)));
+                Emit(KAssume.Of(Between(KLit.Zero, new KVar(any), length), Why.Made));
                 int outer = _checking;
                 _checking = 1;
                 _inBinder++;

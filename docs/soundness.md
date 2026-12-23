@@ -8,7 +8,7 @@ argument, or the test, that stands in for a proof.
 ## The claim
 
 **Theorem (informal).** Let a method M be reported verified, with no errors. Then every run of M that starts in a
-state satisfying M's preconditions, under the assumptions A1–A10 below, has these properties:
+state satisfying M's preconditions, under the assumptions A1–A12 below, has these properties:
 
 1. **Safety.** No obligation the verifier checks is violated: no `Spec.Assert` fails; no array or span index is out
    of range; no divisor is zero; no null is dereferenced or passed where a non-null is required; no run-time integer
@@ -71,7 +71,7 @@ is assumed, never in what is reported.
   checked where it is made (CSV1037: a query whose lambda writes, an iterator that writes and an object whose
   enumerator writes are enumerated where they are made, or reported). For one handed in by code that isn't verified
   (a caller in another assembly, a library's result) it is assumed.
-- **A11. The cache.** With `--cache` (the MSBuild target's default), a method proved before is proved while its key is
+- **A12. The cache.** With `--cache` (the MSBuild target's default), a method proved before is proved while its key is
   unchanged: a hash of its procedure and of what its proof reaches in the Boogie program, the options and the builds
   ([Faster runs](running.md#faster-runs)). An axiom that names nothing the proof reaches is not in the key; it can't
   take part in the proof unless the axioms contradict each other, which no translation should give.
@@ -92,10 +92,12 @@ holds, which CsVerify must (and does) meet.
 | Inferred loop facts | Houdini (Flanagan & Leino 2001): the greatest fixpoint of candidates that hold on entry and are re-established is an inductive invariant | A run assumes only candidates it also proves at every back edge, else it is re-run without them |
 | Termination (`Spec.Decreases`) | Well-founded ranking functions (Floyd 1967), lexicographic order | Each component non-negative where it decreases, and mutual recursion checked across the strongly connected component |
 | Modular calls | Hoare's procedure rule; contracts as in ESC/Java, Spec# (Barnett, Leino & Schulte 2004), Dafny (Leino 2010) | The callee's precondition is proved, what it may change is havocked, its postcondition assumed |
-| Virtual calls | Behavioural subtyping (Liskov & Wing 1994) by specification inheritance (Dhara & Leavens 1996) | Every override is checked to require no more, promise no less, and stay within its base's frame |
+| Virtual calls | Behavioural subtyping (Liskov & Wing 1994) by specification inheritance (Dhara & Leavens 1996) | Every implementation of a member is checked to require no more, promise no less, and stay within its base's frame |
 | Heap: one map per field; arrays as select/store | Burstall's component model, as in Bornat 2000; McCarthy's theory of arrays | Fields of different names never alias; a write updates one map |
 | `Spec.Modifies` / `Spec.Reads`, `Spec.Fresh` | Dynamic frames (Kassios 2006), as in Dafny | Writes are checked against the frame on entry; a function's value is kept only across changes disjoint from its reads |
 | `[Pure]` and `[GhostFunction]` definitions | Definitional extension: a function defined by a terminating recursion adds no theorems about old symbols (Shoenfield 1967). Unfolding one level per use is fuel (Amin, Leino & Rompf 2014), which loses completeness only; unfolding without fuel where the arguments are literals is the same paper's literal axiom, an instance of the definition | Every definition is proved total (CSV1011) and side-effect free (CSV0013), and is unfolded only within its precondition (CSV1012) |
+| Where a function's axioms hold | Partial functions as total ones underspecified outside their domain, as Dafny's function axioms, guarded by `$Is` of each argument and by `requires` (Leino 2010) | A body is verified assuming its arguments are of its parameters' types: not null where the type says so, in the type's range, valid data values. The same terms (`Checks.Domain`) guard its definition, its literal axiom, its postconditions and each unfolding, since a specification's term needn't be so (`n + 1` past the range, `s!`, `new R(-1)`). A `[GhostFunction]`'s integers are mathematical, its parameters too (`Mathematical`), so neither its body nor its axioms say they are in range. A lemma's parameters are in range, and so are those of a `[Pure]` method ghost code calls: each call proves it (CSV1010) |
+| Invariants of data records and immutable classes | A property established by every way to build a value, of fields nothing changes after, holds of every value (Liskov & Guttag's data type induction); inherited invariants by behavioural subtyping (Liskov & Wing 1994) | Proved wherever an object is finished: at the end of its initializer, of a constructor (a primary one too), and before `this` escapes one; of the class's own invariants and its bases' alike (`ObjectInvariants` is what is proved and what is assumed). An object still in its constructor is no value of its class: a function applied to it is of it only where its invariant and non-null fields hold already. What an invariant is made of assumes no invariant |
 | Data records | The theory of algebraic data types (Barrett, Shikanian & Tinelli 2007): constructors injective, tags disjoint, size well-founded | The hierarchy is closed within the compilation (see N4) |
 | Permissions: `Spec.Acc`, single fields, array cells, predicates fold/unfold | Implicit dynamic frames (Smans, Jacobs & Piessens 2009) with fractional permissions (Boyland 2003), encoded as in Viper's Carbon (Müller, Schwerhoff & Summers 2016); abstract predicates (Parkinson & Bierman 2005) | Permission masks add up to at most one; predicate bodies self-frame (checked where declared); permissions are taken left to right |
 | Read shares | Counting permissions (Bornat, Calcagno, O'Hearn & Parkinson 2005) | Every share is the same ε; a view is whole only with all shares back |
@@ -116,6 +118,30 @@ holds, which CsVerify must (and does) meet.
 
 Each row is sound only in its condition, and checking the conditions is where the verifier's work is. The table is
 thus also a review checklist: a change to a mechanism must keep its condition.
+
+## What each assumption rests on
+
+A verification condition assumes many things that no annotation of the program says: a new object is a fresh one, a
+branch's condition holds in the branch, an object's invariant holds. Each is sound only because something else proves it,
+or because it is one of A1 to A12. The verifier makes no assumption without saying which (`Why`, a required argument of
+every one it makes), so that a new one is written with its proof in mind. Most of the false proofs found so far were
+assumptions whose proof was missing in some case: an invariant assumed of a derived class's object that only the base's
+constructor proved.
+
+| `Why` | It holds because |
+|---|---|
+| `Made` | It defines a value the translation has just made or havocked, and some value is as it says |
+| `Path` | It is the condition of the path taken: a branch's, or a check that throws where it fails |
+| `Proved` | An obligation proved it on every way there |
+| `Invariant` | It was proved where the object was built, or its permission given up (CSV1015) |
+| `Contract` | A callee's postcondition, proved of its body and every override's; or the method's precondition, proved by each caller |
+| `Stored` | Memory holds it of every value of its place: allocated, of the declared type, not null where that says so, as each store was checked to (CSV1014) |
+| `Typed` | The runtime keeps to C#'s types: a value's range, an object's dynamic type (A3) |
+| `Nullable` | C#'s nullable analysis says it of an element (A10) |
+| `Library` | The library's member does so (A5) |
+| `Linear` | Permissions to one object add up to at most one, as views are linear (A8) |
+| `Trusted` | The program says so: `Spec.Assume`, `[Trusted]` (A6) |
+| `Unchanged` | Nothing wrote it since, by the one definition of what code writes (N1) |
 
 ## Where "nothing new" does not hold
 
@@ -203,7 +229,9 @@ were provable. The defences we have:
 
   **Combinations are tested by grids** (RuntimeGridTests): every form of a write, of every kind of place, in every kind of
   code that may run it (a lambda a constructor calls, a getter, an operator, methods that call each other); and every way
-  to compare two values, of every kind of type. A program is run, and the verifier is asked to prove that what it observed
+  to compare two values, of every kind of type; every way to build an object with an invariant (of its class or a base, in
+  an initializer, a constructor, a primary constructor, `with`), met with every place that relies on it; and functions
+  applied, in specifications, to terms that are no value of their parameters' types. A program is run, and the verifier is asked to prove that what it observed
   is not so. The random programs have only the features their generator was taught, and missed these. `FalseProofs.txt`
   keeps the programs behind the false proofs found this way: 16 of the first 67 were proved wrongly before `Writes`. CI runs a
   sample; `CSVERIFY_GRID=shard/of` runs a part whole.

@@ -1449,7 +1449,7 @@ namespace CsVerify.Verifier.Boogie
                 }
             }
             var dv = new MVar("d");
-            var validity = new List<(string name, MExpr invariant, List<(string isCase, MExpr part)> parts)>();
+            var validity = new List<(string name, INamedTypeSymbol[] of, MExpr invariant, List<(string isCase, MExpr part)> parts)>();
             foreach (var t in valid.OrderBy(x => x.ToDisplayString(), StringComparer.Ordinal))
             {
                 var invs = Verifier.DataTypes.Invariants(t).Select(inv => Checks.MathOf(Lowering.InvariantBody(inv.OriginalDefinition, IsFunction, Literal, ContractOf), this, inv.OriginalDefinition).Substitute("this", dv)).ToList();
@@ -1465,7 +1465,7 @@ namespace CsVerify.Verifier.Boogie
                         parts.Add((CaseTest(c), OrElse(IsNull(new MOp(FieldFunction(f), dv)), new MOp(ValidName(f.Type), new MOp(FieldFunction(f), dv)))));
                     }
                 }
-                validity.Add((ValidName(t), invs.Count == 0 ? MLit.True : AndAll(invs), parts));
+                validity.Add((ValidName(t), Data.KnownCases(t).ToArray(), invs.Count == 0 ? MLit.True : AndAll(invs), parts));
             }
             _printer.Valid(validity);
         }

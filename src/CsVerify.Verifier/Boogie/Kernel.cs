@@ -875,6 +875,14 @@ namespace CsVerify.Verifier.Boogie
         };
     }
 
+    /// <summary>A value, and each of its parts, must be within its type's range: ghost code's, mathematical, where something is to hold a value of the type (a box).</summary>
+    internal sealed class KInRange : KStmt
+    {
+        public KExpr Value;
+        public ITypeSymbol Type;
+        public SyntaxNode At;
+    }
+
     /// <summary>
     /// this, handed over in its constructor (an argument, a receiver, a value stored): it must be built already, and is
     /// an object like any other from here on (Checks.Built).
@@ -970,9 +978,12 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>True in every state (what a field's type says of its value): not put under a guard or a quantifier.</summary>
         public bool Always;
 
-        public static KAssume Of(KExpr cond, bool always = false) => new KAssume
+        public Why Why;
+
+        public static KAssume Of(KExpr cond, Why why, bool always = false) => new KAssume
         {
             Cond = cond,
+            Why = why,
             Always = always,
         };
     }
@@ -1228,6 +1239,11 @@ namespace CsVerify.Verifier.Boogie
         // ---- its contract, as kernel expressions: by Lowering (Checks makes level 2's of them)
 
         public List<KSpec> Requires = new List<KSpec>(), Ensures = new List<KSpec>();
+        /// <summary>
+        /// Its data parameters (and this) are valid values of their types: what its body assumes at entry, and so, of a
+        /// function, a part of where its axioms hold (Checks.Domain).
+        /// </summary>
+        public List<KExpr> ValidParameters = new List<KExpr>();
         /// <summary>Spec.Decreases of the method: its parameters' measure.</summary>
         public List<KExpr> Decreases;
         /// <summary>Spec.EnsuresOnThrow&lt;E&gt;(Cond): what holds where it leaves by throwing an E.</summary>

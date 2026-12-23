@@ -48,6 +48,26 @@ namespace CsVerify.Verifier.Boogie
             }
         }
 
+        /// <summary>
+        /// What a parameter's type says of its argument that a specification's term of that type needn't be: not null
+        /// (it may be suppressed, s!), and in its type's range (a specification's arithmetic is mathematical), it and its
+        /// parts; but a [GhostFunction]'s are mathematical (Mathematical). (Of what class it is, and which case of a data type, C#'s types have checked of the term itself.)
+        /// </summary>
+        public static IEnumerable<MExpr> OfParameter(MExpr v, IParameterSymbol x)
+        {
+            if (IsNullable(x.Type) && (NotNullable(x.Type) || NotNullParameter(x)))
+            {
+                yield return NotNull(v);
+            }
+            foreach (var part in (x.ContainingSymbol is IMethodSymbol m && Mathematical(m) ? Enumerable.Empty<MExpr>() : InTypesRange(v, x.Type)).Concat(NotNullParts(v, x.Type).Select(NotNull)))
+            {
+                yield return part;
+            }
+        }
+
+        /// <summary>v, and each of its parts, within its type's range.</summary>
+        public static IEnumerable<MExpr> InTypesRange(MExpr v, ITypeSymbol t) => PartsWithin(v, t).Prepend(Within(v, t)).Where(x => x != null);
+
         /// <summary>A tuple's or an anonymous object's members of a non-nullable reference type.</summary>
         public static IEnumerable<MExpr> NotNullParts(MExpr v, ITypeSymbol t)
         {

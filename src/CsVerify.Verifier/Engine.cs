@@ -736,9 +736,9 @@ namespace CsVerify.Verifier
         private HashSet<IMethodSymbol> _underInvariants;
 
         /// <summary>
-        /// Does an [Invariant] method depend on this one (calls it, in code or specifications, directly or not)? Then
-        /// verifying it may not assume invariants: the invariant would be proved at construction with facts that
-        /// were themselves derived from it.
+        /// Does an [Invariant] method depend on this one (runs it, in any way code or a specification can, or an override of
+        /// what it runs, directly or not)? Then verifying it, and any lambda of it, may not assume invariants: the invariant
+        /// would be proved at construction with facts that were themselves derived from it.
         /// </summary>
         internal bool IsUnderInvariant(IMethodSymbol m)
         {
@@ -764,21 +764,30 @@ namespace CsVerify.Verifier
                     {
                         continue;
                     }
+                    foreach (var overriding in IsOverridable(next) ? Fields.Overrides(next) : Enumerable.Empty<IMethodSymbol>())
+                    {
+                        work.Push(overriding);
+                    }
                     var c = ContractOf(next);
                     if (!c.HasSource)
                     {
                         continue;
                     }
-                    foreach (var inv in c.Declaration.DescendantNodes().OfType<InvocationExpressionSyntax>())
+                    // (what its body runs, as the effects analysis has it, and what its text names, its clauses' too)
+                    var clauses = c.Requires.Concat(c.Ensures.Select(e => e.Expr)).Where(x => x != null).SelectMany(x => x.DescendantsAndSelf())
+                        .Select(x => x is IInvocationOperation call ? call.TargetMethod : (x as IPropertyReferenceOperation)?.Property.GetMethod);
+                    var named = c.Declaration.DescendantNodes().OfType<ExpressionSyntax>().Select(x => c.Model.GetSymbolInfo(x).Symbol)
+                        .Select(x => x as IMethodSymbol ?? (x as IPropertySymbol)?.GetMethod);
+                    foreach (var callee in clauses.Concat(named).Concat(Fields.Calls(next)))
                     {
-                        if (c.Model.GetSymbolInfo(inv).Symbol is IMethodSymbol callee)
+                        if (callee != null)
                         {
                             work.Push((callee.ReducedFrom ?? callee).OriginalDefinition);
                         }
                     }
                 }
             }
-            return _underInvariants.Contains((m.ReducedFrom ?? m).OriginalDefinition);
+            return Boogie.KernelTypes.Enclosing(m) is IMethodSymbol around && _underInvariants.Contains((around.ReducedFrom ?? around).OriginalDefinition);
         }
 
         private readonly Dictionary<IMethodSymbol, Contract> _libraryContracts = new Dictionary<IMethodSymbol, Contract>(SymbolEqualityComparer.Default);
@@ -1125,6 +1134,7 @@ namespace CsVerify.Verifier
             Boogie.KernelTypes.StaticReadonlyTypes = new Dictionary<int, ITypeSymbol>();
             Boogie.KernelTypes.Locks = engine.Locks;
             Boogie.KernelTypes.SteppedBy = m => engine.Atomics.SteppedBy(m).Where(f => Atomics.StepOf(f) != null);
+            Boogie.KernelTypes.UnderInvariant = engine.IsUnderInvariant;
             Boogie.KernelTypes.Started = engine.StartedDelegates;
             Boogie.KernelTypes.Levels = engine.Levels;
             Boogie.KernelTypes.MayWriteHeap = engine.MayWriteHeap;
@@ -1366,7 +1376,8 @@ namespace CsVerify.Verifier
                         .Where(x => MayFail(compilation.ModelOf(x.SyntaxTree).GetOperation(x) as ISymbolInitializerOperation)).ToList();
                     var decl = primary ?? inits.FirstOrDefault()?.Ancestors().OfType<TypeDeclarationSyntax>().First() ?? parts[0];
                     var contract = engine.ContractOf(ctor);
-                    bool code = inits.Count > 0 || engine.Locks.InvariantsIn(type).Any(x => x.lockField.IsStatic == ctor.IsStatic) ||
+                    // (what is assumed of every object of the class is a primary constructor's to prove)
+                    bool code = inits.Count > 0 || primary != null && !ctor.IsStatic && Boogie.KernelTypes.HasObjectInvariant(type) || engine.Locks.InvariantsIn(type).Any(x => x.lockField.IsStatic == ctor.IsStatic) ||
                                 !ctor.IsStatic && (primary?.BaseList?.Types.OfType<PrimaryConstructorBaseTypeSyntax>().Any(b => b.ArgumentList.Arguments.Count > 0) == true ||
                                                    FieldEffects.ImplicitBase(type) is { IsImplicitlyDeclared: false } based && engine.ContractOf(based).Requires.Count > 0);
                     var where = decl.Identifier.GetLocation().GetLineSpan();

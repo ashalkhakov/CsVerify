@@ -165,11 +165,11 @@ namespace CsVerify.Verifier.Boogie
             Emit(KHavoc.Of(r));
             if (notNull && IsNullable(type) && NotNullable(type))
             {
-                Emit(KAssume.Of(NotNull(new KVar(r))));
+                Emit(KAssume.Of(NotNull(new KVar(r)), Why.Contract));
             }
             if (ValueOfType(new KVar(r), type) is KExpr ofType)
             {
-                Emit(KAssume.Of(ofType));
+                Emit(KAssume.Of(ofType, Why.Typed));
             }
             return new KVar(r);
         }
@@ -493,7 +493,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     var n = Declare("t$" + _temps++, _model.Compilation.GetSpecialType(SpecialType.System_Int32));
                     Emit(KHavoc.Of(n));
-                    Emit(KAssume.Of(Le(KLit.Zero, new KVar(n))));
+                    Emit(KAssume.Of(Le(KLit.Zero, new KVar(n)), Why.Library));
                     var barr = Declare("t$" + _temps++, rat);
                     var map = Elements(rat);
                     return new Awaited
@@ -595,7 +595,7 @@ namespace CsVerify.Verifier.Boogie
                     At = aw.Syntax,
                     InstanceAt = aw.Syntax,
                 };
-                Emit(KAssume.Of(Eq(read, new KVar(t))));
+                Emit(KAssume.Of(Eq(read, new KVar(t)), Why.Contract));
             }
         }
 
@@ -889,7 +889,7 @@ namespace CsVerify.Verifier.Boogie
                 // (not null, where the code it runs doesn't return that)
                 if (IsNullable(tt.TypeArguments[0]) && NotNullable(tt.TypeArguments[0]))
                 {
-                    Emit(KAssume.Of(NotNull(new KVar(unknown))));
+                    Emit(KAssume.Of(NotNull(new KVar(unknown)), Why.Contract));
                 }
                 result = new KVar(unknown);
             }
@@ -991,11 +991,11 @@ namespace CsVerify.Verifier.Boogie
             _p.AddBlock(skip);
             _p.AddBlock(after);
             _block = join;
-            Emit(KAssume.Of(Not(new KVar(t.Awaited))));
+            Emit(KAssume.Of(Not(new KVar(t.Awaited)), Why.Path));
             Join(st, t);
             join.Jump = new KGoto(after.Label);
             _block = skip;
-            Emit(KAssume.Of(new KVar(t.Awaited)));
+            Emit(KAssume.Of(new KVar(t.Awaited), Why.Path));
             skip.Jump = new KGoto(after.Label);
             _block = after;
         }
@@ -1073,7 +1073,7 @@ namespace CsVerify.Verifier.Boogie
                     Emit(KHavoc.Of(u));
                     if (IsNullable(rt.TypeArguments[0]) && NotNullable(rt.TypeArguments[0]))
                     {
-                        Emit(KAssume.Of(NotNull(new KVar(u))));
+                        Emit(KAssume.Of(NotNull(new KVar(u)), Why.Contract));
                     }
                     t.Result = u;
                 }
@@ -1131,7 +1131,7 @@ namespace CsVerify.Verifier.Boogie
             }
             var t = Declare("t$" + _temps++, call.Type);
             Emit(KHavoc.Of(t));
-            Emit(KAssume.Of(NotNull(new KVar(t))));
+            Emit(KAssume.Of(NotNull(new KVar(t)), Why.Library));
             return new KVar(t);
         }
 

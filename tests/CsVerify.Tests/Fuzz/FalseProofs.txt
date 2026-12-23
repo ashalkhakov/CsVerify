@@ -2632,6 +2632,66 @@ r
 int r = 0; try { int q = U(new int[1]); r = 1; } catch (Exception) { r = 2; }
 ---
 r
+=== a function of an object still being built
+public sealed class B { public readonly int X; [Invariant][Pure] protected bool V() => X > 0; [Pure] public int Get() { Spec.Ensures<int>(v => v > 0); return X; } public B(int x) { Spec.Ensures(x <= 0 || Get() > 0); X = 1; Spec.Assert(Get() > 0); } }
+---
+int n = -1; var b = new B(n);
+---
+n > 0
+=== a function of an object before its fields are set
+public sealed class B { public readonly int X; [Invariant][Pure] private bool V() => X > 0; [Pure] public int Get() { Spec.Ensures<int>(v => v > 0); return X; } public static int Seen; public B(int x) { Seen = X; Spec.Assert(Get() > 0); X = x; } }
+---
+B.Seen = 5; var b = new B(1); int s = B.Seen;
+---
+s > 0
+=== an object seen while a derived constructor changes it
+public static T? S; public static int Seen = 1; public class T { public int X { get; init; } = 1; public T() { S = this; } [Invariant][Pure] protected bool V() => X > 0; } public sealed class D : T { public D() { X = -1; F(); X = 1; } } static void F() { var b = S; if (b != null) Seen = b.X; }
+---
+var d = new D(); int s = Seen;
+---
+s > 0
+=== a lambda in what an invariant is made of
+public sealed record R(int X) { [Invariant][Pure] private bool V() => Spec.Forall(0, 3, i => G(i)); [Pure] private bool G(int i) { Spec.Ensures<bool>(r => r); Func<int, bool> f = j => X > 0; return X > 0; } }
+---
+var r = new R(-1); bool b = r.X > 0;
+---
+b
+=== an override an invariant calls
+public abstract class T { public int X { get; init; } = 1; [Invariant][Pure] protected bool V() => P(); [Pure] protected abstract bool P(); } public sealed class D : T { [Pure] protected override bool P() { Spec.Ensures<bool>(r => r); return X > 0; } }
+---
+T t = new D { X = -1 }; bool b = t.X > 0;
+---
+b
+=== a lemma of a value past its parameter's range
+[Lemma, Conditional("CSVERIFY_SPEC")] static void B(int k) { Spec.Ensures(k <= int.MaxValue); } [Lemma, Conditional("CSVERIFY_SPEC")] static void M(int n) { Spec.Ensures(n < int.MaxValue); B(n + 1); }
+---
+int n = int.MaxValue; M(n);
+---
+n < int.MaxValue
+=== a lemma of a tuple past its parts' range
+[Lemma, Conditional("CSVERIFY_SPEC")] static void B((int a, int b) k) { Spec.Ensures(k.a <= int.MaxValue); } [Lemma, Conditional("CSVERIFY_SPEC")] static void M(int n) { Spec.Ensures(n < int.MaxValue); B((n + 1, 0)); }
+---
+int n = int.MaxValue; M(n);
+---
+n < int.MaxValue
+=== a lemma of an unsigned value below zero
+[Lemma, Conditional("CSVERIFY_SPEC")] static void B(uint k) { Spec.Ensures(k >= 0); } [Lemma, Conditional("CSVERIFY_SPEC")] static void M(uint n) { Spec.Ensures(n > 0); B(n - 1); }
+---
+uint n = 0; M(n);
+---
+n > 0
+=== a [Pure] method a lemma calls, past its range
+[Pure] static bool Q(int k) { Spec.Ensures<bool>(r => k <= int.MaxValue); return true; } [Lemma, Conditional("CSVERIFY_SPEC")] static void M(int n) { Spec.Ensures(n < int.MaxValue); bool b = Q(n + 1); }
+---
+int n = int.MaxValue; M(n);
+---
+n < int.MaxValue
+=== a [GhostFunction] past its parameter's range
+[GhostFunction] static bool Q(int k) { Spec.Ensures<bool>(r => r); return k <= int.MaxValue; }
+---
+int n = int.MaxValue; Spec.Assert(Q(n + 1));
+---
+n < int.MaxValue
 === guards: caught where it is expected
 static int Foo(string s) { ArgumentException.ThrowIfNullOrWhiteSpace(s); return 1; }
 ---
@@ -2674,3 +2734,27 @@ r
 int r = string.IsNullOrWhiteSpace(" \u00E9") ? 1 : 2;
 ---
 r
+=== a tuple made in a lemma, past its parts' range
+[Lemma, Conditional("CSVERIFY_SPEC")] static void M(int n) { Spec.Ensures(n < int.MaxValue); var t = (n + 1, 0); }
+---
+int n = int.MaxValue; M(n);
+---
+n < int.MaxValue
+=== a tuple a lemma chooses, past its parts' range
+[Lemma, Conditional("CSVERIFY_SPEC")] static void M(int n) { Spec.Ensures(n < int.MaxValue); var t = n switch { 0 => (0, 0), _ => (n + 1, 0) }; }
+---
+int n = int.MaxValue; M(n);
+---
+n < int.MaxValue
+=== an integer boxed in a lemma, past its range
+[Lemma, Conditional("CSVERIFY_SPEC")] static void M(int n) { Spec.Ensures(n < int.MaxValue); object t = n + 1; }
+---
+int n = int.MaxValue; M(n);
+---
+n < int.MaxValue
+=== a tuple boxed in a lemma, past its parts' range
+[Lemma, Conditional("CSVERIFY_SPEC")] static void M(int n) { Spec.Ensures(n < int.MaxValue); object t = (n + 1, 0); }
+---
+int n = int.MaxValue; M(n);
+---
+n < int.MaxValue

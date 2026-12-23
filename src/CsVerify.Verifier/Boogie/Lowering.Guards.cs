@@ -126,7 +126,7 @@ namespace CsVerify.Verifier.Boogie
                     Exception = null,
                 });
             }
-            Emit(KAssume.Of(holds));
+            Emit(KAssume.Of(holds, Why.Path));
             return true;
         }
 

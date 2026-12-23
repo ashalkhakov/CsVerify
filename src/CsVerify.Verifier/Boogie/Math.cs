@@ -19,6 +19,8 @@ namespace CsVerify.Verifier.Boogie
     {
         public KProcedure Source;
         public List<MSpec> Requires = new List<MSpec>(), Ensures = new List<MSpec>();
+        /// <summary>A function's: its arguments of its parameters' types (Checks.Domain). Outside it its axioms say nothing.</summary>
+        public List<MExpr> Domain = new List<MExpr>();
         public MExpr Frame, ReadsFrame, InferredReads, FunctionBody;
         /// <summary>The asserts at entry (the preconditions well-defined).</summary>
         public List<MStmt> Entry = new List<MStmt>();
@@ -802,9 +804,12 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>Of a callee's inferred fact (Checks.FactUse): left out where the fact doesn't hold.</summary>
         public Check Check;
 
-        public static MAssume Of(MExpr cond, bool always = false) => new MAssume
+        public Why Why;
+
+        public static MAssume Of(MExpr cond, Why why, bool always = false) => new MAssume
         {
             Cond = cond,
+            Why = why,
             Always = always,
         };
     }
@@ -862,6 +867,7 @@ namespace CsVerify.Verifier.Boogie
     {
         public KProcedure Source;
         public List<MSpec> Requires, Ensures;
+        public List<MExpr> Domain;
         public MExpr Frame, ReadsFrame, InferredReads, FunctionBody;
         public List<IHeapStmt> Entry = new List<IHeapStmt>();
         public List<HBlock> Blocks = new List<HBlock>();
@@ -872,6 +878,7 @@ namespace CsVerify.Verifier.Boogie
         {
             Source = p.Source,
             Requires = p.Requires,
+            Domain = p.Domain,
             Ensures = p.Ensures,
             Frame = p.Frame,
             ReadsFrame = p.ReadsFrame,
