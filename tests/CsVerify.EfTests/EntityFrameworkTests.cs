@@ -1039,6 +1039,89 @@ public static class C
             Assert.Equal(new[] { "CSV1001" }, r.Errors("ByAnyCode"));
         }
 
+        [Theory]
+        [InlineData("Ticket?")]
+        [InlineData("Holder")]
+        public void AGeneratedKeyOfAValueObject_IsUnsetWhereItIsNull(string key)
+        {
+            // (EF takes a key at its type's default for not set: null for a class, whose own Equals compares its fields,
+            // and for a record struct one that holds such a null. It reads no object, so what EF gives every entity it
+            // starts tracking, or saves, says it)
+            var r = VerifyEf(@"
+public sealed record Ticket { public Ticket(string text) { Text = text; } public string Text { get; } }
+public readonly record struct Holder(Ticket? Held);
+public sealed class Change { public long Id { get; set; } public KEY Code { get; set; } public int Action { get; set; } }
+public sealed class Db(DbContextOptions<Db> options) : DbContext(options)
+{
+    protected override void OnModelCreating(ModelBuilder b)
+    {
+        b.Entity<Change>().Property(x => x.Code).HasConversion(c => TEXT, s => MADE).ValueGeneratedOnAdd();
+        b.Entity<Change>().HasAlternateKey(x => x.Code);
+    }
+}
+public static class C
+{
+    public static void AddNew(Db db, int action) => db.Set<Change>().Add(new Change { Action = action });
+    public static void AddSet(Db db, KEY code) { Spec.Requires(ISSET); db.Set<Change>().Add(new Change { Code = code }); }
+    public static void SavedIsSet(Db db)
+    {
+        var x = new Change();
+        db.Set<Change>().Add(x);
+        db.SaveChanges();
+        var code = x.Code;
+        Spec.Assert(ISSET && x.Id != 0);
+    }
+    public static void StillUnset(Db db)
+    {
+        var x = new Change();
+        db.Set<Change>().Add(x);
+        var code = x.Code;
+        Spec.Assert(!(ISSET));
+    }
+}".Replace("KEY", key).Replace("TEXT", key == "Ticket?" ? "c!.Text" : "c.Held!.Text").Replace("MADE", key == "Ticket?" ? "new Ticket(s)" : "new Holder(new Ticket(s))")
+                .Replace("ISSET", key == "Ticket?" ? "code is not null" : "code.Held is not null"));
+            foreach (var ok in new[] { "AddNew", "SavedIsSet" })
+            {
+                Assert.True(r.Errors(ok).Length == 0, r.Explain(ok));
+            }
+            Assert.Equal(new[] { "CSV1033" }, r.Errors("AddSet"));
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("StillUnset"));
+        }
+
+        [Fact]
+        public void ATrackedQuery_OfAContextHeldInAField_LinksWhatItReads()
+        {
+            // (what the query tracks may be linked to what the context tracked before: the context is read once, wherever it
+            // is held, and an entity written through another's navigation too)
+            var r = VerifyEf(@"
+public sealed class Owner { public long Id { get; set; } public string Name { get; set; } = """"; public List<Pet> Pets { get; set; } = new(); }
+public sealed class Pet { public long Id { get; set; } public long? OwnerId { get; set; } public Owner? Owner { get; set; } }
+public sealed class Db(DbContextOptions<Db> options) : DbContext(options)
+{
+    public DbSet<Owner> Owners => Set<Owner>();
+    public DbSet<Pet> Pets => Set<Pet>();
+}
+public sealed class Primary(Db db)
+{
+    public List<Owner> Read() => db.Set<Owner>().ToList();
+    public List<Pet> ReadWithOwners() => db.Pets.Include(p => p.Owner).ToList();
+    public void MayLink(Pet p) { Spec.Requires(p.Owner == null); var all = db.Set<Owner>().ToList(); Spec.Assert(p.Owner == null); }
+    public void Untracked(Pet p) { Spec.Requires(p.Owner == null); var all = db.Set<Owner>().AsNoTracking().ToList(); Spec.Assert(p.Owner == null); }
+    public void Rename(Pet p) { Spec.Requires(p.Owner != null); p.Owner!.Name = ""x""; Spec.Assert(p.Owner!.Name == ""x""); }
+}
+public sealed class InAField
+{
+    private readonly Db _db;
+    public InAField(Db db) { _db = db; }
+    public List<Owner> ReadField() => _db.Owners.ToList();
+}");
+            foreach (var ok in new[] { "Read", "ReadWithOwners", "Untracked", "Rename", "ReadField" })
+            {
+                Assert.True(r.Errors(ok).Length == 0, r.Explain(ok));
+            }
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("MayLink"));
+        }
+
         [Fact]
         public void ANewGuid_IsNoKeyTheContextTracks()
         {
