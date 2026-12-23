@@ -129,7 +129,7 @@ namespace CsVerify.Verifier.Boogie
 
             public override void Atom(MExpr guard, MExpr atom) => _c.UnfoldAtom(_p, guard, atom, _own, _nested, _ownCells);
 
-            public override void Fact(MExpr guard, MExpr fact) => _c.Assume(Implication(guard, fact));
+            public override void Fact(MExpr guard, MExpr fact) => _c.Assume(Implication(guard, fact), Why.Stored);
         }
 
         /// <summary>A predicate's body's facts, each under its condition (its permissions passed by).</summary>
@@ -215,7 +215,7 @@ namespace CsVerify.Verifier.Boogie
             _facts.Clear();
             foreach (var k in known)
             {
-                Assume(Implication(guard, AsGiven(k, given)));
+                Assume(Implication(guard, AsGiven(k, given)), Why.Stored);
             }
             return AsGiven(v, given);
         }
@@ -274,12 +274,12 @@ namespace CsVerify.Verifier.Boogie
             {
                 // two whole permissions to one object can't both be in hand, and one in hand is folded nowhere
                 var fresh = AndAlso(NotNull(acc.Obj), Not(Held(acc.Obj)));
-                Assume(Implication(g, AndAlso(fresh, Eq(Sel("owner", acc.Obj), None))));
+                Assume(Implication(g, AndAlso(fresh, Eq(Sel("owner", acc.Obj), None))), Why.Linear);
                 NoFieldsHeld(g, acc.Obj, acc.Type);
                 SetPerm(acc.Obj, OrElse(Held(acc.Obj), g));
                 if (Invariant(acc.Type, acc.Obj) is MExpr inv)
                 {
-                    Assume(Implication(g, inv));
+                    Assume(Implication(g, inv), Why.Invariant);
                 }
                 return;
             }
@@ -295,7 +295,7 @@ namespace CsVerify.Verifier.Boogie
             // (one that holds an object's Spec.Acc can't be held twice: the object's permission is one)
             if (PredicateExclusive(inst.Pred))
             {
-                Assume(Implication(g, Eq(Sel("pinst", q), MLit.Zero)));
+                Assume(Implication(g, Eq(Sel("pinst", q), MLit.Zero)), Why.Linear);
             }
             AddInst(q, g, +1);
         }
@@ -494,7 +494,7 @@ namespace CsVerify.Verifier.Boogie
                     ownCells.Add((g, cl));
                     return;
                 case MFieldAcc fa:
-                    Assume(Implication(g, Eq(Sel("fowner", fa.Obj, MLit.Of(_program.FieldId(fa.Field))), p)));
+                    Assume(Implication(g, Eq(Sel("fowner", fa.Obj, MLit.Of(_program.FieldId(fa.Field))), p)), Why.Linear);
                     TakeField(fa, g);
                     // (folded nowhere now: the body's own)
                     Emit(MAssign.Of(
@@ -503,11 +503,11 @@ namespace CsVerify.Verifier.Boogie
                 Store(Sel("fowner", fa.Obj), MLit.Of(_program.FieldId(fa.Field)), Ite(g, None, Sel("fowner", fa.Obj, MLit.Of(_program.FieldId(fa.Field))))))));
                     return;
                 case MAcc acc:
-                    Assume(Implication(g, AndAlso(AndAlso(NotNull(acc.Obj), Eq(Sel("footprint$", acc.Obj), p)), Not(Held(acc.Obj)))));
+                    Assume(Implication(g, AndAlso(AndAlso(NotNull(acc.Obj), Eq(Sel("footprint$", acc.Obj), p)), Not(Held(acc.Obj)))), Why.Linear);
                     SetPerm(acc.Obj, OrElse(Held(acc.Obj), g));
                     if (Invariant(acc.Type, acc.Obj) is MExpr inv)
                     {
-                        Assume(Implication(g, inv));
+                        Assume(Implication(g, inv), Why.Invariant);
                     }
                     own.Add((g, acc.Obj));
                     return;
@@ -521,7 +521,7 @@ namespace CsVerify.Verifier.Boogie
                     SnapFacts(inst.Pred, inst.Args, held);
                     if (PredicateExclusive(inst.Pred))
                     {
-                        Assume(Implication(g, Eq(Sel("pinst", q), MLit.Zero)));
+                        Assume(Implication(g, Eq(Sel("pinst", q), MLit.Zero)), Why.Linear);
                     }
                     AddInst(q, g, +1);
                     nested.Add((g, q));
@@ -694,7 +694,7 @@ namespace CsVerify.Verifier.Boogie
             }
             foreach (var f in WholeFields(type))
             {
-                Assume(Implication(g, Not(FieldHeld(o, f))));
+                Assume(Implication(g, Not(FieldHeld(o, f))), Why.Linear);
             }
         }
 
@@ -728,7 +728,7 @@ namespace CsVerify.Verifier.Boogie
                 return;
             }
             // (nobody else can hold it: not the whole object, not the field)
-            Assume(Implication(g, AndAlso(AndAlso(NotNull(fa.Obj), Not(Held(fa.Obj))), Not(FieldHeld(fa.Obj, fa.Field)))));
+            Assume(Implication(g, AndAlso(AndAlso(NotNull(fa.Obj), Not(Held(fa.Obj))), Not(FieldHeld(fa.Obj, fa.Field)))), Why.Linear);
             SetField(fa.Obj, fa.Field, OrElse(FieldHeld(fa.Obj, fa.Field), g));
             var fields = WholeFields(fa.Type);
             Emit(MAssign.Of("all$", ConjAll(fields.Select(f => FieldHeld(fa.Obj, f)).Prepend(g))));

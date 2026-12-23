@@ -37,8 +37,8 @@ namespace CsVerify.Verifier.Boogie
                 No = KBlock.Of(name + "f", from.Ordinal),
                 Join = KBlock.Of(name + "j", from.Ordinal),
             };
-            b.Yes.AddStmt(KAssume.Of(cond));
-            b.No.AddStmt(KAssume.Of(Not(cond)));
+            b.Yes.AddStmt(KAssume.Of(cond, Why.Path));
+            b.No.AddStmt(KAssume.Of(Not(cond), Why.Path));
             from.Jump = new KGoto(b.Yes.Label, b.No.Label);
             _p.AddBlock(b.Yes);
             _block = b.Yes;
@@ -73,7 +73,7 @@ namespace CsVerify.Verifier.Boogie
                     Exception = null,
                 });
             }
-            Emit(KAssume.Of(KLit.False));
+            Emit(KAssume.Of(KLit.False, Why.Path));
         }
 
         /// <summary>A call through IList or ICollection of a member that changes the collection: its value, handled; else (false, null).</summary>

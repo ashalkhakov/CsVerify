@@ -83,7 +83,7 @@ namespace CsVerify.Verifier.Boogie
                     _p.AddExceptionType(thrown);
                     Emit(new KFork { Overflow = fits, Target = to, Exception = TypeConst(thrown) });
                 }
-                Emit(KAssume.Of(fits));
+                Emit(KAssume.Of(fits, Why.Path));
             }
             return ticks;
         }

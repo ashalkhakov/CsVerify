@@ -96,12 +96,12 @@ namespace CsVerify.Verifier.Boogie
             // (what it gives isn't null where its type says so: each lambda and method made one is checked to, CSV1014)
             if (result != null && NotNullable(call.TargetMethod.ReturnType))
             {
-                Emit(KAssume.Of(NotNull(new KVar(result))));
+                Emit(KAssume.Of(NotNull(new KVar(result)), Why.Contract));
             }
             // (a value of its type: a decimal's or a DateTime's within its range)
             if (result != null && RangeWithin(call.TargetMethod.ReturnType) != null && MathTypes.OfType(new MVar(result), call.TargetMethod.ReturnType) is MExpr within)
             {
-                Emit(KAssume.Of(KernelTerms.Of(within)));
+                Emit(KAssume.Of(KernelTerms.Of(within), Why.Typed));
             }
             // (where exceptions are seen: it may throw, anything)
             if (throwsTo != null)

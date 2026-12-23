@@ -25,7 +25,7 @@ namespace CsVerify.Verifier.Boogie
             var t = new MVar(var);
             stmts.Add(MHavoc.Of(var));
             MExpr fresh = AndAlso(NotNull(t), Not(Sel("$Alloc", t)));
-            stmts.Add(MAssume.Of(extra == null ? fresh : AndAlso(fresh, extra)));
+            stmts.Add(MAssume.Of(extra == null ? fresh : AndAlso(fresh, extra), Why.Made));
             stmts.Add(MMapUpdate.Of("$Alloc", t, MLit.True));
         }
 
@@ -247,7 +247,7 @@ namespace CsVerify.Verifier.Boogie
                             p.Source.AddModifies("$Alloc");
                             p.Source.AddAnyWrite("$Alloc");
                             // (a negative size throws: the path ends)
-                            stmts.Add(MAssume.Of(Ge(n.Size, MLit.Zero)));
+                            stmts.Add(MAssume.Of(Ge(n.Size, MLit.Zero), Why.Library));
                             Allocate(stmts, n.Var, AndAlso(Eq(Length(t), n.Size), AndAlso(new MOp("$arr", t), MathTypes.OfElementKind(t, n.ArrayType) ?? MLit.True)));
                             // (of a type parameter's values: each cell the default of a T generic code doesn't know, a box
                             // nothing is known of; the cells an initializer gives are those)
@@ -255,11 +255,11 @@ namespace CsVerify.Verifier.Boogie
                             {
                                 if (n.Cells != null)
                                 {
-                                    stmts.Add(MAssume.Of(RowIs(map, t, n.Cells)));
+                                    stmts.Add(MAssume.Of(RowIs(map, t, n.Cells), Why.Made));
                                 }
                                 for (int k = 0; k < (n.Elements?.Length ?? 0); k++)
                                 {
-                                    stmts.Add(MAssume.Of(Eq(Sel(new MVar(map), t, MLit.Of(k)), n.Elements[k])));
+                                    stmts.Add(MAssume.Of(Eq(Sel(new MVar(map), t, MLit.Of(k)), n.Elements[k]), Why.Made));
                                 }
                                 break;
                             }
@@ -271,17 +271,17 @@ namespace CsVerify.Verifier.Boogie
                             // initializer's and then every other: a row's equality with a lambda is hard on the solver)
                             if (n.Cells != null)
                             {
-                                stmts.Add(MAssume.Of(RowIs(map, t, n.Cells is MMapLambda cells ? new MMapLambda(cells.Type, MathTypes.ToItem(cells.Body, element)) : MathTypes.ToRow(n.Cells, element))));
+                                stmts.Add(MAssume.Of(RowIs(map, t, n.Cells is MMapLambda cells ? new MMapLambda(cells.Type, MathTypes.ToItem(cells.Body, element)) : MathTypes.ToRow(n.Cells, element)), Why.Made));
                                 break;
                             }
                             int given = n.Elements?.Length ?? 0;
                             for (int k = 0; k < given; k++)
                             {
-                                stmts.Add(MAssume.Of(Eq(Sel(new MVar(map), t, MLit.Of(k)), MathTypes.ToItem(n.Elements[k], element))));
+                                stmts.Add(MAssume.Of(Eq(Sel(new MVar(map), t, MLit.Of(k)), MathTypes.ToItem(n.Elements[k], element)), Why.Made));
                             }
                             var j = new MVar("j$");
                             stmts.Add(MAssume.Of(MQuant.ForAll("j$", Eq(Sel(new MVar(map), t, j), cell),
-                                given == 0 ? null : OrElse(Lt(j, MLit.Zero), Le(MLit.Of(given), j)))));
+                                given == 0 ? null : OrElse(Lt(j, MLit.Zero), Le(MLit.Of(given), j))), Why.Made));
                             break;
                         }
                         // (as a new array: its models' rows are what it is made with, and no collection's change)
@@ -291,7 +291,7 @@ namespace CsVerify.Verifier.Boogie
                             Allocate(stmts, n.Var);
                             foreach (var (map, value) in n.Rows)
                             {
-                                stmts.Add(MAssume.Of(RowIs(map, new MVar(n.Var), value)));
+                                stmts.Add(MAssume.Of(RowIs(map, new MVar(n.Var), value), Why.Made));
                             }
                             break;
                         case MLambda lam:

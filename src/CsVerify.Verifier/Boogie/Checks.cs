@@ -183,7 +183,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 foreach (var into in _headInto)
                 {
-                    into.AddStmt(MAssume.Of(always.Cond, always: true));
+                    into.AddStmt(MAssume.Of(always.Cond, Why.Stored, always: true));
                 }
             }
         }
@@ -267,7 +267,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     foreach (var f in _unfoldedFacts)
                     {
-                        Assume(f);
+                        Assume(f, Why.Stored);
                     }
                     _unfoldedFacts.Clear();
                     _unfoldingAssert++;
@@ -327,7 +327,7 @@ namespace CsVerify.Verifier.Boogie
             return causes;
         }
 
-        private void Assume(MExpr cond) => Emit(MAssume.Of(cond));
+        private void Assume(MExpr cond, Why why) => Emit(MAssume.Of(cond, why));
 
         /// <summary>
         /// What reading a specification lets one assume (a non-nullable field of a built object isn't null), where
@@ -347,7 +347,7 @@ namespace CsVerify.Verifier.Boogie
         {
             foreach (var f in _facts)
             {
-                Assume(f);
+                Assume(f, Why.Stored);
             }
             _facts.Clear();
         }
@@ -434,7 +434,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 foreach (var f in r.Facts)
                 {
-                    Assume(f);
+                    Assume(f, Why.Stored);
                 }
                 WellDefined(r.Wf, r.Source.At, before);
                 before.Add(r.Math);
@@ -625,7 +625,7 @@ namespace CsVerify.Verifier.Boogie
                 Emit(MAssign.Of("psnap$entry", new MVar("psnap")));
                 foreach (var r in contract.Requires.Where(r => r.Math.Mentions(Snaps)))
                 {
-                    Assume(r.Math);
+                    Assume(r.Math, Why.Contract);
                 }
             }
             if (_m.ReadsFrame != null)
@@ -642,11 +642,11 @@ namespace CsVerify.Verifier.Boogie
                 {
                     foreach (var f in _unfoldedFacts)
                     {
-                        Assume(f);
+                        Assume(f, Why.Stored);
                     }
                     foreach (var c in unfolded.Conjuncts())
                     {
-                        Assume(c);
+                        Assume(c, Why.Contract);
                     }
                 }
                 _unfoldedFacts.Clear();
@@ -654,7 +654,7 @@ namespace CsVerify.Verifier.Boogie
             // (the data values received are valid)
             foreach (var valid in _p.ValidParameters)
             {
-                Assume(Spec(valid, out _));
+                Assume(Spec(valid, out _), Why.Contract);
             }
             // (immutable objects received hold their invariants: not this in its constructor, nor any in what an invariant
             // is made of, which would be proved from itself)
@@ -709,12 +709,12 @@ namespace CsVerify.Verifier.Boogie
                     {
                         foreach (var f in inv.Facts)
                         {
-                            into.AddStmt(MAssume.Of(f));
+                            into.AddStmt(MAssume.Of(f, Why.Stored));
                         }
                     }
                     foreach (var f in inv.Facts)
                     {
-                        Assume(f);
+                        Assume(f, Why.Stored);
                     }
                     WellDefined(inv.Wf, inv.Source.At, null);
                     Assert(inv.Math, At("CSV1005", inv.Source.At, $"loop invariant '{inv.Source.At}'"));

@@ -22,13 +22,13 @@ namespace CsVerify.Verifier.Boogie
             foreach (var f in PackageViews(type))
             {
                 var v = new MOp(FieldFunction(f), p);
-                Assume(NotNull(v));
+                Assume(NotNull(v), Why.Contract);
                 AssumeInvariant(ViewOf(f.Type), v);
-                Assume(AndAlso(Not(Held(v)), Not(Packed(v))));
+                Assume(AndAlso(Not(Held(v)), Not(Packed(v))), Why.Linear);
                 // (a view's object is its tree's root, packed or not)
                 if (KernelTypes.Trees)
                 {
-                    Assume(Eq(Sel("$root", v), v));
+                    Assume(Eq(Sel("$root", v), v), Why.Linear);
                 }
                 Emit(MMapUpdate.Of("pkg", v, MLit.True));
             }
@@ -59,13 +59,13 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>A view received: nobody else has it (views are linear), so it isn't one in hand already; now it is.</summary>
         private void Receive(MExpr o)
         {
-            Assume(Not(Held(o)));
-            Assume(Not(Packed(o)));
+            Assume(Not(Held(o)), Why.Linear);
+            Assume(Not(Packed(o)), Why.Linear);
             Emit(MMapUpdate.Of("perm", o, MLit.True));
             // (an object whose view is in hand is its tree's root: no [Owns] field holds it)
             if (KernelTypes.Trees)
             {
-                Assume(Eq(Sel("$root", o), o));
+                Assume(Eq(Sel("$root", o), o), Why.Linear);
             }
         }
 
@@ -105,7 +105,7 @@ namespace CsVerify.Verifier.Boogie
             foreach (var param in m.Parameters.Where(HoldsView))
             {
                 var v = new MVar(Local(param));
-                Assume(NotNull(v));
+                Assume(NotNull(v), Why.Contract);
                 AssumeInvariant(ViewOf(param.Type), v);
                 if (grant)
                 {
@@ -116,7 +116,7 @@ namespace CsVerify.Verifier.Boogie
             foreach (var param in m.Parameters.Where(HoldsShare))
             {
                 var v = new MVar(Local(param));
-                Assume(NotNull(v));
+                Assume(NotNull(v), Why.Contract);
                 AssumeInvariant(ViewOf(param.Type), v);
                 if (!grant)
                 {
@@ -124,7 +124,7 @@ namespace CsVerify.Verifier.Boogie
                 }
                 if (IsView(param.Type))
                 {
-                    Assume(Not(Held(v)));
+                    Assume(Not(Held(v)), Why.Linear);
                 }
                 Shares(v, 1);
             }

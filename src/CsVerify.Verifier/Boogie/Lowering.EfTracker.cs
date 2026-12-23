@@ -625,7 +625,7 @@ namespace CsVerify.Verifier.Boogie
             foreach (var p in GuidColumns(e))
             {
                 _p.AddField(p.OriginalDefinition);
-                Emit(KAssume.Of(OrElse(Eq(o, KLit.Null), AndAll(GuidsThere(Sel(FieldMap(p.OriginalDefinition), o), p.Type)))));
+                Emit(KAssume.Of(OrElse(Eq(o, KLit.Null), AndAll(GuidsThere(Sel(FieldMap(p.OriginalDefinition), o), p.Type))), Why.Library));
             }
         }
 
@@ -780,7 +780,7 @@ namespace CsVerify.Verifier.Boogie
                 var task = "t$" + _temps++;
                 _p.AddLocal(KLocal.Of(task, "Ref"));
                 Emit(KHavoc.Of(task));
-                Emit(KAssume.Of(Ne(new KVar(task), Null)));
+                Emit(KAssume.Of(Ne(new KVar(task), Null), Why.Library));
                 return (true, new KVar(task));
             }
             var name = Plain(m);
@@ -871,7 +871,7 @@ namespace CsVerify.Verifier.Boogie
                 var ctxType = ((INamedTypeSymbol)receiver.Type).TypeArguments[0];
                 var made = Declare("t$" + _temps++, ctxType);
                 Emit(KHavoc.Of(made));
-                Emit(KAssume.Of(Ne(new KVar(made), Null)));
+                Emit(KAssume.Of(Ne(new KVar(made), Null), Why.Library));
                 NewContext(new KVar(made));
                 MayThrow();
                 return (true, new KVar(made));
@@ -973,7 +973,7 @@ namespace CsVerify.Verifier.Boogie
         {
             var r = Declare("t$" + _temps++, t);
             Emit(KHavoc.Of(r));
-            Emit(KAssume.Of(Ne(new KVar(r), Null)));
+            Emit(KAssume.Of(Ne(new KVar(r), Null), Why.Library));
             return new KVar(r);
         }
 
@@ -1087,7 +1087,7 @@ namespace CsVerify.Verifier.Boogie
         private void Track(string how, KExpr c, KExpr o, EfModel.Entity e, SyntaxNode at)
         {
             UsableContext(c, at);
-            Emit(KAssume.Of(Isa(o, e)));
+            Emit(KAssume.Of(Isa(o, e), Why.Typed));
             var state = State(c, o);
             var unset = KeyUnset(e, o);
             // another instance of the same row already tracked: EF throws
@@ -1476,7 +1476,7 @@ namespace CsVerify.Verifier.Boogie
             SetUnsaved(c, KLit.False);
             var n = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Int32));
             Emit(KHavoc.Of(n));
-            Emit(KAssume.Of(Le(KLit.Zero, new KVar(n))));
+            Emit(KAssume.Of(Le(KLit.Zero, new KVar(n)), Why.Library));
             return new KVar(n);
         }
 
@@ -1518,7 +1518,7 @@ namespace CsVerify.Verifier.Boogie
                 _p.AddField(p.OriginalDefinition);
             }
             var match = AndAll(e.Key.Select((p, j) => IsString(p.Type) ? new KOp("streq", Sel(FieldMap(p.OriginalDefinition), rv), ks[j]) : (KExpr)Eq(Sel(FieldMap(p.OriginalDefinition), rv), ks[j])));
-            Emit(KAssume.Of(OrElse(Eq(rv, Null), AndAlso(Isa(rv, e), match))));
+            Emit(KAssume.Of(OrElse(Eq(rv, Null), AndAlso(Isa(rv, e), match)), Why.Library));
             EntityThere(rv, e);
             // (the tracked one as the program left it, or the row the database gave)
             RowValid(rv, e, Eq(State(c, rv), I(EfDetached)), inv.Syntax);
@@ -1549,7 +1549,7 @@ namespace CsVerify.Verifier.Boogie
             MayThrow();
             var n = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Int32));
             Emit(KHavoc.Of(n));
-            Emit(KAssume.Of(Le(KLit.Zero, new KVar(n))));
+            Emit(KAssume.Of(Le(KLit.Zero, new KVar(n)), Why.Library));
             return new KVar(n);
         }
 
@@ -1687,7 +1687,7 @@ namespace CsVerify.Verifier.Boogie
                 NotNullHere(c, db, pr.Syntax);
                 var t = Declare("t$" + _temps++, pr.Type);
                 Emit(KHavoc.Of(t));
-                Emit(KAssume.Of(Eq(Ne(new KVar(t), Null), InTx(c))));
+                Emit(KAssume.Of(Eq(Ne(new KVar(t), Null), InTx(c)), Why.Library));
                 return new KVar(t);
             }
             // (a local view's Count)
@@ -1765,7 +1765,7 @@ namespace CsVerify.Verifier.Boogie
         private void TrackAs(KExpr c, KExpr o, EfModel.Entity e, int state, SyntaxNode at)
         {
             UsableContext(c, at);
-            Emit(KAssume.Of(Isa(o, e)));
+            Emit(KAssume.Of(Isa(o, e), Why.Typed));
             TrackerCheck(OrElse(Ne(State(c, o), I(EfDetached)), NoOtherWithAKey(c, o, e, generated: false)), "CSV1033", at,
                 $"'{at}' may meet another {e.Type.Name} with the same key that the context already tracks, and EF throws: use the tracked one, or a context that tracks none");
             if (state == Modified)

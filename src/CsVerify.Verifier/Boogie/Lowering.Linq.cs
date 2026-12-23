@@ -462,7 +462,7 @@ namespace CsVerify.Verifier.Boogie
             // (its index is one of a sequence: from 0, and below the most elements there can be)
             if (counted != null)
             {
-                Emit(KAssume.Of(AndAlso(Le(KLit.Zero, new KVar(Local(counted))), Lt(new KVar(Local(counted)), KLit.Of(int.MaxValue)))));
+                Emit(KAssume.Of(AndAlso(Le(KLit.Zero, new KVar(Local(counted))), Lt(new KVar(Local(counted)), KLit.Of(int.MaxValue))), Why.Library));
             }
             bool atOnce = true;
             foreach (var (stage, lambda) in stages)
@@ -507,7 +507,7 @@ namespace CsVerify.Verifier.Boogie
                     {
                         var index = new KVar(Declare("t$" + _temps++, f.p2.Type));
                         Emit(KHavoc.Of(index.Name));
-                        Emit(KAssume.Of(AndAlso(Le(KLit.Zero, index), Lt(index, KLit.Of(int.MaxValue)))));
+                        Emit(KAssume.Of(AndAlso(Le(KLit.Zero, index), Lt(index, KLit.Of(int.MaxValue))), Why.Library));
                         read = KLet.Of("q$" + f.p2.Name, index, read);
                     }
                     if (!map)
@@ -3098,7 +3098,7 @@ namespace CsVerify.Verifier.Boogie
                     Emit(KHavoc.Of(folded));
                     if (IsNullable(callType) && NotNullable(callType))
                     {
-                        Emit(KAssume.Of(NotNull(new KVar(folded))));
+                        Emit(KAssume.Of(NotNull(new KVar(folded)), Why.Contract));
                     }
                     return new KVar(folded);
                 }
@@ -3173,7 +3173,7 @@ namespace CsVerify.Verifier.Boogie
             }
             var q = Declare("t$" + _temps++, type);
             Emit(KHavoc.Of(q));
-            Emit(KAssume.Of(NotNull(new KVar(q))));
+            Emit(KAssume.Of(NotNull(new KVar(q)), Why.Library));
             return new KVar(q);
         }
 

@@ -114,7 +114,7 @@ namespace CsVerify.Verifier.Boogie
                     _p.AddExceptionType(_model.Compilation.GetTypeByMetadataName("System.OverflowException"));
                     Emit(new KFork { Overflow = fits, Target = to });
                 }
-                Emit(KAssume.Of(fits));
+                Emit(KAssume.Of(fits, Why.Path));
             }
             return op switch
             {

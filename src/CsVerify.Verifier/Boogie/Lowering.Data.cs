@@ -40,7 +40,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 return;
             }
-            if (!_m.IsStatic && _m.MethodKind != MethodKind.Constructor && _m.ContainingType is { } own && HasInvariants(own))
+            if (!StaticContext(_m) && _m.MethodKind != MethodKind.Constructor && _m.ContainingType is { } own && HasInvariants(own))
             {
                 _p.ValidParameters.Add(Valid(new KVar("this"), own));
             }
@@ -55,7 +55,7 @@ namespace CsVerify.Verifier.Boogie
         {
             if (HasInvariants(t))
             {
-                Emit(KAssume.Of(Valid(v, t)));
+                Emit(KAssume.Of(Valid(v, t), Why.Invariant));
             }
         }
 
@@ -216,7 +216,7 @@ namespace CsVerify.Verifier.Boogie
                     var made = new KVar("t$" + _temps++);
                     _p.AddLocal(KLocal.Of(made.Name, "int"));
                     Emit(KHavoc.Of(made.Name));
-                    Emit(KAssume.Of(AndAlso(Ne(made, KLit.Zero), Not(Sel(AllocMap, new KOp(GuidObject, made))))));
+                    Emit(KAssume.Of(AndAlso(Ne(made, KLit.Zero), Not(Sel(AllocMap, new KOp(GuidObject, made)))), Why.Library));
                     _p.AddModifies(AllocMap);
                     _p.AddAnyWrite(AllocMap);
                     Emit(KRow.Of(AllocMap, null, Store(new KVar(AllocMap), new KOp(GuidObject, made), KLit.True)));
@@ -341,7 +341,7 @@ namespace CsVerify.Verifier.Boogie
                     // (of TKey's nullability, which the key selector's return is checked against)
                     if (!mode.InSpec && IsNullable(ofGroup.Type) && NotNullable(ofGroup.Type))
                     {
-                        Emit(KAssume.Of(NotNull(key)));
+                        Emit(KAssume.Of(NotNull(key), Why.Contract));
                     }
                     return key;
                 }
@@ -380,7 +380,7 @@ namespace CsVerify.Verifier.Boogie
             var item = TupleItem(Lower(whole, mode), whole.Type, k);
             if (!mode.InSpec && !IsData(sm.Type) && IsNullable(sm.Type) && NotNullable(sm.Type))
             {
-                Emit(KAssume.Of(NotNull(item)));
+                Emit(KAssume.Of(NotNull(item), Why.Nullable));
             }
             return item;
         }
@@ -467,7 +467,7 @@ namespace CsVerify.Verifier.Boogie
             Emit(KHavoc.Of(t));
             foreach (var prop in SpecSymbols.IsCsVerifyType(md.Type, "PointsTo`1") || SpecSymbols.IsCsVerifyType(md.Type, "Ptr`1") ? new[] { "Addr" } : new[] { "Addr", "Length" })
             {
-                Emit(KAssume.Of(Eq(MemProp(prop, new KVar(t), md.Type), KLit.Zero)));
+                Emit(KAssume.Of(Eq(MemProp(prop, new KVar(t), md.Type), KLit.Zero), Why.Made));
             }
             return new KVar(t);
         }
@@ -549,7 +549,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     var cast = (KCast)DataCast(st, mode);
                     var text = new KOp("$strOf", cast.Value);
-                    Emit(KAssume.Of(Eq(IsNull(text), IsNull(cast.Value))));
+                    Emit(KAssume.Of(Eq(IsNull(text), IsNull(cast.Value)), Why.Typed));
                     return new KCast { Value = text, Test = cast.Test, At = cast.At };
                 }
                 // (a delegate as an object: the same reference)
@@ -622,7 +622,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 var o = Declare("t$" + _temps++, up.Type);
                 Emit(KAssign.Of(o, v));
-                Emit(KAssume.Of(OrElse(IsNull(new KVar(o)), IsInstance(new KVar(o), up.Operand.Type))));
+                Emit(KAssume.Of(OrElse(IsNull(new KVar(o)), IsInstance(new KVar(o), up.Operand.Type)), Why.Typed));
                 return new KVar(o);
             }
             return v;
@@ -1156,7 +1156,7 @@ namespace CsVerify.Verifier.Boogie
                     var held = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Boolean));
                     Emit(KAssign.Of(held, holds0));
                     CastThrows(new KVar(held), false);
-                    Emit(KAssume.Of(new KVar(held)));
+                    Emit(KAssume.Of(new KVar(held), Why.Path));
                 }
             }
             if (mode.InSpec || !HasInvariants(oc.Type))
@@ -1288,7 +1288,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 var nn = Declare("t$" + _temps++, dp.Type);
                 Emit(KAssign.Of(nn, read));
-                Emit(KAssume.Of(NotNull(new KVar(nn))));
+                Emit(KAssume.Of(NotNull(new KVar(nn)), Why.Nullable));
                 read = new KVar(nn);
             }
             if (mode.InSpec || !HasInvariants(dp.Type))
@@ -1354,7 +1354,7 @@ namespace CsVerify.Verifier.Boogie
             Emit(KHavoc.Of(t));
             for (int k = 0; k < items.Count; k++)
             {
-                Emit(KAssume.Of(Eq(TupleItem(new KVar(t), ao.Type, k), items[k])));
+                Emit(KAssume.Of(Eq(TupleItem(new KVar(t), ao.Type, k), items[k]), Why.Made));
             }
             return new KVar(t);
         }
@@ -1371,7 +1371,7 @@ namespace CsVerify.Verifier.Boogie
             Emit(KHavoc.Of(t));
             for (int k = 0; k < items.Count; k++)
             {
-                Emit(KAssume.Of(Eq(TupleItem(new KVar(t), tc.Type, k), items[k])));
+                Emit(KAssume.Of(Eq(TupleItem(new KVar(t), tc.Type, k), items[k]), Why.Made));
             }
             return new KVar(t);
         }
@@ -1388,7 +1388,7 @@ namespace CsVerify.Verifier.Boogie
             Emit(KHavoc.Of(t));
             for (int k = 0; k < items.Count; k++)
             {
-                Emit(KAssume.Of(Eq(TupleItem(new KVar(t), tu.Type, k), items[k])));
+                Emit(KAssume.Of(Eq(TupleItem(new KVar(t), tu.Type, k), items[k]), Why.Made));
             }
             return new KVar(t);
         }
@@ -1442,9 +1442,9 @@ namespace CsVerify.Verifier.Boogie
             var sv = HoistedOperand(so.Operand, mode);
             var o = Declare("t$" + _temps++, so.Type);
             Emit(KHavoc.Of(o));
-            Emit(KAssume.Of(Eq(IsNull(new KVar(o)), IsNull(sv))));
+            Emit(KAssume.Of(Eq(IsNull(new KVar(o)), IsNull(sv)), Why.Made));
             // (the object's contents: the same object, the same string)
-            Emit(KAssume.Of(Eq(new KOp("$strOf", new KVar(o)), sv)));
+            Emit(KAssume.Of(Eq(new KOp("$strOf", new KVar(o)), sv), Why.Made));
             return new KVar(o);
         }
 

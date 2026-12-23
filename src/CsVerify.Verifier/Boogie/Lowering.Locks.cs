@@ -549,7 +549,7 @@ namespace CsVerify.Verifier.Boogie
             // (taken again by the thread that has it: it isn't free)
             if (!givesBack && FlagHeldAt(call.Syntax, flag, ordered[0].Value.Syntax as ExpressionSyntax))
             {
-                Emit(KAssume.Of(Eq(new KVar(was), call.TargetMethod.ReturnType.SpecialType == SpecialType.System_Boolean ? KLit.True : KLit.One)));
+                Emit(KAssume.Of(Eq(new KVar(was), call.TargetMethod.ReturnType.SpecialType == SpecialType.System_Boolean ? KLit.True : KLit.One), Why.Library));
             }
             return new KVar(was);
         }

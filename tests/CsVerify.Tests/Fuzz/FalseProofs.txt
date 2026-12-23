@@ -2650,3 +2650,15 @@ public static T? S; public static int Seen = 1; public class T { public int X { 
 var d = new D(); int s = Seen;
 ---
 s > 0
+=== a lambda in what an invariant is made of
+public sealed record R(int X) { [Invariant][Pure] private bool V() => Spec.Forall(0, 3, i => G(i)); [Pure] private bool G(int i) { Spec.Ensures<bool>(r => r); Func<int, bool> f = j => X > 0; return X > 0; } }
+---
+var r = new R(-1); bool b = r.X > 0;
+---
+b
+=== an override an invariant calls
+public abstract class T { public int X { get; init; } = 1; [Invariant][Pure] protected bool V() => P(); [Pure] protected abstract bool P(); } public sealed class D : T { [Pure] protected override bool P() { Spec.Ensures<bool>(r => r); return X > 0; } }
+---
+T t = new D { X = -1 }; bool b = t.X > 0;
+---
+b

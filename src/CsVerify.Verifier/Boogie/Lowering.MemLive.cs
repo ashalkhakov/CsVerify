@@ -373,7 +373,7 @@ namespace CsVerify.Verifier.Boogie
             return v;
         }
 
-        private void Assume(KExpr c) => Emit(KAssume.Of(c));
+        private void Assume(KExpr c) => Emit(KAssume.Of(c, Why.Library));
 
         private KExpr ArgumentIn(string name, Dictionary<string, KExpr> given, Dictionary<string, IArgumentOperation> named)
         {

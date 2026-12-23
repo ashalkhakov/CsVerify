@@ -59,7 +59,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     var o = CWalk(acc.Obj, guard);
                     // (no permission to null is ever held)
-                    Assume(Implication(guard, NotNull(o)));
+                    Assume(Implication(guard, NotNull(o)), Why.Linear);
                     SetPerm(o, OrElse(Held(o), guard));
                     return MLit.True;
                 }
@@ -72,7 +72,7 @@ namespace CsVerify.Verifier.Boogie
                 case KFieldAcc fa:
                 {
                     var o = CWalk(fa.Obj, guard);
-                    Assume(Implication(guard, NotNull(o)));
+                    Assume(Implication(guard, NotNull(o)), Why.Linear);
                     if (_p.UsesFields)
                     {
                         SetField(o, fa.Field, OrElse(FieldHeld(o, fa.Field), guard));
@@ -116,7 +116,7 @@ namespace CsVerify.Verifier.Boogie
                         if (le.ItemType != null && KernelTypes.IsNullable(le.ItemType) && KernelTypes.NotNullable(le.ItemType))
                         {
                             // (of the element itself, whatever the conditions it is read under: a fact of each index)
-                            Emit(MAssume.Of(Implies(AndAlso(NotNull(a), within), NotNull(item)), always: true));
+                            Emit(MAssume.Of(Implies(AndAlso(NotNull(a), within), NotNull(item)), Why.Nullable, always: true));
                         }
                         return item;
                     });

@@ -14,7 +14,7 @@ namespace CsVerify.Verifier.Boogie
         {
             if (Invariants(ObjectInvariants(type), o) is MExpr inv)
             {
-                Assume(OrElse(IsNull(o), inv));
+                Assume(OrElse(IsNull(o), inv), Why.Invariant);
             }
         }
 
@@ -74,14 +74,14 @@ namespace CsVerify.Verifier.Boogie
         {
             if (Invariant(type, o) is MExpr inv)
             {
-                Assume(inv);
+                Assume(inv, Why.Invariant);
             }
             // (what a view's object refers to was there before it: allocated, so nothing built later is any of it)
             if (KernelTypes.Trees && IsOwnedClass(type))
             {
                 foreach (var g in InstanceFields(type).Where(g => IsRef(FieldType(g))))
                 {
-                    Assume(Allocated(o, Sel(FieldMap(g), o)));
+                    Assume(Allocated(o, Sel(FieldMap(g), o)), Why.Stored);
                 }
             }
         }

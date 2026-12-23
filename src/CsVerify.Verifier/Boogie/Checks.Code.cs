@@ -30,7 +30,7 @@ namespace CsVerify.Verifier.Boogie
                     {
                         MAssert a => MAssert.Of(Implication(guard, a.Cond), a.Check, notAssumedAfter: a.NotAssumedAfter),
                         MAssume { Always: true } a => a,
-                        MAssume a => MAssume.Of(Implication(guard, a.Cond)),
+                        MAssume a => MAssume.Of(Implication(guard, a.Cond), a.Why),
                         _ => s,
                     });
                 }
@@ -56,13 +56,13 @@ namespace CsVerify.Verifier.Boogie
                 {
                     var (l, r) = (Code(cat.Args[0]), Code(cat.Args[1]));
                     // (a concatenation too long for a string throws: the path ends)
-                    Assume(Le(Plus(new MOp("sl", l), new MOp("sl", r)), MLit.Of(int.MaxValue)));
+                    Assume(Le(Plus(new MOp("sl", l), new MOp("sl", r)), MLit.Of(int.MaxValue)), Why.Path);
                     return new MOp("scat", l, r);
                 }
                 case KOp { Op: "streq" } eq:
                 {
                     var (l, r) = (Code(eq.Args[0]), Code(eq.Args[1]));
-                    Assume(Extensional(l, r));
+                    Assume(Extensional(l, r), Why.Library);
                     return Eq(l, r);
                 }
                 // (a function's domain: a specification's, whatever reads it)
@@ -78,7 +78,7 @@ namespace CsVerify.Verifier.Boogie
                     if (ic.Fresh)
                     {
                         var c = Fresh("int");
-                        Assume(Le(MLit.Zero, c));
+                        Assume(Le(MLit.Zero, c), Why.Library);
                         count = c;
                     }
                     if (i == null)
@@ -90,7 +90,7 @@ namespace CsVerify.Verifier.Boogie
                     // (an element of a non-nullable reference type isn't null, as C#'s nullable analysis has it)
                     if (IsNullable(ic.Element) && NotNullable(ic.Element))
                     {
-                        Assume(NotNull(item));
+                        Assume(NotNull(item), Why.Nullable);
                     }
                     return item;
                 }
@@ -133,7 +133,7 @@ namespace CsVerify.Verifier.Boogie
                     }
                     else
                     {
-                        Assume(test);
+                        Assume(test, Why.Path);
                     }
                     return v;
                 }
@@ -167,7 +167,7 @@ namespace CsVerify.Verifier.Boogie
                             {
                                 MAssert a => MAssert.Of(MQuant.ForAll(name, a.Cond), a.Check, notAssumedAfter: a.NotAssumedAfter),
                                 MAssume { Always: true } a when !a.Cond.Mentions(new HashSet<string> { name }) => a,
-                                MAssume a => MAssume.Of(MQuant.ForAll(name, a.Cond)),
+                                MAssume a => MAssume.Of(MQuant.ForAll(name, a.Cond), a.Why),
                                 _ => throw new NotTranslated("a quantifier whose body changes state"),
                             });
                         }
@@ -257,9 +257,9 @@ namespace CsVerify.Verifier.Boogie
             {
                 if (MathTypes.OfElementKind(ev, ((IArrayTypeSymbol)el.ArrayType).ElementType) is MExpr kind)
                 {
-                    Assume(kind);
+                    Assume(kind, Why.Typed);
                 }
-                Assume(Allocated(a, ev));
+                Assume(Allocated(a, ev), Why.Stored);
                 ObjectInvariant(ev, ((IArrayTypeSymbol)el.ArrayType).ElementType);
             }
             return ev;
@@ -280,7 +280,7 @@ namespace CsVerify.Verifier.Boogie
                 var sv = Sel(FieldMap(fd.Field), MLit.Null);
                 if (ReadNonNull(fd.Field))
                 {
-                    Assume(NotNull(sv));
+                    Assume(NotNull(sv), Why.Stored);
                 }
                 return sv;
             }
@@ -309,7 +309,7 @@ namespace CsVerify.Verifier.Boogie
             // solver would have no term to instantiate it with)
             if (ReadNonNull(fd.Field) && !(_p.IsCtor && fd.OnThis))
             {
-                Emit(MAssume.Of(Implies(NotNull(o), NotNull(v)), always: true));
+                Emit(MAssume.Of(Implies(NotNull(o), NotNull(v)), Why.Stored, always: true));
             }
             else if (ReadNonNull(fd.Field))
             {
@@ -318,12 +318,12 @@ namespace CsVerify.Verifier.Boogie
             // (a readonly array only its initializer sets: of the initializer's length, in a built object)
             if (InitializedLength(fd.Field) is int length && !(_p.IsCtor && fd.OnThis))
             {
-                Emit(MAssume.Of(Implies(NotNull(o), AndAlso(NotNull(v), Eq(Length(v), MLit.Of(length)))), always: true));
+                Emit(MAssume.Of(Implies(NotNull(o), AndAlso(NotNull(v), Eq(Length(v), MLit.Of(length)))), Why.Stored, always: true));
             }
             // (a field of an allocated object refers to an allocated object)
             if (IsRef(FieldType(fd.Field)))
             {
-                Emit(MAssume.Of(Allocated(o, v), always: true));
+                Emit(MAssume.Of(Allocated(o, v), Why.Stored, always: true));
             }
             ObjectInvariant(v, FieldType(fd.Field));
             return v;
@@ -365,7 +365,7 @@ namespace CsVerify.Verifier.Boogie
                 }
                 else
                 {
-                    Assume(minOverMinus1);
+                    Assume(minOverMinus1, Why.Path);
                 }
                 return new MOp(ar.Op == "/" ? "div" : "rem", l, r);
             }
@@ -408,7 +408,7 @@ namespace CsVerify.Verifier.Boogie
                     Assert(MathTypes.InRange(value, type), At("CSV1010", at, message));
                     return value;
                 default:
-                    Assume(MathTypes.InRange(value, type));
+                    Assume(MathTypes.InRange(value, type), Why.Path);
                     return value;
             }
         }

@@ -624,7 +624,7 @@ namespace CsVerify.Verifier.Boogie
                 if (_capturedParams.FirstOrDefault(c => SymbolEqualityComparer.Default.Equals(c.OriginalDefinition, sp)) is IParameterSymbol cp)
                 {
                     _p.AddDelegateKey(FuncKey(cp.Type));
-                    Emit(KAssume.Of(new KOp("$steady", new KVar(_capturedIn[cp]))));
+                    Emit(KAssume.Of(new KOp("$steady", new KVar(_capturedIn[cp])), Why.Contract));
                 }
             }
             foreach (var req in _contractOf?.Invoke(outer)?.Requires ?? Enumerable.Empty<IOperation>())
@@ -638,7 +638,7 @@ namespace CsVerify.Verifier.Boogie
                         _ => false,
                     }))
                 {
-                    Emit(KAssume.Of(Spec(req, null)));
+                    Emit(KAssume.Of(Spec(req, null), Why.Contract));
                 }
             }
         }

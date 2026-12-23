@@ -220,7 +220,7 @@ namespace CsVerify.Verifier.Boogie
                         return o;
                     }
                     var entity = RefOnce(o);
-                    Emit(KAssume.Of(Ne(entity, Null)));
+                    Emit(KAssume.Of(Ne(entity, Null), Why.Library));
                     return entity;
                 }
                 // (whether the column is to be written: EF compares it with the value read, which isn't known here)

@@ -39,7 +39,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 foreach (var f in e.Facts)
                 {
-                    Assume(AtReturn(f));
+                    Assume(AtReturn(f), Why.Stored);
                 }
                 WellDefined(e.Wf.Select(AtReturn).ToList(), e.Source.At, before);
                 Assert(AtReturn(e.Math), At("CSV1002", ret.At, $"postcondition '{e.Source.At}' might not hold on this return path"));
@@ -121,7 +121,7 @@ namespace CsVerify.Verifier.Boogie
                 }
                 var same = new MOp(ObjectKept, new MExpr[] { new MVar(was), new MVar("this") }
                     .Concat(mine.Select(FieldMap).OrderBy(x => x, System.StringComparer.Ordinal).Select(x => (MExpr)new MLit(x))).ToArray());
-                Emit(MAssume.Of(_p.ThisEscapes ? Implies(Not(new MVar(BuiltFlag)), same) : same));
+                Emit(MAssume.Of(_p.ThisEscapes ? Implies(Not(new MVar(BuiltFlag)), same) : same, Why.Stored));
                 return;
             }
             switch (s)
@@ -217,7 +217,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     var check = At(FactUse, use.At, "a callee's inferred fact");
                     check.Key = use.Key;
-                    Emit(new MAssume { Cond = Code(use.Cond), Check = check });
+                    Emit(new MAssume { Cond = Code(use.Cond), Check = check, Why = Why.Proved });
                     return;
                 }
                 case KLambda lam:
@@ -383,7 +383,7 @@ namespace CsVerify.Verifier.Boogie
                     var o = Code(ai.Obj);
                     if (Invariants(ObjectInvariants(ai.Type), o) is MExpr inv)
                     {
-                        Assume(Implies(Code(ai.When), OrElse(IsNull(o), inv)));
+                        Assume(Implies(Code(ai.When), OrElse(IsNull(o), inv)), Why.Invariant);
                     }
                     return;
                 }
@@ -391,7 +391,7 @@ namespace CsVerify.Verifier.Boogie
                     Code(ev.Value);
                     return;
                 case KAssume a:
-                    Emit(MAssume.Of(Code(a.Cond)));
+                    Emit(MAssume.Of(Code(a.Cond), a.Why));
                     return;
                 case KSpecStmt ss:
                 {
@@ -487,7 +487,7 @@ namespace CsVerify.Verifier.Boogie
         {
             if (_p.ThisEscapes)
             {
-                Emit(MAssume.Of(Implies(new MVar(BuiltFlag), NotNull(Sel(FieldMap(field), new MVar("this"))))));
+                Emit(MAssume.Of(Implies(new MVar(BuiltFlag), NotNull(Sel(FieldMap(field), new MVar("this")))), Why.Proved));
             }
         }
 
@@ -539,7 +539,7 @@ namespace CsVerify.Verifier.Boogie
             var child = new MVar(take.View);
             // (what an [Owns] field holds is in its container's tree, and isn't its root)
             var root = new MVar("$root");
-            Assume(AndAlso(Eq(Sel(root, child), Sel(root, c)), Ne(Sel(root, child), child)));
+            Assume(AndAlso(Eq(Sel(root, child), Sel(root, c)), Ne(Sel(root, child), child)), Why.Linear);
             var siblings = InstanceFields(take.Field.ContainingType).Where(g => SpecSymbols.IsOwnsField(g) && !SymbolEqualityComparer.Default.Equals(g, take.Field.OriginalDefinition)).Select(FieldMap).ToList();
             // (and so is what the container's other [Owns] fields hold, each a different object: they stay in its tree)
             foreach (var g in siblings)
@@ -547,7 +547,7 @@ namespace CsVerify.Verifier.Boogie
                 var held = Sel(g, c);
                 Assume(OrElse(IsNull(held),
                     AndAlso(AndAlso(Eq(Sel(root, held), Sel(root, c)), Ne(Sel(root, held), held)),
-                        Ne(held, child))));
+                        Ne(held, child))), Why.Linear);
             }
             Emit(MFieldStore.InContainer(take.Field, c, MLit.Null, take.At));
             _p.AddModifies("$root");
@@ -626,13 +626,13 @@ namespace CsVerify.Verifier.Boogie
         {
             // a view taken out of its package: in hand again, its invariant holding
             var x = Code(unpack.Obj);
-            Assume(NotNull(x));
+            Assume(NotNull(x), Why.Contract);
             Emit(MMapUpdate.Of("pkg", x, MLit.False));
             Emit(MMapUpdate.Of("perm", x, MLit.True));
             AssumeInvariant(unpack.Type, x);
             if (KernelTypes.Trees)
             {
-                Assume(Eq(Sel("$root", x), x));
+                Assume(Eq(Sel("$root", x), x), Why.Linear);
             }
             return;
         }
@@ -664,7 +664,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 foreach (var f in InstanceFields(n.Type).Where(f => IsRef(FieldType(f)) && _p.Fields.Contains(f)))
                 {
-                    Assume(Allocated(new MVar(n.Var), Sel(FieldMap(f), new MVar(n.Var))));
+                    Assume(Allocated(new MVar(n.Var), Sel(FieldMap(f), new MVar(n.Var))), Why.Stored);
                 }
             }
             // (and its ghost sets of objects hold allocated ones)
@@ -672,7 +672,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 foreach (var f in InstanceFields(n.Type).Where(f => IsObjSet(IsGhost(FieldType(f)) ? GhostOf(FieldType(f)) : FieldType(f)) && _p.Fields.Contains(f)))
                 {
-                    Assume(new MOp("set.subset", Sel(FieldMap(f), new MVar(n.Var)), new MVar("$Alloc")));
+                    Assume(new MOp("set.subset", Sel(FieldMap(f), new MVar(n.Var)), new MVar("$Alloc")), Why.Stored);
                 }
             }
             if (n.Given == null && !n.Initialized)
@@ -800,7 +800,7 @@ namespace CsVerify.Verifier.Boogie
             }
             if (ss.Assume)
             {
-                Assume(term);
+                Assume(term, Why.Trusted);
             }
             else
             {

@@ -759,7 +759,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 Emit(KAssign.Of(fe.Size0, LengthOf(fe)));
                 // (its Count, an int)
-                Emit(KAssume.Of(Le(new KVar(fe.Size0), KLit.Of(int.MaxValue))));
+                Emit(KAssume.Of(Le(new KVar(fe.Size0), KLit.Of(int.MaxValue)), Why.Typed));
             }
             else if (fe.Collection == null)
             {
@@ -1141,7 +1141,7 @@ namespace CsVerify.Verifier.Boogie
                 }
                 else if (IsRef(parts[k].Type) && NotNullable(field.Type))
                 {
-                    Emit(KAssume.Of(NotNull(new KVar(local))));
+                    Emit(KAssume.Of(NotNull(new KVar(local)), Why.Nullable));
                 }
                 if (HasInvariants(parts[k].Type))
                 {
@@ -1232,10 +1232,10 @@ namespace CsVerify.Verifier.Boogie
             Emit(KAssign.Of(given, value));
             var now = Declare("t$" + _temps++, target.Instance.Type);
             Emit(KHavoc.Of(now));
-            Emit(KAssume.Of(NotNull(new KVar(now))));
+            Emit(KAssume.Of(NotNull(new KVar(now)), Why.Library));
             foreach (var f in field.ContainingType.GetMembers().OfType<IFieldSymbol>().Where(f => !f.IsStatic && f.DeclaredAccessibility == Accessibility.Public && f.RefKind == RefKind.None && InSubset(f.Type)))
             {
-                Emit(KAssume.Of(Eq(LibraryFieldOf(new KVar(now), f), SymbolEqualityComparer.Default.Equals(f, field) ? new KVar(given) : LibraryFieldOf(new KVar(was), f))));
+                Emit(KAssume.Of(Eq(LibraryFieldOf(new KVar(now), f), SymbolEqualityComparer.Default.Equals(f, field) ? new KVar(given) : LibraryFieldOf(new KVar(was), f)), Why.Library));
             }
             StructWritten(target.Instance, new KVar(now));
         }
@@ -1491,8 +1491,8 @@ namespace CsVerify.Verifier.Boogie
                 var elseBlock = KBlock.Of(otherwise, b.Ordinal);
                 if (cond != null)
                 {
-                    thenBlock.AddStmt(KAssume.Of(cond));
-                    elseBlock.AddStmt(KAssume.Of(Not(cond)));
+                    thenBlock.AddStmt(KAssume.Of(cond, Why.Path));
+                    elseBlock.AddStmt(KAssume.Of(Not(cond), Why.Path));
                 }
                 thenBlock.Jump = Edge(b, b.ConditionalSuccessor);
                 elseBlock.Jump = Edge(b, fall);

@@ -185,7 +185,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 if (type != null && HasTrustedInvariant(type) && Invariant(type, o) is MExpr inv)
                 {
-                    Assume(OrElse(IsNull(o), inv));
+                    Assume(OrElse(IsNull(o), inv), Why.Invariant);
                 }
             }
             if (c.Result != null)
@@ -211,7 +211,7 @@ namespace CsVerify.Verifier.Boogie
                 Spec(r.Expr, out _).Substitute(call.Given);
                 foreach (var f in _facts.ToList())
                 {
-                    Assume(f.Substitute(call.Given));
+                    Assume(f.Substitute(call.Given), Why.Stored);
                 }
                 _facts.Clear();
             }
@@ -367,7 +367,7 @@ namespace CsVerify.Verifier.Boogie
             foreach (var (ordinal, var) in c.RefOuts.Where(x => IsView(callee.Parameters[x.param].Type)))
             {
                 var v = new MVar(var);
-                Assume(NotNull(v));
+                Assume(NotNull(v), Why.Contract);
                 AssumeInvariant(ViewOf(callee.Parameters[ordinal].Type), v);
                 Receive(v);
             }
@@ -437,7 +437,7 @@ namespace CsVerify.Verifier.Boogie
                 _facts.Clear();
                 if (math.Mentions(Snaps))
                 {
-                    Assume(OldBefore(math, frame));
+                    Assume(OldBefore(math, frame), Why.Contract);
                 }
             }
         }

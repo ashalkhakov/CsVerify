@@ -962,9 +962,12 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>True in every state (what a field's type says of its value): not put under a guard or a quantifier.</summary>
         public bool Always;
 
-        public static KAssume Of(KExpr cond, bool always = false) => new KAssume
+        public Why Why;
+
+        public static KAssume Of(KExpr cond, Why why, bool always = false) => new KAssume
         {
             Cond = cond,
+            Why = why,
             Always = always,
         };
     }

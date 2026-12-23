@@ -71,7 +71,7 @@ namespace CsVerify.Verifier.Boogie
                 return;
             }
             _p.AddClassType(type.OriginalDefinition);
-            Emit(KAssume.Of(Implies(NotNull(v), new KOp("sub", new KOp("dtype", v), new KLit(TypeConst(type))))));
+            Emit(KAssume.Of(Implies(NotNull(v), new KOp("sub", new KOp("dtype", v), new KLit(TypeConst(type)))), Why.Typed));
         }
 
         /// <summary>A pattern, as a condition of the value; the variables it declares bound to their parts.</summary>
@@ -124,7 +124,7 @@ namespace CsVerify.Verifier.Boogie
             var item = TupleItem(v, type, k);
             if (!mode.InSpec && !IsData(member) && IsNullable(member) && NotNullable(member))
             {
-                Emit(KAssume.Of(NotNull(item)));
+                Emit(KAssume.Of(NotNull(item), Why.Nullable));
             }
             return item;
         }

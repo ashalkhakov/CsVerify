@@ -43,7 +43,7 @@ namespace CsVerify.Verifier.Boogie
             // (others store what may be stored there: not null, where the field is declared so)
             if (IsNullable(FieldType(field)) && NotNullable(FieldType(field)))
             {
-                Emit(KAssume.Of(NotNull(new KVar(now))));
+                Emit(KAssume.Of(NotNull(new KVar(now)), Why.Stored));
             }
             var last = new KField
             {

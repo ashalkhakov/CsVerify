@@ -454,7 +454,7 @@ namespace CsVerify.Verifier.Boogie
                 _p.AddBlock(_block);
                 foreach (var x in _m.Parameters.Where(x => IsMemView(x.Type) && x.RefKind != RefKind.Out))
                 {
-                    Emit(KAssume.Of(MemTie(new KVar(Local(x)), x.Type)));
+                    Emit(KAssume.Of(MemTie(new KVar(Local(x)), x.Type), Why.Contract));
                 }
             }
             foreach (var b in cfg.Blocks)
@@ -492,7 +492,7 @@ namespace CsVerify.Verifier.Boogie
                     {
                         CallersRun();
                         Emit(KHavoc.Of("result"));
-                        Emit(KAssume.Of(NotNull(new KVar("result"))));
+                        Emit(KAssume.Of(NotNull(new KVar("result")), Why.Made));
                     }
                     // (an [Atomic] field's step: a step after a step is a step, so what other threads do between two reads is one; CSV1030)
                     if (KernelTypes.SteppedBy?.Invoke(_m)?.FirstOrDefault() is IFieldSymbol stepped && _m.IsStatic && _m.Parameters.Length == 2 && _isFunction(_m))
@@ -530,7 +530,7 @@ namespace CsVerify.Verifier.Boogie
                     foreach (var sp in SteadyParams(_m).Where(x => IsFunc(x.Type)))
                     {
                         _p.AddDelegateKey(FuncKey(sp.Type));
-                        Emit(KAssume.Of(new KOp("$steady", new KVar(Local(_m.Parameters[sp.Ordinal])))));
+                        Emit(KAssume.Of(new KOp("$steady", new KVar(Local(_m.Parameters[sp.Ordinal]))), Why.Contract));
                     }
                 }
                 if (b.Ordinal == 0)
@@ -603,7 +603,7 @@ namespace CsVerify.Verifier.Boogie
                 _p.Blocks[0].InsertStmt(0, KAssign.Of(aw, KLit.True));
                 foreach (var (h, last) in _p.LoopBodies.Where(lb => lb.Key <= block && block <= lb.Value))
                 {
-                    _p.Blocks.FirstOrDefault(x => x.Label == KBlock.Start(h))?.Stmts.Insert(0, KAssume.Of(new KVar(aw)));
+                    _p.Blocks.FirstOrDefault(x => x.Label == KBlock.Start(h))?.Stmts.Insert(0, KAssume.Of(new KVar(aw), Why.Proved));
                     foreach (var back in _p.Blocks.Where(x => x.Ordinal >= h && x.Ordinal <= last && x.Jump is KGoto g && g.Targets.Contains(KBlock.Start(h))))
                     {
                         back.AddStmt(KCheck.Of(
@@ -726,7 +726,7 @@ namespace CsVerify.Verifier.Boogie
             Track(s);
             foreach (var (variable, same, was) in known ?? Enumerable.Empty<(string, bool, KVar)>().ToList())
             {
-                _block.AddStmt(KAssume.Of(Still(variable, was, same)));
+                _block.AddStmt(KAssume.Of(Still(variable, was, same), Why.Unchanged));
             }
             // (code that isn't known, called from here, may throw; an iterator's caller isn't)
             if (s is KHavocAll { Callers: false })
@@ -853,7 +853,7 @@ namespace CsVerify.Verifier.Boogie
                     }
                     var was = Declare($"lf${h}${variable}", type);
                     _entryValues.Add((h, was, new KVar(variable)));
-                    head.InsertStmt(0, KAssume.Of(Still(variable, new KVar(was), same && !written.Contains(variable))));
+                    head.InsertStmt(0, KAssume.Of(Still(variable, new KVar(was), same && !written.Contains(variable)), Why.Unchanged));
                 }
             }
         }

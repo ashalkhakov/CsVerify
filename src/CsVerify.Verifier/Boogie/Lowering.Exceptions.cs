@@ -28,7 +28,7 @@ namespace CsVerify.Verifier.Boogie
                 Target = to,
                 Exception = null,
             });
-            Emit(KAssume.Of(ok));
+            Emit(KAssume.Of(ok, Why.Path));
         }
 
         // ------------------------------------------------------------------ exceptions
@@ -200,14 +200,14 @@ namespace CsVerify.Verifier.Boogie
                 {
                     Label = take,
                     Ordinal = tryRegion.FirstBlockOrdinal,
-                    Stmts = { KAssume.Of(test) },
+                    Stmts = { KAssume.Of(test, Why.Path) },
                     Jump = new KGoto(KBlock.Start(h.FirstBlockOrdinal)),
                 });
                 var next = new KBlock
                 {
                     Label = pass,
                     Ordinal = tryRegion.FirstBlockOrdinal,
-                    Stmts = { KAssume.Of(Not(test)) },
+                    Stmts = { KAssume.Of(Not(test), Why.Path) },
                 };
                 _p.AddBlock(next);
                 if (k == handlers.Count - 1)
@@ -327,7 +327,7 @@ namespace CsVerify.Verifier.Boogie
                     {
                         Label = label,
                         Ordinal = end.Ordinal,
-                        Stmts = { KAssume.Of(Eq(new KVar(v), KLit.Of(id))) },
+                        Stmts = { KAssume.Of(Eq(new KVar(v), KLit.Of(id)), Why.Path) },
                         Jump = then,
                     };
                     // (a return through the finally: the tasks are awaited by now, CSV1026)

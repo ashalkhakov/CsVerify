@@ -50,7 +50,7 @@ namespace CsVerify.Verifier.Boogie
             foreach (var (gg, f) in body.Facts.Where(x => IsPlain(x.f) && IsPlain(x.g)))
             {
                 _p.UsesState = true;
-                Assume(Implication(InSnapshot(gg, snap), InSnapshot(f, snap)));
+                Assume(Implication(InSnapshot(gg, snap), InSnapshot(f, snap)), Why.Proved);
             }
         }
 
@@ -98,7 +98,7 @@ namespace CsVerify.Verifier.Boogie
                         fact = MQuant.ForAll($"q$x{k}", TypeOf(f.Parameters[k].Type), fact);
                     }
                 }
-                Assume(fact);
+                Assume(fact, Why.Contract);
             }
         }
 

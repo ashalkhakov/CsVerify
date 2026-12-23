@@ -798,9 +798,12 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>Of a callee's inferred fact (Checks.FactUse): left out where the fact doesn't hold.</summary>
         public Check Check;
 
-        public static MAssume Of(MExpr cond, bool always = false) => new MAssume
+        public Why Why;
+
+        public static MAssume Of(MExpr cond, Why why, bool always = false) => new MAssume
         {
             Cond = cond,
+            Why = why,
             Always = always,
         };
     }
