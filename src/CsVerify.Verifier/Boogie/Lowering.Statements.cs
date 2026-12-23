@@ -105,12 +105,14 @@ namespace CsVerify.Verifier.Boogie
             } // (this(...): the constructor it calls runs them, called on this as base(...) is)
             _block = KBlock.Of("init", -1, jump: new KGoto("b0"));
             _p.AddBlock(_block);
+            NothingSet();
             int n = 0;
             foreach (var (member, init) in FieldEffects.Initializers(_m.ContainingType, _m.IsStatic))
             {
                 // (a constant's value is a term's; a lock's object: no state of the kernel's)
                 if (member is IFieldSymbol { IsConst: true } || IsLockObject(member))
                 {
+                    SetNow(member, init);
                     continue;
                 }
                 var model = _model;
@@ -124,6 +126,7 @@ namespace CsVerify.Verifier.Boogie
                         IPropertyInitializerOperation p => ControlFlowGraph.Create(p),
                         _ => throw new NotTranslated("the initializer of " + member.Name),
                     }, member, $"init{n++}$");
+                    SetNow(member, init);
                 }
                 finally
                 {
@@ -170,12 +173,18 @@ namespace CsVerify.Verifier.Boogie
                     // (a member the kernel keeps nothing of, a struct's static one: its value evaluated all the same)
                     if (!IsField(member) && op is ISimpleAssignmentOperation { Target: IMemberReferenceOperation { Member: var to } } set && SymbolEqualityComparer.Default.Equals(to, member))
                     {
-                        Evaluate(set.Value);
+                        ReadsOnlySet(op);
+                        NotNullSet(member, Once(Expr(set.Value), set.Value.Type), set.Value.Syntax);
+                        AllStarted(op);
                         continue;
                     }
+                    ReadsOnlySet(op);
                     Statement(op);
+                    AllStarted(op);
                 }
+                ReadsOnlySet(b.BranchValue);
                 Branch(b);
+                AllStarted(b.BranchValue);
             }
             foreach (var b in _p.Blocks.Skip(first))
             {
@@ -241,6 +250,7 @@ namespace CsVerify.Verifier.Boogie
                 }
             }
             LockInvariantsEstablished();
+            AllSet();
             _p.AddBlock(KBlock.Of("b0", 0, jump: KReturn.Of(_decl)));
             return _p;
         }
@@ -1423,9 +1433,11 @@ namespace CsVerify.Verifier.Boogie
                     Invoke(sp.Property.SetMethod, sp.Instance, sp.Arguments, sp.Syntax, value);
                     return;
                 // (a static readonly field the kernel doesn't have, set where it's initialized: its value, not kept)
-                case IFieldReferenceOperation { Field: { IsStatic: true, IsReadOnly: true } srw } when StaticReadonly(srw) != null:
+                case IFieldReferenceOperation { Field: { IsStatic: true, IsReadOnly: true } srw } sr when StaticReadonly(srw) != null:
+                    NotNullSet(srw, value, sr.Syntax);
                     return;
-                case IPropertyReferenceOperation { Property: { IsStatic: true } spw } when StaticReadonly(spw) != null:
+                case IPropertyReferenceOperation { Property: { IsStatic: true } spw } sp1 when StaticReadonly(spw) != null:
+                    NotNullSet(spw, value, sp1.Syntax);
                     return;
                 case IFieldReferenceOperation _: case IPropertyReferenceOperation _:
                 {
@@ -1583,6 +1595,11 @@ namespace CsVerify.Verifier.Boogie
                     return;
                 }
                 var target = ThrowTarget(b.EnclosingRegion);
+                // (throw; in a handler: what it caught, whatever was thrown and caught in it since)
+                if (fall.Semantics == ControlFlowBranchSemantics.Rethrow && target != null)
+                {
+                    Rethrown(b.EnclosingRegion);
+                }
                 // (a proof may not escape its obligations by throwing; a function may, where its body is its definition:
                 // there it isn't defined (Partial), and what it throws no try of its own catches)
                 if ((_p.Ghost || _contract.IsPure || _contract.IsLemma) && !(_p.Partial && !_p.Ghost && TryOf(b.EnclosingRegion) == null))
@@ -1616,6 +1633,7 @@ namespace CsVerify.Verifier.Boogie
             if (fall?.Destination?.Kind == BasicBlockKind.Exit && _graphName == "" && (_p.IsCtor || _m.MethodKind == MethodKind.StaticConstructor))
             {
                 LockInvariantsEstablished();
+                AllSet();
             }
             // (the end of a finally: on to where whatever ran it was going)
             if (fall?.Semantics == ControlFlowBranchSemantics.StructuredExceptionHandling && FinallyOf(b.EnclosingRegion) is ControlFlowRegion fin)

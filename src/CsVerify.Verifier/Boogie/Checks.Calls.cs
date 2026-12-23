@@ -81,7 +81,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 Emit(new MFork
                 {
-                    Call = MCall.Thrown(call.Callee, call.Receiver, call.Args, c.RefOuts),
+                    Call = MCall.Thrown(call.Callee, call.Receiver, call.Args, c.RefOuts, c.ThisOut),
                     Target = c.ThrowsTo,
                 });
             }

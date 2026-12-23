@@ -25,12 +25,22 @@ namespace CsVerify.Verifier
             public readonly HashSet<IMethodSymbol> Callees = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
             /// <summary>A constructor's: the one it runs on the same object first (this(...), or base(...), written or not).</summary>
             public IMethodSymbol Chained;
+            /// <summary>The static constructors that may run first, of the types whose static members or constructors it uses.</summary>
+            public readonly HashSet<IMethodSymbol> Starts = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+            /// <summary>The type whose code this is: running, it is initialized, or being so.</summary>
+            public INamedTypeSymbol Of;
             /// <summary>May write any heap field (a virtual call, a library call handed a callback or an object).</summary>
             public bool All;
 
             public bool AddCallee(IMethodSymbol callee) => Callees.Add(callee);
 
             public bool AddRead(ISymbol read) => Reads.Add(read);
+
+            /// <summary>It uses a member: the member's type is initialized first.</summary>
+            public void AddUse(ISymbol used)
+            {
+                Starts.UnionWith(StaticInitialization.AllBefore(used, Of));
+            }
 
             public bool AddSelfWrite(ISymbol selfWrite) => SelfWrites.Add(selfWrite);
 
@@ -264,7 +274,13 @@ namespace CsVerify.Verifier
             {
                 return d;
             }
-            _direct[m] = d = new Direct();
+            _direct[m] = d = new Direct { Of = m.ContainingType };
+            // (a type's initialization: its static initializers, and its static constructor's body)
+            if (m.MethodKind == MethodKind.StaticConstructor && m.ContainingType.DeclaringSyntaxReferences.Length > 0)
+            {
+                Walk(d, m, StaticInitialization.CodeOf(m.ContainingType).ToList());
+                return d;
+            }
             // which body a virtual or interface call runs is not known statically: anything may be written
             if (Engine.IsOverridable(m))
             {
@@ -460,7 +476,7 @@ namespace CsVerify.Verifier
         /// </summary>
         private void Walk(Direct d, IMethodSymbol m, List<SyntaxNode> bodies)
         {
-            bool ctor = IsInstanceConstructor(m);
+            bool ctor = m != null && IsInstanceConstructor(m), starting = m?.MethodKind == MethodKind.StaticConstructor;
             SemanticModel Model(SyntaxNode n) => _engine.ModelOf(n.SyntaxTree);
             // (its body, and the lambdas and methods it hands a library member: the member runs them, so what they
             // do, it does; the member itself is judged by what each call hands it)
@@ -489,6 +505,10 @@ namespace CsVerify.Verifier
             foreach (var node in bodies.SelectMany(b => Within(b).Prepend(b)))
             {
                 var model = Model(node);
+                if (node is SimpleNameSyntax used)
+                {
+                    d.AddUse(model.GetSymbolInfo(used).Symbol);
+                }
                 switch (node)
                 {
                     case SimpleNameSyntax name when model.GetSymbolInfo(name).Symbol is ISymbol s && IsHeapField(s):
@@ -505,7 +525,10 @@ namespace CsVerify.Verifier
                         if (write || read && Atomics.IsAtomic(s))
                         {
                             bool onThis = !s.IsStatic && (access is SimpleNameSyntax || access is MemberAccessExpressionSyntax mt && mt.Expression is ThisExpressionSyntax);
-                            if (ctor && onThis)
+                            // (a type's initialization: of its own static members, which nothing has used yet; of an object it makes)
+                            bool unused = starting && (s.IsStatic ? SymbolEqualityComparer.Default.Equals(s.ContainingType, m.ContainingType)
+                                : access.Parent is AssignmentExpressionSyntax { Parent: InitializerExpressionSyntax made } set && set.Left == access && made.IsKind(SyntaxKind.ObjectInitializerExpression));
+                            if (ctor && onThis || unused)
                             {
                                 d.AddSelfWrite(key);
                             } else
@@ -734,7 +757,7 @@ namespace CsVerify.Verifier
         {
             var m = call.TargetMethod;
             // (a specification's call is no code)
-            if (m.OriginalDefinition.DeclaringSyntaxReferences.Length > 0 || m.MethodKind == MethodKind.DelegateInvoke || Engine.IsOverridable(m) ||
+            if (m.OriginalDefinition.DeclaringSyntaxReferences.Length > 0 || m.MethodKind == MethodKind.DelegateInvoke || Engine.IsOverridable(m) || KeepsQueries(m) ||
                 SpecSymbols.IsSpecClass(m.ContainingType) || SpecSymbols.IsModel(m.ReducedFrom ?? m.OriginalDefinition))
             {
                 return null;
@@ -880,11 +903,19 @@ namespace CsVerify.Verifier
         /// May a call of this library method run user code: is it handed (as an argument, its receiver, or a type
         /// argument) a value through which it can (a delegate's Invoke, a key's Equals)?
         /// </summary>
-        public bool RunsUserCode(IMethodSymbol m) => _engine.HasHeader(m) ? DirectOf(m).All : !Guards.BuiltIn(m) && (
+        public bool RunsUserCode(IMethodSymbol m) => _engine.HasHeader(m) ? DirectOf(m).All : !Guards.BuiltIn(m) && !KeepsQueries(m) && (
             m.Parameters.Any(p => HandsOver(p.Type)) ||
             (!m.IsStatic && HandsOver(m.ContainingType) && !(m.MethodKind == MethodKind.Constructor && (m.ContainingType.SpecialType == SpecialType.System_Object || m.ContainingType.IsGenericType && m.ContainingType.DeclaringSyntaxReferences.Length == 0))) ||
             // (making an empty collection of records calls none of their methods; what it's given to fill it, above, may)
             (m.MethodKind != MethodKind.Constructor || m.Parameters.Length > 0 && !m.Parameters.All(p => p.Type.SpecialType != SpecialType.None)) && m.ContainingType.TypeArguments.Concat(m.TypeArguments).Any(HandsOver));
+
+        /// <summary>
+        /// A static member of EF that is given only expression trees (EF.CompileQuery): it has no object to run code of, and
+        /// to EF a tree is data, a query to translate when it is first executed. (Another library may compile one and run it.)
+        /// </summary>
+        private static bool KeepsQueries(IMethodSymbol m) =>
+            m is { IsStatic: true, Parameters.Length: > 0 } && StaticChecks.IsEfMethod(m) &&
+            m.Parameters.All(p => p.Type is INamedTypeSymbol { Name: "Expression", Arity: 1 } t && t.ContainingNamespace?.ToDisplayString() == "System.Linq.Expressions");
 
         /// <summary>May a library member run code of its elements' or keys' types (their Equals, their CompareTo) that changes something?</summary>
         public bool ElementsRun(IMethodSymbol m) => m.ContainingType.TypeArguments.Concat(m.TypeArguments).Any(HandsOver);
@@ -1017,6 +1048,11 @@ namespace CsVerify.Verifier
                 var map = (INamedTypeSymbol)t;
                 return map.TypeArguments.Any(a => HandsOver(a, libraries)) || Implemented(map);
             }
+            // (an interface the program declares: an object of one of its own types that implement it)
+            if (t.TypeKind == TypeKind.Interface && t.DeclaringSyntaxReferences.Length > 0)
+            {
+                return Implemented((INamedTypeSymbol)t) || ((INamedTypeSymbol)t).TypeArguments.Any(a => HandsOver(a, libraries));
+            }
             if (t.TypeKind == TypeKind.Delegate || t.TypeKind == TypeKind.Interface || t.SpecialType == SpecialType.System_Object)
             {
                 return true;
@@ -1109,11 +1145,12 @@ namespace CsVerify.Verifier
 
         private void AddCallee(Direct d, IMethodSymbol callee)
         {
+            d.AddUse(callee);
             d.AddCallee(Normal(callee));
         }
 
         /// <summary>Is the access read, written, or both (<c>o.F += 1</c>, <c>o.F++</c>, <c>ref o.F</c>)?</summary>
-        private static (bool read, bool write) Usage(ExpressionSyntax access, SemanticModel model)
+        internal static (bool read, bool write) Usage(ExpressionSyntax access, SemanticModel model)
         {
             var e = access;
             while (e.Parent is ParenthesizedExpressionSyntax p)
@@ -1133,7 +1170,9 @@ namespace CsVerify.Verifier
         }
 
         /// <summary>The methods a call to <paramref name="m"/> may run (itself included).</summary>
-        private List<IMethodSymbol> Reachable(IMethodSymbol m)
+        /// <param name="m">The method called.</param>
+        /// <param name="starts">And the static constructors that may run on the way.</param>
+        private List<IMethodSymbol> Reachable(IMethodSymbol m, bool starts = false)
         {
             var seen = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
             var work = new Stack<IMethodSymbol>();
@@ -1145,7 +1184,7 @@ namespace CsVerify.Verifier
                 {
                     continue;
                 }
-                foreach (var callee in DirectOf(next).Callees)
+                foreach (var callee in starts ? DirectOf(next).Callees.Concat(DirectOf(next).Starts.Where(_engine.Statics.ReachesOthers)) : DirectOf(next).Callees)
                 {
                     work.Push(callee);
                 }
@@ -1156,16 +1195,45 @@ namespace CsVerify.Verifier
         /// <summary>Does a lambda write no field, array's element or variable it captures, itself or by what it calls (written as a call or not)?</summary>
         public bool ChangesNothing(IAnonymousFunctionOperation lambda)
         {
-            var d = new Direct();
+            var d = new Direct { Of = lambda.Symbol.ContainingType };
             Walk(d, lambda.Symbol, new List<SyntaxNode> { lambda.Syntax });
             var model = _engine.ModelOf(lambda.Syntax.SyntaxTree);
             return !d.All && d.Writes.Count == 0 && !Verifier.Writes.Outside(lambda.Syntax, model).Any() &&
                    !lambda.Syntax.DescendantNodes().OfType<ExpressionSyntax>().Any(e => e is ElementAccessExpressionSyntax or ElementBindingExpressionSyntax && Verifier.Writes.At(e, model)) &&
-                   d.Callees.All(c => WritesOf(c) is ({ Count: 0 }, false) && !_engine.MayWriteHeap(c));
+                   d.Callees.Concat(d.Starts.Where(_engine.Statics.ReachesOthers)).All(c => WritesOf(c) is ({ Count: 0 }, false) && !_engine.MayWriteHeap(c));
         }
 
         /// <summary>What a member's code calls, written as a call or not; and whether it runs code that isn't known.</summary>
         public (IReadOnlyCollection<IMethodSymbol> callees, bool unknown) CallsOf(IMethodSymbol m) => (DirectOf(m).Callees, DirectOf(m).All);
+
+        /// <summary>The static constructors a member's code may run, by the types whose static members or constructors it uses.</summary>
+        public IReadOnlyCollection<IMethodSymbol> StartsOf(IMethodSymbol m) => DirectOf(m).Starts;
+
+        /// <summary>What some code of a type calls (the static constructors it may run too), and whether it runs code that isn't known.</summary>
+        public (IReadOnlyCollection<IMethodSymbol> callees, bool unknown) CallsIn(SyntaxNode code, INamedTypeSymbol of)
+        {
+            var d = new Direct { Of = of };
+            Walk(d, null, new List<SyntaxNode> { code });
+            return (d.Callees.Concat(d.Starts).ToList(), d.All);
+        }
+
+        /// <summary>The fields some code of a type reads and writes, itself or by what it calls; and whether it may write others.</summary>
+        public (HashSet<ISymbol> reads, HashSet<ISymbol> writes, bool all) EffectsOf(IEnumerable<SyntaxNode> code, INamedTypeSymbol of)
+        {
+            var d = new Direct { Of = of };
+            Walk(d, null, code.ToList());
+            var reads = new HashSet<ISymbol>(d.Reads, SymbolEqualityComparer.Default);
+            var writes = new HashSet<ISymbol>(d.Writes, SymbolEqualityComparer.Default);
+            bool all = d.All;
+            foreach (var callee in d.Callees.Concat(d.Starts))
+            {
+                reads.UnionWith(ReadsOf(callee));
+                var (fields, any) = WritesOf(callee);
+                writes.UnionWith(fields);
+                all |= any;
+            }
+            return (reads, writes, all);
+        }
 
         /// <summary>
         /// The heap fields a call may change, other than the fields of the object a constructor call builds:
@@ -1176,7 +1244,7 @@ namespace CsVerify.Verifier
         {
             var fields = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
             bool all = false;
-            foreach (var r in Reachable(m))
+            foreach (var r in Reachable(m, starts: true))
             {
                 if (modelled != null && modelled(r))
                 {
@@ -1342,6 +1410,10 @@ namespace CsVerify.Verifier
 
         /// <summary>All that a call runs of the program's, itself first.</summary>
         public IReadOnlyList<IMethodSymbol> Runs(IMethodSymbol m) => Reachable(m);
+
+        /// <summary>Does an expression, or a method it runs (these), read an array's or a span's element?</summary>
+        public bool ReadsArraysIn(ExpressionSyntax e, IEnumerable<IMethodSymbol> runs) =>
+            runs.Any(ReadsArrays) || e.DescendantNodesAndSelf().Any(n => n is ElementAccessExpressionSyntax or ElementBindingExpressionSyntax);
 
         public bool ReadsArrays(IMethodSymbol m) =>
             Reachable(m).Any(r => _engine.ContractOf(r) is Contract c && c.HasSource &&

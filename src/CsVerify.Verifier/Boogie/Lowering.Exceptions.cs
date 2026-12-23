@@ -36,7 +36,7 @@ namespace CsVerify.Verifier.Boogie
         private ControlFlowGraph _cfg;
         private BasicBlock _cfgBlock;
         private bool _exitUsed;
-        private readonly Dictionary<ControlFlowRegion, string> _dispatch = new Dictionary<ControlFlowRegion, string>();
+        private readonly Dictionary<(ControlFlowRegion of, ControlFlowRegion toRun, bool unfinished), string> _dispatch = new Dictionary<(ControlFlowRegion, ControlFlowRegion, bool), string>();
 
         /// <summary>The innermost try a region is in (not a handler of it: an exception there goes past it); null if none.</summary>
         private ControlFlowRegion TryOf(ControlFlowRegion r)
@@ -63,7 +63,9 @@ namespace CsVerify.Verifier.Boogie
         /// Where an exception thrown in this region goes: its try's handlers, or the method's exit where it has
         /// EnsuresOnThrow; null where exceptions aren't seen (the path just ends).
         /// </summary>
-        private string ThrowTarget(ControlFlowRegion r)
+        /// <param name="r">The region it is thrown in.</param>
+        /// <param name="unfinished">Thrown by a call that has cleanup of its own yet to run when a filter here does (Lowering.Filters).</param>
+        private string ThrowTarget(ControlFlowRegion r, bool unfinished = false)
         {
             if (_p.Ghost || _contract.IsPure || _contract.IsLemma || _cfg == null)
             {
@@ -77,17 +79,36 @@ namespace CsVerify.Verifier.Boogie
                     return FilterFalse(q);
                 }
             }
+            return Search(r, NoneToRun, unfinished && FilterBeyond(r));
+        }
+
+        /// <summary>
+        /// The search for the handler of an exception, from a region outward: the handlers of each try, and past the last,
+        /// the method's exit. The finallies it comes past run once a handler is found (the CLR's two passes); where no
+        /// filter is left to run before them, nothing can tell, and each runs as it is come to.
+        /// </summary>
+        private string Search(ControlFlowRegion r, IReadOnlyList<ControlFlowRegion> toRun, bool unfinished)
+        {
+            if (toRun.Count > 0 && !FilterBeyond(r))
+            {
+                return Search(r, NoneToRun, false) is string found ? ((KGoto)Unwind(toRun, new KGoto(found))).Targets[0] : ((KGoto)Unwind(toRun, new KStop())).Targets[0];
+            }
             var t = TryOf(r);
             // (a try with a finally, inside the handlers' try, or with none: the finally runs, then the exception goes on)
             var f = FinallyTryOf(r);
             if (f != null && (t == null || IsInside(f, t)))
             {
+                var beyond = f.EnclosingRegion.EnclosingRegion ?? f.EnclosingRegion;
+                if (FilterBeyond(r))
+                {
+                    return Search(beyond, toRun.Append(FinallyBeside(f)).ToList(), unfinished);
+                }
                 if (_throughFinally.TryGetValue(f, out var known))
                 {
                     return known;
                 }
-                var outer = ThrowTarget(f.EnclosingRegion.EnclosingRegion ?? f.EnclosingRegion);
-                var via = (KGoto)ThroughFinally(f.EnclosingRegion.NestedRegions.First(x => x.Kind == ControlFlowRegionKind.Finally), outer == null ? new KStop() : new KGoto(outer), f.FirstBlockOrdinal);
+                var outer = Search(beyond, NoneToRun, false);
+                var via = (KGoto)Unwind(new[] { FinallyBeside(f) }, outer == null ? new KStop() : new KGoto(outer));
                 Declare("ex$", _model.Compilation.GetTypeByMetadataName("System.Exception"));
                 return _throughFinally[f] = via.Targets[0];
             }
@@ -104,7 +125,7 @@ namespace CsVerify.Verifier.Boogie
                 _exitUsed = true;
                 return "x$exit";
             }
-            return Dispatch(t);
+            return Dispatch(t, toRun, unfinished);
         }
 
         private readonly Dictionary<ControlFlowRegion, string> _throughFinally = new Dictionary<ControlFlowRegion, string>();
@@ -155,25 +176,31 @@ namespace CsVerify.Verifier.Boogie
             return false;
         }
 
-        private readonly Dictionary<ControlFlowRegion, string> _filterFalse = new Dictionary<ControlFlowRegion, string>();
-
         /// <summary>Where a filter that's false goes: its try's next handler, or outward.</summary>
         private string FilterFalse(ControlFlowRegion filter)
         {
-            Dispatch(filter.EnclosingRegion.EnclosingRegion.NestedRegions.First(x => x.Kind == ControlFlowRegionKind.Try));
-            return _filterFalse[filter];
+            return FilterEnd(filter, false);
         }
 
         /// <summary>A try's handlers, in order: each catch tests the exception's type (and its filter); none taken, it goes on outward.</summary>
-        private string Dispatch(ControlFlowRegion tryRegion)
+        /// <param name="tryRegion">The try.</param>
+        /// <param name="toRun">The finallies that run before the handler taken does, innermost first.</param>
+        /// <param name="unfinished">The call that threw is still to run its own.</param>
+        private string Dispatch(ControlFlowRegion tryRegion, IReadOnlyList<ControlFlowRegion> toRun, bool unfinished)
         {
-            if (_dispatch.TryGetValue(tryRegion, out var label))
+            var key = (tryRegion, toRun.FirstOrDefault(), unfinished);
+            if (_dispatch.TryGetValue(key, out var label))
             {
                 return label;
             }
+            // (trys that begin together begin at one block)
             label = $"x${tryRegion.FirstBlockOrdinal}";
-            _dispatch[tryRegion] = label;
-            var outer = ThrowTarget(tryRegion.EnclosingRegion.EnclosingRegion ?? tryRegion.EnclosingRegion);
+            if (_dispatch.ContainsValue(label))
+            {
+                label += $"$u{_dispatch.Count}";
+            }
+            _dispatch[key] = label;
+            var outer = Search(tryRegion.EnclosingRegion.EnclosingRegion ?? tryRegion.EnclosingRegion, toRun, unfinished);
             var handlers = tryRegion.EnclosingRegion.NestedRegions.Where(x => x.Kind is ControlFlowRegionKind.Catch or ControlFlowRegionKind.FilterAndHandler).ToList();
             var ex = new KVar("ex$");
             Declare("ex$", _model.Compilation.GetTypeByMetadataName("System.Exception"));
@@ -196,13 +223,13 @@ namespace CsVerify.Verifier.Boogie
                 {
                     _p.AddBlock(KBlock.Of(here, tryRegion.FirstBlockOrdinal, jump: new KGoto(take, pass)));
                 }
-                _p.AddBlock(new KBlock
+                var taken = new KBlock
                 {
                     Label = take,
                     Ordinal = tryRegion.FirstBlockOrdinal,
                     Stmts = { KAssume.Of(test, Why.Path) },
-                    Jump = new KGoto(KBlock.Start(h.FirstBlockOrdinal)),
-                });
+                };
+                _p.AddBlock(taken);
                 var next = new KBlock
                 {
                     Label = pass,
@@ -222,12 +249,12 @@ namespace CsVerify.Verifier.Boogie
                 // (a filter: its type matched, it runs; false, on to the next handler as if the type hadn't)
                 if (h.Kind == ControlFlowRegionKind.FilterAndHandler)
                 {
-                    var filter = h.NestedRegions.First(x => x.Kind == ControlFlowRegionKind.Filter);
-                    _filterFalse[filter] = $"{label}$f{k}";
-                    _p.AddBlock(KBlock.Of(
-                        $"{label}$f{k}",
-                        tryRegion.FirstBlockOrdinal,
-                        jump: k == handlers.Count - 1 ? (outer == null ? new KStop() : new KGoto(outer)) : new KGoto($"{label}$n{k}")));
+                    var caught = h.NestedRegions.First(x => x.Kind == ControlFlowRegionKind.Catch);
+                    RunFilter(h.NestedRegions.First(x => x.Kind == ControlFlowRegionKind.Filter), taken, Unwind(toRun, Into(caught)), next.Jump, unfinished);
+                }
+                else
+                {
+                    taken.Jump = Unwind(toRun, Into(h));
                 }
             }
             if (handlers.Count == 0)
@@ -287,11 +314,10 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>A way out of a block: through the finallies it leaves (innermost first), then to where it goes.</summary>
         private KJump Edge(BasicBlock from, ControlFlowBranch branch)
         {
-            // (a filter's false: on to the next handler)
-            if (branch != null && branch.Destination == null && branch.Semantics == ControlFlowBranchSemantics.StructuredExceptionHandling &&
-                from.EnclosingRegion.Kind == ControlFlowRegionKind.Filter)
+            // (out of a filter: true, to its handler; false, on to the next)
+            if (branch != null && FilterOf(from.EnclosingRegion) is ControlFlowRegion filter && (branch.Destination == null || FilterOf(branch.Destination.EnclosingRegion) != filter))
             {
-                return new KGoto(FilterFalse(from.EnclosingRegion));
+                return new KGoto(FilterEnd(filter, branch.Destination != null));
             }
             var target = To(from, branch?.Destination);
             if (branch == null)

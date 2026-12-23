@@ -1068,6 +1068,10 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>The Engine's effects of a library member with a stub: the fields it writes, reads, and whether it may use arrays.</summary>
         [System.ThreadStatic] public static System.Func<IMethodSymbol, IEnumerable<ISymbol>> FieldWrites, FieldReads;
         [System.ThreadStatic] public static System.Func<IMethodSymbol, bool> MayTouchArrays;
+        /// <summary>When a type is initialized, and by what code.</summary>
+        [System.ThreadStatic] public static StaticInitialization Statics;
+        /// <summary>What code does to the program's fields.</summary>
+        [System.ThreadStatic] public static FieldEffects Fields;
         /// <summary>CsVerify's effects analysis of a method: the fields it (or what it calls) writes, and whether it may write any.</summary>
         [System.ThreadStatic] public static System.Func<IMethodSymbol, (IEnumerable<ISymbol> fields, bool all)> FieldEffectsOf;
         /// <summary>The same, less what the members the kernel has a model of (those the predicate holds of) write.</summary>
@@ -2285,10 +2289,13 @@ namespace CsVerify.Verifier.Boogie
         private static bool CsVerifyAttributes(ISymbol s) =>
             s.GetAttributes().Any(a => a.AttributeClass?.ContainingNamespace?.ToDisplayString() == SpecSymbols.Namespace);
 
+        /// <summary>A generic type, or one within one: its static fields are each instantiation's own.</summary>
+        private static bool IsGeneric(INamedTypeSymbol t) => t != null && (t.Arity > 0 || IsGeneric(t.ContainingType));
+
         /// <summary>A field the kernel has: a heap field (an instance field or auto-property, or a mutable static field) of a class in the subset, of a type in it.</summary>
         public static bool IsField(ISymbol s) =>
             s != null && FieldEffects.IsHeapField(s) && InSubset(FieldType(s)) && !IsLockObject(s) && // (a lock's object: no state of the kernel's)
-            (s.IsStatic ? s.ContainingType.Arity == 0 && s.ContainingType.ContainingType == null && (!CsVerifyAttributes(s) || OnlyGuardedBy(s)) : IsClass(s.ContainingType) || MetadataEntities.IsEntity(s.ContainingType));
+            (s.IsStatic ? !IsGeneric(s.ContainingType) && (!CsVerifyAttributes(s) || OnlyGuardedBy(s)) : IsClass(s.ContainingType) || MetadataEntities.IsEntity(s.ContainingType));
 
         /// <summary>The type of the values a field holds: its definition's, or its one instantiation's (a library's generic base), whichever of its symbols is asked of.</summary>
         public static ITypeSymbol FieldType(ISymbol s) =>

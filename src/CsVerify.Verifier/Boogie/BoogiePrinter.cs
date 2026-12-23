@@ -2147,18 +2147,22 @@ namespace CsVerify.Verifier.Boogie
         }
 
         /// <summary>
-        /// A callee's twin, for the way it throws: its inputs, what it modifies, an exception that isn't null, and only
-        /// what its EnsuresOnThrow clauses say of it (nothing of its postconditions).
+        /// A callee's twin, for the way it throws: its inputs, what it modifies, an exception that isn't null, what its ref
+        /// and out parameters (a struct's this) are by then, and only what its EnsuresOnThrow clauses say of it (nothing
+        /// of its postconditions).
         /// </summary>
         public void Throws(KProcedure callee, ISet<string> modifies, List<(ITypeSymbol type, MExpr cond)> clauses)
         {
             var m = callee.Method;
             var ins = m.Parameters.Where(x => x.RefKind == RefKind.Ref).Select(Local).ToHashSet();
-            var cx = new Context { Ins = ins };
-            var ps = string.Join(", ", (callee.HasThis ? new[] { "this: Ref" } : new string[0])
+            if (callee.StructRefThis)
+            {
+                ins.Add("this");
+            }
+            var ps = string.Join(", ", (callee.HasThis ? new[] { callee.StructRefThis ? "this$in: Ref" : "this: Ref" } : new string[0])
                 .Concat(m.Parameters.Where(x => x.RefKind != RefKind.Out).Select(x => $"{Local(x)}{(x.RefKind == RefKind.Ref ? "$in" : "")}: {TypeOf(x.Type)}")));
             Starts(callee.Name + "$throws");
-            Line($"procedure {callee.Name}$throws({ps}) returns (ex: Ref);");
+            Line($"procedure {callee.Name}$throws({ps}) returns ({string.Join(", ", new[] { "ex: Ref" }.Concat(callee.StructRefThis ? new[] { "this: Ref" } : new string[0]).Concat(m.Parameters.Where(x => x.RefKind is RefKind.Ref or RefKind.Out).Select(x => $"{Local(x)}: {TypeOf(x.Type)}")))});");
             if (modifies.Count > 0)
             {
                 Line($"  modifies {string.Join(", ", Heap.Globals.Where(modifies.Contains).Concat(Variables(modifies.Where(IsObjectMap).OrderBy(x => x, System.StringComparer.Ordinal))))};");
@@ -4016,7 +4020,7 @@ namespace CsVerify.Verifier.Boogie
                         _calls?.Add(Name(fork.Call.Callee));
                         Calls(Name(fork.Call.Callee) + "$throws");
                         StateThereNow(fork.Call.Callee);
-                        Line($"    call ex$ := {Name(fork.Call.Callee)}$throws({string.Join(", ", (fork.Call.Receiver == null ? given : new[] { fork.Call.Receiver }.Concat(given)).Select(a => E(a, cx)))});");
+                        Line($"    call {string.Join(", ", fork.Call.RefOuts.OrderBy(x => x.param).Select(x => x.var).Prepend(fork.Call.ThisOut).Prepend("ex$").Where(x => x != null))} := {Name(fork.Call.Callee)}$throws({string.Join(", ", (fork.Call.Receiver == null ? given : new[] { fork.Call.Receiver }.Concat(given)).Select(a => E(a, cx)))});");
                         Throwing.Add(fork.Call.Callee);
                     }
                     else

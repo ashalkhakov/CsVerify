@@ -2758,3 +2758,555 @@ n < int.MaxValue
 int n = int.MaxValue; M(n);
 ---
 n < int.MaxValue
+=== static init: a static constructor's write
+public static class Log { public static int N; } public static class B { static B() { Log.N = 5; } public static int F() { return 1; } }
+---
+Log.N = 0; B.F();
+---
+Log.N
+=== static init: a static initializer's write
+public static class Log { public static int N; public static int Set() { N = 5; return 1; } } public static class B { static int K = Log.Set(); static B() { } public static int F() { return 1; } }
+---
+Log.N = 0; B.F();
+---
+Log.N
+=== static init: a write to an array
+public static class Log { public static int[]? A; } public static class B { static B() { var x = Log.A; if (x != null && x.Length > 0) x[0] = 5; } public static int F() { return 1; } }
+---
+int[] a = new int[1]; Log.A = a; B.F();
+---
+a[0]
+=== static init: a base class's
+public static class Log { public static int N; } public class B { static B() { Log.N = 5; } } public class D : B { }
+---
+Log.N = 0; new D();
+---
+Log.N
+=== static init: run by a callee
+public static class Log { public static int N; } public static class B { static B() { Log.N = 5; } public static int F() { return 1; } } static void G() { B.F(); }
+---
+Log.N = 0; G();
+---
+Log.N
+=== static init: run by a callee with a frame
+public sealed class C { public int N; } public static class Log { public static C? O; } public static class B { static B() { if (Log.O != null) Log.O.N = 5; } public static int F() { return 1; } } static void G(C x) { Spec.Requires(x != null); Spec.Modifies(ObjSet.Of(x)); B.F(); }
+---
+var c = new C(); Log.O = c; G(new C());
+---
+c.N
+=== static init: run by a lambda
+public static class Log { public static int N; } public static class B { static B() { Log.N = 5; } public static int F() { return 1; } }
+---
+Log.N = 0; Func<int> f = () => B.F(); f();
+---
+Log.N
+=== static init: run by a [Pure] call
+public static class Log { public static int N; } public static class B { static B() { Log.N = 5; } [Pure] public static int F() { return 1; } }
+---
+Log.N = 0; int k = B.F();
+---
+Log.N
+=== static init: run by a field's read, between two others
+public static class Log { public static int N; } public static class B { public static int K; static B() { Log.N = 5; } }
+---
+Log.N = 0; int k = Log.N + B.K;
+---
+k == Log.N
+=== static init: run in a loop
+public static class Log { public static int N; } public static class B { static B() { Log.N += 5; } public static int F() { return 1; } }
+---
+Log.N = 0; for (int i = 0; i < 2; i++) { Spec.Invariant(Log.N == 0); B.F(); }
+---
+Log.N
+=== static init: a static constructor that throws
+public static class B { static B() { Fail(); } static void Fail() { throw new InvalidOperationException(); } public static int F() { return 1; } }
+---
+int r = 0; try { B.F(); } catch (TypeInitializationException) { r = 1; }
+---
+r
+=== static init: a field read before its initializer
+public static class B { public static readonly int K = Make(); static readonly int[] C = new int[3]; static int Make() { return C.Length; } }
+---
+int k = B.K;
+---
+k
+=== static init: a singleton before the fields it reads
+public sealed class Q { public static readonly Q I = new Q(); static readonly int[] D = new int[2]; public readonly int N; Q() { N = D.Length; } }
+---
+int k = Q.I.N;
+---
+k
+=== static init: a field a call will give
+public static class B { static string Mk() { return "y"; } public static readonly int K = Check(); static readonly string S = Mk(); static int Check() { return S.Length; } }
+---
+int k = B.K;
+---
+k
+=== static init: a field the constructor will set
+public static class B { public static readonly int K = Check(); static readonly string S; static B() { S = "x"; } static int Check() { return S.Length; } }
+---
+int k = B.K;
+---
+k
+=== static init: a mutable field
+public static class B { public static readonly int K = Check(); static string S = "x"; static int Check() { return S.Length; } }
+---
+int k = B.K;
+---
+k
+=== static init: a property
+public static class B { public static readonly int K = Check(); static string S { get; } = "x"; static int Check() { return S.Length; } }
+---
+int k = B.K;
+---
+k
+=== static init: a struct's
+public struct B { public static readonly int K = Check(); static readonly int[] S = new int[2]; static int Check() { return S.Length; } }
+---
+int k = B.K;
+---
+k
+=== static init: a lock's object
+public static class B { public static readonly int K = Get(); static readonly object L = new object(); static int Get() { lock (L) { return 1; } } }
+---
+int k = B.K;
+---
+k
+=== static init: a readonly field's value changes
+public static class B { public static readonly int K; public static readonly int Z; static B() { int a = K; K = 5; Spec.Assert(a == K); Z = 1 / (a == K ? 1 : 0); } }
+---
+int k = B.Z;
+---
+k
+=== static init: a readonly field set twice
+public static class B { public static readonly int K; public static readonly int Z; static B() { K = 1; int a = K; K = 5; Spec.Assert(a == K); Z = 1 / (a == K ? 1 : 0); } }
+---
+int k = B.Z;
+---
+k
+=== static init: two types that use each other
+public static class A { public static readonly string X = B.Get(); } public static class B { static readonly string Y = "y"; public static readonly int N = Check(); static B() { } public static string Get() { return Y; } static int Check() { return A.X.Length; } }
+---
+int k = A.X.Length;
+---
+k
+=== static init: a field never set
+public static class B { public static readonly string S; }
+---
+int k = B.S.Length;
+---
+k
+=== static init: through a delegate
+public static class B { static readonly Func<int> F = () => S.Length; public static readonly int K = F(); static readonly string S = "x"; }
+---
+int k = B.K;
+---
+k
+=== static init: through an override
+public class P { public virtual int G() { return 0; } } public class R : P { public override int G() { return B.S.Length; } } public static class B { static readonly P O = new R(); public static readonly int K = O.G(); public static readonly string S = "x"; }
+---
+int k = B.K;
+---
+k
+=== filter: before an inner finally
+
+---
+int n = 0, r = 0; try { try { throw new InvalidOperationException(); } finally { n = 1; } } catch (InvalidOperationException) when (n == 0) { r = 1; }  catch (InvalidOperationException) { }
+---
+r
+=== filter: before a lock is left
+static readonly object L = new object();
+---
+int n = 0, r = 0; try { try { lock (L) { throw new InvalidOperationException(); } } finally { n = 1; } } catch (InvalidOperationException) when (n == 0) { r = 1; } catch (InvalidOperationException) { }
+---
+r
+=== filter: before a callee's finally
+static int N; static void T() { Spec.Ensures(N == 1); Spec.EnsuresOnThrow<InvalidOperationException>(N == 1); try { throw new InvalidOperationException(); } finally { N = 1; } }
+---
+N = 0; int r = 0; try { T(); } catch (InvalidOperationException) when (N == 0) { r = 1; } catch (InvalidOperationException) { }
+---
+r
+=== async filter: before an inner finally
+
+---
+int n = 0, r = 0; try { try { await Task.Yield(); throw new InvalidOperationException(); } finally { n = 1; } } catch (InvalidOperationException) when (n == 0) { r = 1; } catch (InvalidOperationException) { }
+---
+r
+=== filter: what a false one writes
+
+---
+int n = 0, k = 9, r = 0; try { try { try { throw new InvalidOperationException(); } finally { n = 1; } } catch (InvalidOperationException) when ((k = n) == 7) { } } catch (Exception) { r = k; }
+---
+r
+=== filter: before a using's Dispose
+public sealed class C { public int N; } public sealed class R : IDisposable { readonly C c; public R(C c) { this.c = c; } public void Dispose() { c.N = 1; } }
+---
+var c = new C(); int r = 0; try { using (new R(c)) { throw new InvalidOperationException(); } } catch (InvalidOperationException) when (c.N == 0) { r = 1; } catch (InvalidOperationException) { }
+---
+r
+=== filter: an outer one before a middle finally
+
+---
+int n = 0, r = 0; try { try { try { throw new InvalidOperationException(); } catch (ArgumentException) { } finally { n += 1; } } finally { n += 2; } } catch (InvalidOperationException) when (n == 0) { r = 1; } catch (InvalidOperationException) { r = 2; }
+---
+r
+=== filter: its write, seen by an inner finally
+
+---
+int n = 0, r = 0; try { try { throw new InvalidOperationException(); } finally { r = n; } } catch (InvalidOperationException) when ((n = 5) == 5) { }
+---
+r
+=== covariant array: a local
+
+---
+object[] a = new string[1]; int r = 0; try { a[0] = new object(); } catch (ArrayTypeMismatchException) { r = 1; }
+---
+r
+=== covariant array: uncaught
+
+---
+object[] a = new string[1]; a[0] = new object();
+---
+a.Length
+=== covariant array: a parameter
+public class B { } public class D : B { } static void Put(B[] a, B b) { Spec.Requires(a.Length > 0); a[0] = b; }
+---
+Put(new D[1], new B());
+---
+1
+=== covariant array: a cast from object
+
+---
+object o = new string[1]; object[] a = (object[])o; a[0] = new object();
+---
+a.Length
+=== covariant array: a field
+public sealed class Box { public object[] A = new object[1]; }
+---
+var b = new Box(); b.A = new string[1]; b.A[0] = new object();
+---
+b.A.Length
+=== covariant array: a result
+static object[] Mk() { return new string[1]; }
+---
+var a = Mk(); a[0] = new object();
+---
+a.Length
+=== covariant array: Array.Fill
+
+---
+object[] a = new string[1]; Array.Fill<object>(a, new object());
+---
+a.Length
+=== covariant array: of an interface
+public sealed class X : IDisposable { public void Dispose() { } } public sealed class Y : IDisposable { public void Dispose() { } }
+---
+IDisposable[] a = new X[1]; a[0] = new Y();
+---
+a.Length
+=== covariant array: an IList
+
+---
+IList<object> a = new string[1]; a[0] = new object();
+---
+1
+=== covariant array: a reference to an element
+public class B { } public class D : B { }
+---
+B[] a = new D[1]; ref B r = ref a[0];
+---
+a.Length
+=== covariant array: a span
+
+---
+object[] a = new string[1]; Span<object> s = a;
+---
+a.Length
+=== covariant array: a generic method
+static void Put<T>(T[] a, T v) { Spec.Requires(a.Length > 0); a[0] = v; }
+---
+Put<object>(new string[1], new object());
+---
+1
+=== covariant array: a nested array
+
+---
+object[][] a = new string[1][]; a[0] = new object[1];
+---
+a.Length
+=== covariant array: a loop's local
+
+---
+object[] a = new object[1]; for (int i = 0; i < 2; i++) { a[0] = new object(); a = new string[1]; }
+---
+a.Length
+=== covariant array: a static field
+static object[] A = new object[1];
+---
+A = new string[1]; A[0] = new object();
+---
+A.Length
+=== covariant array: a tuple's part
+
+---
+(object[] a, int n) t = (new string[1], 1); t.a[0] = new object();
+---
+t.n
+=== covariant array: a list's element
+
+---
+var l = new List<object[]>(); l.Add(new string[1]); l[0][0] = new object();
+---
+l.Count
+=== covariant array: a compound store
+
+---
+object[] a = new Version[1]; a[0] ??= new object();
+---
+a.Length
+=== audit: a method called before a field is set
+public sealed class C { readonly string S; public int N; public C() { N = Get(); S = "x"; } int Get() { return S.Length; } }
+---
+int k = new C().N;
+---
+k
+=== audit: a virtual call from a base constructor
+public abstract class P { public int N; protected P() { N = Get(); } protected abstract int Get(); } public sealed class C : P { readonly string S; public C() { S = "x"; } protected override int Get() { return S.Length; } }
+---
+int k = new C().N;
+---
+k
+=== audit: this handed to a static method
+public sealed class C { public readonly string S; public int N; public C() { N = Len(this); S = "x"; } static int Len(C c) { return c.S.Length; } }
+---
+int k = new C().N;
+---
+k
+=== audit: this kept, then the constructor throws
+public sealed class C { public static C? Last; public readonly string S; public C(int i) { Last = this; if (i > 0) { throw new InvalidOperationException(); } S = "x"; } }
+---
+try { new C(1); } catch (InvalidOperationException) { } int k = C.Last == null ? 0 : C.Last.S.Length;
+---
+k
+=== audit: an alias of this in its constructor
+public sealed class C { public readonly string S; public int N; public C() { C c = this; N = c.S.Length; S = "x"; } }
+---
+int k = new C().N;
+---
+k
+=== audit: a lambda made in a constructor
+public sealed class C { public readonly string S; public int N; public C() { Func<int> f = () => S.Length; N = f(); S = "x"; } }
+---
+int k = new C().N;
+---
+k
+=== audit: a readonly array's length before it is set
+public sealed class C { public int N; readonly int[] A = new int[3]; readonly int M = 1; public C() { N = Get(); } int Get() { return A.Length + M; } }
+---
+int k = new C().N - 4;
+---
+k + 1
+=== audit: a struct's default
+public struct St { public string S; }
+---
+St s = default; int k = s.S.Length;
+---
+k
+=== audit: a struct's default constructor
+public struct St { public string S = "x"; public St(int i) { } }
+---
+var s = new St(); int k = s.S.Length;
+---
+k
+=== audit: a base's invariant before it is built
+public abstract class P { public int N; protected P() { N = Get(); } protected abstract int Get(); } public sealed class C : P { readonly int M; [Invariant] [Pure] bool Inv() { return M == 5; } public C() { M = 5; } protected override int Get() { return M; } }
+---
+int k = new C().N;
+---
+k
+=== audit: an invariant before it holds
+public sealed class C { readonly int M; public int N; [Invariant] [Pure] bool Inv() { return M == 5; } public C() { N = Get(); M = 5; } int Get() { Spec.Ensures<int>(r => r == 5); return M; } }
+---
+int k = new C().N;
+---
+k
+=== audit: a generic default
+static T Mk<T>() { return default!; }
+---
+string s = Mk<string>(); int k = s.Length;
+---
+k
+=== audit: an array element
+
+---
+var a = new string[1]; int k = a[0].Length;
+---
+k
+=== audit: a lazy value's effect
+static int N;
+---
+N = 0; var l = new Lazy<int>(() => { N = 5; return 1; }); int k = l.Value;
+---
+N
+=== audit: a lazy value's effect, handed on
+static int N; static int Use(Lazy<int> l) { return l.Value; }
+---
+N = 0; var l = new Lazy<int>(() => { N = 5; return 1; }); int k = Use(l);
+---
+N
+=== audit: a timer's or a task's delegate kept
+public sealed class C { public int N; }
+---
+var c = new C(); var t = new System.Threading.Tasks.Task(() => { c.N = 5; }); t.RunSynchronously();
+---
+c.N
+=== audit: a finally that throws and catches another
+
+---
+int r = 0; try { try { throw new InvalidOperationException(); } finally { try { throw new ArgumentException(); } catch (ArgumentException) { } } } catch (InvalidOperationException) { r = 1; } catch (ArgumentException) { r = 2; }
+---
+r
+=== audit: a rethrow after another was caught
+
+---
+int r = 0; try { try { throw new InvalidOperationException(); } catch (InvalidOperationException) { try { throw new ArgumentException(); } catch (ArgumentException) { } throw; } } catch (InvalidOperationException) { r = 1; } catch (ArgumentException) { r = 2; }
+---
+r
+=== audit: a filter that throws
+static bool T() { throw new ArgumentException(); }
+---
+int r = 0; try { throw new InvalidOperationException(); } catch (InvalidOperationException) when (T()) { r = 3; } catch (InvalidOperationException) { r = 1; } catch (ArgumentException) { r = 2; }
+---
+r
+=== audit: a callee's finally, no contract on it
+static int N; static void T() { try { N = 0; throw new InvalidOperationException(); } finally { N = 1; } }
+---
+int r = 7; try { T(); } catch (InvalidOperationException) when (N == 0) { r = N; }
+---
+r
+=== audit: a callee's finally on a referred variable
+static void T(ref int n) { try { n = 0; throw new InvalidOperationException(); } finally { n = 1; } }
+---
+int r = 7, n = 0; try { T(ref n); } catch (InvalidOperationException) when (n == 0) { r = n; }
+---
+r
+=== async audit: a finally that awaits, before a filter
+
+---
+int n = 0, r = 0; try { try { throw new InvalidOperationException(); } finally { await Task.Yield(); n = 1; } } catch (InvalidOperationException) when (n == 0) { r = 1; } catch (InvalidOperationException) { r = 2; }
+---
+r
+=== audit: Array.Copy across types
+
+---
+object[] a = { new object() }; string[] b = new string[1]; Array.Copy(a, b, 1);
+---
+b.Length
+=== audit: a delegate's array
+static string[] Mk() { return new string[1]; }
+---
+Func<object[]> f = Mk; var a = f(); a[0] = new object();
+---
+a.Length
+=== audit: a sequence's arrays
+
+---
+IEnumerable<object[]> s = new List<string[]> { new string[1] }; foreach (var a in s) { a[0] = new object(); }
+---
+1
+=== by reference: written, then thrown
+static void U(ref int n) { n = 1; throw new InvalidOperationException(); }
+---
+int r = 7, n = 0; try { U(ref n); } catch (InvalidOperationException) { r = n; }
+---
+r
+=== by reference: an out parameter, then thrown
+static void U(out int n) { n = 1; throw new InvalidOperationException(); }
+---
+int r = 7, n = 0; try { U(out n); } catch (InvalidOperationException) { r = n; }
+---
+r
+=== by reference: a struct's own fields, then thrown
+public struct St { public int N; public void Go() { N = 1; throw new InvalidOperationException(); } }
+---
+int r = 7; var s = new St(); try { s.Go(); } catch (InvalidOperationException) { r = s.N; }
+---
+r
+=== by reference: an array's cell, then thrown
+static void U(ref int n) { n = 1; throw new InvalidOperationException(); }
+---
+int r = 7; var a = new int[1]; try { U(ref a[0]); } catch (InvalidOperationException) { r = a[0]; }
+---
+r
+=== by reference: a captured variable, then thrown
+static void U(ref int n) { n = 1; throw new InvalidOperationException(); }
+---
+int r = 7, n = 0; Func<int> f = () => n; try { U(ref n); } catch (InvalidOperationException) { r = f(); }
+---
+r
+=== audit: a local function of a constructor
+public sealed class C { public readonly string S; public int N; public C() { int f() { return S.Length; } N = f(); S = "x"; } }
+---
+int k = new C().N;
+---
+k
+=== static init: a postcondition, of a run that isn't this one
+public static class Log { public static int N; } public static class B { static B() { Spec.Ensures(Log.N == 1); Log.N = 1; } public static void F() { } }
+---
+B.F(); Log.N = 0; B.F();
+---
+Log.N
+=== static init: a lock never made
+public static class B { public static readonly object L; }
+---
+lock (B.L) { }
+---
+1
+=== static init: an exception, by a field read
+public static class B { static readonly int X = int.Parse("x"); static B() { } public static int V; }
+---
+int r = 0; try { int x = B.V; } catch (TypeInitializationException) { r = 1; }
+---
+r
+=== static init: a base's, by an object of a class derived from it
+public static class Log { public static int N; } public class B { static B() { Log.N = 5; } } public class D : B { }
+---
+Log.N = 0; var d = new D();
+---
+Log.N
+=== an interface's object, its class writing where it is printed
+public static class Log { public static int N; } public interface IRule { } public sealed class Rule : IRule { public override string ToString() { Log.N = 5; return ""; } } static void P(IRule r) { string s = string.Concat("a", r); }
+---
+Log.N = 0; P(new Rule());
+---
+Log.N
+=== covariant array: AsSpan
+
+---
+object[] a = new string[2]; a.AsSpan()[0] = new object();
+---
+1
+=== covariant array: a segment
+
+---
+object[] a = new string[2]; new ArraySegment<object>(a).AsSpan()[0] = new object();
+---
+1
+=== covariant array: AsMemory
+
+---
+object[] a = new string[2]; a.AsMemory().Span[0] = new object();
+---
+1
+=== covariant array: a tuple taken apart
+
+---
+(string[], int) q = (new string[2], 1); (object[] a, int b) = q; a[0] = new object();
+---
+b
+=== covariant array: ??
+
+---
+string[] q = new string[2]; object[] a = q ?? new object[2]; a[0] = new object();
+---
+1

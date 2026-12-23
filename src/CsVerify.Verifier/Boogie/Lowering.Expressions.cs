@@ -458,6 +458,8 @@ namespace CsVerify.Verifier.Boogie
             {
                 return LentHere(lent);
             }
+            Starts(e);
+            _lastStarted = e;
             // (a data value's, a span's: Lowering.Data's and Lowering.Spans')
             if (DataExpr(e, LowerMode.Code) is KExpr data)
             {
@@ -520,7 +522,7 @@ namespace CsVerify.Verifier.Boogie
                 // changes, not known which; not null where its type says so)
                 case IPropertyReferenceOperation { Property: { IsStatic: true } fixedOnce } spr when StaticReadonly(fixedOnce) is KExpr spv:
                 {
-                    if (IsNullable(spr.Type) && NotNullable(spr.Type))
+                    if (StaticInitialization.IsKnownNotNull(fixedOnce))
                     {
                         Emit(KAssume.Of(NotNull(spv), Why.Stored));
                     }
@@ -640,7 +642,7 @@ namespace CsVerify.Verifier.Boogie
                 // where its type says so)
                 case IFieldReferenceOperation { Field: { IsStatic: true, IsReadOnly: true } srr } when StaticReadonly(srr) is KExpr srv:
                 {
-                    if (IsNullable(srr.Type) && NotNullable(srr.Type))
+                    if (StaticInitialization.IsKnownNotNull(srr))
                     {
                         Emit(KAssume.Of(NotNull(srv), Why.Stored));
                     }
@@ -1128,7 +1130,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                     return new KVar("this");
                 // (this, in a constructor, as a value: handed over, which takes a built object, CSV1015)
                 case IInstanceReferenceOperation ti when _p.IsCtor && ti.ReferenceKind == InstanceReferenceKind.ContainingTypeInstance:
-                    return ThisInConstructor(ti);
+                    return ThisInConstructor(ti.Syntax);
                 // (a property pattern's receiver: what it matches)
                 case IInstanceReferenceOperation { ReferenceKind: InstanceReferenceKind.PatternInput } when _patternInput != null:
                     return _patternInput;
@@ -1360,6 +1362,11 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
         /// <summary>Expr of a delegate creation: its forms, in order; any other as ExprOther.</summary>
         private KExpr ExprOfDelegateCreation(IOperation e)
         {
+            if (_p.IsCtor && e is IDelegateCreationOperation { Target: var target })
+            {
+                HandsOverThis(target is IMethodReferenceOperation { Method: { MethodKind: MethodKind.LocalFunction } local }
+                    ? local.DeclaringSyntaxReferences.Select(r => OperationAt(r.GetSyntax())).FirstOrDefault() : LambdaOf(target) ?? target);
+            }
             switch (e)
             {
                 // (a method group made a delegate of a contract: its contract checked against the type's, CSV1029;
@@ -1454,7 +1461,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             }
             var lt = Declare("t$" + _temps++, lockRead.Type);
             Emit(KHavoc.Of(lt));
-            if (NotNullable(lockRead.Field.Type))
+            if (NotNullable(lockRead.Field.Type) && (!lockRead.Field.IsStatic || StaticInitialization.IsKnownNotNull(lockRead.Field)))
             {
                 Emit(KAssume.Of(NotNull(new KVar(lt)), Why.Stored));
             }
@@ -2174,28 +2181,37 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
         /// already (KBuilt). An object of a derived class isn't while its base's constructor runs, where its own
         /// constructor is yet to set a field or establish an invariant.
         /// </summary>
-        private KExpr ThisInConstructor(IInstanceReferenceOperation ti)
+        private KExpr ThisInConstructor(SyntaxNode at)
         {
             var type = _m.ContainingType;
             if (BuiltLater(type) is INamedTypeSymbol derived)
             {
-                Emit(KCheck.Of(KLit.False, "CSV1015", ti.Syntax, notAssumedAfter: true,
+                Emit(KCheck.Of(KLit.False, "CSV1015", at, notAssumedAfter: true,
                     message: $"'this' escapes the constructor of {type.Name} before the constructor of {derived.Name}, which derives from it, has built the object"));
             }
             // (and one whose initializer may yet set what its invariants read)
             else if (ObjectInvariants(type).SelectMany(i => FieldReads?.Invoke(i.OriginalDefinition) ?? Enumerable.Empty<ISymbol>())
                          .FirstOrDefault(f => f is IPropertySymbol { SetMethod.IsInitOnly: true }) is ISymbol later)
             {
-                Emit(KCheck.Of(KLit.False, "CSV1015", ti.Syntax, notAssumedAfter: true,
+                Emit(KCheck.Of(KLit.False, "CSV1015", at, notAssumedAfter: true,
                     message: $"'this' escapes the constructor of {type.Name}, whose invariant reads '{later.Name}', which the object's initializer may set after"));
             }
             // (where there is something to have built, or the constructor keeps its object to itself till then, OwnTillHanded)
             else if (HasObjectInvariant(type) || InstanceFields(type).Any(f => IsNullable(FieldType(f)) && NotNullable(FieldType(f))) || _p.OwnTillHanded)
             {
                 _p.ThisEscapes = true;
-                Emit(new KBuilt { Type = type, At = ti.Syntax });
+                Emit(new KBuilt { Type = type, At = at });
             }
             return new KVar("this");
+        }
+
+        /// <summary>In a constructor, a lambda or a local function that uses this: it takes it for a built object, as any code of its own does.</summary>
+        private void HandsOverThis(IOperation code)
+        {
+            if (_p.IsCtor && code != null && code.DescendantsAndSelf().Any(o => o is IInstanceReferenceOperation { ReferenceKind: InstanceReferenceKind.ContainingTypeInstance }))
+            {
+                ThisInConstructor(code.Syntax);
+            }
         }
 
         private KExpr NewLibraryException(IObjectCreationOperation ne)

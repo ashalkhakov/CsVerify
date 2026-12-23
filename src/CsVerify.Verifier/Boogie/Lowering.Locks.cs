@@ -96,6 +96,10 @@ namespace CsVerify.Verifier.Boogie
                 {
                     return;
                 }
+                if (lockField.IsStatic && !StaticInitialization.IsKnownNotNull(lockField))
+                {
+                    Emit(KCheck.Of(KLit.False, "CSV1013", stmt, $"'{lockOp.Syntax}' might be null in '{stmt}': nothing sets it, or it may be set to null"));
+                }
                 foreach (var g in KernelTypes.Locks.GuardedBy(lockField).Where(g => g.IsStatic == lockField.IsStatic))
                 {
                     if (!IsField(g))

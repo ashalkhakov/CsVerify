@@ -575,14 +575,19 @@ namespace CsVerify.Verifier.Boogie
                 {
                     // (a tracked database query's facts, guarded where it is read: Lowering.Ef's _known, for its statement)
                     _known = null;
+                    ReadsOnlySet(op);
                     Statement(op);
+                    AllStarted(op);
+                    SetBy(op);
                     // (while a task it started runs alongside, what the method doesn't hold is forgotten from each statement to the next)
                     if (AllTasks().Any() && !InSpec(op.Syntax))
                     {
                         Alongside();
                     }
                 }
+                ReadsOnlySet(b.BranchValue);
                 Branch(b);
+                AllStarted(b.BranchValue);
             }
             // (the confined locals, for the loops' frames: none once code of its own was started, which may reach anything)
             if (!_opaque)
@@ -625,6 +630,7 @@ namespace CsVerify.Verifier.Boogie
                     Jump = new KStop(),
                 });
             }
+            FilterEnds();
             FinallyEnds();
             ValidAtReturn();
             NoRecordUnread();

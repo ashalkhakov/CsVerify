@@ -60,7 +60,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 throw new NotTranslated("a call of a delegate of " + call.Instance?.Type);
             }
-            var throwsTo = _cfgBlock != null ? ThrowTarget(_cfgBlock.EnclosingRegion) : null;
+            var throwsTo = _cfgBlock != null ? ThrowTarget(_cfgBlock.EnclosingRegion, unfinished: true) : null;
             var values = Operands(new[] { call.Instance }.Concat(call.Arguments.OrderBy(a => a.Parameter.Ordinal).Select(a => a.Value)).ToArray());
             var key = FuncKey(call.Instance.Type);
             _p.AddDelegateKey(key);

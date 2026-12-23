@@ -15,7 +15,7 @@ namespace CsVerify.Verifier.Boogie
     {
         /// <summary>Where what a call of the program's own code throws goes, if exceptions are seen here and it may throw.</summary>
         private string ThrownTo(IMethodSymbol callee) =>
-            _cfgBlock == null || _contractOf?.Invoke(callee) is Contract c && (c.IsLemma || c.IsPure && !Partial(callee) && !Overflows(callee)) || ThrowsNothing(callee) ? null : ThrowTarget(_cfgBlock.EnclosingRegion);
+            _cfgBlock == null || _contractOf?.Invoke(callee) is Contract c && (c.IsLemma || c.IsPure && !Partial(callee) && !Overflows(callee) && RunsStartNothing(callee)) || ThrowsNothing(callee) && StartThrowsNothing(callee) ? null : ThrowTarget(_cfgBlock.EnclosingRegion, CleansUp(callee));
 
         /// <summary>
         /// A [Pure] member may not throw, and is proved not to; but arithmetic of a library's type (decimal, TimeSpan) is
@@ -93,7 +93,8 @@ namespace CsVerify.Verifier.Boogie
                 return known;
             }
             _throwsNothing[m] = true;
-            bool nothing = m.MethodKind == MethodKind.Constructor ? ConstructorThrowsNothing(m) : !m.IsAsync && !Engine.IsOverridable(m) && CodeThrowsNothing(m);
+            bool nothing = m.MethodKind == MethodKind.StaticConstructor ? StaticInitialization.CodeOf(m.ContainingType).All(TotalAt)
+                : m.MethodKind == MethodKind.Constructor ? ConstructorThrowsNothing(m) : !m.IsAsync && !Engine.IsOverridable(m) && CodeThrowsNothing(m);
             if (!nothing)
             {
                 // (what was found of others while this was taken to throw nothing isn't known)
@@ -128,6 +129,14 @@ namespace CsVerify.Verifier.Boogie
             return based && (m.IsImplicitlyDeclared || CodeThrowsNothing(m));
         }
 
+        /// <summary>Does the initialization of a member's type, which its use may run, throw nothing? (Else a TypeInitializationException.)</summary>
+        private bool StartThrowsNothing(IMethodSymbol m) =>
+            StaticInitialization.AllBefore(m.OriginalDefinition, _m.ContainingType).All(ThrowsNothing);
+
+        /// <summary>Does no type's initialization that running a member may cause throw? (Its proof has it that its own code doesn't.)</summary>
+        private bool RunsStartNothing(IMethodSymbol m) =>
+            StartThrowsNothing(m) && (KernelTypes.Fields == null || KernelTypes.Fields.Runs(m).SelectMany(r => KernelTypes.Fields.StartsOf(r)).All(ThrowsNothing));
+
         private bool CodeThrowsNothing(IMethodSymbol m)
         {
             // (code whose obligations are proved: not a [Trusted] member's, nor a stub's, nor code that isn't here)
@@ -160,8 +169,8 @@ namespace CsVerify.Verifier.Boogie
                 ICompoundAssignmentOperation c => c.OperatorMethod == null && !c.IsChecked && !IsString(c.Type) && c.OperatorKind is not (BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder),
                 IUnaryOperation u => u.OperatorMethod == null && !u.IsChecked,
                 IConversionOperation c => c.OperatorMethod == null && !c.IsChecked && (c.IsImplicit || c.Conversion.IsNumeric),
-                IInvocationOperation i => i.TargetMethod.DeclaringSyntaxReferences.Length + (i.TargetMethod.MethodKind == MethodKind.Constructor ? 1 : 0) > 0 && ThrowsNothing(i.TargetMethod),
-                IObjectCreationOperation { Initializer: null, Constructor: { } made } => ThrowsNothing(made),
+                IInvocationOperation i => i.TargetMethod.DeclaringSyntaxReferences.Length + (i.TargetMethod.MethodKind == MethodKind.Constructor ? 1 : 0) > 0 && ThrowsNothing(i.TargetMethod) && StartThrowsNothing(i.TargetMethod),
+                IObjectCreationOperation { Initializer: null, Constructor: { } made } => ThrowsNothing(made) && StartThrowsNothing(made),
                 _ => false,
             } && op.ChildOperations.All(Total);
     }

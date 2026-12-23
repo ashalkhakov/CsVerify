@@ -1141,6 +1141,15 @@ namespace CsVerify.Verifier.Boogie
 
         private KExpr Call(IInvocationOperation call)
         {
+            if (!ReferenceEquals(_lastStarted, call))
+            {
+                Starts(call);
+            }
+            _lastStarted = null;
+            if (call.TargetMethod.MethodKind == MethodKind.LocalFunction)
+            {
+                HandsOverThis(call.TargetMethod.DeclaringSyntaxReferences.Select(r => OperationAt(r.GetSyntax())).FirstOrDefault());
+            }
             if (SpanExpr(call, LowerMode.Code) is KExpr span)
             {
                 return span;
@@ -2038,12 +2047,27 @@ namespace CsVerify.Verifier.Boogie
             {
                 OnlyLent(l, callee);
             }
-            // (where the call throws, a copy isn't written back: what it had written by then of a shared variable isn't known)
-            if (throwsTo != null)
+            // (where it throws, what it has written by then of what it was given by reference is written all the same)
+            void Back()
             {
-                foreach (var l in lent.Where(l => l.Written && l.Copied && l.Variable != null && _p.Cells.ContainsKey(l.Variable)))
+                foreach (var (variable, box, taken, given) in boxed)
                 {
-                    Emit(KHavoc.Of(l.Variable));
+                    Emit(KAssign.Of(variable, Unbox(new KVar(box), taken, given)));
+                }
+            }
+            if (throwsTo != null && _phase != 1 && (boxed.Count > 0 || lent.Any(l => l.Written && l.Copied)))
+            {
+                var normal = _block;
+                _block = new KBlock { Label = $"e${_edges++}", Ordinal = normal.Ordinal, Jump = new KGoto(throwsTo) };
+                _p.AddBlock(_block);
+                throwsTo = _block.Label;
+                var places = _operandOf.ToList();
+                Back();
+                CopyBack(lent);
+                _block = normal;
+                foreach (var place in places)
+                {
+                    _operandOf[place.Key] = place.Value;
                 }
             }
             Emit(new KCall
@@ -2063,10 +2087,7 @@ namespace CsVerify.Verifier.Boogie
                 At = call.Syntax,
                 RefOuts = refOuts,
             });
-            foreach (var (variable, box, taken, given) in boxed)
-            {
-                Emit(KAssign.Of(variable, Unbox(new KVar(box), taken, given)));
-            }
+            Back();
             // (and back: the items of each list it was handed are here what that code left of them)
             foreach (var (given, known, generic) in handed)
             {

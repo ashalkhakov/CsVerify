@@ -272,6 +272,7 @@ namespace CsVerify.Verifier
 
         internal readonly DataTypes Data;
         internal readonly FieldEffects Fields;
+        internal readonly StaticInitialization Statics;
         internal readonly IReadOnlyList<INamedTypeSymbol> SourceTypes;
         /// <summary>Does the program use dynamic frames (Spec.Modifies/Reads/Fresh, ObjSet)? Allocation is tracked only then.</summary>
         internal readonly bool UsesDynamicFrames;
@@ -338,6 +339,7 @@ namespace CsVerify.Verifier
                 ? Stubs.Models : new List<IMethodSymbol>();
             Data = new DataTypes(compilation, UserTrees);
             Fields = new FieldEffects(this);
+            Statics = new StaticInitialization(this);
             Locks = new LockGuards(compilation, UserTrees);
             UsesDynamicFrames = UserTrees.Any(t => t.GetRoot().DescendantNodes().OfType<IdentifierNameSyntax>()
                 .Any(n => n.Identifier.Text == "Modifies" || n.Identifier.Text == "Reads" || n.Identifier.Text == "Fresh" || n.Identifier.Text == "ObjSet"))
@@ -435,6 +437,14 @@ namespace CsVerify.Verifier
             {
                 return true;
             }
+            // (a type's initialization: an array it makes for its own static field, no caller has yet)
+            if (key.MethodKind == MethodKind.StaticConstructor)
+            {
+                return StaticInitialization.CodeOf(key.ContainingType).SelectMany(x => x.DescendantNodesAndSelf()).Any(n =>
+                    n is ElementAccessExpressionSyntax or ElementBindingExpressionSyntax && Writes.At((ExpressionSyntax)n, ModelOf(n.SyntaxTree)) &&
+                    !(n is ElementAccessExpressionSyntax { Expression: var array } && MadeAtStart(array, key.ContainingType)) ||
+                    n is ForEachStatementSyntax { Type: RefTypeSyntax { ReadOnlyKeyword.RawKind: 0 } }) || Run();
+            }
             bool overridable = IsOverridable(key), source = key.ContainingType?.DeclaringSyntaxReferences.Length > 0;
             // which override runs is not known: any of them may write arrays (a stubbed library member's own
             // overrides in the library are trusted to keep its contract; the sources' are looked at)
@@ -484,12 +494,27 @@ namespace CsVerify.Verifier
             bool Run()
             {
                 var (callees, unknown) = Fields.CallsOf(key);
-                foreach (var callee in callees)
+                foreach (var callee in callees.Concat(Fields.StartsOf(key).Where(Statics.ReachesOthers)))
                 {
                     calls(callee);
                 }
                 return unknown;
             }
+        }
+
+        /// <summary>A type's own static readonly field, given only new arrays by the type's initialization.</summary>
+        private bool MadeAtStart(ExpressionSyntax array, INamedTypeSymbol type)
+        {
+            if (ModelOf(array.SyntaxTree).GetSymbolInfo(array).Symbol is not IFieldSymbol { IsStatic: true, IsReadOnly: true, Type: IArrayTypeSymbol } field ||
+                !SymbolEqualityComparer.Default.Equals(field.ContainingType, type))
+            {
+                return false;
+            }
+            static bool New(ExpressionSyntax e) => e is ArrayCreationExpressionSyntax or ImplicitArrayCreationExpressionSyntax or InitializerExpressionSyntax or CollectionExpressionSyntax;
+            return StaticInitialization.CodeOf(type).OfType<ConstructorDeclarationSyntax>().SelectMany(c => c.DescendantNodes().OfType<IdentifierNameSyntax>())
+                       .Where(n => n.Identifier.Text == field.Name && Writes.At(n, ModelOf(n.SyntaxTree)) && SymbolEqualityComparer.Default.Equals(ModelOf(n.SyntaxTree).GetSymbolInfo(n).Symbol, field))
+                       .All(n => n.Parent is AssignmentExpressionSyntax set && set.Left == n && New(set.Right)) &&
+                   FieldEffects.Initializers(type, ofStatic: true).Where(x => SymbolEqualityComparer.Default.Equals(x.member, field)).All(x => New(x.init.Value));
         }
 
         /// <summary>
@@ -655,7 +680,7 @@ namespace CsVerify.Verifier
             }
             if (c.Declaration != null)
             {
-                foreach (var callee in Fields.CallsOf(key).callees)
+                foreach (var callee in Fields.CallsOf(key).callees.Concat(Fields.StartsOf(key).Where(Statics.ReachesOthers)))
                 {
                     calls(callee);
                 }
@@ -1172,6 +1197,8 @@ namespace CsVerify.Verifier
                 return (f, all);
             };
             Boogie.KernelTypes.MayTouchArrays = engine.MayTouchArrays;
+            Boogie.KernelTypes.Statics = engine.Statics;
+            Boogie.KernelTypes.Fields = engine.Fields;
             Boogie.KernelTypes.Trees = engine.UserTrees.Any(t => t.GetRoot().DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.FieldDeclarationSyntax>()
                 .Any(f => f.AttributeLists.SelectMany(l => l.Attributes).Any(a => a.Name.ToString() is "Owns" or "OwnsAttribute")));
             Boogie.KernelTypes.FreshGuids = engine.UserTrees.Any(t => t.GetRoot().DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.IdentifierNameSyntax>()
@@ -1374,10 +1401,12 @@ namespace CsVerify.Verifier
                     }
                     var inits = FieldEffects.Initializers(type, ctor.IsStatic).Where(x => !Boogie.KernelTypes.IsLockObject(x.member)).Select(x => x.init)
                         .Where(x => MayFail(compilation.ModelOf(x.SyntaxTree).GetOperation(x) as ISymbolInitializerOperation)).ToList();
+                    // (what is known of its static members once it is initialized, where that isn't plain from the initializers themselves)
+                    bool sets = ctor.IsStatic && (engine.Statics.IsToProve(type) || StaticInitialization.RunsAnyTime(ctor) && engine.Statics.ChangesOutside(ctor));
                     var decl = primary ?? inits.FirstOrDefault()?.Ancestors().OfType<TypeDeclarationSyntax>().First() ?? parts[0];
                     var contract = engine.ContractOf(ctor);
                     // (what is assumed of every object of the class is a primary constructor's to prove)
-                    bool code = inits.Count > 0 || primary != null && !ctor.IsStatic && Boogie.KernelTypes.HasObjectInvariant(type) || engine.Locks.InvariantsIn(type).Any(x => x.lockField.IsStatic == ctor.IsStatic) ||
+                    bool code = inits.Count > 0 || sets || primary != null && !ctor.IsStatic && Boogie.KernelTypes.HasObjectInvariant(type) || engine.Locks.InvariantsIn(type).Any(x => x.lockField.IsStatic == ctor.IsStatic) ||
                                 !ctor.IsStatic && (primary?.BaseList?.Types.OfType<PrimaryConstructorBaseTypeSyntax>().Any(b => b.ArgumentList.Arguments.Count > 0) == true ||
                                                    FieldEffects.ImplicitBase(type) is { IsImplicitlyDeclared: false } based && engine.ContractOf(based).Requires.Count > 0);
                     var where = decl.Identifier.GetLocation().GetLineSpan();
@@ -1388,7 +1417,8 @@ namespace CsVerify.Verifier
                     };
                     if (!code || !engine.Verifies(decl.SyntaxTree) || !options.Selects(mr.Name, ctor))
                     {
-                        if (primary != null && Boogie.BoogieTranslator.Candidate(ctor, contract, asContract: true))
+                        // (and one other code calls: a primary one, and a static one that changes what others know of)
+                        if ((primary != null || ctor.IsStatic && engine.Statics.ChangesOutside(ctor)) && Boogie.BoogieTranslator.Candidate(ctor, contract, asContract: true))
                         {
                             forBoogie.Add((ctor, contract, decl, new MethodResult { Name = null }));
                         }
@@ -2344,7 +2374,7 @@ namespace CsVerify.Verifier
             List<(SyntaxNode decl, MethodResult result)> declarations, VerificationResult result, VerifierOptions options)
         {
             var analyzers = System.Collections.Immutable.ImmutableArray.Create<Microsoft.CodeAnalysis.Diagnostics.DiagnosticAnalyzer>(
-                new LinearityAnalyzer(), new GhostAnalyzer(), new PurityAnalyzer(), new DisposalAnalyzer(), new TaintAnalyzer());
+                new LinearityAnalyzer(), new GhostAnalyzer(), new PurityAnalyzer(), new DisposalAnalyzer(), new TaintAnalyzer(), new ArrayVarianceAnalyzer());
             var diagnostics = compilation.WithAnalyzers(analyzers).GetAnalyzerDiagnosticsAsync().GetAwaiter().GetResult();
             foreach (var d in diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error && userTrees.Contains(d.Location.SourceTree) && options.Checked(d.Id)))
             {
