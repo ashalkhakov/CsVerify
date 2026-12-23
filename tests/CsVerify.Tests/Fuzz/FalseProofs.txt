@@ -2632,3 +2632,21 @@ r
 int r = 0; try { int q = U(new int[1]); r = 1; } catch (Exception) { r = 2; }
 ---
 r
+=== a function of an object still being built
+public sealed class B { public readonly int X; [Invariant][Pure] protected bool V() => X > 0; [Pure] public int Get() { Spec.Ensures<int>(v => v > 0); return X; } public B(int x) { Spec.Ensures(x <= 0 || Get() > 0); X = 1; Spec.Assert(Get() > 0); } }
+---
+int n = -1; var b = new B(n);
+---
+n > 0
+=== a function of an object before its fields are set
+public sealed class B { public readonly int X; [Invariant][Pure] private bool V() => X > 0; [Pure] public int Get() { Spec.Ensures<int>(v => v > 0); return X; } public static int Seen; public B(int x) { Seen = X; Spec.Assert(Get() > 0); X = x; } }
+---
+B.Seen = 5; var b = new B(1); int s = B.Seen;
+---
+s > 0
+=== an object seen while a derived constructor changes it
+public static T? S; public static int Seen = 1; public class T { public int X { get; init; } = 1; public T() { S = this; } [Invariant][Pure] protected bool V() => X > 0; } public sealed class D : T { public D() { X = -1; F(); X = 1; } } static void F() { var b = S; if (b != null) Seen = b.X; }
+---
+var d = new D(); int s = Seen;
+---
+s > 0

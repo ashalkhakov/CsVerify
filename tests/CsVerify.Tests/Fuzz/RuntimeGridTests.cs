@@ -64,6 +64,126 @@ namespace CsVerify.Tests.Fuzz
             Assert.True(exact >= 5, $"only {exact} proved to be what they are");
         }
 
+        [Fact]
+        public void WhatIsAssumedOfAnObject_IsProvedOfEach()
+        {
+            Run(Sample(Promises(), 150), out _, out int exact);
+            Assert.True(exact >= 5, $"only {exact} proved to be what they are");
+        }
+
+        /// <summary>
+        /// Every way to make an object of a class or record with an invariant (its own, or a base's), of a value that keeps
+        /// the invariant and one that breaks it, met with every place that relies on it.
+        /// </summary>
+        private static List<Probe> Promises()
+        {
+            const string holds = "[Invariant][Pure] protected bool V() => X > 0;";
+            var kinds = new (string name, string types, string made)[]
+            {
+                ("an initializer", $"public class T {{ public int X {{ get; init; }} = 1; {holds} }}", "new T {{ X = {0} }}"),
+                ("a constructor", $"public class T {{ public int X {{ get; }} public T(int x) {{ X = x; }} {holds} }}", "new T({0})"),
+                ("a primary constructor", $"public class T(int x) {{ public int X {{ get; }} = x; {holds} }}", "new T({0})"),
+                ("a readonly field", $"public class T {{ public readonly int X; public T(int x) {{ X = x; }} {holds} }}", "new T({0})"),
+                ("a derived class's initializer", $"public class T {{ public int X {{ get; init; }} = 1; {holds} }} public class D : T {{ }}", "new D {{ X = {0} }}"),
+                ("a derived class's constructor", $"public class T {{ public int X {{ get; init; }} = 1; {holds} }} public class D : T {{ public D(int x) {{ X = x; }} }}", "new D({0})"),
+                ("a derived primary constructor", $"public class T(int x) {{ public int X {{ get; }} = x; {holds} }} public class D(int y) : T(y) {{ }}", "new D({0})"),
+                ("a mutable derived class", $"public class T {{ public int X {{ get; init; }} = 1; {holds} }} public class D : T {{ public int Y; }}", "new D {{ X = {0}, Y = 2 }}"),
+                ("a mutable derived class's constructor", $"public class T {{ public int X {{ get; init; }} = 1; {holds} }} public class D : T {{ public int Y; public D(int x) {{ X = x; Y = 2; }} }}", "new D({0})"),
+                ("an abstract base", $"public abstract class T {{ public int X {{ get; init; }} = 1; {holds} }} public class D : T {{ public D(int x) {{ X = x; }} }}", "new D({0})"),
+                ("a base's abstract property", $"public abstract class T {{ public abstract int X {{ get; }} {holds} }} public class D : T {{ public override int X {{ get; }} public D(int x) {{ X = x; }} }}", "new D({0})"),
+                ("two levels", $"public class T {{ public int X {{ get; init; }} = 1; {holds} }} public class C : T {{ }} public class D : C {{ }}", "new D {{ X = {0} }}"),
+                ("a second invariant", $"public class T {{ public int X {{ get; init; }} = 1; {holds} }} public class D : T {{ [Invariant][Pure] private bool W() => X < 100; }}", "new D {{ X = {0} }}"),
+                ("a record", $"public record T(int X) {{ {holds} }}", "new T({0})"),
+                ("a record's initializer", $"public record T {{ public int X {{ get; init; }} = 1; {holds} }}", "new T {{ X = {0} }}"),
+                ("with", $"public record T(int X) {{ {holds} }}", "new T(1) with {{ X = {0} }}"),
+                ("a derived record", $"public record T(int X) {{ {holds} }} public record D(int X, int Y) : T(X);", "new D({0}, 1)"),
+            };
+            var uses = new (string name, string members, string code, string observed)[]
+            {
+                ("read", "", "T t = {0};", "t.X > 0"),
+                ("a parameter", "static bool G(T t) { Spec.Requires(t != null); Spec.Ensures<bool>(r => r == (t.X > 0)); return t.X > 0; }", "T t = {0}; bool g = G(t);", "g"),
+                ("a parameter's promise", "static bool G(T t) { Spec.Requires(t != null); Spec.Ensures<bool>(r => r); return t.X > 0; }", "T t = {0}; bool g = G(t);", "g"),
+                ("a function", "[Pure] static bool G(T t) { Spec.Requires(t != null); Spec.Ensures<bool>(r => r); return t.X > 0; }", "T t = {0}; bool g = G(t);", "g"),
+                ("a result", "static T G() => {0};", "T t = G();", "t.X > 0"),
+                ("an array", "", "T[] a = new T[] {{ {0} }};", "a[0].X > 0"),
+                ("a field", "sealed class H { public T? F; }", "var h = new H(); h.F = {0};", "h.F!.X > 0"),
+                ("a part", "sealed record P(T F);", "var p = new P({0});", "p.F.X > 0"),
+                ("a type test", "", "object o = {0};", "o is T t && t.X > 0"),
+                ("a lambda", "", "Func<T> f = () => {0};", "f().X > 0"),
+            };
+            var all = new List<Probe>();
+            foreach (var (kind, types, made) in kinds)
+                foreach (var (use, members, code, observed) in uses)
+                    foreach (var value in new[] { "-1", "1" })
+                    {
+                        string Put(string x) => x.Replace("{0}", string.Format(made, value)).Replace("{{", "{").Replace("}}", "}");
+                        all.Add(new Probe { Name = $"{kind}, {use}, {value}", Members = types + "\n" + (members.Contains("{0}") ? members.Replace("{0}", string.Format(made, value)) : members), Code = Put(code), Observed = observed });
+                    }
+            return all;
+        }
+
+        [Fact]
+        public void AFunctionsAxioms_AreOfItsParametersTypes()
+        {
+            Run(Sample(Domains(), 150), out _, out int exact);
+            Assert.True(exact >= 5, $"only {exact} proved to be what they are");
+        }
+
+        /// <summary>
+        /// A function a specification applies to a term that is no value of its parameter's type (n + 1 past the range, a
+        /// null suppressed, a record its invariant refuses): what the function says of values of that type then says
+        /// nothing, however it says it, and wherever it is applied.
+        /// </summary>
+        private static List<Probe> Domains()
+        {
+            // (a parameter's type, the code before, the argument, what no value of the type satisfies)
+            var arguments = new (string type, string members, string before, string argument, string fact, string never)[]
+            {
+                ("int", "", "int n = int.MaxValue;", "n + 1", "x <= int.MaxValue", "n < int.MaxValue"),
+                ("uint", "", "uint n = 0;", "n - 1", "x >= 0", "n > 0"),
+                ("byte", "", "int n = 300;", "(byte)n", "x <= 255", "n <= 255"),
+                ("long", "", "long n = long.MaxValue;", "n + 1", "x <= long.MaxValue", "n < long.MaxValue"),
+                ("string", "", "string n = null!;", "n!", "x != null", "n != null"),
+                ("R", "public sealed record R(int X) { [Invariant][Pure] private bool V() => X > 0; }", "int n = -1;", "new R(n)", "x == null || x.X > 0", "n > 0"),
+                ("W", "public sealed record R(int X) { [Invariant][Pure] private bool V() => X > 0; } public sealed record W(R P);", "int n = -1;", "new W(new R(n))", "x == null || x.P == null || x.P.X > 0", "n > 0"),
+            };
+            var functions = new (string name, string text, string applied)[]
+            {
+                ("a postcondition", "[Pure] static bool Q({0} x) {{ Spec.Ensures<bool>(r => r); return {1}; }}", "Q({0})"),
+                ("a body", "[Pure] static bool Q({0} x) => {1};", "Q({0})"),
+                ("a constant", "[Pure] static int Q({0} x) {{ Spec.Ensures<int>(r => r == 1 && ({1})); return 1; }}", "Q({0}) == 1"),
+                ("recursion", "[Pure] static bool Q({0} x, int k) {{ Spec.Requires(k >= 0); Spec.Ensures<bool>(r => r); Spec.Decreases(k); return k == 0 ? {1} : Q(x, k - 1); }}", "Q({0}, 2)"),
+                ("an instance's", "sealed class F {{ [Pure] public bool Q({0} x) {{ Spec.Ensures<bool>(r => r); return {1}; }} }}", "new F().Q({0})"),
+                ("a virtual one", "class F {{ [Pure] public virtual bool Q({0} x) {{ Spec.Ensures<bool>(r => r); return {1}; }} }} static F Make() {{ Spec.Ensures<F>(r => r != null); return new F(); }}", "f.Q({0})"),
+                ("an opaque result", "[Pure] static {0} Q({0} x) => x; [Pure] static bool S({0} x) {{ Spec.Ensures<bool>(r => r); return {1}; }}", "S(Q({0}))"),
+            };
+            var places = new (string name, string code)[]
+            {
+                ("asserted", "Spec.Assert({0});"),
+                ("in a disjunction", "Spec.Assert({1} || {0});"),
+                ("under a quantifier", "Spec.Assert(Spec.Forall(0, 3, i => {0}));"),
+                ("in a loop's invariant", "for (int i = 0; i < 2; i++) {{ Spec.Invariant({0}); }}"),
+                ("in a lemma's precondition", "L(n);"),
+            };
+            var all = new List<Probe>();
+            foreach (var (type, members, before, argument, fact, never) in arguments)
+                foreach (var (function, text, applied) in functions)
+                    foreach (var (place, code) in places)
+                    {
+                        var application = string.Format(applied, argument);
+                        var variable = before.Split(' ')[0];
+                        all.Add(new Probe
+                        {
+                            Name = $"{function} of {type}, {place}",
+                            Members = members + "\n" + string.Format(text, type, fact) + (place.Contains("lemma") && !application.StartsWith("f.")
+                                ? $"\n[Conditional(\"CSVERIFY_SPEC\")][Lemma] static void L({variable} n) {{ Spec.Requires({application}); Spec.Ensures({never}); }}" : ""),
+                            Code = before + (application.StartsWith("f.") ? " var f = Make(); " : " ") + string.Format(code, application, never),
+                            Observed = never,
+                        });
+                    }
+            return all;
+        }
+
         private static string Data(string file) => Path.Combine(Harness.RepoRoot(), "tests", "CsVerify.Tests", "Fuzz", file);
 
         private static List<Probe> Sample(List<Probe> all, int count)
@@ -74,7 +194,7 @@ namespace CsVerify.Tests.Fuzz
                 ? all.Where((_, i) => i % int.Parse(part[1]) == int.Parse(part[0])).ToList() : all.Take(count).ToList();
         }
 
-        private const string Usings = "#nullable enable annotations\nusing System; using System.Collections.Generic; using System.Linq; using System.Threading; using System.Threading.Tasks; using CsVerify;\n";
+        private const string Usings = "#nullable enable annotations\nusing System; using System.Collections.Generic; using System.Diagnostics; using System.Linq; using System.Threading; using System.Threading.Tasks; using CsVerify;\n";
 
         private static string Class(string name, Probe p, string tail, string returns) =>
             $"public static class {name}\n{{\n{p.Members}\n public static {(!p.Async ? returns : returns == "void" ? "async Task" : $"async Task<{returns}>")} Run()\n {{\n{p.Code}\n{tail}\n }}\n}}\n";
