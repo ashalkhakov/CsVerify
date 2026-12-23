@@ -802,7 +802,22 @@ namespace CsVerify.Verifier
         private StartedDelegates _startedDelegates;
         internal StartedDelegates StartedDelegates => _startedDelegates ??= new StartedDelegates(this, _compilation);
 
+        private Guards _guards;
+
+        /// <summary>A member's contract: what is written, what it inherits, and what its guards check (Guards).</summary>
         internal Contract ContractOf(IMethodSymbol m)
+        {
+            var c = WrittenContractOf(m);
+            if (!c.WithGuards)
+            {
+                c.WithGuards = true;
+                _guards ??= new Guards(_compilation, WrittenContractOf, x => BaseMembers(x).Any());
+                c.Requires.AddRange(_guards.Of(c).Select(g => g.At));
+            }
+            return c;
+        }
+
+        private Contract WrittenContractOf(IMethodSymbol m)
         {
             var key = (m.ReducedFrom ?? m).OriginalDefinition;
             if (_contracts.TryGetValue(key, out var c))

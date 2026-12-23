@@ -15,6 +15,13 @@ namespace CsVerify.Bcl
         }
 
         [Pure]
+        public static bool IsNullOrWhiteSpace(string? value)
+        {
+            Spec.Ensures<bool>(r => r == (value == null || Spec.Forall(0, value.Length, i => char.IsWhiteSpace(value[i]))));
+            throw null!;
+        }
+
+        [Pure]
         public static string Substring(string @this, int startIndex)
         {
             Spec.Requires(0 <= startIndex && startIndex <= @this.Length);
@@ -160,14 +167,17 @@ namespace CsVerify.Bcl
 
     /// <summary>
     /// Contracts for <see cref="char"/>'s tests of a character's Unicode category: each is a function of the character
-    /// alone (no culture is read), and nothing more is said of which characters it holds for.
+    /// alone (no culture is read); of which characters it holds for, only white space's says.
     /// </summary>
     [ContractsFor(typeof(char))]
     public static class CharContracts
     {
+        /// <summary>Unicode's separators, and the control characters that .NET counts as white space.</summary>
         [Pure]
         public static bool IsWhiteSpace(char c)
         {
+            Spec.Ensures<bool>(r => r == ('\t' <= c && c <= '\r' || c == ' ' || c == '\u0085' || c == '\u00A0' || c == '\u1680' || '\u2000' <= c && c <= '\u200A' ||
+                                          c == '\u2028' || c == '\u2029' || c == '\u202F' || c == '\u205F' || c == '\u3000'));
             throw null!;
         }
 

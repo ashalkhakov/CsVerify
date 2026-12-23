@@ -315,7 +315,7 @@ namespace CsVerify.Verifier.Boogie
             // (a generic method's, Id<int>: its contract is of the definition's parameters, boxes where they're of a T)
             var def = fn.OriginalDefinition;
             var own = new HashSet<ISymbol>(def.Parameters, SymbolEqualityComparer.Default);
-            if (!c.Requires.All(r => Steady(r, own)))
+            if (!c.Requires.All(r => Guard.Of(r) != null || Steady(r, own)))
             {
                 throw new NotTranslated("a method group whose precondition depends on state");
             }
@@ -353,7 +353,7 @@ namespace CsVerify.Verifier.Boogie
             }
             if (c.Requires.Count > 0)
             {
-                lam.Pre = AndAll(c.Requires.Select(r => Spec(r, null)));
+                lam.Pre = AndAll(c.Requires.Select(Clause));
             }
             foreach (var post in c.Ensures.Where(e => e.Guard == null))
             {
@@ -403,7 +403,7 @@ namespace CsVerify.Verifier.Boogie
         private KExpr ContractPart(IOperation op, IParameterSymbol result, KExpr receiver)
         {
             var own = new HashSet<ISymbol>(op.DescendantsAndSelf().OfType<IParameterReferenceOperation>().Select(p => p.Parameter), SymbolEqualityComparer.Default);
-            if (!Steady(op, own))
+            if (Guard.Of(op) == null && !Steady(op, own))
             {
                 return null;
             }
@@ -414,7 +414,7 @@ namespace CsVerify.Verifier.Boogie
                 given["this"] = receiver;
             }
             // (a contract of code's reads, an element or a call, isn't compared: its well-definedness is Checks')
-            var spec = Spec(op, result);
+            var spec = Guard.Of(op) == null ? Spec(op, result) : Clause(op);
             return spec.IsMath() ? spec.Rewrite(x => x is KVar v && given.TryGetValue(v.Name, out var value) ? value : null) : null;
         }
 

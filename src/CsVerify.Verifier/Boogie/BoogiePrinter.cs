@@ -2051,6 +2051,9 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>The callees started as tasks or threads (their twins, of free preconditions, are declared once the procedures are).</summary>
         public readonly HashSet<IMethodSymbol> Started = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
 
+        /// <summary>The callees called where what their guards throw is expected (their twins, without the guards' preconditions, are declared once the procedures are).</summary>
+        public readonly HashSet<IMethodSymbol> Unguarded = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+
         /// <summary>The callees a call of throws (their twins are declared once the procedures are).</summary>
         public readonly HashSet<IMethodSymbol> Throwing = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
 
@@ -2965,14 +2968,15 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>The variables of the procedure being printed that hold objects: this, its parameters, its locals.</summary>
         private List<string> _references = new List<string>();
 
-        public void Procedure(HProcedure p, ISet<string> modifies, ISet<string> anyWrites, List<string> functionFields)
+        /// <summary>A procedure, its specifications and its body; its header alone, where another has its body.</summary>
+        public void Procedure(HProcedure p, ISet<string> modifies, ISet<string> anyWrites, List<string> functionFields, bool header = false)
         {
             var contract = _literals = new HashSet<string>(StringComparer.Ordinal);
             _calls = new HashSet<string>(StringComparer.Ordinal);
             _literalsOf[p.Source.Name] = (contract, new HashSet<string>(StringComparer.Ordinal), _calls);
             try
             {
-                Print(p, modifies, anyWrites, functionFields);
+                Print(p, modifies, anyWrites, functionFields, header);
             }
             finally
             {
@@ -2984,7 +2988,7 @@ namespace CsVerify.Verifier.Boogie
             }
         }
 
-        private void Print(HProcedure p, ISet<string> modifies, ISet<string> anyWrites, List<string> functionFields)
+        private void Print(HProcedure p, ISet<string> modifies, ISet<string> anyWrites, List<string> functionFields, bool header)
         {
             var m = p.Source.Method;
             _ofDelegates = p.Source.DelegateKeys.Count > 0;
@@ -3015,9 +3019,9 @@ namespace CsVerify.Verifier.Boogie
                 .Concat(m.Parameters.Where(x => x.RefKind is RefKind.Ref or RefKind.Out).Select(x => $"{Local(x)}: {TypeOf(x.Type)}")).ToList();
             var ret = outs.Count == 0 ? "" : $" returns ({string.Join(", ", outs)})";
             // (an abstract member's: a declaration, its specifications after it, no body)
-            var inlined = !p.Source.Abstract && CheckedWhereApplied(m) ? "{:inline 1} {:verify false} " : "";
+            var inlined = !header && !p.Source.Abstract && CheckedWhereApplied(m) ? "{:inline 1} {:verify false} " : "";
             Starts(p.Source.Name, inlined.Length > 0);
-            Line($"procedure {inlined}{p.Source.Name}({ps}){ret}{(p.Source.Abstract ? ";" : "")}", Undecided(p));
+            Line($"procedure {inlined}{p.Source.Name}({ps}){ret}{(header || p.Source.Abstract ? ";" : "")}", Undecided(p));
             if (modifies.Count > 0)
             {
                 Line($"  modifies {string.Join(", ", Heap.Globals.Where(modifies.Contains).Concat(Variables(modifies.Where(IsObjectMap).OrderBy(x => x, System.StringComparer.Ordinal))))};");
@@ -3304,7 +3308,7 @@ namespace CsVerify.Verifier.Boogie
                     Line($"  free ensures {RowAt(FieldMap(f), "this")} != null;");
                 }
             }
-            if (p.Source.Abstract)
+            if (header || p.Source.Abstract)
             {
                 return;
             }
@@ -3345,7 +3349,7 @@ namespace CsVerify.Verifier.Boogie
                 var member = l.Raw == "[Ref][Ref]bool" ? $"{l.Name}[c$w][o$w]" : $"{l.Name}[o$w]";
                 var declared = l.Raw != null && l.Among is { Count: > 0 } ? $"  var {l.Name}: {l.Raw} where (forall {(l.Raw == "[Ref][Ref]bool" ? "c$w: Ref, " : "")}o$w: Ref :: {{ {member} }} {member} ==> {string.Join(" || ", l.Among.Select(f => Apply(f, "o$w")))})" :
                      l.Raw != null ? $"  var {l.Name}: {l.Raw}" :
-                     l.Type != null && Ranges(new MVar(l.Name), l.Type, cx, instance: false, mathematical: l.Symbol != null && Mathematical(p.Source.Method)).Concat(GuidsOf(l, cx)).ToList() is { Count: > 0 } ranges ? $"  var {l.Name}: {TypeOf(l.Type)} where {string.Join(" && ", ranges)}" :
+                     l.Type != null && Ranges(new MVar(l.Name), l.Type, cx, instance: false, mathematical: l.Symbol != null && IsGhostCode(p.Source.Method)).Concat(GuidsOf(l, cx)).ToList() is { Count: > 0 } ranges ? $"  var {l.Name}: {TypeOf(l.Type)} where {string.Join(" && ", ranges)}" :
                      l.Symbol is { } and not IParameterSymbol && (IsData(l.Type) || IsGhost(l.Type) && IsData(GhostOf(l.Type))) && _caseTags != null ? $"  var {l.Name}: Ref where {ByTag(MathTypes.OfType(new MVar(l.Name), l.Type), cx)}{(HasInvariants(l.Type) && p.Source.Valid.Contains(DataTypes.Def(l.Type)) ? $" && ({l.Name} == null || {ValidName(l.Type)}({l.Name}))" : "")}" :
                      l.Symbol is { } and not IParameterSymbol && IsNullable(l.Type) && NotNullable(l.Type) && TypeOf(l.Type) == "Ref" ? $"  var {l.Name}: Ref where {l.Name} != null" :
                      $"  var {l.Name}: {TypeOf(l.Type)}";
@@ -3417,6 +3421,38 @@ namespace CsVerify.Verifier.Boogie
                 }
                 Line("}");
             }
+        }
+
+        /// <summary>Can a method's preconditions hold, those written and its guards'? A procedure that proves they can't, where they can't.</summary>
+        public void Contradiction(HProcedure p)
+        {
+            var name = p.Source.Name + "$guards";
+            var m = p.Source.Method;
+            var atEntry = new Context
+            {
+                Ins = m.Parameters.Where(x => x.RefKind == RefKind.Ref).Select(Local).ToHashSet(),
+                AtEntry = true,
+            };
+            _literals = new HashSet<string>(StringComparer.Ordinal);
+            _literalsOf[name] = (_literals, _literals, _calls = new HashSet<string>(StringComparer.Ordinal));
+            Starts(name);
+            HeapWrites(name, new string[0]);
+            var ps = (p.Source.HasThis ? new[] { p.Source.StructRefThis ? "this$in: Ref" : "this: Ref" } : new string[0])
+                .Concat(m.Parameters.Where(x => x.RefKind != RefKind.Out).Select(x => $"{Local(x)}{(x.RefKind == RefKind.Ref ? "$in" : "")}: {TypeOf(x.Type)}"))
+                .Concat(p.Source.Captured.Select(c => $"{c.input}: {TypeOf(c.type)}"));
+            Line($"procedure {name}({string.Join(", ", ps)})");
+            Given(p, atEntry);
+            foreach (var r in p.Requires.Where(r => !Snapshots(r.Expr)))
+            {
+                Line($"  free requires {E(r.Expr, atEntry)};");
+            }
+            Body();
+            LiteralsOf(name);
+            Line("  assert false;");
+            Line("}");
+            _literals = null;
+            _calls = null;
+            Ends();
         }
 
         // (with ownership trees: the views' whole trees, and their roots)
@@ -4199,10 +4235,15 @@ namespace CsVerify.Verifier.Boogie
                     {
                         Started.Add(c.Callee);
                     }
+                    else if (c.Unguarded)
+                    {
+                        Unguarded.Add(c.Callee);
+                    }
+                    var twin = c.Phase == 2 ? "$started" : c.Unguarded ? "$unguarded" : "";
                     _calls?.Add(Name(c.Callee));
-                    Calls(Name(c.Callee) + (c.Phase == 2 ? "$started" : ""));
+                    Calls(Name(c.Callee) + twin);
                     StateThereNow(c.Callee);
-                    Line($"    call {(targets.Count == 0 ? "" : string.Join(", ", targets) + " := ")}{Name(c.Callee)}{(c.Phase == 2 ? "$started" : "")}({string.Join(", ", (c.Receiver == null ? given : new[] { c.Receiver }.Concat(given)).Select(a => E(a, cx)))});", c.Check);
+                    Line($"    call {(targets.Count == 0 ? "" : string.Join(", ", targets) + " := ")}{Name(c.Callee)}{twin}({string.Join(", ", (c.Receiver == null ? given : new[] { c.Receiver }.Concat(given)).Select(a => E(a, cx)))});", c.Check);
                     if (_ofDelegates)
                     {
                         WhereRead(Stateful, $"    assume {HeldOfMemory};");

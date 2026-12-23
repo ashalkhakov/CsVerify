@@ -51,7 +51,7 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>
         /// What a parameter's type says of its argument that a specification's term of that type needn't be: not null
         /// (it may be suppressed, s!), and in its type's range (a specification's arithmetic is mathematical), it and its
-        /// parts; but a lemma's or a [GhostFunction]'s are mathematical (Mathematical). (Of what class it is, and which case of a data type, C#'s types have checked of the term itself.)
+        /// parts; but a [GhostFunction]'s are mathematical (Mathematical). (Of what class it is, and which case of a data type, C#'s types have checked of the term itself.)
         /// </summary>
         public static IEnumerable<MExpr> OfParameter(MExpr v, IParameterSymbol x)
         {

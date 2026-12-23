@@ -152,8 +152,9 @@ The other kinds are assumed until you turn them on
   [#163](https://github.com/ashalkhakov/CsVerify/issues/163)), and there may be more. Keep your tests.
 - **It proves what you wrote**, not what you meant. A wrong or missing postcondition is not an error.
 - **Contracts of libraries are trusted**, those for .NET's included. The summary line counts the ones a proof used.
-- **Exceptions you throw are allowed.** A method that throws doesn't have to keep its postconditions, and a guard such
-  as `ArgumentException.ThrowIfNullOrEmpty` is code that may throw, not a precondition.
+- **Exceptions you throw are allowed.** A method that throws doesn't have to keep its postconditions. Only a guard at
+  the start of a method, such as `ArgumentException.ThrowIfNullOrEmpty(name)`, is held against its callers: a call with
+  a bad argument is an error, with no specification written.
 - **Not all of C# is supported.** A method that uses something it can't model is reported as not verified, never as
   proved. Some true facts also need a hint, or can't be proved in time.
 

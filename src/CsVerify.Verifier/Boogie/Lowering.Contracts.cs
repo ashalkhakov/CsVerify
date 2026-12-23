@@ -272,7 +272,14 @@ namespace CsVerify.Verifier.Boogie
             l.ValidParameters();
             foreach (var r in contract.Requires)
             {
-                var held = l.Spec(r, null);
+                var held = l.Clause(r);
+                if (Guard.Of(r) is Guard guard)
+                {
+                    var clause = KSpec.Of(held, guard.Syntax);
+                    clause.Guard = guard.Of(l._m, here: !contract.IsStub);
+                    l._p.AddRequires(clause);
+                    continue;
+                }
                 // (a filter that code evaluated: it returned, so the functions it reads were in their domains)
                 l._p.AddRequires(KSpec.Of(contract.Evaluated.Contains(r) ? AndAlso(new KOp("$domain", held), held) : held, r.Syntax));
             }
@@ -290,7 +297,7 @@ namespace CsVerify.Verifier.Boogie
                 var post = l.Spec(e.Expr, e.ResultParameter);
                 if (e.Guard != null)
                 {
-                    post = Implies(Old(AndAll(e.Guard.Select(g => l.Spec(g, null)))), post);
+                    post = Implies(Old(AndAll(e.Guard.Select(l.Clause))), post);
                 }
                 l._p.AddEnsures(KSpec.Of(post, e.Syntax));
             }
@@ -364,7 +371,7 @@ namespace CsVerify.Verifier.Boogie
                 l._p.OwnRequires = contract.OwnRequires.Select(r => l.Spec(r, null)).ToList();
                 foreach (var b in contract.Bases)
                 {
-                    l._p.AddBaseRequire((b.Method, b.Requires.Select(r => l.Spec(r, null)).ToList()));
+                    l._p.AddBaseRequire((b.Method, b.Requires.Select(l.Clause).ToList()));
                 }
             }
             foreach (var (b, frame) in contract.BaseModifies.Where(x => !ReferenceEquals(x.Frame, contract.Modifies)))

@@ -52,7 +52,8 @@ namespace CsLemon.Lr
         [GhostFunction]
         public static bool Has(Grammar g, Automaton a, Items it, int σ, int r, int d, int c)
         {
-            Spec.Requires(ItemShape(g, a, it) && 0 <= σ && σ < a.NState);
+            Spec.Requires(ItemShape(g, a, it) && 0 <= σ && σ < a.NState &&
+                          int.MinValue <= r && r <= int.MaxValue && int.MinValue <= d && d <= int.MaxValue);
             return FindItem(g, a, it, σ, r, d, 0) >= 0 && it.La[σ][FindItem(g, a, it, σ, r, d, 0)] != null &&
                    Safety.In(it.La[σ][FindItem(g, a, it, σ, r, d, 0)], c);
         }
@@ -223,7 +224,8 @@ namespace CsLemon.Lr
         [GhostFunction]
         public static bool HasAll(Grammar g, Automaton a, Items it, int σ2, int r, int d, bool[] L)
         {
-            Spec.Requires(Wf(g, a, it) && 0 <= σ2 && σ2 < a.NState);
+            Spec.Requires(Wf(g, a, it) && 0 <= σ2 && σ2 < a.NState &&
+                          int.MinValue <= r && r <= int.MaxValue && int.MinValue <= d && d <= int.MaxValue);
             return FindItem(g, a, it, σ2, r, d, 0) >= 0 && it.La[σ2][FindItem(g, a, it, σ2, r, d, 0)] != null &&
                    Safety.Sub(L, it.La[σ2][FindItem(g, a, it, σ2, r, d, 0)]);
         }
@@ -274,7 +276,7 @@ namespace CsLemon.Lr
         public static bool ClosureOk(Grammar g, Automaton a, Items it, int σ, int r, int d, bool[] L, int r2)
         {
             Spec.Requires(Wf(g, a, it) && 0 <= σ && σ < a.NState && 0 <= r && r < g.Lhs.Length && g.Rhs[r] != null &&
-                          0 <= d && d < g.Rhs[r].Length);
+                          0 <= d && d < g.Rhs[r].Length && int.MinValue <= r2 && r2 <= int.MaxValue);
             return FindItem(g, a, it, σ, r2, 0, 0) >= 0 && it.La[σ][FindItem(g, a, it, σ, r2, 0, 0)] != null &&
                    Spec.Forall(0, g.NTerm, c => !FirstSeqIn(g, it, g.Rhs[r], d + 1, L, c) || Safety.In(it.La[σ][FindItem(g, a, it, σ, r2, 0, 0)], c));
         }
@@ -319,40 +321,40 @@ namespace CsLemon.Lr
         }
 
         [Lemma, Conditional(Spec.Symbol)]
-        public static void StepsStopped(Grammar g, Automaton a, int[] w, int m, Run r)
+        public static void StepsStopped(Grammar g, Automaton a, int[] w, Ghost<int> m, Run r)
         {
             Spec.Requires(r is Run.Stopped);
-            Spec.Ensures(Interpreter.Steps(g, a, w, m, r) == r);
+            Spec.Ensures(Interpreter.Steps(g, a, w, m.Value, r) == r);
         }
 
         /// <summary>n steps and then m are n + m steps.</summary>
         [Lemma, Conditional(Spec.Symbol)]
-        public static void StepsAdd(Grammar g, Automaton a, int[] w, int n, int m, Run r)
+        public static void StepsAdd(Grammar g, Automaton a, int[] w, Ghost<int> n, Ghost<int> m, Run r)
         {
-            Spec.Requires(0 <= n && 0 <= m);
-            Spec.Decreases(n);
-            Spec.Ensures(Interpreter.Steps(g, a, w, n + m, r) == Interpreter.Steps(g, a, w, m, Interpreter.Steps(g, a, w, n, r)));
-            if (n == 0)
+            Spec.Requires(0 <= n.Value && 0 <= m.Value);
+            Spec.Decreases(n.Value);
+            Spec.Ensures(Interpreter.Steps(g, a, w, n.Value + m.Value, r) == Interpreter.Steps(g, a, w, m.Value, Interpreter.Steps(g, a, w, n.Value, r)));
+            if (n.Value == 0)
             {
                 Spec.Assert(Interpreter.Steps(g, a, w, 0, r) == r);
             }
             else if (r is Run.Going go && 0 <= go.Pos && go.Pos <= w.Length)
             {
                 var next = Interpreter.Step(g, a, w, go.S, go.Pos);
-                Spec.Assert(Interpreter.Steps(g, a, w, n + m, r) == Interpreter.Steps(g, a, w, n + m - 1, next));
-                Spec.Assert(Interpreter.Steps(g, a, w, n, r) == Interpreter.Steps(g, a, w, n - 1, next));
-                StepsAdd(g, a, w, n - 1, m, next);
+                Spec.Assert(Interpreter.Steps(g, a, w, n.Value + m.Value, r) == Interpreter.Steps(g, a, w, n.Value + m.Value - 1, next));
+                Spec.Assert(Interpreter.Steps(g, a, w, n.Value, r) == Interpreter.Steps(g, a, w, n.Value - 1, next));
+                StepsAdd(g, a, w, n.Value - 1, m.Value, next);
             }
             else if (r is Run.Going)
             {
                 var err = new Run.Stopped(new Result.InternalError());
-                Spec.Assert(Interpreter.Steps(g, a, w, n + m, r) == err && Interpreter.Steps(g, a, w, n, r) == err);
-                StepsStopped(g, a, w, m, err);
+                Spec.Assert(Interpreter.Steps(g, a, w, n.Value + m.Value, r) == err && Interpreter.Steps(g, a, w, n.Value, r) == err);
+                StepsStopped(g, a, w, m.Value, err);
             }
             else
             {
-                Spec.Assert(Interpreter.Steps(g, a, w, n + m, r) == r && Interpreter.Steps(g, a, w, n, r) == r);
-                StepsStopped(g, a, w, m, r);
+                Spec.Assert(Interpreter.Steps(g, a, w, n.Value + m.Value, r) == r && Interpreter.Steps(g, a, w, n.Value, r) == r);
+                StepsStopped(g, a, w, m.Value, r);
             }
         }
 

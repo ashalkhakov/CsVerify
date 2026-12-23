@@ -769,7 +769,7 @@ namespace CsVerify.Verifier
         /// <summary>Model state a library member changes or reads: what its stub says (Spec.Modifies, or nothing); without one, anything it reaches.</summary>
         private void LibraryModels(Direct d, IMethodSymbol m, Contract c)
         {
-            if (!c.IsStub && MayTouchModels(m))
+            if (!c.IsStub && !Guards.BuiltIn(m) && MayTouchModels(m))
             {
                 d.AddWrites(MutableModels());
             }
@@ -880,11 +880,11 @@ namespace CsVerify.Verifier
         /// May a call of this library method run user code: is it handed (as an argument, its receiver, or a type
         /// argument) a value through which it can (a delegate's Invoke, a key's Equals)?
         /// </summary>
-        public bool RunsUserCode(IMethodSymbol m) => _engine.HasHeader(m) ? DirectOf(m).All :
+        public bool RunsUserCode(IMethodSymbol m) => _engine.HasHeader(m) ? DirectOf(m).All : !Guards.BuiltIn(m) && (
             m.Parameters.Any(p => HandsOver(p.Type)) ||
             (!m.IsStatic && HandsOver(m.ContainingType) && !(m.MethodKind == MethodKind.Constructor && (m.ContainingType.SpecialType == SpecialType.System_Object || m.ContainingType.IsGenericType && m.ContainingType.DeclaringSyntaxReferences.Length == 0))) ||
             // (making an empty collection of records calls none of their methods; what it's given to fill it, above, may)
-            (m.MethodKind != MethodKind.Constructor || m.Parameters.Length > 0 && !m.Parameters.All(p => p.Type.SpecialType != SpecialType.None)) && m.ContainingType.TypeArguments.Concat(m.TypeArguments).Any(HandsOver);
+            (m.MethodKind != MethodKind.Constructor || m.Parameters.Length > 0 && !m.Parameters.All(p => p.Type.SpecialType != SpecialType.None)) && m.ContainingType.TypeArguments.Concat(m.TypeArguments).Any(HandsOver));
 
         /// <summary>May a library member run code of its elements' or keys' types (their Equals, their CompareTo) that changes something?</summary>
         public bool ElementsRun(IMethodSymbol m) => m.ContainingType.TypeArguments.Concat(m.TypeArguments).Any(HandsOver);

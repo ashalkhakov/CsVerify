@@ -2573,10 +2573,14 @@ namespace CsVerify.Verifier.Boogie
         }
 
         /// <summary>
-        /// A lemma or a [GhostFunction], or a lambda in one: its integers are mathematical, its parameters too, as what it is
-        /// given (a specification's arithmetic, a [GhostFunction]'s value) needn't be in their types' ranges.
+        /// A [GhostFunction], or a lambda in one: its integers are mathematical, its parameters too, as what a specification
+        /// applies it to (its arithmetic, another's value) needn't be in their types' ranges. (A lemma's variables are too,
+        /// but not its parameters: each call proves they are in range. One of any integer takes a Ghost&lt;int&gt;.)
         /// </summary>
-        public static bool Mathematical(IMethodSymbol m) => Enclosing(m) is IMethodSymbol e && (SpecSymbols.IsLemma(e) || SpecSymbols.IsGhostFunction(e));
+        public static bool Mathematical(IMethodSymbol m) => Enclosing(m) is IMethodSymbol e && SpecSymbols.IsGhostFunction(e);
+
+        /// <summary>Ghost code, whose variables are mathematical: a [GhostFunction] or a lemma, or a lambda in one.</summary>
+        public static bool IsGhostCode(IMethodSymbol m) => Mathematical(m) || Enclosing(m) is IMethodSymbol e && SpecSymbols.IsLemma(e);
 
         /// <summary>Is there no this where the method runs (a static member's lambda, or a static lambda)?</summary>
         public static bool StaticContext(IMethodSymbol m) => m.IsStatic || IsNested(m) && Enclosing(m) is ISymbol e && (e.IsStatic || e is INamedTypeSymbol);

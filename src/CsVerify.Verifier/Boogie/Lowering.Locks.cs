@@ -360,15 +360,6 @@ namespace CsVerify.Verifier.Boogie
 
         // ------------------------------------------------------------------ gates and concurrent code
 
-        /// <summary>A guard clause's relation, after it returns: "0" for those of one value, an operator for those of two; null for others.</summary>
-        private static string GuardRelation(IMethodSymbol m) => m.Name switch
-        {
-            "ThrowIfNegative" or "ThrowIfNegativeOrZero" or "ThrowIfZero" => "0",
-            "ThrowIfGreaterThan" => "<=", "ThrowIfGreaterThanOrEqual" => "<", "ThrowIfLessThan" => ">=", "ThrowIfLessThanOrEqual" => ">",
-            "ThrowIfEqual" => "!=", "ThrowIfNotEqual" => "==",
-            _ => null,
-        };
-
         /// <summary>A readonly semaphore field, not null where declared so, that no state is guarded by and no invariant is of.</summary>
         private static bool GuardsNothing(IFieldSymbol f) =>
             f.IsReadOnly && IsSemaphore(f.Type) && NotNullable(f.Type) && KernelTypes.Locks != null && !KernelTypes.Locks.IsMutexGate(f) &&

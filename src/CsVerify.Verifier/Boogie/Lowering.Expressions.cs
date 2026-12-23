@@ -919,6 +919,9 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                 case IConversionOperation when KernelTypes.Ef != null && NamedValueRead(e, null, spec: false) is KExpr named:
                     return named;
                 // (a conversion the program declares: a call of its method)
+                // (a value as a ghost one: ghost code, mathematics in code too)
+                case IConversionOperation { OperatorMethod: { } toGhost } gc when IsGhost(toGhost.ContainingType):
+                    return Spec(gc.Operand, null);
                 case IConversionOperation uc when UserConversion(uc.OperatorMethod):
                     if (uc.OperatorMethod.Parameters[0].Type.IsValueType && !SymbolEqualityComparer.Default.Equals(uc.OperatorMethod.Parameters[0].Type, uc.Operand.Type))
                     {
@@ -1888,6 +1891,8 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                 Given = inline ? new HashSet<ISymbol>(InstanceFields(oc.Type), SymbolEqualityComparer.Default) : null,
                 Initialized = initialized,
                 ThrowsTo = isImplicit ? null : ThrownTo(ctor),
+                Unguarded = !isImplicit && ExpectsGuards(ctor),
+                Passes = OwnGuard(oc.Syntax),
             });
             if (inline)
             {

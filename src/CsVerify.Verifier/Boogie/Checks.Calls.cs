@@ -61,6 +61,7 @@ namespace CsVerify.Verifier.Boogie
             // (a task's or thread's start: its preconditions checked here, as no Boogie call will; it returns at its join)
             if (c.Phase == 1)
             {
+                OwnGuardPasses(c.Passes);
                 StartPreconditions(call);
                 _started[c] = (call.Receiver, call.Args, call.Given, call.Gave, call.CellCall, call.Pure);
                 return;
@@ -89,8 +90,26 @@ namespace CsVerify.Verifier.Boogie
                 Emit(frame);
             }
             var check = At("CSV1001", c.At, $"'{c.At}'");
+            OwnGuardPasses(c.Passes);
             Emit(MCall.Of(c, call.Callee, call.Receiver, call.Args, check));
             AfterCall(c, call.Callee, call.Receiver, call.Given, frame, call.Sig, call.Pure, call.OwnedReceiver);
+        }
+
+        /// <summary>A call that is a guard of this method's own, its arguments checked: from here on what it checks holds, or it throws.</summary>
+        private void OwnGuardPasses(KExpr passes)
+        {
+            if (passes == null)
+            {
+                return;
+            }
+            _facts.Clear();
+            var math = Spec(passes, out _);
+            foreach (var f in _facts.ToList())
+            {
+                Assume(f, Why.Stored);
+            }
+            _facts.Clear();
+            Assume(math, Why.Path);
         }
 
         /// <summary>A call's receiver, checked not null (a struct's member's is a value, never null; this is never null).</summary>
@@ -296,7 +315,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 var math = Spec(r.Expr, out _).Substitute(call.Given);
                 _facts.Clear();
-                Assert(math, At("CSV1001", call.C.At, $"'{call.C.At}' might throw: its precondition (precondition '{r.At}' of '{call.Callee.Name}') might not hold"));
+                Assert(math, At("CSV1001", call.C.At, $"'{call.C.At}' might throw: its precondition ({r.Precondition($"'{call.Callee.Name}'")}) might not hold"));
             }
         }
 
@@ -497,8 +516,8 @@ namespace CsVerify.Verifier.Boogie
                 {
                     Assert(NotNull(args[k]), At("CSV1014", at[k], $"'{at[k]}' might be null, but parameter '{param.Name}' of '{callee.Name}' is not nullable"));
                 }
-                // (mathematics handed to code's own: in its parameter's range, as the callee takes it to be)
-                if (param != null && param.RefKind == RefKind.None && Mathematical(_p.Method) && !Mathematical(callee))
+                // (a mathematical value, one of ghost code or handed to a lemma: in its parameter's range, as the callee takes it to be)
+                if (param != null && param.RefKind == RefKind.None && (IsGhostCode(_p.Method) || IsGhostCode(callee)) && !Mathematical(callee))
                 {
                     foreach (var within in MathTypes.InTypesRange(args[k], param.Type))
                     {

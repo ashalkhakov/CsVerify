@@ -594,6 +594,10 @@ namespace CsVerify.Verifier.Boogie
         public bool Initialized;
         /// <summary>Where an exception its constructor throws goes, where exceptions are seen (as KCall's).</summary>
         public string ThrowsTo;
+        /// <summary>The code expects what the constructor's guards throw (as KCall's).</summary>
+        public bool Unguarded;
+        /// <summary>Where the call is a guard of this method's own (as KCall's).</summary>
+        public KExpr Passes;
     }
 
     /// <summary>
@@ -742,6 +746,10 @@ namespace CsVerify.Verifier.Boogie
         public Check Check;
         /// <summary>Where an exception it throws goes, where exceptions are seen (a try's handlers, or the method's exit).</summary>
         public string ThrowsTo;
+        /// <summary>The code around it expects what the callee's guards throw: the call needn't show what they check.</summary>
+        public bool Unguarded;
+        /// <summary>Where the call is a guard of this method's own: what holds of its arguments unless it throws, which is its callers' to show. Else null.</summary>
+        public KExpr Passes;
         /// <summary>
         /// A call that runs alongside (a task's, a thread's): 1, its start, where its preconditions are checked and the
         /// permissions they ask for given; 2, its join (of <see cref="Started"/>), where it returns what its postconditions give.
@@ -1148,6 +1156,11 @@ namespace CsVerify.Verifier.Boogie
     {
         public KExpr Expr;
         public SyntaxNode At;
+        /// <summary>Of a precondition that a guard of the method's is (Guard): the guard, as a caller's error names it.</summary>
+        public string Guard;
+
+        /// <summary>A precondition, as a caller's error names it.</summary>
+        public string Precondition(string of) => Guard ?? $"precondition '{At}' of {of}";
 
         public static KSpec Of(KExpr expr, SyntaxNode at) => new KSpec
         {

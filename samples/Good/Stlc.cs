@@ -339,6 +339,7 @@ namespace Samples
         [GhostFunction]
         public static int Plus(int x, int y)
         {
+            Spec.Requires(int.MinValue <= x && x <= int.MaxValue && int.MinValue <= y && y <= int.MaxValue);
             Spec.Ensures((int r) => int.MinValue <= r && r <= int.MaxValue);
             long s = (long)x + y;
             return s > int.MaxValue ? (int)(s - 4294967296L) : s < int.MinValue ? (int)(s + 4294967296L) : (int)s;
