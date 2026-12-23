@@ -232,10 +232,6 @@ namespace CsVerify.Verifier
             private readonly Contract _contract;
             private readonly IMethodSymbol _method;
             private readonly List<Guard> _found = new List<Guard>();
-            /// <summary>The parameters that code has used by now, other than to check them or to copy them.</summary>
-            private readonly HashSet<IParameterSymbol> _used = new HashSet<IParameterSymbol>(SymbolEqualityComparer.Default);
-            /// <summary>Those a guard found has checked.</summary>
-            private readonly HashSet<IParameterSymbol> _checked = new HashSet<IParameterSymbol>(SymbolEqualityComparer.Default);
 
             public Reader(Guards guards, Contract contract, IMethodSymbol method)
             {
@@ -276,10 +272,6 @@ namespace CsVerify.Verifier
                     if (At(init) is not ISymbolInitializerOperation { Value: var value })
                     {
                         return false;
-                    }
-                    if (Boogie.KernelTypes.NotNullable((member as IFieldSymbol)?.Type ?? ((IPropertySymbol)member).Type))
-                    {
-                        NotNull(value);
                     }
                     if (!Evaluated(value) && References(value).Any())
                     {
@@ -339,20 +331,12 @@ namespace CsVerify.Verifier
                         Evaluated(a.Operation);
                         return false;
                     case ISimpleAssignmentOperation a when a.Target is IDiscardOperation || _method.MethodKind == MethodKind.Constructor && OwnField(a.Target):
-                        if (Boogie.KernelTypes.NotNullable(a.Target.Type))
-                        {
-                            NotNull(a.Value);
-                        }
                         return Evaluated(a.Value);
-                    // (a copy: it uses nothing of the value)
-                    case IParameterReferenceOperation:
-                        return true;
                     case ICoalesceOperation { WhenNull: var other } c when Thrown(other) is { } thrown:
                         if (!Quiet(c.Value))
                         {
                             return false;
                         }
-                        Reads(c.Value);
                         Add(new Guard { At = c, Value = c.Value, Throws = new[] { thrown } }, c.Value);
                         return true;
                     case IConditionalOperation c when Thrown(c.WhenTrue) != null || Thrown(c.WhenFalse) != null:
@@ -371,12 +355,7 @@ namespace CsVerify.Verifier
                         Call(ctor, made.Arguments, made);
                         return false;
                     default:
-                        if (!Quiet(e))
-                        {
-                            return false;
-                        }
-                        Uses(e);
-                        return true;
+                        return Quiet(e);
                 }
             }
 
@@ -389,7 +368,6 @@ namespace CsVerify.Verifier
                 {
                     return false;
                 }
-                Reads(c.Condition);
                 Add(new Guard { At = c, Test = c.Condition, Passes = !first, Throws = new[] { thrown } }, c.Condition);
                 var other = first ? c.WhenFalse : c.WhenTrue;
                 return other == null || rest(other);
@@ -405,10 +383,6 @@ namespace CsVerify.Verifier
                 var definition = (called.ReducedFrom ?? called).OriginalDefinition;
                 if (definition.DeclaringSyntaxReferences.Length == 0 && called.IsStatic && called.ReturnsVoid && Is(called.ContainingType, _guards._exception))
                 {
-                    foreach (var a in arguments)
-                    {
-                        Reads(a.Value);
-                    }
                     if (Is(called.ContainingType, _guards._argumentException) && Library(called, arguments) is { } checks)
                     {
                         Add(new Guard { At = at, Called = called, Arguments = checks, Throws = new ITypeSymbol[] { called.ContainingType } }, checks.Select(a => a.Value).ToArray());
@@ -417,15 +391,6 @@ namespace CsVerify.Verifier
                     return true;
                 }
                 bool fromTask = called.IsAsync || called.ReturnType.ToDisplayString().StartsWith("System.Threading.Tasks.", StringComparison.Ordinal);
-                // (what its arguments are worked out of, and what is asked of them: before anything it does)
-                foreach (var a in arguments)
-                {
-                    Uses(a.Value);
-                    if (StaticChecks.IsNonNullable(a.Parameter))
-                    {
-                        NotNull(a.Value);
-                    }
-                }
                 if (Engine.IsOverridable(definition) || fromTask && !(Outside(at) is IAwaitOperation or IReturnOperation) || called.IsAsync && _method.IsAsync && !(Outside(at) is IAwaitOperation))
                 {
                     return false;
@@ -435,17 +400,12 @@ namespace CsVerify.Verifier
                 {
                     return false;
                 }
-                if (contract.Requires.Any(r => Guard.Of(r) == null))
-                {
-                    foreach (var a in arguments)
-                    {
-                        _used.UnionWith(References(a.Value));
-                    }
-                }
                 var (inner, only) = _guards.Read(contract);
-                // (of what this one is given: one of a constant is the call's to meet, not its callers')
+                // (of what this one is given: one of a constant is the call's to meet, not its callers'. Nor of one with
+                // preconditions of its own, which each call meets before what the guards check is known)
+                bool asks = contract.Requires.Any(r => Guard.Of(r) == null);
                 var ofParameters = arguments.Where(a => References(a.Value).Any()).Select(a => a.Parameter.Ordinal).ToHashSet();
-                inner = inner.Where(g => g.Parameters.Any(p => ofParameters.Contains(Guard.Position(p)))).ToList();
+                inner = inner.Where(g => !asks && g.Parameters.Any(p => ofParameters.Contains(Guard.Position(p)))).ToList();
                 if (inner.Count > 0)
                 {
                     var positions = inner.SelectMany(g => g.Parameters).Select(Guard.Position).ToHashSet();
@@ -475,17 +435,14 @@ namespace CsVerify.Verifier
             }
 
             /// <summary>
-            /// A guard found: a precondition where what it checks is of the values passed, none of them used before, and
-            /// the member's contract doesn't say what holds when it throws (Spec.EnsuresOnThrow: throwing is then what it
-            /// is for).
+            /// A guard found: a precondition where what it checks is of the values passed, and the member's contract doesn't
+            /// say what holds when it throws (Spec.EnsuresOnThrow: throwing is then what it is for).
             /// </summary>
             private void Add(Guard g, params IOperation[] checks)
             {
-                var parameters = checks.SelectMany(References).ToList();
-                if (parameters.Count > 0 && checks.All(OfValues) && !parameters.Any(_used.Contains) && !Speaks(_contract, g))
+                if (checks.SelectMany(References).Any() && checks.All(OfValues) && !Speaks(_contract, g))
                 {
                     _found.Add(g.Registered());
-                    _checked.UnionWith(parameters);
                 }
             }
 
@@ -494,46 +451,6 @@ namespace CsVerify.Verifier
             // ------------------------------------------------------------------ expressions
 
             private static IEnumerable<IParameterSymbol> References(IOperation e) => e.DescendantsAndSelf().OfType<IParameterReferenceOperation>().Select(p => p.Parameter);
-
-            /// <summary>Code computes with a value: it has used the parameters in it.</summary>
-            private void Uses(IOperation e)
-            {
-                if (!(Plain(e) is IParameterReferenceOperation))
-                {
-                    _used.UnionWith(References(e));
-                }
-            }
-
-            /// <summary>
-            /// A guard reads a value. Comparing a parameter is as well defined for one as for another; what is read of a
-            /// parameter that may be null (s.Length) is not, unless a guard before it has checked that one, or this one has first
-            /// (s == null || s.Length == 0).
-            /// </summary>
-            private void Reads(IOperation e)
-            {
-                if (!OfValues(e))
-                {
-                    Uses(e);
-                    return;
-                }
-                foreach (var first in e.DescendantsAndSelf().OfType<IParameterReferenceOperation>().GroupBy<IParameterReferenceOperation, ISymbol>(p => p.Parameter, SymbolEqualityComparer.Default).Select(g => g.First()))
-                {
-                    var read = first.Parameter;
-                    if (Outside(first) is IPropertyReferenceOperation && !_checked.Contains(read) && Boogie.KernelTypes.IsNullable(read.Type) && !StaticChecks.IsNonNullable(read))
-                    {
-                        _used.Add(read);
-                    }
-                }
-            }
-
-            /// <summary>Code gives a value where null may not go: a parameter that may be null, it has used.</summary>
-            private void NotNull(IOperation value)
-            {
-                if (Plain(value) is IParameterReferenceOperation { Parameter: var p } && !_checked.Contains(p) && !StaticChecks.IsNonNullable(p))
-                {
-                    _used.Add(p);
-                }
-            }
 
             /// <summary>What a call's value goes to: an await, a return, or neither.</summary>
             private static IOperation Outside(IOperation call)

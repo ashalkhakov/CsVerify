@@ -279,7 +279,11 @@ a task not awaited, what isn't modeled) is an `assert` on a branch of its own th
 once it has reported a failure, assumes it where it looks for the next, which would hide the failures after it on the
 same path (a check that no task is running, assumed, makes the rest unreachable).
 
-**Guard clauses.** A guard's clause is an ordinary `requires`, its operand the guard's own code. A call in code that
+**Guard clauses.** A guard's clause is a `requires` of the procedure its callers call, `F`, its operand the guard's own
+code. `F` is a header alone: the body is that of `F$body`, which has the written preconditions and not the guards', so
+what comes before a guard is proved for every argument. In it a call that is a guard (a helper's, a base constructor's)
+assumes what that guard checks once its arguments are checked (`KCall.Passes`): it holds, or the call throws. An
+override's inherited guards are ordinary preconditions, as no code of its own checks them. A call in code that
 expects what the guards throw (a handler of it) calls the twin `F$unguarded`, whose guards are promised where it returns
 instead of asked for; the way it throws, `F$throws`, goes to the handler as any call's does. A method that has written
 preconditions and guards has a procedure `F$guards` too, which assumes them all and asserts false: where Boogie proves

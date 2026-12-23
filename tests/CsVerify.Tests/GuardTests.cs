@@ -167,6 +167,52 @@ public static class P
 }"), ("P.Before", "CSV1013"), ("P.Copied", Ok), ("CallCopied", Call), ("P.Tested", "CSV1013"), ("InOrder", Ok), ("CallInOrder", Call));
         }
 
+        [Theory]
+        [InlineData("a copy in a local", "static int Foo(string? s) { var t = s; int n = t.Length; ArgumentNullException.ThrowIfNull(s); return n; }")]
+        [InlineData("a copy of a number", "static int Foo(int n) { int m = n; int k = 10 / m; if (n == 0) throw new ArgumentException(); return k; }")]
+        [InlineData("a copy of a condition", "static int Foo(int n) { bool z = n == 0; int m = z ? 0 : n; int k = 10 / m; if (n == 0) throw new ArgumentException(); return k; }")]
+        [InlineData("a copy of an array", "static int Foo(int[] a) { var b = a; int x = b[0]; if (a.Length == 0) throw new ArgumentException(); return x; }")]
+        [InlineData("a copy of a string", "static int Foo(string s) { var t = s; char c = t[0]; if (s.Length == 0) throw new ArgumentException(); return c; }")]
+        [InlineData("a copy in a guard's condition", "static int Foo(string? s) { var t = s; if (t.Length == 0) throw new ArgumentException(); ArgumentNullException.ThrowIfNull(s); return 1; }")]
+        [InlineData("a copy given to a function", "[Pure] static int Div(int n) { Spec.Requires(n != 0); return 10 / n; } static int Foo(int n) { int m = n; int k = Div(m); if (n == 0) throw new ArgumentException(); return k; }")]
+        [InlineData("a copy given to a helper", "static void H(int m) { Spec.Requires(m != 0); if (10 / m == 77) throw new ArgumentException(); } static int Foo(int n) { int m = n; H(m); if (n == 0) throw new ArgumentException(); return 1; }")]
+        [InlineData("a copy in a field", "class Foo { string? S; int N; public Foo(string? s) { S = s; N = S.Length; ArgumentNullException.ThrowIfNull(s); } }")]
+        [InlineData("a setter's value", "class H { int _v; int Foo { get => _v; set { int m = value; int k = 10 / m; if (value == 0) throw new ArgumentException(); _v = k; } } }")]
+        [InlineData("a local function's parameter", "static void Outer(int n) { static int Foo(int a) { int m = a; int k = 10 / m; if (a == 0) throw new ArgumentException(); return k; } try { Foo(n); } catch (ArgumentException) { } }")]
+        [InlineData("an assertion", "static int Foo(int n) { Spec.Assert(n > 0); if (n <= 0) throw new ArgumentException(); return 1; }")]
+        [InlineData("a null test that may be skipped", "static int Foo(string? s, bool b) { if (b && s == null || s.Length == 0) throw new ArgumentException(); ArgumentNullException.ThrowIfNull(s); return 1; }")]
+        [InlineData("a null test of the other branch", "static int Foo(string? s, bool b) { if (b ? s == null : s.Length == 0) throw new ArgumentException(); ArgumentNullException.ThrowIfNull(s); return 1; }")]
+        [InlineData("a nullable value", "static int Foo(int? n) { if (n.Value < 0) throw new ArgumentException(); if (n == null) throw new ArgumentException(); return 1; }")]
+        [InlineData("a function's precondition", "[Pure] static bool Big(int n) { Spec.Requires(n != 0); return 10 / n > 5; } static int Foo(int n) { if (Big(n)) throw new ArgumentException(); if (n == 0) throw new ArgumentException(); return 1; }")]
+        [InlineData("a helper's argument", "static void H(string? s, int n) { ArgumentNullException.ThrowIfNull(s); if (n < 0) throw new ArgumentException(); } static void Foo(string? s) { H(s, s.Length); }")]
+        [InlineData("a helper that takes no null", "static void H(string s) { int n = s.Length; ArgumentNullException.ThrowIfNull(s); } static void Foo(string? s) { H(s); }")]
+        [InlineData("a helper's own precondition", "static void H(int n) { Spec.Requires(n != 0); int k = 10 / n; if (n < 1) throw new ArgumentException(); } static void Foo(int n) { H(n); }")]
+        [InlineData("a helper's guard of a constant", "static void H(int n, int m) { if (n < 1) throw new ArgumentException(); if (m < 1) throw new ArgumentException(); } static void Foo(int n) { H(n, 0); }")]
+        [InlineData("a base constructor's argument", "class B { int L; public B(string s) { L = s.Length; } } class Foo : B { public Foo(string? s) : base(s) { ArgumentNullException.ThrowIfNull(s); } }")]
+        public void WhatAGuardChecks_IsNotKnownBeforeIt(string before, string code)
+        {
+            var r = Harness.Verify("#nullable enable\npublic static class U { " + code + " }");
+            var foo = r.Methods.Where(m => m.Name.Contains("Foo")).ToList();
+            Assert.True(foo.SelectMany(m => m.Diagnostics).Any(d => d.IsError), before + " is proved:\n" + string.Join("\n", r.Methods.Select(m => m.Name + " " + m.Verified)));
+        }
+
+        [Fact]
+        public void WhatAGuardChecks_IsKnownAfterIt()
+        {
+            Check(Harness.Verify(@"
+#nullable enable
+public static class P
+{
+    static void Check(string? s, int n) { ArgumentNullException.ThrowIfNull(s); if (n <= 0) throw new ArgumentException(""n""); }
+    public static int Copied(int n) { int m = n; if (n == 0) throw new ArgumentException(""n""); return 10 / m; }
+    public static int Helped(string? s, int n) { var t = s; int m = n; Check(s, n); return t.Length / m; }
+    public static int Used(int n) { int k = n / 2; if (n < 2) throw new ArgumentException(""n""); return 10 / k; }
+    public static int UsedGood() => Used(2);
+    public static int UsedBad() => Used(1);
+    public static int HelpedBad() => Helped(""a"", 0);
+}"), ("Copied", Ok), ("P.Helped", Ok), ("P.Used", Ok), ("UsedGood", Ok), ("UsedBad", Call), ("HelpedBad", Call));
+        }
+
         [Fact]
         public void AWrittenPrecondition_IsAddedTo_AndMayContradict()
         {

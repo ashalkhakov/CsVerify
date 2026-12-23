@@ -2950,14 +2950,15 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>The variables of the procedure being printed that hold objects: this, its parameters, its locals.</summary>
         private List<string> _references = new List<string>();
 
-        public void Procedure(HProcedure p, ISet<string> modifies, ISet<string> anyWrites, List<string> functionFields)
+        /// <summary>A procedure, its specifications and its body; its header alone, where another has its body.</summary>
+        public void Procedure(HProcedure p, ISet<string> modifies, ISet<string> anyWrites, List<string> functionFields, bool header = false)
         {
             var contract = _literals = new HashSet<string>(StringComparer.Ordinal);
             _calls = new HashSet<string>(StringComparer.Ordinal);
             _literalsOf[p.Source.Name] = (contract, new HashSet<string>(StringComparer.Ordinal), _calls);
             try
             {
-                Print(p, modifies, anyWrites, functionFields);
+                Print(p, modifies, anyWrites, functionFields, header);
             }
             finally
             {
@@ -2969,7 +2970,7 @@ namespace CsVerify.Verifier.Boogie
             }
         }
 
-        private void Print(HProcedure p, ISet<string> modifies, ISet<string> anyWrites, List<string> functionFields)
+        private void Print(HProcedure p, ISet<string> modifies, ISet<string> anyWrites, List<string> functionFields, bool header)
         {
             var m = p.Source.Method;
             _ofDelegates = p.Source.DelegateKeys.Count > 0;
@@ -3000,9 +3001,9 @@ namespace CsVerify.Verifier.Boogie
                 .Concat(m.Parameters.Where(x => x.RefKind is RefKind.Ref or RefKind.Out).Select(x => $"{Local(x)}: {TypeOf(x.Type)}")).ToList();
             var ret = outs.Count == 0 ? "" : $" returns ({string.Join(", ", outs)})";
             // (an abstract member's: a declaration, its specifications after it, no body)
-            var inlined = !p.Source.Abstract && CheckedWhereApplied(m) ? "{:inline 1} {:verify false} " : "";
+            var inlined = !header && !p.Source.Abstract && CheckedWhereApplied(m) ? "{:inline 1} {:verify false} " : "";
             Starts(p.Source.Name, inlined.Length > 0);
-            Line($"procedure {inlined}{p.Source.Name}({ps}){ret}{(p.Source.Abstract ? ";" : "")}", Undecided(p));
+            Line($"procedure {inlined}{p.Source.Name}({ps}){ret}{(header || p.Source.Abstract ? ";" : "")}", Undecided(p));
             if (modifies.Count > 0)
             {
                 Line($"  modifies {string.Join(", ", Heap.Globals.Where(modifies.Contains).Concat(Variables(modifies.Where(IsObjectMap).OrderBy(x => x, System.StringComparer.Ordinal))))};");
@@ -3289,7 +3290,7 @@ namespace CsVerify.Verifier.Boogie
                     Line($"  free ensures {RowAt(FieldMap(f), "this")} != null;");
                 }
             }
-            if (p.Source.Abstract)
+            if (header || p.Source.Abstract)
             {
                 return;
             }

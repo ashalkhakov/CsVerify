@@ -2054,6 +2054,7 @@ namespace CsVerify.Verifier.Boogie
                 ReceiverAt = call.Instance?.Syntax,
                 ThrowsTo = _phase == 1 ? null : throwsTo,
                 Unguarded = ExpectsGuards(callee),
+                Passes = OwnGuard(call.Syntax),
                 Phase = _phase,
                 Args = args,
                 ArgsAt = argsAt,

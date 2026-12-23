@@ -596,6 +596,8 @@ namespace CsVerify.Verifier.Boogie
         public string ThrowsTo;
         /// <summary>The code expects what the constructor's guards throw (as KCall's).</summary>
         public bool Unguarded;
+        /// <summary>Where the call is a guard of this method's own (as KCall's).</summary>
+        public KExpr Passes;
     }
 
     /// <summary>
@@ -746,6 +748,8 @@ namespace CsVerify.Verifier.Boogie
         public string ThrowsTo;
         /// <summary>The code around it expects what the callee's guards throw: the call needn't show what they check.</summary>
         public bool Unguarded;
+        /// <summary>Where the call is a guard of this method's own: what holds of its arguments unless it throws, which is its callers' to show. Else null.</summary>
+        public KExpr Passes;
         /// <summary>
         /// A call that runs alongside (a task's, a thread's): 1, its start, where its preconditions are checked and the
         /// permissions they ask for given; 2, its join (of <see cref="Started"/>), where it returns what its postconditions give.

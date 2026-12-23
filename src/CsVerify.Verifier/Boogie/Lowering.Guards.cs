@@ -131,6 +131,13 @@ namespace CsVerify.Verifier.Boogie
         }
 
         /// <summary>
+        /// Of a call that is one of this method's own guards (a helper's, a base constructor's): what holds unless it throws
+        /// for what the callers of this one have shown, or expect. Null of any other call.
+        /// </summary>
+        private KExpr OwnGuard(SyntaxNode call) =>
+            _phase != 2 && _contract?.Requires.FirstOrDefault(r => Guard.Of(r) is { Inner: not null } g && g.At.Syntax == call) is { } own ? Clause(own) : null;
+
+        /// <summary>
         /// Does the code around a call expect what the callee's guards throw? A handler of an ArgumentException that catches
         /// it, before one of any exception; this method's own Spec.EnsuresOnThrow of it; or, around a lambda, the call it is
         /// given to, one of a type argument that is that exception (Assert.Throws&lt;ArgumentException&gt;). The call then

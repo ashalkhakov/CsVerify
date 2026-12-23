@@ -1176,13 +1176,24 @@ namespace CsVerify.Verifier.Boogie
                 // (the function's value is its body's: not where an override may answer the call, nor where it has
                 // no body here to say it, and may be one for one type argument and another for another)
                 var from = _printer.NextLine;
-                _printer.Procedure(p, writes[p.Source.Method], any[p.Source.Method], IsFunction(p.Source.Method) && !p.Source.IsPredicate && OverPredicate(p.Source.Method) == null && !Engine.IsOverridable(p.Source.Method) &&
+                // (one with guards: its header asks its callers for what they check, and its body is proved without it. So
+                // what comes before a guard holds for every argument, and what comes after by the guard. An override's are its
+                // base's: no code of its own checks them, and every call of it proves them)
+                var body = p;
+                if (!p.Source.Abstract && p.Requires.Any(r => r.Guard) && ContractOf(p.Source.Method).Bases.Count == 0)
+                {
+                    _printer.Procedure(p, writes[p.Source.Method], any[p.Source.Method], null, header: true);
+                    body = p.Clone();
+                    body.Source.Name = p.Source.Name + "$body";
+                    body.Requires = p.Requires.Where(r => !r.Guard).ToList();
+                }
+                _printer.Procedure(body, writes[p.Source.Method], any[p.Source.Method], IsFunction(p.Source.Method) && !p.Source.IsPredicate && OverPredicate(p.Source.Method) == null && !Engine.IsOverridable(p.Source.Method) &&
                                    !((p.FunctionBody == null || SpecSymbols.IsTrusted(p.Source.Method)) && KernelTypes.AsksItsType(p.Source.Method, SpecSymbols.IsTrusted(p.Source.Method))) ? FunctionFields(p.Source.Method) : null);
                 Spans.Add((from, _printer.NextLine - 1, p.Source.Result));
                 if (p.Source.Result != null)
                 {
                     (Procedures.TryGetValue(p.Source.Result, out var names) ? names : Procedures[p.Source.Result] = new List<string>())
-                        .AddRange(new[] { p.Source.Name, p.Source.Name + "$wf" });
+                        .AddRange(new[] { body.Source.Name, body.Source.Name + "$wf" });
                 }
                 Obligations[p.Source.Result] = p.Obligations;
                 // (written preconditions, and guards: can both hold? If not, no call returns: Contradictions)

@@ -129,15 +129,18 @@ if (!string.IsNullOrWhiteSpace(x)) { Foo(x); }   // proved
 **What is a guard.** Anything that throws an `ArgumentException` (or a class derived from it) unless a condition of the
 parameters holds: a library's `ThrowIf...` method, `if (n < 0) throw new ArgumentOutOfRangeException(...)`,
 `x ?? throw new ArgumentNullException(...)`, `c ? x : throw ...`, and a call of a method or constructor that has such
-guards itself (a helper, `: base(name)`, `: this(name, 0)`, `=> Foo(name, 0)`). A primary constructor's are in its
+guards itself (a helper, `: base(name)`, `: this(name, 0)`, `=> Foo(name, 0)`) and no written preconditions. A primary constructor's are in its
 class's initializers (`string _name = name ?? throw ...`) and its base's arguments. There is no list of names: what a
 library's guard checks is its contract, so a [stub](library-contracts.md) for another library's guard makes it one.
 
 **Where.** At the start of the member, reached on every call. What comes before a guard may only be other guards, local
 variables computed without effects, and in a constructor the assignments of its own fields. A guard in an `if`, a
 `try`, a loop or a lambda, or after a statement that does anything else, is code that may throw, as before. So is a
-guard of a parameter that has been assigned, or that was already used: in `int n = s.Length; ThrowIfNull(s);` the
-dereference comes first, and is an error of the method's own.
+guard of a parameter that has been assigned.
+
+**In the method itself** the precondition isn't assumed: the guard in the code is what makes it true, from there on. What
+comes before the guard must be right for every argument. In `int n = s.Length; ThrowIfNull(s);` the dereference comes
+first, and is an error of the method's own, as it is through a copy (`var t = s; int n = t.Length;`).
 
 **Of what.** Of the values passed: the parameters, constants, comparisons and patterns, a string's or an array's
 length, a string's characters, and `[Pure]` static functions of those. A condition of a field, a list's `Count` or an

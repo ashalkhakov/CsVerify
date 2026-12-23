@@ -424,7 +424,8 @@ namespace CsVerify.Verifier.Boogie
                 return;
             }
             var before = new List<MExpr>();
-            foreach (var r in contract.Requires)
+            // (a guard's clause is code, which is checked where it is)
+            foreach (var r in contract.Requires.Where(r => r.Source.Guard == null))
             {
                 foreach (var f in r.Facts)
                 {
