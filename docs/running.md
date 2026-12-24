@@ -215,7 +215,7 @@ the IDE. The CsVerify extensions for [VS Code](vscode.md) and [Visual Studio](vi
 save, and underline them.
 
 On the command line, `csverify` prints only where the code starts, `file(line,col)`. With `CSVERIFY_ERROR_END=1` in the
-environment it prints the end too, as in a build.
+environment it prints the end too, as in a build, and writes UTF-8, whatever the console's code page.
 
 ## Diagnostics
 

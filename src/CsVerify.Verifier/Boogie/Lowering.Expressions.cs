@@ -1834,13 +1834,19 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
 
         private KExpr DataAsObject(IConversionOperation dobj)
         {
-            var value = Declare("t$" + _temps++, dobj.Operand.Type);
-            Emit(KAssign.Of(value, Expr(dobj.Operand)));
-            var t = Declare("t$" + _temps++, dobj.Type);
+            return DataObject(Expr(dobj.Operand), dobj.Operand.Type, dobj.Type);
+        }
+
+        /// <summary>A data value as an object of this type (object, a type parameter): a reference of its own, which holds it.</summary>
+        private KExpr DataObject(KExpr data, ITypeSymbol of, ITypeSymbol type)
+        {
+            var value = Declare("t$" + _temps++, of);
+            Emit(KAssign.Of(value, data));
+            var t = Declare("t$" + _temps++, type);
             Emit(KHavoc.Of(t));
             Emit(KAssume.Of(Eq(IsNull(new KVar(t)), IsNull(new KVar(value))), Why.Made));
             // (it holds the value: what a cast back gives)
-            if (Unboxed(new KVar(t), dobj.Operand.Type) is var (isOne, held))
+            if (Unboxed(new KVar(t), of) is var (isOne, held))
             {
                 Emit(KAssume.Of(Implies(NotNull(new KVar(t)), AndAlso(isOne, Eq(held, new KVar(value)))), Why.Made));
             }

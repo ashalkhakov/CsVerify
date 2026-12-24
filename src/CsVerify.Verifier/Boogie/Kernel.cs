@@ -785,7 +785,7 @@ namespace CsVerify.Verifier.Boogie
     }
 
     /// <summary>
-    /// A lambda made a delegate: a new reference, and what it accepts ($pre: its Spec.Requires, or anything) and gives
+    /// A lambda made a delegate: a reference, and what it accepts ($pre: its Spec.Requires, or anything) and gives
     /// ($post: its postconditions and an expression's value), for every argument; whether it changes nothing.
     /// </summary>
     internal sealed class KLambda : KStmt

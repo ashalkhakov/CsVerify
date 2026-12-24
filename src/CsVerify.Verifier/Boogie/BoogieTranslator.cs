@@ -221,7 +221,7 @@ namespace CsVerify.Verifier.Boogie
         private static bool InheritsNoUnseenContract(Contract b)
         {
             // (a library interface's or class's, by a stub of it that takes the object: its clauses are read of this one)
-            if (b.Method.DeclaringSyntaxReferences.Length > 0 || b.IsStub && b.StubReceiver != null && !b.Method.ContainingType.IsGenericType)
+            if (b.Method.DeclaringSyntaxReferences.Length > 0 || b.IsStub && b.StubReceiver != null)
             {
                 return true;
             }
@@ -1137,9 +1137,9 @@ namespace CsVerify.Verifier.Boogie
                 var cw = writes.TryGetValue(a.UnlessWritesArrays, out var w) || writes.TryGetValue(a.UnlessWritesArrays.OriginalDefinition, out w) ? w : new HashSet<string>();
                 // (what the kernel has no model of is no object's field: no frame is of it, as none is of what a library call changes)
                 bool arrays = cw.Any(x => IsElementMap(x) || x == BoxItems), writesFields = cw.Any(x => IsObjectMap(x) && !Closures.IsCell(x) && x != HiddenMap && !_printer.OwnedMaps.Contains(x));
-                // (a callee of the program's that writes only arrays it makes, as the Engine's MayWriteHeap infers it: none of ours)
+                // (one that writes only arrays it makes, as the Engine's MayWriteHeap infers it: none of ours, as its header says)
                 var uw = a.UnlessWritesArrays;
-                if (arrays && uw.DeclaringSyntaxReferences.Length > 0 && KernelTypes.MayWriteHeap != null && !KernelTypes.MayWriteHeap(uw))
+                if (arrays && KernelTypes.MayWriteHeap != null && !KernelTypes.MayWriteHeap(uw))
                 {
                     arrays = false;
                 }

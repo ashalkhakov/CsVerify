@@ -305,10 +305,13 @@ namespace CsVerify.Verifier.Boogie
                             }
                             break;
                         case MLambda lam:
-                            // (a new reference: no other delegate's facts are its)
+                            // (a new reference, or one made before: the compiler keeps the delegate of a static method, or
+                            // of a lambda that captures nothing, or nothing new)
                             p.Source.AddModifies("$Alloc");
                             p.Source.AddAnyWrite("$Alloc");
                             Allocate(stmts, lam.Var);
+                            stmts.Add(MHavoc.Of(lam.Var));
+                            stmts.Add(MAssume.Of(AndAlso(NotNull(new MVar(lam.Var)), Sel("$Alloc", new MVar(lam.Var))), Why.Made));
                             stmts.Add(lam);
                             break;
                         case IHeapStmt same:

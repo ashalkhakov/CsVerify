@@ -135,11 +135,12 @@
     <WriteLinesToFile File="$(IntermediateOutputPath)csverify.inputs" Lines="$(_CsVerifyRun);@(_CsVerifyArgs);@(_CsVerifyFileTime);@(_CsVerifyRunFileTime)" Overwrite="true" WriteOnlyWhenDifferent="true" />
   </Target>
 
+  <!-- (what the verifier writes is UTF-8 with CSVERIFY_ERROR_END: a path may have letters that a Windows console's code page lacks) -->
   <!-- (not test projects, which are not written to be proved, nor projects that set CsVerifyExclude) -->
   <Target Name="CsVerify" AfterTargets="Build" DependsOnTargets="_CsVerifyInputs"
           Condition="'$(CsVerifyEnabled)' == 'true' and '$(IsTestProject)' != 'true' and '$(CsVerifyExclude)' != 'true'"
           Inputs="$(IntermediateOutputPath)csverify.inputs" Outputs="$(IntermediateOutputPath)csverify.stamp">
-    <Exec Command="$(_CsVerifyRun)" EnvironmentVariables="CSVERIFY_ERROR_END=1" IgnoreExitCode="true" ConsoleToMSBuild="true">
+    <Exec Command="$(_CsVerifyRun)" EnvironmentVariables="CSVERIFY_ERROR_END=1" StdOutEncoding="utf-8" StdErrEncoding="utf-8" IgnoreExitCode="true" ConsoleToMSBuild="true">
       <Output TaskParameter="ExitCode" PropertyName="_CsVerifyExitCode" />
       <Output TaskParameter="ConsoleOutput" ItemName="_CsVerifyOutput" />
     </Exec>
@@ -190,7 +191,7 @@
     </ItemGroup>
     <WriteLinesToFile File="$(IntermediateOutputPath)csverify-spec.rsp" Lines="@(_CsVerifySpecArg)" Overwrite="true" />
     <Exec Command="$(CsVerifyCommand) spec --nullable $(_CsVerifyNullable) $(CsVerifyArgs) @&quot;$(IntermediateOutputPath)csverify-spec.rsp&quot;"
-          EnvironmentVariables="CSVERIFY_ERROR_END=1" IgnoreExitCode="true" ConsoleToMSBuild="true">
+          EnvironmentVariables="CSVERIFY_ERROR_END=1" StdOutEncoding="utf-8" StdErrEncoding="utf-8" IgnoreExitCode="true" ConsoleToMSBuild="true">
       <Output TaskParameter="ExitCode" PropertyName="_CsVerifySpecExitCode" />
       <Output TaskParameter="ConsoleOutput" ItemName="_CsVerifySpecOutput" />
     </Exec>
@@ -273,7 +274,7 @@
       <_CsVerifyCheckedOption Condition="'$(CsVerifyChecked)' == 'true'">--checked</_CsVerifyCheckedOption>
     </PropertyGroup>
     <Exec Command="$(CsVerifyCommand) erase $(_CsVerifyCheckedOption) --out &quot;$(CsVerifyErasedDir).&quot; @&quot;$(IntermediateOutputPath)csverify-erase.rsp&quot;"
-          EnvironmentVariables="CSVERIFY_ERROR_END=1" IgnoreExitCode="true" ConsoleToMSBuild="true">
+          EnvironmentVariables="CSVERIFY_ERROR_END=1" StdOutEncoding="utf-8" StdErrEncoding="utf-8" IgnoreExitCode="true" ConsoleToMSBuild="true">
       <Output TaskParameter="ExitCode" PropertyName="_CsVerifyEraseExitCode" />
       <Output TaskParameter="ConsoleOutput" ItemName="_CsVerifyEraseOutput" />
     </Exec>

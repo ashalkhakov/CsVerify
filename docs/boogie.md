@@ -1172,8 +1172,11 @@ default of a `T` the class doesn't know: a box nothing is known of, so a caller 
 
 **Constrained type parameters.** A type parameter constrained to references (`where T : class`, or to interfaces and
 classes of the program's: `where T : IKeyed`) has references for values: `Ref`, not boxes; its members are its
-constraints' (`a.Key()` calls `IKeyed.Key`). Its instantiations must be references (a call of a generic method with
-others is not translated). A value of a type parameter may be null even under `where T : class`
+constraints' (`a.Key()` calls `IKeyed.Key`). Its instantiations must be references: objects,
+exceptions and delegates. A string or a data value is compared by its contents in the kernel and by reference in the
+generic code, so a call hands it over as an object of its own that holds it (`$strOf`, `$valbox.of`), and what the call
+gives is what the object holds; only where the method takes and gives a `T` itself, not a `List<T>` (that call is not
+translated). A value of a type parameter may be null even under `where T : class`
 (`K?` instantiates it), so dereferencing one is checked (CSV1013). Generic instance methods, not virtual, are
 procedures as generic static ones are. A generic interface (`IKey<T>`) is one interface, as a generic class is one
 class, its contract class `[ContractClassFor(typeof(IKey<>))]`. Well-formedness is coinductive: a constraint that
@@ -1675,12 +1678,15 @@ functions of it and the arguments, per signature (`Int32.Int32` for `Func<int, i
   for a term in one state and a state the procedure has named (`$named(s)`: the state at entry, and wherever an
   assertion or an assumption speaks of a delegate in it). So `Spec.Forall(0, i, j => Spec.Post(f, xs[j], ys[j]))`,
   known before a write that touches nothing `f` reads, is known after it.
-- A lambda made one is a new reference (allocated, so no other delegate's facts are its) with, for every argument,
+- A lambda made one is a reference, new or made before (the compiler keeps the delegate of a static method, or of a
+  lambda that captures nothing), with, for every argument,
   `$pre` its `Spec.Requires` (or `true`), `$post` (with `$pre`) implying its postconditions and an expression's value,
   and `$nochange` if it writes no field, cell or object and calls only what's `[Pure]`. They count only as far as they
   depend on its parameters, constants, `this`, and variables never written after they're declared (the rest is left
   out); a precondition that depends on more is of the state it's made in where the lambda says what it reads
   (`Spec.Reads`, below), and CSV1029 where it doesn't. Its body is verified on its own.
+- `==` of two delegates is true of one object, false where one alone is null, and otherwise not known: it compares the
+  methods and objects they call.
 - A method whose specifications speak of a parameter's `Spec.Pre`, `Spec.Post` or `Spec.Total` (and not of what it
   reads) takes it to be the same in every state: `$steady(p)` at entry, and each call of it asserts `$steady` of the
   argument (CSV1001). A lambda or method group that reads no state is steady.
@@ -2199,7 +2205,9 @@ library's classes), collections' `[Pure]` members and stubs'
 enumerators, the Spec library's trusted lemmas.
 
 Also classes of the program that derive from a library class (`Collection<T>`, its virtual members overridden: a call
-of the library's members on such an object may run them, so it forgets everything) or implement the library's
+of the library's members on such an object may run them, so it forgets everything but what a spec assembly keeps; the
+constructor of a base that isn't the framework's is a call by its contract, translated where its header says that it runs
+no code of others) or implement the library's
 collection interfaces (read through them, they're unknown at each read).
 
 Explicit interface implementations (`int ICounter.Next()`) are procedures like any other, held to the interface's

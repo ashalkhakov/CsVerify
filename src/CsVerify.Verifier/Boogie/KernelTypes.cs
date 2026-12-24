@@ -705,7 +705,7 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>A type argument for a type parameter: any that boxes for an unconstrained one, a reference for a constrained one.</summary>
         public static bool Instantiates(ITypeParameterSymbol p, ITypeSymbol a) =>
-            IsTypeParameter(p) ? IsGenericParameter(a) || Boxes(a) : IsRefParameter(p) && (IsRefParameter(a) || IsRef(a) && !(a is ITypeParameterSymbol));
+            IsTypeParameter(p) ? IsGenericParameter(a) || Boxes(a) : IsRefParameter(p) && (IsRefParameter(a) || (IsRef(a) || IsException(a) || IsDelegate(a)) && !(a is ITypeParameterSymbol));
 
         /// <summary>A ghost value (Ghost&lt;T&gt;): erased, the value itself.</summary>
         public static bool IsGhost(ITypeSymbol t) => SpecSymbols.IsCsVerifyType(t, "Ghost`1");
@@ -2005,8 +2005,12 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         public static bool IsLibraryBase(ITypeSymbol t) =>
             t is INamedTypeSymbol { TypeKind: TypeKind.Class, IsSealed: false, IsStatic: false } b && b.DeclaringSyntaxReferences.Length == 0 && b.SpecialType == SpecialType.None &&
-            b.ContainingNamespace?.ToDisplayString() is string ns && ns.StartsWith("System") && !IsCollection(b) && CollectionKind(b) == null && !IsException(b) &&
+            b.ContainingNamespace?.ToDisplayString() is string ns && !ns.StartsWith("CsVerify") && !IsCollection(b) && CollectionKind(b) == null && !IsException(b) &&
             !IsTaskLike(b) && !IsContext(b) && !IsSemaphore(b) && !IsDelegate(b);
+
+        /// <summary>A library base that isn't the framework's (nor an entity's, whose properties are columns): what its constructor does, its spec assembly says.</summary>
+        public static bool IsReferencedBase(ITypeSymbol t) =>
+            IsLibraryBase(t) && t.ContainingNamespace.ToDisplayString() is string ns && ns != "System" && !ns.StartsWith("System.") && !MetadataEntities.IsEntity(t);
 
         /// <summary>The library's exception class (System.Exception and those derived from it), a base of a program's exception class.</summary>
         public static bool IsLibraryException(ITypeSymbol t) => t is INamedTypeSymbol { TypeKind: TypeKind.Class } b && b.DeclaringSyntaxReferences.Length == 0 && IsException(b);
@@ -2158,7 +2162,7 @@ namespace CsVerify.Verifier.Boogie
         private static bool MemberOfTheSubset(INamedTypeSymbol n, ISymbol m) =>
             // (what C# writes for a record: its Equals, its EqualityContract, whose calls aren't translated)
             n.IsRecord && m.IsImplicitlyDeclared && m is IMethodSymbol or IPropertySymbol ||
-            (m is IMethodSymbol mm ? MethodOfTheSubset(n, mm) : m is IPropertySymbol pp ? !pp.IsOverride || pp.OverriddenProperty?.DeclaringSyntaxReferences.Length > 0 : !m.IsVirtual && !m.IsAbstract && !m.IsOverride) &&
+            (m is IMethodSymbol mm ? MethodOfTheSubset(n, mm) : m is IPropertySymbol pp ? !pp.IsOverride || pp.OverriddenProperty?.DeclaringSyntaxReferences.Length > 0 || IsLibraryBase(pp.OverriddenProperty?.ContainingType) : !m.IsVirtual && !m.IsAbstract && !m.IsOverride) &&
             // ([Sensitive] is the taint analysis's to follow: no state of the kernel's)
             !(m is IFieldSymbol && CsVerifyAttributes(m) && !OnlyGuardedBy(m) && !OnlySensitive(m)) &&
             !(m is IPropertySymbol && m.GetAttributes().Any(a => a.AttributeClass?.ContainingNamespace?.ToDisplayString() == SpecSymbols.Namespace && a.AttributeClass.Name is not ("PureAttribute" or "GuardedByAttribute" or "RunsConcurrentlyAttribute" or "SensitiveAttribute")));

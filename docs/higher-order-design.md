@@ -308,12 +308,12 @@ object" is `Unchanged`, and holds only of queries that read modelled state (`_re
 
 ## Across assemblies
 
-- **Works now:** an interface's contract holds a visitor in another assembly to its postconditions.
+- **Works now:** an interface's contract holds a visitor in another assembly to its postconditions, and so does an
+  abstract class's of what derives from it.
 - **Iterators** are left out of spec assemblies today (CSV1038), so a caller of `UpTo` with a precondition isn't verified. With the
   contract above they become ordinary stubs: `Requires`, `YieldEnsures`, `Ensures`, and the `Dispose` frame in the header.
 - **`Spec.Calls` and `Spec.Post` over members** are contract expressions over public names, so they are written as they are.
-- **To add:** a public `readonly` field of a library class is readable (refused today), and a class may derive from a library's class
-  that has a contract (refused today). Both are needed for "new node type in another assembly".
+- **To add:** a public `readonly` field of a library class is readable (refused today). Needed for "new node type in another assembly".
 - A closed hierarchy needs a root constructor that isn't accessible outside; the contract is what enforces it.
 
 ## Out of reach

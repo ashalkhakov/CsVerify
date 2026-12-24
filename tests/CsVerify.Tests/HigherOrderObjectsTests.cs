@@ -244,5 +244,78 @@ public static class Lib {
 }");
             Expect(r, ("Use.Bad", "CSV1004"));
         }
+
+        /// <summary>
+        /// == of delegates compares what they call, and the compiler may keep the delegate of a static method or of a
+        /// lambda: two aren't known to differ, as delegates or as objects.
+        /// </summary>
+        [Fact]
+        public void TwoDelegates_AreNotKnownToDiffer()
+        {
+            Expect(Harness.Verify(@"using System;
+public static class D
+{
+    static void M() { }
+    static Action Made() => () => { };
+    static bool Same<T>(T a, T b) where T : class { Spec.Ensures<bool>(r => r == (a == b)); return a == b; }
+    static void BadGroups() { Action a = M; Action b = M; Spec.Assert(a != b); }
+    static void BadCode() { Action a = M; Action b = M; var e = a == b; Spec.Assert(!e); }
+    static void BadEqual() { Action a = M; Action b = Made(); Spec.Assert(a == b); }
+    static void BadObjects() { Action a = M; Action b = M; object x = a, y = b; Spec.Assert(x != y); }
+    static void BadGeneric() { Action a = M; Action b = M; var e = Same(a, b); Spec.Assert(!e); }
+    static void Itself() { Action a = M; var b = a; Spec.Assert(a == b && a != null); object x = a, y = b; Spec.Assert(x == y); }
+    static void Null(Action? a) { Action b = M; var e = a == b; if (e) { Spec.Assert(a != null); } }
+    static void Each() { Func<int, int> f = x => x / 2; Func<int, int> g = x => 7; var r = f(4) + g(4); Spec.Assert(r == 9); }
+}"), ("D.BadGroups", "CSV1004"), ("D.BadCode", "CSV1004"), ("D.BadEqual", "CSV1004"), ("D.BadObjects", "CSV1004"), ("D.BadGeneric", "CSV1004"));
+        }
+
+        /// <summary>
+        /// A T : class takes a string or a record, handed over as an object that holds it (its == is of references, not
+        /// contents), an exception and a delegate.
+        /// </summary>
+        [Fact]
+        public void AParameterOfReferences_TakesStringsRecordsExceptionsAndDelegates()
+        {
+            Expect(Harness.Verify(@"using System;
+public sealed record R(int A);
+public static class G
+{
+    public static T NotNull<T>(T? o) where T : class { ArgumentNullException.ThrowIfNull(o); return o; }
+    public static T Same<T>(T o) where T : class { Spec.Ensures<T>(r => r == o); return o; }
+    public static bool Eq<T>(T a, T b) where T : class { Spec.Ensures<bool>(r => r == (a == b)); return a == b; }
+    public static T? None<T>(T a) where T : class => null;
+    public static int Text(string s) => NotNull<string>(s).Length;
+    public static void TextKept(string s) { var t = Same(s); Spec.Assert(t == s); }
+    public static int Record(R s) { var t = Same(s); Spec.Assert(t == s && t.A == s.A); return NotNull(s).A; }
+    public static void Function(Action a) { NotNull(a); }
+    public static int Called(Func<int, int> f) { Func<int, int> g = x => x / 2; var r = Same(g)(4); Spec.Assert(r == 2); return r; }
+    public static void Thrown(ArgumentException e) { var x = Same(e); Spec.Assert(x == e); NotNull(e); }
+    public static void Tested(string? s) { if (s != null) NotNull(s); }
+    public static void Apart(string a, string b) { Spec.Requires(a != b); var e = Eq(a, b); Spec.Assert(!e); }
+    public static void BadNull(string? s) { NotNull(s); }
+    public static void BadText(string s) { var t = Same(s); Spec.Assert(t == ""x""); }
+    public static void BadSame(string a, string b) { Spec.Requires(a == b); var e = Eq(a, b); Spec.Assert(e); }
+    public static void BadOther(string a, string b) { Spec.Requires(a == b); var e = Eq(a, b); Spec.Assert(!e); }
+    public static void BadRecords(R a, R b) { Spec.Requires(a == b); var e = Eq(a, b); Spec.Assert(e); }
+    public static void BadNone(string a) { var t = None(a); Spec.Assert(t != null); }
+}"), ("G.BadNull", "CSV1001"), ("G.BadText", "CSV1004"), ("G.BadSame", "CSV1004"), ("G.BadOther", "CSV1004"), ("G.BadRecords", "CSV1004"), ("G.BadNone", "CSV1004"));
+        }
+
+        /// <summary>A library's guard writes no array: allowed where the frame is a caller's to rely on (an override, Spec.Modifies).</summary>
+        [Fact]
+        public void AStringGuard_IsWithinAnyFrame()
+        {
+            Expect(Harness.Verify(@"using System; using System.IO;
+public interface I { void M(string key); }
+public class C : I { public void M(string key) { ArgumentException.ThrowIfNullOrEmpty(key); } }
+public class V { public virtual void M(string s) { ArgumentException.ThrowIfNullOrWhiteSpace(s); } }
+public class W : V { public override void M(string s) { ArgumentException.ThrowIfNullOrEmpty(s); } }
+public static class P
+{
+    public static void Ok(string s, int[] a) { Spec.Modifies(ObjSet.Empty); Spec.Requires(a.Length > 0 && a[0] == 1); ArgumentException.ThrowIfNullOrEmpty(s); Spec.Assert(a[0] == 1); }
+    public static int BadRead(Stream s, byte[] b) { Spec.Modifies(ObjSet.Empty); return s.Read(b, 0, 0); }
+    public static void BadReverse(int[] a) { Spec.Modifies(ObjSet.Empty); Array.Reverse(a); }
+}"), ("P.BadRead", "CSV1017"), ("P.BadReverse", "CSV1017"));
+        }
     }
 }

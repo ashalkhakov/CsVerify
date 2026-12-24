@@ -224,7 +224,7 @@ namespace CsVerify.Verifier.Boogie
                 if (written != null)
                 {
                     var chain = OperationAt(written) as IInvocationOperation ?? throw new NotTranslated("the call of its base's constructor");
-                    if (chain.TargetMethod.ContainingType.DeclaringSyntaxReferences.Length > 0)
+                    if (chain.TargetMethod.ContainingType.DeclaringSyntaxReferences.Length > 0 || IsReferencedBase(chain.TargetMethod.ContainingType))
                     {
                         ConstructorChain(chain);
                     }
@@ -236,6 +236,10 @@ namespace CsVerify.Verifier.Boogie
                             Evaluate(a.Value);
                         }
                     }
+                }
+                else if (FieldEffects.ImplicitBase(_m.ContainingType) is { } referenced && IsReferencedBase(referenced.ContainingType))
+                {
+                    ReferencedConstructor(referenced, ImmutableArray<IArgumentOperation>.Empty, _decl);
                 }
                 else if (FieldEffects.ImplicitBase(_m.ContainingType)?.OriginalDefinition is { } next && next.ContainingType.DeclaringSyntaxReferences.Length > 0)
                 {
@@ -275,6 +279,20 @@ namespace CsVerify.Verifier.Boogie
                     InstanceAt = _decl,
                 });
             }
+        }
+
+        /// <summary>
+        /// The constructor of a referenced library's class, run on an object of a class that derives from it: as it makes
+        /// an object of its own, whose contract and writes are those (what it makes of this one isn't known). Where its
+        /// library says that it runs no code of others: one that calls a virtual member runs the program's override.
+        /// </summary>
+        private void ReferencedConstructor(IMethodSymbol ctor, IReadOnlyList<IArgumentOperation> arguments, SyntaxNode at)
+        {
+            if (_contractOf?.Invoke(ctor.OriginalDefinition) is not Contract { Header.WritesAnything: false } || ctor.Parameters.Length != arguments.Count)
+            {
+                throw new NotTranslated($"the constructor of {ctor.ContainingType.Name}, its base, which may run an override of its members: nothing says it doesn't");
+            }
+            Invoke(ctor, null, arguments, at, null);
         }
 
         /// <summary>A constructor that takes no argument, called on an object as the base of its class.</summary>
@@ -929,6 +947,11 @@ namespace CsVerify.Verifier.Boogie
             {
                 return; // (a library's class: nothing of the program's)
             }
+            if (IsReferencedBase(ctor.ContainingType))
+            {
+                ReferencedConstructor(chain.TargetMethod, chain.Arguments, chain.Syntax);
+                return;
+            }
             if (!_isProcedure(ctor))
             {
                 throw new NotTranslated("a call of " + ctor.ContainingType.Name + "'s constructor");
@@ -1001,6 +1024,11 @@ namespace CsVerify.Verifier.Boogie
                 foreach (var member in t.GetMembers().Where(x => made && !x.IsStatic && IsField(x) && !initialized.Contains(x) && !IsLockObject(x) && MathTypes.SaysNotNull(FieldType(x))))
                 {
                     Store(member, Unknown(FieldType(member)));
+                }
+                if (FieldEffects.ImplicitBase(own) is { } referenced && IsReferencedBase(referenced.ContainingType))
+                {
+                    ReferencedConstructor(referenced, ImmutableArray<IArgumentOperation>.Empty, at);
+                    return;
                 }
                 var next = FieldEffects.ImplicitBase(t)?.OriginalDefinition;
                 if (next == null || next.ContainingType.DeclaringSyntaxReferences.Length == 0)
