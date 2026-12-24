@@ -299,7 +299,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 _p.Abstract = true;
                 _p.Opaque = _contract.Modifies != null || _contract.Header != null;
-                foreach (var model in _p.Models.Values.Where(x => x.Kind == MapKind.Model && x.Name != HiddenMap).ToList())
+                foreach (var model in _p.Models.Values.Where(x => x.Kind == MapKind.Model && !IsLibraryState(x.Name)).ToList())
                 {
                     _p.AddModifies(model.Name);
                 }

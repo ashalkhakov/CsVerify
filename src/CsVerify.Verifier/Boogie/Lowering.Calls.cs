@@ -938,6 +938,10 @@ namespace CsVerify.Verifier.Boogie
                     var version = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Int32));
                     Emit(KHavoc.Of(version));
                     Emit(KRow.Of(VersionMap, given, new KVar(version)));
+                    _p.Models[UnmodeledMap] = MapOf(UnmodeledMap);
+                    var state = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Int32));
+                    Emit(KHavoc.Of(state));
+                    Emit(KRow.Of(UnmodeledMap, given, new KVar(state)));
                 }
             }
             // (an object it's handed whose state the kernel has no model of: what a [Pure] member reads of it may be

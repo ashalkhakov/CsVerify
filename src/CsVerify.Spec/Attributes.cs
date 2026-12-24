@@ -285,6 +285,8 @@ namespace CsVerify
         public bool WritesArrays { get; set; }
         /// <summary>It may change state that no [Model] function gives.</summary>
         public bool WritesHidden { get; set; }
+        /// <summary>A [Pure] member's value depends on no static field that changes and no state of another library's objects, and an implementation's may not either.</summary>
+        public bool ReadsOnlyOwnState { get; set; }
         /// <summary>What a call of it must prove and can't, as no stub can say it: calls of it aren't verified.</summary>
         public string UnsaidToCallers { get; set; }
         /// <summary>What an implementation of it must keep and can't be held to, as no stub can say it: there may be none.</summary>

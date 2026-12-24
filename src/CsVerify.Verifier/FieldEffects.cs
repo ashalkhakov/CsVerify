@@ -1420,6 +1420,190 @@ namespace CsVerify.Verifier
         /// <summary>All that a call runs of the program's, itself first.</summary>
         public IReadOnlyList<IMethodSymbol> Runs(IMethodSymbol m) => Reachable(m);
 
+
+        /// <summary>What a value depends on that is in no object of the program's: no frame is of it, and any call may write it.</summary>
+        [System.Flags]
+        private enum Outside
+        {
+            None = 0,
+            /// <summary>What a library keeps in its own objects (a stream's position, a collection the kernel has no model of).</summary>
+            Library = 1,
+            /// <summary>A static field that changes.</summary>
+            Static = 2,
+            /// <summary>A readonly one, which its type's initialization sets.</summary>
+            Readonly = 4,
+        }
+
+        private readonly Dictionary<IMethodSymbol, (Outside reads, IReadOnlyList<IMethodSymbol> runs)> _outsideItself = new Dictionary<IMethodSymbol, (Outside, IReadOnlyList<IMethodSymbol>)>(SymbolEqualityComparer.Default);
+        private readonly Dictionary<IMethodSymbol, Outside> _outside = new Dictionary<IMethodSymbol, Outside>(SymbolEqualityComparer.Default);
+
+        /// <summary>
+        /// May the value of a [Pure] member depend on state that is in no object of the program's: by its code, its
+        /// contract, an override, or what they run? Where it can't be told, it may (HiddenMap, UnmodeledMap).
+        /// </summary>
+        public bool ReadsOutsideObjects(IMethodSymbol m) => (OutsideReadBy(m) & (Outside.Library | Outside.Static)) != 0;
+
+        /// <summary>May it depend on a static field, a readonly one's too?</summary>
+        public bool ReadsStatics(IMethodSymbol m) => (OutsideReadBy(m) & (Outside.Static | Outside.Readonly)) != 0;
+
+        private Outside OutsideReadBy(IMethodSymbol m)
+        {
+            m = Normal(m);
+            if (_outside.TryGetValue(m, out var reads))
+            {
+                return reads;
+            }
+            if (m.DeclaringSyntaxReferences.Length == 0)
+            {
+                return _outside[m] = OfLibraryState(m, m.ContainingType, m.Parameters.Select(p => p.Type)) ? Outside.Library : Outside.None;
+            }
+            var seen = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default) { m };
+            for (var work = new Stack<IMethodSymbol>(seen); work.Count > 0;)
+            {
+                // (a library's member that one calls: asked at the call, of what it is given there)
+                var (itself, runs) = OutsideReadItself(work.Pop());
+                reads |= itself;
+                foreach (var r in runs.Where(r => r.DeclaringSyntaxReferences.Length > 0 && seen.Add(r)))
+                {
+                    work.Push(r);
+                }
+            }
+            return _outside[m] = reads;
+        }
+
+        /// <summary>What a member reads so itself, in its body or its contract, and what they run.</summary>
+        private (Outside reads, IReadOnlyList<IMethodSymbol> runs) OutsideReadItself(IMethodSymbol m)
+        {
+            if (_outsideItself.TryGetValue(m, out var found))
+            {
+                return found;
+            }
+            var reads = Outside.None;
+            var runs = Reachable(m).ToList();
+            foreach (var f in ReadsOf(m).Where(f => f.IsStatic))
+            {
+                reads |= OfStatic(f);
+            }
+            if (_engine.ContractOf(m) is not Contract c)
+            {
+                reads |= Outside.Library;
+            }
+            else
+            {
+                var said = c.Requires.Concat(c.Ensures.Select(e => e.Expr)).Append(c.PureBody).Where(e => e != null);
+                var code = c.HasSource && c.Declaration != null ? Operations(c.Declaration, c.Model) : Enumerable.Empty<IOperation>();
+                foreach (var op in said.Concat(code).SelectMany(e => e.DescendantsAndSelf()))
+                {
+                    if (ReadsLibraryState(op))
+                    {
+                        reads |= Outside.Library;
+                    }
+                    if (op is IMemberReferenceOperation { Member: { IsStatic: true } member and (IFieldSymbol or IPropertySymbol) })
+                    {
+                        reads |= OfStatic(member);
+                    }
+                    var called = op switch
+                    {
+                        IInvocationOperation i => i.TargetMethod,
+                        IPropertyReferenceOperation p => p.Property.GetMethod,
+                        IObjectCreationOperation n => n.Constructor,
+                        IBinaryOperation b => b.OperatorMethod,
+                        IUnaryOperation u => u.OperatorMethod,
+                        IConversionOperation v => v.OperatorMethod,
+                        IMethodReferenceOperation r => r.Method,
+                        _ => null,
+                    };
+                    if (called != null)
+                    {
+                        runs.Add(Normal(called));
+                    }
+                }
+            }
+            return _outsideItself[m] = (reads, runs);
+        }
+
+        /// <summary>A static field's (a property's with code: what its getter reads, as any member's).</summary>
+        private static Outside OfStatic(ISymbol s) => s switch
+        {
+            IFieldSymbol { IsConst: true } => Outside.None,
+            IFieldSymbol f when f.DeclaringSyntaxReferences.Length == 0 => Outside.None,
+            IFieldSymbol f => f.IsReadOnly ? Outside.Readonly : Outside.Static,
+            IPropertySymbol p when p.DeclaringSyntaxReferences.Length > 0 && IsAutoProperty(p) => p.SetMethod == null ? Outside.Readonly : Outside.Static,
+            _ => Outside.None,
+        };
+
+        /// <summary>The operations of a declaration, the outermost of each part that has one.</summary>
+        private static IEnumerable<IOperation> Operations(SyntaxNode at, SemanticModel model) =>
+            model.GetOperation(at) is IOperation op ? new[] { op } : at.ChildNodes().SelectMany(n => Operations(n, model));
+
+        private bool ReadsLibraryState(IOperation op)
+        {
+            static ITypeSymbol Given(IOperation v)
+            {
+                while (v is IConversionOperation { OperatorMethod: null } c && c.Operand.Type != null)
+                {
+                    v = c.Operand;
+                }
+                return v?.Type;
+            }
+            bool Operator(IMethodSymbol o, params IOperation[] of) => o != null && o.DeclaringSyntaxReferences.Length == 0 && !o.IsImplicitlyDeclared && OfLibraryState(o, null, of.Select(Given));
+            return op switch
+            {
+                IInvocationOperation { TargetMethod.MethodKind: MethodKind.DelegateInvoke } => true,
+                IInvocationOperation i => i.TargetMethod.OriginalDefinition.DeclaringSyntaxReferences.Length == 0 && !i.TargetMethod.IsImplicitlyDeclared &&
+                    OfLibraryState(i.TargetMethod, Given(i.Instance), i.Arguments.Select(a => Given(a.Value))),
+                IPropertyReferenceOperation p => p.Property.OriginalDefinition.DeclaringSyntaxReferences.Length == 0 && !p.Property.IsImplicitlyDeclared && p.Property.ContainingType?.IsAnonymousType != true &&
+                    OfLibraryState(p.Property.GetMethod, p.Instance is IInstanceReferenceOperation { ReferenceKind: InstanceReferenceKind.PatternInput } ? p.Property.ContainingType : Given(p.Instance), p.Arguments.Select(a => Given(a.Value))),
+                IFieldReferenceOperation f => f.Field.DeclaringSyntaxReferences.Length == 0 && !f.Field.IsImplicitlyDeclared && !f.Field.IsConst && !(f.Field.IsStatic && f.Field.IsReadOnly) && !f.Field.ContainingType.IsTupleType && HasLibraryState(f.Field.ContainingType),
+                IForEachLoopOperation l => HasLibraryState(Given(l.Collection)),
+                IListPatternOperation l => HasLibraryState(l.InputType),
+                IImplicitIndexerReferenceOperation x => HasLibraryState(Given(x.Instance)),
+                IInterpolationOperation s => HasLibraryState(Given(s.Expression)),
+                IBinaryOperation b => Operator(b.OperatorMethod, b.LeftOperand, b.RightOperand),
+                IUnaryOperation u => Operator(u.OperatorMethod, u.Operand),
+                IConversionOperation c => Operator(c.OperatorMethod, c.Operand),
+                IDynamicInvocationOperation or IDynamicMemberReferenceOperation or IDynamicIndexerAccessOperation or IFunctionPointerInvocationOperation or IInvalidOperation => true,
+                _ => false,
+            };
+        }
+
+        /// <summary>A library's member, of a receiver and arguments of these types: may its value depend on such state?</summary>
+        private bool OfLibraryState(IMethodSymbol m, ITypeSymbol receiver, IEnumerable<ITypeSymbol> arguments)
+        {
+            if (m == null)
+            {
+                return true;
+            }
+            if (SpecSymbols.IsSpecClass(m.ContainingType) || m.ContainingNamespace?.ToDisplayString().StartsWith(SpecSymbols.Namespace) == true || m.ContainingType.IsTupleType ||
+                m.ContainingType.SpecialType == SpecialType.System_Object && m.Name is "ReferenceEquals" or "GetType" or ".ctor")
+            {
+                return false;
+            }
+            var contract = _engine.ContractOf(m.OriginalDefinition);
+            // (a verified library's member: as its library's proof found, of every implementation it knew)
+            if (contract?.Header is MemberHeader header)
+            {
+                return !header.ReadsOnlyOwnState;
+            }
+            return !m.IsStatic && HasLibraryState(receiver ?? m.ContainingType) || arguments.Any(HasLibraryState) ||
+                m.IsStatic && !(IsPlain(m.ContainingType) || m.ContainingType.TypeKind == TypeKind.Struct && OfSystem(m.ContainingType) && m.MethodKind != MethodKind.PropertyGet ||
+                    m.ContainingType is { Name: "Math" or "MathF" } && OfSystem(m.ContainingType) || contract is { IsPure: true });
+        }
+
+        private static bool OfSystem(ITypeSymbol t) => t.ContainingNamespace?.ToDisplayString() == "System";
+
+        /// <summary>A value through which library code may read such state: not a number or a string, an array or a modeled collection of them.</summary>
+        private static bool HasLibraryState(ITypeSymbol t) => t switch
+        {
+            null => false,
+            IArrayTypeSymbol a => HasLibraryState(a.ElementType),
+            INamedTypeSymbol n when IsPlain(n) || n.SpecialType is SpecialType.System_Array or SpecialType.System_Decimal => false,
+            INamedTypeSymbol n when n.IsTupleType || n.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T || Boogie.KernelTypes.IsCollection(n) =>
+                (n.IsTupleType ? n.TupleElements.Select(e => e.Type) : n.TypeArguments).Any(HasLibraryState),
+            INamedTypeSymbol { TypeKind: TypeKind.Struct, Arity: 0 } n when n.DeclaringSyntaxReferences.Length == 0 => !OfSystem(n),
+            _ => true,
+        };
+
         /// <summary>Does an expression, or a method it runs (these), read an array's or a span's element?</summary>
         public bool ReadsArraysIn(ExpressionSyntax e, IEnumerable<IMethodSymbol> runs) =>
             runs.Any(ReadsArrays) || e.DescendantNodesAndSelf().Any(n => n is ElementAccessExpressionSyntax or ElementBindingExpressionSyntax);

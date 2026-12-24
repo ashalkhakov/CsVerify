@@ -2727,7 +2727,9 @@ namespace CsVerify.Verifier.Boogie
                     Group = cx.Group,
                 });
                 var agree = ElementTypes.Select(t => $"(forall o: Ref, i: int :: {r}[o] ==> a{ElementMap(t)}[o][i] == b{ElementMap(t)}[o][i])")
-                    .Concat(fields.Where(x => !InHeap(x) && x != HeapVar).Select(x => $"(forall o: Ref :: {r}[o] ==> a{x}[o] == b{x}[o])"))
+                    .Concat(fields.Where(x => !InHeap(x) && x != HeapVar && !IsLibraryState(x)).Select(x => $"(forall o: Ref :: {r}[o] ==> a{x}[o] == b{x}[o])"))
+                    // (what a library keeps in one object may be in another: all of it as it was, of a function that may read it)
+                    .Concat(fields.Where(x => IsLibraryState(x) && ReadsOutsideObjects(m)).Select(x => $"a{x} == b{x}"))
                     .Concat(fields.Any(x => InHeap(x) || x == HeapVar) ? new[] { $"(forall o: Ref, f: Field :: {r}[o] && {Among(fields)} ==> read(a$Heap, o, f) == read(b$Heap, o, f))" } : new string[0]);
                 Line($"axiom (forall ly: LayerType, {MemoryParams("a", fields, symbols)}, {MemoryParams("b", fields, symbols)}{self}{string.Join("", m.Parameters.Select(x => $", {Local(x)}: {TypeOf(x.Type)}"))} :: {{ {FunctionApp("a", name, fields, m)}, {FunctionApp("b", name, fields, m)} }} {string.Join(" && ", agree)} ==> {FunctionApp("a", name, fields, m)} == {FunctionApp("b", name, fields, m)});");
             }
@@ -2821,10 +2823,16 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>
         /// $kept(before, after, there): every object that was there is, in the state after, as it was before. What a
         /// function of the state reads is reached from its arguments, and an object that was there refers only to others
-        /// that were, so of such arguments its value is as it was (KeptValue). It takes every map, as those functions do.
+        /// that were, so of such arguments its value is as it was (KeptValue). It takes every map, as those functions do,
+        /// but what a library keeps in its objects. That and the static fields are no object's of the program: no frame is
+        /// of them, any call may write them, and $kept says nothing of them. A function that may read some
+        /// (ReadsOutsideObjects) has the value it had where they are as they were; of any other, they are no matter.
         /// </summary>
         private const string KeptBetween = "$kept";
+        /// <summary>Some state of a library's objects: which one, a function that reads none has the same value at.</summary>
+        private const string AnyState = "$any";
         private List<string> _keptMaps;
+        public Func<IMethodSymbol, bool> ReadsOutsideObjects = _ => true;
 
         /// <summary>Declares $kept, where some function of the state has the axiom.</summary>
         public void KeptState(IReadOnlyList<HProcedure> functions, IEnumerable<ISymbol> symbols)
@@ -2834,7 +2842,11 @@ namespace CsVerify.Verifier.Boogie
             bool OfAll(MExpr e) => e != null && e.Subterms().Any(x => x is MQuant { Type: "Ref" });
             if (functions.Any(KeepsValue) && !functions.Any(f => OfAll(f.FunctionBody) || f.Requires.Concat(f.Ensures).Any(s => OfAll(s.Expr))))
             {
-                _keptMaps = StateFields;
+                _keptMaps = StateFields.Where(x => !IsLibraryState(x)).ToList();
+                foreach (var map in Variables(StateFields).Where(IsLibraryState))
+                {
+                    Line($"const {AnyState}{map}: {MapType(map, symbols)};");
+                }
                 Line($"function {KeptBetween}({MemoryParams("a", _keptMaps, symbols)}, {MemoryParams("b", _keptMaps, symbols)}, there: [Ref]bool): bool;");
             }
         }
@@ -2860,22 +2872,31 @@ namespace CsVerify.Verifier.Boogie
             }
             string Given(string pre) => string.Join(", ", ElementTypes.Select(t => pre + ElementMap(t)).Concat(Variables(_keptMaps).Select(x => pre + x)));
             var kept = $"{KeptBetween}({Given("a")}, {Given("b")}, there)";
-            var there = (m.IsStatic ? new string[0] : new[] { "there[this]" }).Concat(m.Parameters.Where(x => HasInstances(x.Type)).Select(x => $"({Local(x)} == null || there[{Local(x)}])"));
-            Line($"axiom (forall ly: LayerType, {MemoryParams("a", _keptMaps, symbols)}, {MemoryParams("b", _keptMaps, symbols)}, there: [Ref]bool{(m.IsStatic ? "" : ", this: Ref")}{string.Join("", m.Parameters.Select(x => $", {Local(x)}: {TypeOf(x.Type)}"))} :: " +
-                 $"{{ {kept}, {FunctionApp("b", name, fields, m)} }} {string.Join(" && ", there.Prepend(kept))} ==> {FunctionApp("a", name, fields, m)} == {FunctionApp("b", name, fields, m)});");
+            var library = Variables(fields).Where(IsLibraryState).ToList();
+            var states = string.Join("", library.Select(x => $", h{x}: {MapType(x, symbols)}"));
+            string App(string pre) => FunctionApp(pre, name, fields, m, library: "h");
+            // (the static fields are no object's: as they were too, where it may read one)
+            var statics = symbols.Where(f => f.IsStatic && (ReadsOutsideObjects(m) || KernelTypes.ReadsStatics(m))).Select(FieldMap).Distinct().Select(x => $"{RowAt(x, "null", "a")} == {RowAt(x, "null", "b")}");
+            var there = statics.Concat(m.IsStatic ? new string[0] : new[] { "there[this]" }).Concat(m.Parameters.Where(x => HasInstances(x.Type)).Select(x => $"({Local(x)} == null || there[{Local(x)}])"));
+            Line($"axiom (forall ly: LayerType, {MemoryParams("a", _keptMaps, symbols)}, {MemoryParams("b", _keptMaps, symbols)}{states}, there: [Ref]bool{(m.IsStatic ? "" : ", this: Ref")}{string.Join("", m.Parameters.Select(x => $", {Local(x)}: {TypeOf(x.Type)}"))} :: " +
+                 $"{{ {kept}, {App("b")} }} {string.Join(" && ", there.Prepend(kept))} ==> {App("a")} == {App("b")});");
+            if (library.Count > 0 && !ReadsOutsideObjects(m))
+            {
+                Line($"axiom (forall ly: LayerType, {MemoryParams("a", _keptMaps, symbols)}{states}{(m.IsStatic ? "" : ", this: Ref")}{string.Join("", m.Parameters.Select(x => $", {Local(x)}: {TypeOf(x.Type)}"))} :: " +
+                     $"{{ {App("a")} }} {App("a")} == {FunctionApp("a", name, fields, m, library: AnyState)});");
+            }
         }
 
         /// <summary>A header's: where its frame rules keep every map it writes at every object that was there (but the one a constructor makes).</summary>
         private void KeepsWhatWasThere(HProcedure p, ISet<string> modifies, HashSet<string> kept)
         {
-            var written = _keptMaps?.Concat(ElementTypes.Select(ElementMap)).Where(modifies.Contains).ToList();
-            // (a field that no function may read is in the heap too, which the functions take whole)
-            if (written == null || written.Count == 0 && !modifies.Any(InHeap) || !written.All(x => kept.Contains(x) || StaticField(x)))
+            // (each map by its name in the header: a field by its own, though all are in the heap, which the functions take whole)
+            var written = _keptMaps == null ? null : modifies.Where(x => (InHeap(x) || x == HeapVar || IsElementMap(x) || _keptMaps.Contains(x)) && !IsLibraryState(x)).ToList();
+            if (written == null || written.Count == 0 || !written.All(x => kept.Contains(x) || StaticField(x)))
             {
                 return;
             }
-            var statics = written.Where(StaticField).Select(x => $"{RowAt(x, "null")} == old({RowAt(x, "null")})").ToList();
-            Framing($"  free ensures {(statics.Count == 0 ? "" : string.Join(" && ", statics) + " ==> ")}{Kept(x => $"old({x})", x => x, $"old($Alloc){(p.Source.IsCtor ? "[this := false]" : "")}")};");
+            Framing($"  free ensures {Kept(x => $"old({x})", x => x, $"old($Alloc){(p.Source.IsCtor ? "[this := false]" : "")}")};");
         }
 
         /// <summary>$kept between two states, each given by its maps.</summary>
@@ -2887,7 +2908,7 @@ namespace CsVerify.Verifier.Boogie
 
         private static bool StaticField(string map) => MapOf(map) is { Kind: MapKind.Field, Field.IsStatic: true };
 
-        private string FunctionApp(string pre, string name, List<string> fields, IMethodSymbol m) => $"{name}(ly, {string.Join(", ", ElementTypes.Select(t => pre + ElementMap(t)))}{string.Join("", Variables(fields).Select(x => ", " + pre + x))}{(m.IsStatic ? "" : ", this")}{string.Join("", m.Parameters.Select(x => ", " + Local(x)))})";
+        private string FunctionApp(string pre, string name, List<string> fields, IMethodSymbol m, string library = null) => $"{name}(ly, {string.Join(", ", ElementTypes.Select(t => pre + ElementMap(t)))}{string.Join("", Variables(fields).Select(x => ", " + (library != null && IsLibraryState(x) ? library : pre) + x))}{(m.IsStatic ? "" : ", this")}{string.Join("", m.Parameters.Select(x => ", " + Local(x)))})";
 
         private string MemoryParams(string pre, List<string> fields, IEnumerable<ISymbol> symbols) => string.Join(", ", ElementTypes.Select(t => $"{pre}{ElementMap(t)}: [Ref][int]{ElementValue(t)}"))
                                 + string.Join("", Variables(fields).Select(x => $", {pre}{x}: {MapType(x, symbols)}"));
@@ -3200,7 +3221,7 @@ namespace CsVerify.Verifier.Boogie
                 Line($"  free ensures {HeapTrees}($Heap, $Alloc, $root);");
             }
             // (the maps some rule below keeps at every object that was there)
-            var keptThere = new HashSet<string>(modifies.Where(x => IsObjectMap(x) && !Closures.IsCell(x) && x != HiddenMap && !anyWrites.Contains(x) && !OwnedMaps.Contains(x)), StringComparer.Ordinal);
+            var keptThere = new HashSet<string>(modifies.Where(x => IsObjectMap(x) && !Closures.IsCell(x) && !IsLibraryState(x) && !anyWrites.Contains(x) && !OwnedMaps.Contains(x)), StringComparer.Ordinal);
             // (a method that writes only arrays it makes (the Engine's MayWriteHeap): every other array as it was)
             if (WritesNoArray(p))
             {
@@ -3225,6 +3246,10 @@ namespace CsVerify.Verifier.Boogie
             if (!given.OfType<KInst>().Any())
             {
                 Kept(modifies.Where(OwnedMaps.Contains), $"old($Alloc[o]){OutsideViews("o", views, p)}");
+                if (OutsideViews("o", views, p).Length == 0)
+                {
+                    keptThere.UnionWith(modifies.Where(OwnedMaps.Contains));
+                }
             }
             if (KernelTypes.Trees && modifies.Contains("$root") && !given.OfType<KInst>().Any())
             {
@@ -3263,7 +3288,8 @@ namespace CsVerify.Verifier.Boogie
                         continue;
                     }
                     // (a default frame says nothing of what an operation of EF's writes: a body that may answer the call may run any)
-                    if (Closures.IsCell(map) || p.Source.FrameIsDefault && Lowering.WrittenByEf(map))
+                    // (nor any frame of what a library keeps in its objects)
+                    if (Closures.IsCell(map) || IsLibraryState(map) || p.Source.FrameIsDefault && Lowering.WrittenByEf(map))
                     {
                         continue;
                     }
@@ -3282,7 +3308,7 @@ namespace CsVerify.Verifier.Boogie
                 Kept(framed, $"old($Alloc[o]) && !{w}[o]", framing: true);
                 if (p.Frame is MLit { IsNoObjects: true })
                 {
-                    keptThere.UnionWith(framed.Where(x => x != HiddenMap).Concat(modifies.Where(IsElementMap)));
+                    keptThere.UnionWith(framed.Concat(modifies.Where(IsElementMap)));
                 }
                 foreach (var map in modifies.Where(IsElementMap).OrderBy(x => x, System.StringComparer.Ordinal))
                 {
@@ -3499,7 +3525,10 @@ namespace CsVerify.Verifier.Boogie
                      $"  var {l.Name}: {TypeOf(l.Type)}";
                 // (and an instance of its static type, or null: with whichever of those it has)
                 var typed = l.Raw == null && l.Type != null && StaticType(new MVar(l.Name), l.Type) is MExpr ofType ? E(ofType, cx) : null;
-                Line(declared + (typed == null ? "" : (declared.Contains(" where ") ? " && " : " where ") + typed) + ";");
+                // (and an object there is, or null, as a parameter, a result and what the heap holds are: known at a loop's head too)
+                var there = l.Raw == null && l.Symbol is { } and not IParameterSymbol && IsRef(l.Type) ? $"({l.Name} == null || $Alloc[{l.Name}])" : null;
+                var facts = string.Join(" && ", new[] { typed, there }.Where(f => f != null));
+                Line(declared + (facts.Length == 0 ? "" : (declared.Contains(" where ") ? " && " : " where ") + facts) + ";");
             }
             foreach (var x in ins)
             {

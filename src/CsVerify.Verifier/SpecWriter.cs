@@ -825,6 +825,10 @@ namespace CsVerify.Verifier
                     says.Add("WritesHidden = true");
                 }
             }
+            else if (!_engine.Fields.ReadsOutsideObjects(m))
+            {
+                says.Add("ReadsOnlyOwnState = true");
+            }
             if (_unsaidToCallers.TryGetValue(m, out var callers))
             {
                 says.Add("UnsaidToCallers = " + SymbolDisplay.FormatLiteral(callers, true));

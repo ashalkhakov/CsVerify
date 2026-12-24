@@ -351,10 +351,13 @@ assembly, a line for each member a user can call or implement:
 ```csharp
 [assembly: SpecHeader("M:Acme.Person.Birthday", Writes = new[] { "Acme.Ranges_Contracts.StateOf.Acme_Person_Age" }, WritesHidden = true)]
 [assembly: SpecHeader("M:Acme.ISource.Next", Frame = "Nothing", WritesAnything = true)]
+[assembly: SpecHeader("M:Acme.IRule.Limit", ReadsOnlyOwnState = true)]
 ```
 
 So a call of `Birthday()`, which has no contract, keeps the person's `Name`; and a class of yours that implements `ISource` is
-held to changing nothing in `Next()`, which the library's own proofs of code that calls it count on. You write none of this.
+held to changing nothing in `Next()`, which the library's own proofs of code that calls it count on. The library's proofs may
+keep `rule.Limit()` through such a call, so a class of yours whose `Limit()` reads a static field that changes, or a stream, is
+reported (CSV1018). You write none of this.
 A stub of your own for a member replaces the library's stub and its header.
 
 **What is left out** is reported as a warning at the member, CSV1038, with the reason. What that means depends on who

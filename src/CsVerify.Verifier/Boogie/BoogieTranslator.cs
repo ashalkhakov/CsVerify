@@ -395,6 +395,9 @@ namespace CsVerify.Verifier.Boogie
                     _wholeState.Add(m.OriginalDefinition);
                     _readsHidden = true;
                 }
+                // (and an overridable one whose value may be of a static field's, or of a library's object: whoever overrides
+                // it may read others, so a call that may run anything may change its value)
+                _readsHidden |= Engine.IsOverridable(m) && ContractOf?.Invoke(m) is Contract { IsPure: true } && KernelTypes.ReadsOutsideObjects(m);
                 // (the collections it names, by their types: their models are memory a function of it reads, as fields are)
                 _modelsRead[m.OriginalDefinition] = named.Select(TypeNamed).Concat(m.Parameters.Select(x => x.Type)).Append(m.ContainingType)
                     .SelectMany(ModelsNamed).GroupBy(x => x.Name).Select(g => g.First()).ToList();
@@ -522,6 +525,15 @@ namespace CsVerify.Verifier.Boogie
             return _takesState.Contains(m.OriginalDefinition);
         }
 
+        /// <summary>
+        /// May a function's value depend on state in no object of the program's: by its code (FieldEffects), or as it is
+        /// lowered, which may name none of it.
+        /// </summary>
+        private bool ReadsOutsideObjects(IMethodSymbol m) => KernelTypes.ReadsOutsideObjects(m) || KernelTypes.RunsOf(m).Any(r => _readsState.Contains(r.OriginalDefinition));
+
+        /// <summary>The functions that read the whole state themselves, as they are lowered.</summary>
+        private readonly HashSet<IMethodSymbol> _readsState = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+
         private HashSet<IMethodSymbol> _takesState;
         private bool _findingState;
 
@@ -544,6 +556,10 @@ namespace CsVerify.Verifier.Boogie
                 }
                 catch (NotTranslated)
                 {
+                }
+                if (called.LibraryState)
+                {
+                    _readsState.Add(m);
                 }
                 if (Engine.IsOverridable(m) || called.WholeState || !defined && _wholeState.Contains(m))
                 {
@@ -650,6 +666,8 @@ namespace CsVerify.Verifier.Boogie
             public readonly List<IMethodSymbol> Found = new List<IMethodSymbol>();
             /// <summary>It reads a collection through an interface: a value of the whole state, which no function takes.</summary>
             public bool WholeState;
+            /// <summary>And not only by a verified library's member that reads none but the program's own objects.</summary>
+            public bool LibraryState;
             /// <summary>It reads an array's cells where they are kept as boxes: the boxes' map is of its memory.</summary>
             public bool BoxCells;
 
@@ -660,6 +678,7 @@ namespace CsVerify.Verifier.Boogie
                     Found.Add(callee.OriginalDefinition);
                 }
                 WholeState |= Lowering.WholeStateRead(e);
+                LibraryState |= Lowering.WholeStateRead(e) && !(e is KFnCall { Stub: true, Callee: { } member } && !KernelTypes.ReadsOutsideObjects(member));
                 BoxCells |= e is KElem { String: false, Model: null, ArrayType: IArrayTypeSymbol read } && Elements(read) == BoxItems ||
                             e is KMultiset { ArrayType: IArrayTypeSymbol bag } && Elements(bag) == BoxItems;
                 return base.Rebuild(e);
@@ -985,6 +1004,7 @@ namespace CsVerify.Verifier.Boogie
             applied.ExceptWith(_pending.SelectMany(p => p.Source.UncheckedLambdas));
             applied.IntersectWith(_pending.Where(p => !p.Source.Abstract).Select(p => p.Source.Method.OriginalDefinition));
             _printer.CheckedWhereApplied = m => applied.Contains(m.OriginalDefinition);
+            _printer.ReadsOutsideObjects = ReadsOutsideObjects;
             _printer.KeptState(_pending.Where(p => IsFunction(p.Source.Method) && !p.Source.IsPredicate).ToList(), fields);
             foreach (var p in _pending.Where(p => IsFunction(p.Source.Method) && !p.Source.IsPredicate))
             {
@@ -1136,7 +1156,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 var cw = writes.TryGetValue(a.UnlessWritesArrays, out var w) || writes.TryGetValue(a.UnlessWritesArrays.OriginalDefinition, out w) ? w : new HashSet<string>();
                 // (what the kernel has no model of is no object's field: no frame is of it, as none is of what a library call changes)
-                bool arrays = cw.Any(x => IsElementMap(x) || x == BoxItems), writesFields = cw.Any(x => IsObjectMap(x) && !Closures.IsCell(x) && x != HiddenMap && !_printer.OwnedMaps.Contains(x));
+                bool arrays = cw.Any(x => IsElementMap(x) || x == BoxItems), writesFields = cw.Any(x => IsObjectMap(x) && !Closures.IsCell(x) && !IsLibraryState(x) && !_printer.OwnedMaps.Contains(x));
                 // (one that writes only arrays it makes, as the Engine's MayWriteHeap infers it: none of ours, as its header says)
                 var uw = a.UnlessWritesArrays;
                 if (arrays && KernelTypes.MayWriteHeap != null && !KernelTypes.MayWriteHeap(uw))
@@ -1797,7 +1817,7 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         private static bool IsModelOf(string map, IMethodSymbol model) =>
             map == UserModel(model).Name ||
-            CollectionKind(model.Parameters[0].Type) != null && IsModelMap(map) && map != HiddenMap && !map.StartsWith(UserModelPrefix, StringComparison.Ordinal);
+            CollectionKind(model.Parameters[0].Type) != null && IsModelMap(map) && !IsLibraryState(map) && !map.StartsWith(UserModelPrefix, StringComparison.Ordinal);
 
         private Dictionary<IMethodSymbol, HashSet<string>> Closed(Func<HProcedure, HashSet<string>> own, bool selfWrites = false, bool atExisting = false)
         {
@@ -1852,7 +1872,7 @@ namespace CsVerify.Verifier.Boogie
                 // (nor what the kernel has no model of: a library's member, or a body that calls one, may change it, but for one
                 // whose library says it doesn't)
                 // (nor the variables a lambda or a local function shares with what it is in: the analysis is of fields)
-                var kept = all ? new HashSet<string>() : new HashSet<string>(_allMaps.Where(x => IsObjectMap(x) && (x != HiddenMap || ContractOf(p.Source.Method) is Contract { Header.WritesHidden: false }) && !(IsNested(p.Source.Method) && Closures.IsCell(x)) &&
+                var kept = all ? new HashSet<string>() : new HashSet<string>(_allMaps.Where(x => IsObjectMap(x) && (!IsLibraryState(x) || ContractOf(p.Source.Method) is Contract { Header.WritesHidden: false }) && !(IsNested(p.Source.Method) && Closures.IsCell(x)) &&
                     (x != BoxItems || KernelTypes.MayWriteHeap != null && !KernelTypes.MayWriteHeap(p.Source.Method))));
                 if (!all)
                 {

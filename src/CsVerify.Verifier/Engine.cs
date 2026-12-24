@@ -913,6 +913,10 @@ namespace CsVerify.Verifier
              let why = Stubs.HeaderOf(x.member)?.UnsaidToImplementers
              where why != null
              select (x.type, x.member, why))
+            // (a value the library takes to be of the program's objects alone, kept by whatever changes none of them)
+            .Concat(from x in Implemented().Concat(SourceTypes.SelectMany(t => t.GetMembers().OfType<IMethodSymbol>().Where(m => m.OverriddenMethod != null).Select(m => (type: t, member: m.OverriddenMethod, code: m))))
+                    where Stubs.HeaderOf(x.member) is { ReadsOnlyOwnState: true } && Fields.ReadsOutsideObjects(x.code)
+                    select (x.type, x.member, "its value may depend on a static field or on the state of a library's object (a stream's, a collection's without a model), which any call may change"))
             .Concat(from x in Implemented()
                     where !SymbolEqualityComparer.Default.Equals(x.code.ContainingAssembly, Compilation.Assembly) && !x.code.IsImplicitlyDeclared &&
                           x.type.BaseType?.AllInterfaces.Contains(x.member.ContainingType, SymbolEqualityComparer.Default) != true && Promises(x.member, x.code)
@@ -1187,6 +1191,9 @@ namespace CsVerify.Verifier
             Boogie.KernelTypes.StringOfWrites = engine.Fields.StringOfWrites;
             Boogie.KernelTypes.HandsOver = engine.Fields.HandsOver;
             Boogie.KernelTypes.LibraryRuns = engine.Fields.LibraryObjectRuns;
+            Boogie.KernelTypes.ReadsOutsideObjects = engine.Fields.ReadsOutsideObjects;
+            Boogie.KernelTypes.ReadsStatics = engine.Fields.ReadsStatics;
+            Boogie.KernelTypes.RunsOf = engine.Fields.Runs;
             Boogie.KernelTypes.FieldEffectsOf = m =>
             {
                 var (f, all) = engine.Fields.WritesOf(m);

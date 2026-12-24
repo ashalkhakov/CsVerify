@@ -1108,8 +1108,17 @@ override only of the program's members, an abstract member's contract from its c
   its frame rules keep each map it writes at every such object (an empty frame, a constructor's), and an allocation
   gives it. One axiom of each function, triggered on `$kept` and the value after, says the value is the one before
   where its arguments were there, since an object that was there refers only to others that were. It is of a function whose
-  value is a scalar or a string, and there is none in a program with a function that ranges over all references. A
-  static field written must be as it was; what the kernel has no model of (`$Hidden`) must not be written.
+  value is a scalar or a string, and there is none in a program with a function that ranges over all references.
+  Which maps a call writes is asked by the name of each, a field's too, though all fields are in one heap: a
+  constructor that writes another object's field keeps nothing.
+- Two kinds of state are in no object of the program's, no frame is of them, and `$kept` says nothing of them: the
+  static fields, and what a library keeps in its objects (`KernelTypes.IsLibraryState`: `$F.$M.Hidden`, of what the
+  kernel has no model of, and `$F.$M.Unmodeled`, of a library's collection without one, which an `IReadOnlyList` may
+  be). A call that may run anything writes them all. A function that may read some (`FieldEffects.ReadsOutsideObjects`:
+  a mutable static field, a member of a library's object, a delegate's call, in it or in what it runs) has its axiom only
+  where they are as they were. Of any other, a second axiom says its value is the same whatever the library's state.
+  Across packages, `[SpecHeader(ReadsOnlyOwnState = true)]` says of a `[Pure]` member that its library's proofs took it
+  for one that reads none, and an implementation that may is reported (`Engine.UnkeptContracts`, CSV1018).
 - `Spec.Reads(R)` of a `[Pure]` member is Dafny's frame axiom: two memories that agree on every object in `R` give it
   one value; its body reads only objects in `R` (CSV1017).
 

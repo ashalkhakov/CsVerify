@@ -304,7 +304,8 @@ A call gives it (`Made`: a definition). For a sealed class `C`, `dtype(v) == C` 
 the receiver's class. A class that isn't sealed gives the implication for its subclasses too, as overrides inherit postconditions.
 
 **The two facts for plain visitors.** "Sealed means exactly" is `Typed`. "Queries survive a call that changes no existing
-object" is `Unchanged`, and holds only of queries that read modelled state (`_readsHidden` is false).
+object" is `Unchanged`, and holds only of queries that read objects of the program's: not a mutable static field, nor what a
+library keeps in its own objects (`FieldEffects.ReadsOutsideObjects` is false).
 
 ## Across assemblies
 

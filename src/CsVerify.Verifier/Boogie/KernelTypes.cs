@@ -1096,6 +1096,13 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>A function of the state, which takes every map of it (BoogieTranslator.TakesState).</summary>
         [System.ThreadStatic] public static System.Func<IMethodSymbol, bool> WholeStateFunction;
+
+        /// <summary>May a member's value depend on state in no object of the program's (FieldEffects.ReadsOutsideObjects), and all it runs of the program's.</summary>
+        [System.ThreadStatic] public static System.Func<IMethodSymbol, bool> ReadsOutsideObjects;
+
+        /// <summary>May a member's value depend on a static field, a readonly one's too (which its type's initialization sets)?</summary>
+        [System.ThreadStatic] public static System.Func<IMethodSymbol, bool> ReadsStatics;
+        [System.ThreadStatic] public static System.Func<IMethodSymbol, IReadOnlyList<IMethodSymbol>> RunsOf;
         /// <summary>The semantic model of a tree of the program's (the Engine's, made once).</summary>
         [System.ThreadStatic] public static System.Func<SyntaxTree, SemanticModel> TreeModel;
         /// <summary>The fields of the new object a constructor sets (which FieldEffectsOf leaves out).</summary>
@@ -1853,6 +1860,18 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         public const string HiddenMap = "$F.$M.Hidden";
 
+        /// <summary>
+        /// The same of each of a library's collections that the kernel has no model of, which a collection interface may
+        /// be: a part of the state, which such an interface is read of.
+        /// </summary>
+        public const string UnmodeledMap = "$F.$M.Unmodeled";
+
+        /// <summary>
+        /// What a library keeps in its own objects. No frame is of it: a method whose Spec.Modifies is empty may still
+        /// append to a log, so no caller may take it to be as it was.
+        /// </summary>
+        public static bool IsLibraryState(string map) => map is HiddenMap or UnmodeledMap;
+
         /// <summary>The names of the models stubs declare ([Model] functions of a library object that is no collection, UserModel).</summary>
         public const string UserModelPrefix = "$F.$M.User.";
 
@@ -1875,6 +1894,7 @@ namespace CsVerify.Verifier.Boogie
             new HeapMap { Name = LengthMap, Kind = MapKind.Model, Value = "int" },
             new HeapMap { Name = VersionMap, Kind = MapKind.Model, Value = "int" },
             new HeapMap { Name = HiddenMap, Kind = MapKind.Model, Value = "int" },
+            new HeapMap { Name = UnmodeledMap, Kind = MapKind.Model, Value = "int" },
             new HeapMap { Name = BoxItems, Kind = MapKind.Model, Keys = new[] { "int" }, Value = "Box", Range = BoxKindName },
             new HeapMap { Name = TrackerState, Kind = MapKind.Tracker, Keys = new[] { "Ref" }, Value = "int" },
             new HeapMap { Name = TrackerUnsaved, Kind = MapKind.Tracker, Value = "bool" },
