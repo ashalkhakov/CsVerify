@@ -2001,16 +2001,16 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>
         /// A class of the library's a class of the program's may derive from (Collection&lt;T&gt;, say): its state is the
         /// library's; a call of its members on the object may run the program's overrides of them (Lowering's library calls
-        /// forget everything where it does). Not the collections the kernel models, an exception, a task, a context.
+        /// forget everything where it does). Not the collections the kernel models, an exception, a task, a context, an entity.
         /// </summary>
         public static bool IsLibraryBase(ITypeSymbol t) =>
             t is INamedTypeSymbol { TypeKind: TypeKind.Class, IsSealed: false, IsStatic: false } b && b.DeclaringSyntaxReferences.Length == 0 && b.SpecialType == SpecialType.None &&
             b.ContainingNamespace?.ToDisplayString() is string ns && !ns.StartsWith("CsVerify") && !IsCollection(b) && CollectionKind(b) == null && !IsException(b) &&
-            !IsTaskLike(b) && !IsContext(b) && !IsSemaphore(b) && !IsDelegate(b);
+            !IsTaskLike(b) && Ef?.IsContextType(b) != true && !MetadataEntities.IsEntity(b) && !IsSemaphore(b) && !IsDelegate(b);
 
-        /// <summary>A library base that isn't the framework's (nor an entity's, whose properties are columns): what its constructor does, its spec assembly says.</summary>
+        /// <summary>A library base that isn't the framework's: what its constructor does, its spec assembly says.</summary>
         public static bool IsReferencedBase(ITypeSymbol t) =>
-            IsLibraryBase(t) && t.ContainingNamespace.ToDisplayString() is string ns && ns != "System" && !ns.StartsWith("System.") && !MetadataEntities.IsEntity(t);
+            IsLibraryBase(t) && t.ContainingNamespace.ToDisplayString() is string ns && ns != "System" && !ns.StartsWith("System.");
 
         /// <summary>The library's exception class (System.Exception and those derived from it), a base of a program's exception class.</summary>
         public static bool IsLibraryException(ITypeSymbol t) => t is INamedTypeSymbol { TypeKind: TypeKind.Class } b && b.DeclaringSyntaxReferences.Length == 0 && IsException(b);
