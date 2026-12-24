@@ -32,7 +32,7 @@ namespace Samples.Buggy
         }
 
         // BUG: leaving the loop disposes of the iterator, and its finally writes Done after this does (CSV1002)
-        public static int First(Progress progress)
+        public static int FirstTracked(Progress progress)
         {
             Spec.Modifies(ObjSet.Of(progress));
             Spec.Ensures(progress.Done == 1);
