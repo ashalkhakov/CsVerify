@@ -842,6 +842,23 @@ namespace CsVerify.Verifier.Boogie
         };
     }
 
+    /// <summary>
+    /// Around an object's allocation and its fields' defaults: the state before it, taken; then every object that was
+    /// there as it was (BoogiePrinter's $kept), since only the new one changes.
+    /// </summary>
+    internal sealed class HAllocation : MStmt, IHeapStmt
+    {
+        public readonly bool Done;
+        /// <summary>Of a field an initializer sets after: the new object, which nothing refers to yet.</summary>
+        public readonly MExpr Of;
+
+        public HAllocation(bool done, MExpr of = null)
+        {
+            Done = done;
+            Of = of;
+        }
+    }
+
     internal sealed class MBlock
     {
         public string Label;

@@ -17,11 +17,16 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         private void Termination(KCall c, MExpr receiver, MExpr[] args, List<MExpr> mine)
         {
-            if (!_program.Recursive(_p.Method, c.Callee))
+            if (!_program.LeadsBack(_p.Method, c.Callee))
             {
                 return;
             }
             var theirs = _program.ContractOf(c.Callee);
+            if ((_p.Contract.IsPure || _p.Contract.IsLemma || _p.Ghost) && mine == null && theirs?.Decreases == null && DownItsFields(c.Callee, receiver) is MExpr down)
+            {
+                Assert(down, At("CSV1011", c.At, NeedsMeasure(c.At)));
+                return;
+            }
             if (mine == null || theirs?.Decreases == null)
             {
                 WithoutMeasure(c);
@@ -40,6 +45,39 @@ namespace CsVerify.Verifier.Boogie
                 $"cannot prove termination: measure '{string.Join(", ", theirs.Decreases.Select(d => d.Syntax))}' of '{c.Callee.Name}' might not decrease or might be negative"));
         }
 
+        /// <summary>
+        /// The measure of a member that states none: its object, as Dafny takes the parameters. Of a data value, how deep it
+        /// is; of a class's object, $made, above that of whatever a readonly field of an immutable object holds. Null where
+        /// either member has no object of such a kind.
+        /// </summary>
+        private MExpr DownItsFields(IMethodSymbol callee, MExpr receiver)
+        {
+            string Rank(IMethodSymbol m) => m.IsStatic || !(m.ContainingType is INamedTypeSymbol t) ? null
+                : IsData(t) ? "$rank" : t.TypeKind is TypeKind.Class or TypeKind.Interface ? Made : null;
+            var rank = Rank(_p.Method);
+            return receiver == null || rank == null || rank != Rank(callee) ? null
+                : Lexicographic(new List<MExpr> { new MOp(rank, receiver) }, new List<MExpr> { new MOp(rank, new MVar("this")) });
+        }
+
+        /// <summary>When an object was built, among those a measure is of (Lowering's GoesDownItsFields): after what its readonly fields hold.</summary>
+        internal const string Made = "$made";
+
+        /// <summary>A function's use, in one that it may lead back to, whose measure isn't known to go down.</summary>
+        private Check NotFounded(SyntaxNode at) => At(_p.Decreases == null ? "CSV1011" : "CSV1008", at,
+            _p.Decreases == null ? NeedsMeasure(at) : $"cannot prove termination: the measure at '{at}' might not decrease or might be negative");
+
+        private string NeedsMeasure(SyntaxNode at) =>
+            at.DescendantNodesAndSelf().Any(n => n is Microsoft.CodeAnalysis.CSharp.Syntax.BaseExpressionSyntax)
+                ? $"'{at}' in the [Pure] '{_p.Method.Name}' is read as this object's '{_p.Method.Name}', which is itself: give the base's expression a [Pure] member of its own"
+                : $"'{_p.Method.Name}' needs Spec.Decreases: '{at}' may lead back to it, of an object that isn't known to be one a readonly field of this one holds";
+
+        /// <summary>What a readonly field of an immutable object holds was built before it: this never escapes such a class's constructor before its fields are set (CSV1015).</summary>
+        private static MExpr BuiltBefore(ISymbol field, MExpr o, MExpr v) =>
+            !field.IsStatic && GoesDownItsFields?.Invoke(field.ContainingType) == true && IsRef(FieldType(field)) && !IsData(FieldType(field)) &&
+            // (one an initializer sets: of a sealed class, whose own constructors are all there are to let this escape before it)
+            (!SetByInitializers(field) || field.ContainingType.IsSealed)
+                ? Implies(AndAlso(NotNull(o), NotNull(v)), Lt(new MOp(Made, v), new MOp(Made, o))) : null;
+
         /// <summary>The measure at entry, for the uses of the method's recursion group in specifications (null: not made yet).</summary>
         private List<MExpr> _measureAtEntry;
 
@@ -50,11 +88,17 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         private void Founded(KFnCall fn, MExpr receiver, MExpr[] args, Action<MExpr> need)
         {
-            if (!(_p.Contract?.IsPure == true || _p.Contract?.IsLemma == true || _p.Ghost) || !_program.Recursive(_p.Method, fn.Callee) || _inPostcondition && IsItself(fn.Callee, receiver, args))
+            if (!(_p.Contract?.IsPure == true || _p.Contract?.IsLemma == true || _p.Ghost) || !_program.LeadsBack(_p.Method, fn.Callee) || _inPostcondition && IsItself(fn.Callee, receiver, args))
             {
                 return;
             }
             var theirs = _program.Signature(fn.Callee).Decreases;
+            if (_p.Decreases == null && theirs == null && DownItsFields(fn.Callee, receiver) is MExpr down)
+            {
+                _founded.Add(down);
+                need(down);
+                return;
+            }
             if (_p.Decreases == null || theirs == null || theirs.Count != _p.Decreases.Count)
             {
                 var never = new MOp("&&", MLit.False, MLit.False);

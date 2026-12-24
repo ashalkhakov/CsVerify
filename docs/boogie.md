@@ -458,7 +458,8 @@ named. A pass that asks whether a name is a field's or the cells', or what a mod
   while its base's constructor runs, where its own constructor is yet to set a non-nullable field (one with no
   initializer, which would run first) or to establish an invariant: `this` may not leave the base's constructor
   then (CSV1015, naming the derived class). Nor may it leave a constructor where an invariant reads an init-only
-  property, which the object's initializer may set after (CSV1015, naming the property). A function a specification in the
+  property, which the object's initializer may set after (CSV1015, naming the property). The same three rules hold of
+  an immutable class whose fields a function's default measure goes down (Termination), invariant or not. A function a specification in the
   constructor applies to `this` (`Spec.Ensures(Get() == x)`) is of it where it is built, and well-defined only there
   (CSV1012). An object
   initializer's assignments are field stores on the new object (the control-flow graph spells them out).
@@ -1102,6 +1103,13 @@ override only of the program's members, an abstract member's contract from its c
   value) where every override is `[Pure]`, and `base.M()`, the base's body, does not;
 - on `this`, a member whose override in this class (or a base) is sealed, or whose class is, is that override;
   a contract class's member is the member it specifies;
+- A function of the whole state keeps its value where nothing that was there changes. `$kept(before, after, there)`
+  says so of two states and the objects allocated in the first: every one of them is as it was. A call ensures it where
+  its frame rules keep each map it writes at every such object (an empty frame, a constructor's), and an allocation
+  gives it. One axiom of each function, triggered on `$kept` and the value after, says the value is the one before
+  where its arguments were there, since an object that was there refers only to others that were. It is of a function whose
+  value is a scalar or a string, and there is none in a program with a function that ranges over all references. A
+  static field written must be as it was; what the kernel has no model of (`$Hidden`) must not be written.
 - `Spec.Reads(R)` of a `[Pure]` member is Dafny's frame axiom: two memories that agree on every object in `R` give it
   one value; its body reads only objects in `R` (CSV1017).
 
@@ -1979,8 +1987,15 @@ verified (CSV1902).
 - a call back into its own recursion group (the methods that call each other), of a method with a measure from one
   with a measure: the callee's at the arguments, in the state at the call, below the caller's at entry (`old`, as
   Dafny's), lexicographically (CSV1008);
-- a `[Pure]` method or a lemma that recurses without a measure doesn't terminate, which would make its definition
-  unsound: CSV1011;
+- a `[Pure]` method or a lemma that recurses without a measure might not terminate, which would make its definition
+  unsound: CSV1011. A call of a member that an override or an implementation may answer leads to each of them
+  (`LeadsBack`), a library's member too: `L.Odd()` in `Not.Odd` leads back to `Not.Odd`. So does `base.V()` in a
+  `[Pure]` override, as the function `V` of this object is the override's;
+- the default measure, where neither states one, is the object (`DownItsFields`): a data value's rank, else
+  `$made(o)`, when `o` was built. In an immutable class, what a readonly field of `o` holds was built before `o`:
+  `$made(v) < $made(o)`, known where the field is read (`BuiltBefore`). It holds as no such field is written once `this`
+  has escaped (CSV1015). Nothing is known of what a list in a field holds, nor of a settable field: those need
+  `Spec.Decreases`;
 - a loop's `Spec.Decreases`: its value at the head of each iteration, and at each edge back to the head, below it
   (CSV1007).
 
@@ -2193,10 +2208,15 @@ contract.
 Iterators (`yield`): the body runs at the first `MoveNext`, after the call, so at its start, and after each `yield
 return` (its value evaluated, with its checks), the caller's code may have changed anything; `yield break` returns,
 and what the call gives isn't null. An iterator's postconditions would be of the enumerable, made before its body
-runs: not translated. A `foreach` over any other `IEnumerable<T>` (an iterator's, a parameter's) evaluates it once,
+runs: not translated. At a `yield return` in a `try` with a `finally` (a `using`'s and a nested `foreach`'s too) the
+caller may stop: a branch of its own runs the finally blocks around it, innermost first, and ends (`OrDisposed`). A
+`foreach` over any other `IEnumerable<T>` (an iterator's, a parameter's) evaluates it once,
 as the control flow graph has it (`xs ?? Enumerable.Empty<T>()`, which is a sequence of none) (a
 null one throws, CSV1013); each `MoveNext` may run the program's code, so may change anything, its answer unknown; each
-element is a value of its type; `Spec.Index` counts the edges back to the head.
+element is a value of its type; `Spec.Index` counts the edges back to the head. Its `finally`, which every way out runs
+(`break`, `return`, an exception), disposes of the enumerator, whose code may change anything as `MoveNext`'s may. So is
+a query that writes as it is enumerated, itself or its source (`StaticChecks.WritesAsEnumerated`): any other is read
+once, where the loop starts.
 
 Not yet (such a method is not verified, CSV1902, with why): what the sweep's trace lists for a program (`CSVERIFY_TRACE_FILE`).
 

@@ -253,13 +253,13 @@ environment it prints the end too, as in a build.
 | CSV1012 | verifier | a specification might not be well-defined: index out of range, null dereference, `[Pure]` call outside its precondition, or division by zero inside a spec |
 | CSV1013 | verifier | a dereference (`a.Length`, `a[i]`, `x.M()`) of a reference that might be null |
 | CSV1014 | verifier | a possibly-null value where a non-nullable type promises otherwise: an argument, a return value, an `out`/`ref` parameter on return |
-| CSV1015 | verifier | an object invariant might not hold for a new object |
+| CSV1015 | verifier | an object invariant might not hold for a new object, or `this` leaves a constructor before what is known of a built object holds |
 | CSV1016 | verifier | an [Owned] object written without its view in hand, or a view made for an object that is not new |
 | CSV1019 | verifier | a predicate's body might not hold where it is folded |
 | CSV1018 | verifier | an override breaks behavioural subtyping: it requires more than the member it overrides, or its `Spec.Modifies` is wider; or a class whose implementation of a member can't be held to its contract: a library's [spec assembly](library-contracts.md#a-librarys-own-contracts-spec-assemblies) can't give it, or the code that answers it is a library's or another project's |
 | CSV1020 | verifier | two places a call has by reference (arguments, or the struct it is called on), one of them written, might be the same variable or array cell, or one a part of the other |
 | CSV1017 | verifier | a dynamic frame broken: a write outside `Spec.Modifies`, a read outside `Spec.Reads`, a callee with no or a wider frame, or `Spec.Modifies`/`Reads` on an `[Owned]` class |
-| CSV1011 | verifier | a lemma or `[Pure]`/`[GhostFunction]` might not terminate: recursion or loop without `Spec.Decreases`, or a `throw` |
+| CSV1011 | verifier | a lemma or `[Pure]`/`[GhostFunction]` might not terminate: recursion (through an override too) or a loop without `Spec.Decreases`, on an object that no readonly field of this one is known to hold, or a `throw` |
 | CSV1021 | verifier | an ill-formed `[ContractsFor]` stub or `[Model]` function: a stub method that matches no member of its type, a stub without the type's type parameters, a model function of the wrong shape |
 | CSV1022 | verifier | a switch expression might not cover every value it gets: it would throw `SwitchExpressionException` |
 | CSV1023 | verifier | a use of state guarded by a lock that might not be held, so it could race: `[GuardedBy]`, or a field written under one lock elsewhere; or a try-lock flag used out of its form |

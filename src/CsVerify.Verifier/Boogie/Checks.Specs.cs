@@ -400,6 +400,7 @@ namespace CsVerify.Verifier.Boogie
                     }
                     _facts.Clear();
                     _facts.AddRange(saved);
+                    Founded(st, receiver, args, w => AddWellDefinedness(w, wf, guard));
                     _p.AddStub(st.Callee);
                     return StubApp(st, receiver, args);
                 }
@@ -463,6 +464,10 @@ namespace CsVerify.Verifier.Boogie
                     if (IsRef(FieldType(fd.Field)) && !o.Mentions(_bound))
                     {
                         _facts.Add(Allocated(o, v));
+                    }
+                    if (BuiltBefore(fd.Field, o, v) is MExpr before)
+                    {
+                        (o.Mentions(_bound) ? _boundFacts : _facts).Add(before);
                     }
                     Kept(v, FieldType(fd.Field));
                     return v;

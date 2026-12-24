@@ -2265,6 +2265,11 @@ namespace CsVerify.Verifier.Boogie
             {
                 return false;
             }
+            // (one that writes as it is enumerated runs between the loop's rounds, and where the loop is left: not read at once)
+            if (groupOf == null && KernelTypes.WritesAsEnumerated?.Invoke(_contract, src) == true)
+            {
+                return false;
+            }
             var element = fo.Locals.FirstOrDefault()?.Type;
             if (element == null || !(InSubset(element) || IsGrouping(element)))
             {

@@ -20,6 +20,7 @@ ATS separates the **statics** (types and indices, reasoned about at compile time
 | `datatype` (ATS), `datatype` (Dafny) | a closed positional record hierarchy, generic or not: `abstract record List<T> { private List() { } public sealed record Nil() : List<T>; public sealed record Cons(T Head, List<T> Tail) : List<T>; }` |
 | `case`/`match` on constructors | `switch` and `is` patterns (`Cons c`, `Cons(var h, Nil)`, `{ Head: > 0 }`), exhaustiveness proved |
 | metric on a datatype (structural recursion) | `Spec.Decreases(xs)`: the size of a data value |
+| the default metric, the object itself | none written: a `[Pure]` member recurses on what a `readonly` field of an immutable class holds |
 | `dataprop` (proof as data: `FACT(n, r)`) | a closed record hierarchy whose cases are the proof rules (`record Ind(Fact Prev) : Fact(Prev.N + 1, ...)`), passed as `Ghost<Fact>` in run-time code; case analysis is `switch`, induction is recursion |
 | an index's sort `{n:nat}` on a dataprop or datatype | an object invariant: `[Invariant, Pure] bool Natural() => N >= 0;` |
 | static function in constraints | `[Pure]` method: an uninterpreted function whose `return` body is unfolded at each use |

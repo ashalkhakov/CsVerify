@@ -324,6 +324,38 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>What each procedure calls, directly or not (its recursion groups: each other's).</summary>
         private readonly Dictionary<IMethodSymbol, HashSet<IMethodSymbol>> _reaches = new Dictionary<IMethodSymbol, HashSet<IMethodSymbol>>(SymbolEqualityComparer.Default);
 
+        /// <summary>
+        /// What each may run, directly or not: what it calls, and of a proof's member an override may answer (a [Pure] one, a
+        /// lemma), what any override of it calls. One whose value or promise leads back to itself so needs a measure.
+        /// </summary>
+        private readonly Dictionary<IMethodSymbol, HashSet<IMethodSymbol>> _mayRun = new Dictionary<IMethodSymbol, HashSet<IMethodSymbol>>(SymbolEqualityComparer.Default);
+
+        /// <summary>From each, everything the edges lead to.</summary>
+        private static void Closure(Dictionary<IMethodSymbol, HashSet<IMethodSymbol>> edges, Dictionary<IMethodSymbol, HashSet<IMethodSymbol>> into)
+        {
+            foreach (var m in edges.Keys)
+            {
+                var seen = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+                var work = new Stack<IMethodSymbol>(edges[m]);
+                while (work.Count > 0)
+                {
+                    var x = work.Pop();
+                    if (!seen.Add(x))
+                    {
+                        continue;
+                    }
+                    if (edges.TryGetValue(x, out var next))
+                    {
+                        foreach (var y in next)
+                        {
+                            work.Push(y);
+                        }
+                    }
+                }
+                into[m] = seen;
+            }
+        }
+
         /// <summary>The procedures in the program (each candidate whose body translates): calls of them are calls.</summary>
         public void Declare(IEnumerable<(IMethodSymbol method, SyntaxNode decl, SemanticModel model)> procedures)
         {
@@ -338,13 +370,16 @@ namespace CsVerify.Verifier.Boogie
             var lambdas = new HashSet<IMethodSymbol>(list.Where(x => x.method.MethodKind == MethodKind.AnonymousFunction).Select(x => x.method.OriginalDefinition), SymbolEqualityComparer.Default);
             KernelTypes.LambdaOfRun = lambdas.Contains;
             var calls = new Dictionary<IMethodSymbol, HashSet<IMethodSymbol>>(SymbolEqualityComparer.Default);
+            var runs = new Dictionary<IMethodSymbol, HashSet<IMethodSymbol>>(SymbolEqualityComparer.Default);
             foreach (var (m, decl, model) in list)
             {
-                calls[m.OriginalDefinition] = new HashSet<IMethodSymbol>(decl.DescendantNodes().Where(n => n is InvocationExpressionSyntax || n is BaseObjectCreationExpressionSyntax)
+                // (a library's too: an override of the program's may answer it)
+                runs[m.OriginalDefinition] = new HashSet<IMethodSymbol>(decl.DescendantNodes().Where(n => n is InvocationExpressionSyntax or BaseObjectCreationExpressionSyntax or BinaryExpressionSyntax or PrefixUnaryExpressionSyntax or PostfixUnaryExpressionSyntax or CastExpressionSyntax)
                     .Select(i => (model.GetSymbolInfo(i).Symbol as IMethodSymbol)?.OriginalDefinition)
                     // (and the getters of the properties it reads)
-                    .Concat(decl.DescendantNodes().OfType<SimpleNameSyntax>().Select(n => (model.GetSymbolInfo(n).Symbol as IPropertySymbol)?.GetMethod?.OriginalDefinition))
-                    .Where(x => x != null && _procedures.Contains(x)), SymbolEqualityComparer.Default);
+                    .Concat(decl.DescendantNodes().Where(n => n is SimpleNameSyntax or ElementAccessExpressionSyntax or ElementBindingExpressionSyntax).Select(n => (model.GetSymbolInfo(n).Symbol as IPropertySymbol)?.GetMethod?.OriginalDefinition))
+                    .Where(x => x != null), SymbolEqualityComparer.Default);
+                calls[m.OriginalDefinition] = new HashSet<IMethodSymbol>(runs[m.OriginalDefinition].Where(_procedures.Contains), SymbolEqualityComparer.Default);
                 var named = decl.DescendantNodes().OfType<SimpleNameSyntax>().Select(n => model.GetSymbolInfo(n).Symbol).Where(x => x != null).ToList();
                 _fieldsRead[m.OriginalDefinition] = new HashSet<ISymbol>(named.Where(IsField).Select(x => x.OriginalDefinition), SymbolEqualityComparer.Default);
                 // (one that names a collection behind an interface, or a sequence: what it reads of it is of whatever is
@@ -364,27 +399,21 @@ namespace CsVerify.Verifier.Boogie
                 _modelsRead[m.OriginalDefinition] = named.Select(TypeNamed).Concat(m.Parameters.Select(x => x.Type)).Append(m.ContainingType)
                     .SelectMany(ModelsNamed).GroupBy(x => x.Name).Select(g => g.First()).ToList();
             }
-            foreach (var m in calls.Keys)
+            Closure(calls, _reaches);
+            // (from each member to those that may answer a call of it: up from each, through a library's too)
+            foreach (var m in calls.Keys.Where(m => ContractOf?.Invoke(m) is Contract c && (Pure(m, c) || c.IsLemma)).ToList())
             {
-                var seen = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
-                var work = new Stack<IMethodSymbol>(calls[m]);
-                while (work.Count > 0)
+                var seen = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default) { m };
+                for (var up = new Stack<IMethodSymbol>(seen); up.Count > 0;)
                 {
-                    var x = work.Pop();
-                    if (!seen.Add(x))
+                    foreach (var b in BasesOf(up.Pop()).Select(b => b.OriginalDefinition).Where(seen.Add).ToList())
                     {
-                        continue;
-                    }
-                    if (calls.TryGetValue(x, out var next))
-                    {
-                        foreach (var y in next)
-                        {
-                            work.Push(y);
-                        }
+                        (runs.TryGetValue(b, out var answers) ? answers : runs[b] = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default)).Add(m);
+                        up.Push(b);
                     }
                 }
-                _reaches[m] = seen;
             }
+            Closure(runs, _mayRun);
             // (a member taken as [Pure] for its body (ExpressionFunctions) is a function only where its expression is a
             // specification's; one that isn't stays code, as it was. Until none changes: one may read another)
             for (bool changed = true; changed;)
@@ -403,7 +432,8 @@ namespace CsVerify.Verifier.Boogie
                         {
                             defined = false;
                         }
-                        if (!defined)
+                        // (nor one that would need a measure, which nobody asked its author for)
+                        if (!defined || c.Decreases == null && LeadsBack(m, m) && !Recursive(m, m))
                         {
                             c.IsPure = c.InferredPure = false;
                             c.PureBody = null;
@@ -412,10 +442,30 @@ namespace CsVerify.Verifier.Boogie
                     }
                 }
             }
+            // (the classes whose objects go down their fields, where a member recurses with no measure of its own; and
+            // those they derive from, whose fields such a member goes down too)
+            _downFields = new HashSet<INamedTypeSymbol>(calls.Keys.Where(m => !m.IsStatic && m.ContainingType is { TypeKind: TypeKind.Class } &&
+                    ContractOf?.Invoke(m) is Contract { Decreases: null } c && (Pure(m, c) || c.IsLemma) && LeadsBack(m, m))
+                .SelectMany(m => WithBases(m.ContainingType)).Where(t => IsClass(t) && !SpecSymbols.IsOwned(t) && KernelTypes.Immutable(t))
+                .Select(t => t.OriginalDefinition), SymbolEqualityComparer.Default);
+            KernelTypes.GoesDownItsFields = t => t != null && _downFields.Contains(t.OriginalDefinition);
+        }
+
+        private static IEnumerable<INamedTypeSymbol> WithBases(INamedTypeSymbol t)
+        {
+            for (; t != null; t = t.BaseType)
+            {
+                yield return t;
+            }
         }
 
         public bool Uses(IMethodSymbol a, IMethodSymbol b) =>
             SymbolEqualityComparer.Default.Equals(a.OriginalDefinition, b.OriginalDefinition) || _reaches.TryGetValue(a.OriginalDefinition, out var from) && from.Contains(b.OriginalDefinition);
+
+        private HashSet<INamedTypeSymbol> _downFields = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+
+        public bool LeadsBack(IMethodSymbol a, IMethodSymbol b) =>
+            _mayRun.TryGetValue(b.OriginalDefinition, out var fromB) && fromB.Contains(a.OriginalDefinition) && _mayRun.TryGetValue(a.OriginalDefinition, out var fromA) && fromA.Contains(b.OriginalDefinition);
 
         public bool Recursive(IMethodSymbol a, IMethodSymbol b) =>
             _reaches.TryGetValue(b, out var fromB) && fromB.Contains(a) && _reaches.TryGetValue(a, out var fromA) && fromA.Contains(b);
@@ -691,6 +741,8 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>The overrides of a virtual member, in the program: a call of it may run any of them.</summary>
         public Func<IMethodSymbol, IEnumerable<IMethodSymbol>> OverridesOf = _ => Enumerable.Empty<IMethodSymbol>();
+        /// <summary>The members one overrides or implements (one level).</summary>
+        public Func<IMethodSymbol, IEnumerable<IMethodSymbol>> BasesOf = _ => Enumerable.Empty<IMethodSymbol>();
 
         /// <summary>
         /// The string literals: one constant per contents, named by a hash of it (so a method's translation, and its key in
@@ -933,6 +985,7 @@ namespace CsVerify.Verifier.Boogie
             applied.ExceptWith(_pending.SelectMany(p => p.Source.UncheckedLambdas));
             applied.IntersectWith(_pending.Where(p => !p.Source.Abstract).Select(p => p.Source.Method.OriginalDefinition));
             _printer.CheckedWhereApplied = m => applied.Contains(m.OriginalDefinition);
+            _printer.KeptState(_pending.Where(p => IsFunction(p.Source.Method) && !p.Source.IsPredicate).ToList(), fields);
             foreach (var p in _pending.Where(p => IsFunction(p.Source.Method) && !p.Source.IsPredicate))
             {
                 // (its lines are its method's: a definition Boogie doesn't type check leaves that method out, not all)

@@ -933,7 +933,7 @@ namespace CsVerify.Verifier.Boogie
                 }
                 var both = AndAlso(NotNull(l), NotNull(r));
                 var u = Underlying(nb.Type);
-                var sum = mode.InSpec ? new KOp(Op(nb.OperatorKind), Ite(both, NullableValue(l, t), KLit.Zero), Ite(both, NullableValue(r, t), KLit.Zero)) : Arith(Op(nb.OperatorKind), Ite(both, NullableValue(l, t), KLit.Zero), Ite(both, NullableValue(r, t), KLit.Zero), u, nb.Syntax, nb.IsChecked);
+                var sum = mode.InSpec ? InContext(new KOp(Op(nb.OperatorKind), Ite(both, NullableValue(l, t), KLit.Zero), Ite(both, NullableValue(r, t), KLit.Zero)), u, nb.Syntax, nb.IsChecked) : Arith(Op(nb.OperatorKind), Ite(both, NullableValue(l, t), KLit.Zero), Ite(both, NullableValue(r, t), KLit.Zero), u, nb.Syntax, nb.IsChecked);
                 if (!mode.InSpec)
                 {
                     var tv = Declare("t$" + _temps++, u);

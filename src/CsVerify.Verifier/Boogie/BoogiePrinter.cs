@@ -601,6 +601,8 @@ namespace CsVerify.Verifier.Boogie
             // (a number the program writes is a literal, Dafny's LitInt: $lit(k) is k (Literal). By a divisor the proof
             // knows to be one, a quotient is what C# computes, which is linear: the divisor's term is then one of a
             // $lit, as a literal argument is Lit's in Dafny, where a function of literals unfolds)
+            Optional(Checks.Made, "function $made(o: Ref): int; // when an immutable object was built: after what its readonly fields hold");
+            Optional(Checks.Made, "axiom (forall o: Ref :: { $made(o) } $made(o) >= 0);");
             Optional(OfLiterals, "function {:identity} $lit(k: int): int;");
             Optional(OfLiterals, "axiom (forall k: int :: { $lit(k) } $lit(k) == k);");
             // (a product of two that are no constants: a function of the two, whichever comes first; by a factor the
@@ -2739,6 +2741,7 @@ namespace CsVerify.Verifier.Boogie
                      "$IsGoodHeap(h$Heap) && $IsGoodHeap(g$Heap) && $IsHeapAnchor(h$Heap) && $HeapSucc(h$Heap, g$Heap) ==> " +
                      $"(forall o: Ref, f: Field :: {Among(fields)} ==> read(h$Heap, o, f) == read(g$Heap, o, f)) ==> {was} == {now});");
             }
+            KeptValue(p, name, fields, symbols);
             // (its definition, where it has one: an abstract or virtual one is of its contract alone)
             if (p.FunctionBody != null)
             {
@@ -2812,6 +2815,77 @@ namespace CsVerify.Verifier.Boogie
                 Line($"axiom (forall {bound} :: {{ {FunctionAt("ly", name, memoryArgs, args)} }} {E(MathTypes.InRange(new MLit(FunctionAt("ly", name, memoryArgs, args)), m.ReturnType), cx)});");
             }
         }
+
+        // ------------------------------------------------------------------ the state that a call keeps
+
+        /// <summary>
+        /// $kept(before, after, there): every object that was there is, in the state after, as it was before. What a
+        /// function of the state reads is reached from its arguments, and an object that was there refers only to others
+        /// that were, so of such arguments its value is as it was (KeptValue). It takes every map, as those functions do.
+        /// </summary>
+        private const string KeptBetween = "$kept";
+        private List<string> _keptMaps;
+
+        /// <summary>Declares $kept, where some function of the state has the axiom.</summary>
+        public void KeptState(IReadOnlyList<HProcedure> functions, IEnumerable<ISymbol> symbols)
+        {
+            _keptMaps = null;
+            // (one that ranges over every object there may be reads those not there yet)
+            bool OfAll(MExpr e) => e != null && e.Subterms().Any(x => x is MQuant { Type: "Ref" });
+            if (functions.Any(KeepsValue) && !functions.Any(f => OfAll(f.FunctionBody) || f.Requires.Concat(f.Ensures).Any(s => OfAll(s.Expr))))
+            {
+                _keptMaps = StateFields;
+                Line($"function {KeptBetween}({MemoryParams("a", _keptMaps, symbols)}, {MemoryParams("b", _keptMaps, symbols)}, there: [Ref]bool): bool;");
+            }
+        }
+
+        /// <summary>
+        /// A function of the state whose value names no object (two calls of one that gives an object may give two), of
+        /// arguments that are objects or name none.
+        /// </summary>
+        private bool KeepsValue(HProcedure p)
+        {
+            var m = p.Source.Method;
+            static bool Scalar(ITypeSymbol t) => IsIntegral(t) || IsString(t) || t.SpecialType == SpecialType.System_Boolean || t.TypeKind == TypeKind.Enum;
+            return KernelTypes.WholeStateFunction?.Invoke(m) == true && OwnArrays(m) == null && Scalar(m.ReturnType) &&
+                m.Parameters.All(x => x.RefKind == RefKind.None && (Scalar(x.Type) || HasInstances(x.Type))) && (m.IsStatic || HasInstances(m.ContainingType));
+        }
+
+        private void KeptValue(HProcedure p, string name, List<string> fields, IEnumerable<ISymbol> symbols)
+        {
+            var m = p.Source.Method;
+            if (_keptMaps == null || !KeepsValue(p))
+            {
+                return;
+            }
+            string Given(string pre) => string.Join(", ", ElementTypes.Select(t => pre + ElementMap(t)).Concat(Variables(_keptMaps).Select(x => pre + x)));
+            var kept = $"{KeptBetween}({Given("a")}, {Given("b")}, there)";
+            var there = (m.IsStatic ? new string[0] : new[] { "there[this]" }).Concat(m.Parameters.Where(x => HasInstances(x.Type)).Select(x => $"({Local(x)} == null || there[{Local(x)}])"));
+            Line($"axiom (forall ly: LayerType, {MemoryParams("a", _keptMaps, symbols)}, {MemoryParams("b", _keptMaps, symbols)}, there: [Ref]bool{(m.IsStatic ? "" : ", this: Ref")}{string.Join("", m.Parameters.Select(x => $", {Local(x)}: {TypeOf(x.Type)}"))} :: " +
+                 $"{{ {kept}, {FunctionApp("b", name, fields, m)} }} {string.Join(" && ", there.Prepend(kept))} ==> {FunctionApp("a", name, fields, m)} == {FunctionApp("b", name, fields, m)});");
+        }
+
+        /// <summary>A header's: where its frame rules keep every map it writes at every object that was there (but the one a constructor makes).</summary>
+        private void KeepsWhatWasThere(HProcedure p, ISet<string> modifies, HashSet<string> kept)
+        {
+            var written = _keptMaps?.Concat(ElementTypes.Select(ElementMap)).Where(modifies.Contains).ToList();
+            // (a field that no function may read is in the heap too, which the functions take whole)
+            if (written == null || written.Count == 0 && !modifies.Any(InHeap) || !written.All(x => kept.Contains(x) || StaticField(x)))
+            {
+                return;
+            }
+            var statics = written.Where(StaticField).Select(x => $"{RowAt(x, "null")} == old({RowAt(x, "null")})").ToList();
+            Framing($"  free ensures {(statics.Count == 0 ? "" : string.Join(" && ", statics) + " ==> ")}{Kept(x => $"old({x})", x => x, $"old($Alloc){(p.Source.IsCtor ? "[this := false]" : "")}")};");
+        }
+
+        /// <summary>$kept between two states, each given by its maps.</summary>
+        private string Kept(Func<string, string> before, Func<string, string> after, string there)
+        {
+            var maps = ElementTypes.Select(ElementMap).Concat(Variables(_keptMaps)).ToList();
+            return $"{KeptBetween}({string.Join(", ", maps.Select(before).Concat(maps.Select(after)))}, {there})";
+        }
+
+        private static bool StaticField(string map) => MapOf(map) is { Kind: MapKind.Field, Field.IsStatic: true };
 
         private string FunctionApp(string pre, string name, List<string> fields, IMethodSymbol m) => $"{name}(ly, {string.Join(", ", ElementTypes.Select(t => pre + ElementMap(t)))}{string.Join("", Variables(fields).Select(x => ", " + pre + x))}{(m.IsStatic ? "" : ", this")}{string.Join("", m.Parameters.Select(x => ", " + Local(x)))})";
 
@@ -3125,9 +3199,12 @@ namespace CsVerify.Verifier.Boogie
             {
                 Line($"  free ensures {HeapTrees}($Heap, $Alloc, $root);");
             }
+            // (the maps some rule below keeps at every object that was there)
+            var keptThere = new HashSet<string>(modifies.Where(x => IsObjectMap(x) && !Closures.IsCell(x) && x != HiddenMap && !anyWrites.Contains(x) && !OwnedMaps.Contains(x)), StringComparer.Ordinal);
             // (a method that writes only arrays it makes (the Engine's MayWriteHeap): every other array as it was)
             if (WritesNoArray(p))
             {
+                keptThere.UnionWith(modifies.Where(IsElementMap));
                 foreach (var map in modifies.Where(IsElementMap).OrderBy(x => x, System.StringComparer.Ordinal))
                 {
                     Line($"  free ensures (forall o: Ref :: {{ {map}[o] }} old($Alloc[o]) ==> {map}[o] == old({map}[o]));");
@@ -3203,6 +3280,10 @@ namespace CsVerify.Verifier.Boogie
                     framed.Add(map);
                 }
                 Kept(framed, $"old($Alloc[o]) && !{w}[o]", framing: true);
+                if (p.Frame is MLit { IsNoObjects: true })
+                {
+                    keptThere.UnionWith(framed.Where(x => x != HiddenMap).Concat(modifies.Where(IsElementMap)));
+                }
                 foreach (var map in modifies.Where(IsElementMap).OrderBy(x => x, System.StringComparer.Ordinal))
                 {
                     Framing($"  free ensures (forall a: Ref, i: int :: {{ {map}[a][i] }} old($Alloc[a]) && !{w}[a] ==> {map}[a][i] == old({map}[a][i]));");
@@ -3215,6 +3296,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 Framing($"  free ensures {unwritten};");
             }
+            KeepsWhatWasThere(p, modifies, keptThere);
             Line($"  free ensures {InRangeOfMemory};");
             StepsKept(modifies, true);
             Given(p, atEntry);
@@ -3372,6 +3454,11 @@ namespace CsVerify.Verifier.Boogie
             _literals = _literalsOf[p.Source.Name].body;
             // (the heap as it was before a statement that writes a field of every object)
             Line("  var $hv: Heap;");
+            if (_keptMaps != null && p.Blocks.Any(b => b.Stmts.Any(s => s is HAllocation)))
+            {
+                Line("  var $heapWas: Heap;");
+                Line("  var $allocWas: [Ref]bool;");
+            }
             _loops = p.Source.LoopBodies.Select(l => new LoopWrites { Head = l.Key, Last = l.Value }).ToList();
             if (p.Source.UsesPerm)
             {
@@ -3676,6 +3763,11 @@ namespace CsVerify.Verifier.Boogie
             if (p.Source.HasThis && !m.ContainingType.IsValueType)
             {
                 Line(IsData(m.ContainingType) ? $"  free requires {E(MathTypes.IsCase(new MVar("this"), m.ContainingType), cx)};" : "  free requires this != null && $Alloc[this];");
+                // (of its class: of a sealed one, exactly, so a base's member it overrides is its own)
+                if (!IsData(m.ContainingType) && StaticType(new MVar("this"), m.ContainingType) is MExpr itself)
+                {
+                    Line($"  free requires {E(itself, cx)};");
+                }
             }
             if (p.Source.HasThis && m.ContainingType.IsValueType)
             {
@@ -3885,6 +3977,12 @@ namespace CsVerify.Verifier.Boogie
                     Line("    havoc $Heap;");
                     Line($"    assume (forall o$w: Ref, f$w: Field :: {{ read($Heap, o$w, f$w) }} f$w != {h.Var} ==> read($Heap, o$w, f$w) == read($hv, o$w, f$w));");
                     Line("    assume $HeapSucc($hv, $Heap);");
+                    return;
+                case HAllocation made:
+                    if (_keptMaps != null)
+                    {
+                        Framing(made.Done ? $"    assume {Kept(x => x == HeapVar ? "$heapWas" : x, x => x, made.Of == null ? "$allocWas" : $"$allocWas[{E(made.Of, cx)} := false]")};" : "    $heapWas := $Heap; $allocWas := $Alloc;");
+                    }
                     return;
                 case MAssign a:
                     Names(a.Var);

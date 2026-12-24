@@ -985,6 +985,10 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>Is a lambda one of this run's procedures (not a helper's under --only, which the run doesn't translate)?</summary>
         [System.ThreadStatic] public static System.Func<IMethodSymbol, bool> LambdaOfRun;
         [System.ThreadStatic] public static System.Func<Microsoft.CodeAnalysis.Operations.IInvocationOperation, bool> WritesFieldsAt;
+
+        /// <summary>May enumerating this sequence, in the method of this contract, write (StaticChecks.WritesAsEnumerated)?</summary>
+        [System.ThreadStatic] public static System.Func<Contract, IOperation, bool> WritesAsEnumerated;
+
         /// <summary>May a library member run the program's code (what it is handed, its receiver)? A stub's call changes what it says, and, where it may, anything.</summary>
         [System.ThreadStatic] public static System.Func<IMethodSymbol, bool> RunsUserCode;
         /// <summary>The program's methods that override or implement a member (the Engine's).</summary>
@@ -2233,6 +2237,19 @@ namespace CsVerify.Verifier.Boogie
         public static bool HasObjectInvariant(ITypeSymbol t) => ObjectInvariants(t).Any();
 
         /// <summary>
+        /// An immutable class of the program with a [Pure] member (or a lemma) that recurses and states no measure: it goes
+        /// down what the class's readonly fields hold, each built before the object (Checks' BuiltBefore).
+        /// </summary>
+        [System.ThreadStatic] public static System.Func<INamedTypeSymbol, bool> GoesDownItsFields;
+
+        /// <summary>A class of whose built objects something is known that their fields say: a constructor writes none of them once this has escaped it.</summary>
+        public static bool ReliedOnOnceBuilt(ITypeSymbol t) => HasObjectInvariant(t) || t is INamedTypeSymbol n && GoesDownItsFields?.Invoke(n) == true;
+
+        /// <summary>A property an object's initializer may set, after its constructor.</summary>
+        public static bool SetByInitializers(ISymbol field) =>
+            (field as IPropertySymbol ?? (field as IFieldSymbol)?.AssociatedSymbol as IPropertySymbol) is { SetMethod.IsInitOnly: true };
+
+        /// <summary>
         /// A mutable class with invariants (not [Owned]): its invariant is the contract of trusted code about it.
         /// Assumed of an object trusted code gives (a [Trusted] method's result, a row an EF query reads) and proved of
         /// one given to it (a [Trusted] method's argument, an entity SaveChanges writes). In verified code nothing is
@@ -2262,7 +2279,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     b = b.BaseType;
                 }
-                return b != null && (HasInvariantMethods(d) ||
+                return b != null && (HasInvariantMethods(d) || GoesDownItsFields?.Invoke(d) == true ||
                     d.GetMembers().Any(m => !m.IsStatic && IsField(m) && MathTypes.SaysNotNull(FieldType(m)) && !HasInitializer(m)));
             }
             INamedTypeSymbol Find(INamespaceOrTypeSymbol scope)

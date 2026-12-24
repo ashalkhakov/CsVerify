@@ -194,7 +194,7 @@ namespace CsVerify.Verifier.Boogie
                     foreach (var w in wf)
                     {
                         Assert(w, w.Subterms().Any(_founded.Contains)
-                            ? At(_p.Decreases == null ? "CSV1011" : "CSV1008", fc.At, _p.Decreases == null ? $"'{_p.Method.Name}' needs Spec.Decreases: '{fc.At}' is of itself, or of what calls it" : $"cannot prove termination: the measure at '{fc.At}' might not decrease or might be negative")
+                            ? NotFounded(fc.At)
                             : At("CSV1001", fc.At, $"precondition of '{fc.Callee.Name}' might not hold in '{fc.At}'"));
                     }
                     return app;
@@ -219,6 +219,12 @@ namespace CsVerify.Verifier.Boogie
                         _facts.Clear();
                         Assert(pre, At("CSV1001", st.At, $"'{st.At}' might throw: its precondition {(r.Guard == null ? $"'{r.At}'" : $"({r.Guard})")} might not hold"));
                     }
+                    // (one the program's own members may answer, this among them)
+                    Founded(st, receiver, args, w =>
+                    {
+                        _facts.Clear();
+                        Assert(w, NotFounded(st.At));
+                    });
                     _p.AddStub(st.Callee);
                     return StubApp(st, receiver, args);
                 }
@@ -330,6 +336,10 @@ namespace CsVerify.Verifier.Boogie
             if (IsRef(FieldType(fd.Field)))
             {
                 Emit(MAssume.Of(Allocated(o, v), Why.Stored, always: true));
+            }
+            if (BuiltBefore(fd.Field, o, v) is MExpr before)
+            {
+                Emit(MAssume.Of(before, Why.Invariant));
             }
             ObjectInvariant(v, FieldType(fd.Field));
             return v;

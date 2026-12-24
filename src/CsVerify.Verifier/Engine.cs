@@ -1171,6 +1171,7 @@ namespace CsVerify.Verifier
             Boogie.KernelTypes.AsyncStub = m => m.DeclaringSyntaxReferences.Length == 0 && engine.ContractOf(m) is Contract sc && sc.IsStub && sc.Stub?.IsAsync == true;
             Boogie.KernelTypes.NestedGraphs = new Dictionary<IMethodSymbol, ControlFlowGraph>(SymbolEqualityComparer.Default);
             Boogie.KernelTypes.WritesFieldsAt = engine.Fields.WritesFieldsAt;
+            Boogie.KernelTypes.WritesAsEnumerated = (c, sequence) => StaticChecks.WritesAsEnumerated(engine, c, sequence);
             Boogie.KernelTypes.RunsUserCode = engine.Fields.RunsUserCode;
             var equalsBelow = new Dictionary<ITypeSymbol, bool>(SymbolEqualityComparer.Default);
             Boogie.KernelTypes.EqualsBelow = t => equalsBelow.TryGetValue(t.OriginalDefinition, out var known) ? known
@@ -1825,6 +1826,7 @@ namespace CsVerify.Verifier
                     .Any(n => n.Identifier.Text is "PointsTo" or "ArrayView" or "ArrayHole"));
                 translator.ExceptionType = compilation.GetTypeByMetadataName("System.Exception");
                 translator.OverridesOf = m => engine.Fields.Overrides(m);
+                translator.BasesOf = engine.BaseMembers;
                 translator.UsesFieldPermissions = engine.UsesPermissions && compilation.ProgramTrees().Any(t => t.GetRoot().DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.InvocationExpressionSyntax>()
                     .Any(i => i.Expression.ToString().EndsWith("Acc") && i.ArgumentList.Arguments.Count == 2 && i.ArgumentList.Arguments[1].Expression.ToString().StartsWith("nameof")));
                 translator.Declare(included.Select(x => (x.method, x.decl, (SemanticModel)compilation.ModelOf(x.decl.SyntaxTree))));

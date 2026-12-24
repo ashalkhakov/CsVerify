@@ -639,7 +639,7 @@ namespace CsVerify.Verifier
             {
                 try
                 {
-                    lines.Add(Is(m.ReturnType, Converted(c.PureBody.Type, m.ReturnType, Translate(value, env with { Inlined = env.Inlined.Add(m) }))));
+                    lines.Add(Is(m.ReturnType, Converted(c.PureBody.Type, m.ReturnType, InItsContext(value, Translate(value, env with { Inlined = env.Inlined.Add(m) })))));
                 }
                 catch (Unsayable e)
                 {
@@ -675,6 +675,9 @@ namespace CsVerify.Verifier
             }
             return (text, notes);
         }
+
+        /// <summary>A definition's text, taken out of its place: in an unchecked context there, in one here.</summary>
+        private static string InItsContext(ExpressionSyntax value, string text) => Boogie.KernelTypes.InUnchecked(value) ? $"unchecked({text})" : text;
 
         /// <summary>A function's one expression, where its users may know it (not an [Opaque] one's).</summary>
         private static ExpressionSyntax Definition(IMethodSymbol m, Contract c) =>

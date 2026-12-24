@@ -213,14 +213,29 @@ namespace CsVerify.Verifier.Boogie
             {
                 _forEachOf[l] = fe;
             }
-            for (var region = head.EnclosingRegion; region != null; region = region.EnclosingRegion)
+            // (its finally stays: every way out of the loop disposes of the enumerator, which runs an iterator's own finally blocks)
+        }
+
+        /// <summary>
+        /// At a yield return in a try with a finally: whoever enumerates may stop here, and disposing of the enumerator runs
+        /// the finally blocks around it, innermost first, and nothing else of the body.
+        /// </summary>
+        private void OrDisposed()
+        {
+            var around = new List<ControlFlowRegion>();
+            for (var t = FinallyTryOf(_cfgBlock.EnclosingRegion); t != null; t = FinallyTryOf(t.EnclosingRegion.EnclosingRegion))
             {
-                if (region.Kind == ControlFlowRegionKind.Try && region.EnclosingRegion?.Kind == ControlFlowRegionKind.TryAndFinally)
-                {
-                    _erased.Add(region.EnclosingRegion);
-                    break;
-                }
+                around.Add(FinallyBeside(t));
             }
+            if (around.Count == 0)
+            {
+                return;
+            }
+            var goesOn = Declare("t$" + _temps++, _model.Compilation.GetSpecialType(SpecialType.System_Boolean));
+            Emit(KHavoc.Of(goesOn));
+            Declare("ex$", _model.Compilation.GetTypeByMetadataName("System.Exception"));
+            Emit(new KFork { Overflow = new KVar(goesOn), Target = ((KGoto)Unwind(around, new KStop())).Targets[0], Exception = null });
+            Emit(KAssume.Of(new KVar(goesOn), Why.Path));
         }
 
         /// <summary>Explicit enumerators of collections, by their locals: the collection, its version where it was made.</summary>
