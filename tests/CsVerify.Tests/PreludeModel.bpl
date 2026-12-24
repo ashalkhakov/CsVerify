@@ -54,6 +54,7 @@ function {:inline} $ofarg(t: int, b: Box): bool { t mod 2 == 0 || b != ofRef(nul
 // ---------------------------------------------------------------- numbers
 
 function {:inline} $lit(k: int): int { k }
+function {:inline} $made(o: Ref): int { 0 }
 function {:inline} cs#mulU(a: int, b: int): int { a * b }
 function {:inline} cs#divU(a: int, b: int): int { cs#divI(a, b) }
 function {:inline} cs#remU(a: int, b: int): int { cs#remI(a, b) }
