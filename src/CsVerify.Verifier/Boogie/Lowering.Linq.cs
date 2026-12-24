@@ -2508,6 +2508,10 @@ namespace CsVerify.Verifier.Boogie
             // (both are of first, and used where first[j] is a term: left to the solver, the trigger is an element of
             // the source, so the element the second names, seen[j], is one both are used of again, without end)
             LinqFact(Over(KLit.Zero, n, j2, Implies(Sel(first, j2), Over(KLit.Zero, j2, k, Not(same.At(k, j2)))), trigger: new KExpr[] { Sel(first, j2) }), at);
+            // (so any two that are first differ: said of the two, where the other isn't yet an element of the source to the solver)
+            var j5 = Atom();
+            var k5 = Atom();
+            LinqFact(Over(KLit.Zero, n, j5, Implies(Sel(first, j5), Over(KLit.Zero, j5, k5, Implies(Sel(first, k5), Not(same.At(k5, j5))), trigger: new KExpr[] { Sel(first, k5) })), trigger: new KExpr[] { Sel(first, j5) }), at);
             var j3 = Atom();
             // (each use of this names an element the solver hadn't, seen[j], of which every fact of the source's elements
             // is then an instance, this one too: used of the elements the program names and of few made from them, Late)
