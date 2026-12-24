@@ -488,9 +488,9 @@ namespace CsVerify.Verifier.Boogie
                 Assert(MathTypes.NoNulls(value, FieldType(fs.Field)), At("CSV1014", fs.At, $"'{fs.At}' might store null, but field '{fs.Field.Name}' is not nullable"));
             }
             // (an immutable object's invariant is relied on once it is handed over: its fields are as they were then)
-            if (_p.ThisEscapes && fs.OnThis && HasObjectInvariant(_p.Method.ContainingType))
+            if (_p.ThisEscapes && fs.OnThis && ReliedOnOnceBuilt(_p.Method.ContainingType))
             {
-                Assert(Not(new MVar(BuiltFlag)), At("CSV1015", fs.At, $"'{fs.At}' changes a {_p.Method.ContainingType.Name} that has escaped its constructor, where its invariant is relied on already"));
+                Assert(Not(new MVar(BuiltFlag)), At("CSV1015", fs.At, $"'{fs.At}' changes a {_p.Method.ContainingType.Name} that has escaped its constructor, where {(HasObjectInvariant(_p.Method.ContainingType) ? "its invariant is relied on already" : "what its fields hold is taken to be built before it")}"));
             }
             Emit(MFieldStore.Of(fs, o, value));
             return;

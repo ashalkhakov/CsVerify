@@ -913,6 +913,10 @@ namespace CsVerify.Verifier
              let why = Stubs.HeaderOf(x.member)?.UnsaidToImplementers
              where why != null
              select (x.type, x.member, why))
+            // (a value the library takes to be of the program's objects alone, kept by whatever changes none of them)
+            .Concat(from x in Implemented().Concat(SourceTypes.SelectMany(t => t.GetMembers().OfType<IMethodSymbol>().Where(m => m.OverriddenMethod != null).Select(m => (type: t, member: m.OverriddenMethod, code: m))))
+                    where Stubs.HeaderOf(x.member) is { ReadsOnlyOwnState: true } && Fields.ReadsOutsideObjects(x.code)
+                    select (x.type, x.member, "its value may depend on a static field or on the state of a library's object (a stream's, a collection's without a model), which any call may change"))
             .Concat(from x in Implemented()
                     where !SymbolEqualityComparer.Default.Equals(x.code.ContainingAssembly, Compilation.Assembly) && !x.code.IsImplicitlyDeclared &&
                           x.type.BaseType?.AllInterfaces.Contains(x.member.ContainingType, SymbolEqualityComparer.Default) != true && Promises(x.member, x.code)
@@ -1171,6 +1175,7 @@ namespace CsVerify.Verifier
             Boogie.KernelTypes.AsyncStub = m => m.DeclaringSyntaxReferences.Length == 0 && engine.ContractOf(m) is Contract sc && sc.IsStub && sc.Stub?.IsAsync == true;
             Boogie.KernelTypes.NestedGraphs = new Dictionary<IMethodSymbol, ControlFlowGraph>(SymbolEqualityComparer.Default);
             Boogie.KernelTypes.WritesFieldsAt = engine.Fields.WritesFieldsAt;
+            Boogie.KernelTypes.WritesAsEnumerated = (c, sequence) => StaticChecks.WritesAsEnumerated(engine, c, sequence);
             Boogie.KernelTypes.RunsUserCode = engine.Fields.RunsUserCode;
             var equalsBelow = new Dictionary<ITypeSymbol, bool>(SymbolEqualityComparer.Default);
             Boogie.KernelTypes.EqualsBelow = t => equalsBelow.TryGetValue(t.OriginalDefinition, out var known) ? known
@@ -1186,6 +1191,9 @@ namespace CsVerify.Verifier
             Boogie.KernelTypes.StringOfWrites = engine.Fields.StringOfWrites;
             Boogie.KernelTypes.HandsOver = engine.Fields.HandsOver;
             Boogie.KernelTypes.LibraryRuns = engine.Fields.LibraryObjectRuns;
+            Boogie.KernelTypes.ReadsOutsideObjects = engine.Fields.ReadsOutsideObjects;
+            Boogie.KernelTypes.ReadsStatics = engine.Fields.ReadsStatics;
+            Boogie.KernelTypes.RunsOf = engine.Fields.Runs;
             Boogie.KernelTypes.FieldEffectsOf = m =>
             {
                 var (f, all) = engine.Fields.WritesOf(m);
@@ -1825,6 +1833,7 @@ namespace CsVerify.Verifier
                     .Any(n => n.Identifier.Text is "PointsTo" or "ArrayView" or "ArrayHole"));
                 translator.ExceptionType = compilation.GetTypeByMetadataName("System.Exception");
                 translator.OverridesOf = m => engine.Fields.Overrides(m);
+                translator.BasesOf = engine.BaseMembers;
                 translator.UsesFieldPermissions = engine.UsesPermissions && compilation.ProgramTrees().Any(t => t.GetRoot().DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.InvocationExpressionSyntax>()
                     .Any(i => i.Expression.ToString().EndsWith("Acc") && i.ArgumentList.Arguments.Count == 2 && i.ArgumentList.Arguments[1].Expression.ToString().StartsWith("nameof")));
                 translator.Declare(included.Select(x => (x.method, x.decl, (SemanticModel)compilation.ModelOf(x.decl.SyntaxTree))));

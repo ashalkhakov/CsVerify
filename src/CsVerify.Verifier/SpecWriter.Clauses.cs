@@ -53,11 +53,61 @@ namespace CsVerify.Verifier
             {
                 Self = self,
                 Parameters = parameters,
-                Types = new Dictionary<ITypeParameterSymbol, ITypeSymbol>(SymbolEqualityComparer.Default),
+                Types = TypesOf(m, c),
                 Member = m,
                 Inlined = ImmutableHashSet.Create<IMethodSymbol>(SymbolEqualityComparer.Default),
                 Suffix = "",
             };
+        }
+
+        /// <summary>
+        /// What the type parameters of the declarations a contract is read from are of the member's: a contract class's
+        /// (ConvContract&lt;T&gt; of IConv&lt;T&gt;), a base's (T of IConv&lt;T&gt;, of a class that implements IConv&lt;int&gt;), and a
+        /// generic method's, one for one.
+        /// </summary>
+        private static Dictionary<ITypeParameterSymbol, ITypeSymbol> TypesOf(IMethodSymbol m, Contract c)
+        {
+            var types = new Dictionary<ITypeParameterSymbol, ITypeSymbol>(SymbolEqualityComparer.Default);
+            void Is(ITypeSymbol p, ITypeSymbol given)
+            {
+                if (p is ITypeParameterSymbol of && !SymbolEqualityComparer.Default.Equals(p, given))
+                {
+                    types.TryAdd(of, given);
+                }
+            }
+            var own = WithBases(SelfType(m.ContainingType)).ToList();
+            foreach (var alias in c.Aliases.Select(a => a.OriginalDefinition).Where(a => !SymbolEqualityComparer.Default.Equals(a, m)))
+            {
+                foreach (var (p, given) in alias.TypeParameters.Zip(m.TypeParameters))
+                {
+                    Is(p, given);
+                }
+                // (a stub's class has no base: its receiver's type says what its parameters are)
+                var from = ContractStubs.TakesReceiver(alias) ? alias.Parameters[0].Type : alias.ContainingType;
+                foreach (var theirs in WithBases(from))
+                {
+                    if (own.FirstOrDefault(t => SymbolEqualityComparer.Default.Equals(t.OriginalDefinition, theirs.OriginalDefinition)) is { } ours)
+                    {
+                        foreach (var (p, given) in theirs.TypeArguments.Zip(ours.TypeArguments))
+                        {
+                            Is(p, given);
+                        }
+                    }
+                }
+            }
+            return types;
+        }
+
+        private static IEnumerable<INamedTypeSymbol> WithBases(ITypeSymbol type)
+        {
+            for (var t = type as INamedTypeSymbol; t != null; t = t.BaseType)
+            {
+                yield return t;
+            }
+            foreach (var i in type?.AllInterfaces ?? ImmutableArray<INamedTypeSymbol>.Empty)
+            {
+                yield return i;
+            }
         }
 
         /// <summary>A specification's expression as text that means the same in a stub.</summary>

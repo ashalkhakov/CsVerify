@@ -12,8 +12,8 @@ namespace CsVerify.Verifier.Boogie
     internal interface IProgramFacts
     {
         bool CheckOverflow { get; }
-        /// <summary>Is a call of b from a recursive (b calls a back, or is a)?</summary>
-        bool Recursive(IMethodSymbol a, IMethodSymbol b);
+        /// <summary>Is a call of b from a recursive (b, or an override that may answer for it, calls a back, or is a)?</summary>
+        bool LeadsBack(IMethodSymbol a, IMethodSymbol b);
         /// <summary>Is a b, or does it call b, itself or through what it calls?</summary>
         bool Uses(IMethodSymbol a, IMethodSymbol b);
         Contract ContractOf(IMethodSymbol m);

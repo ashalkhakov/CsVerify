@@ -503,6 +503,12 @@ namespace CsVerify.Tests
             // lock-free code (AtomicBugs.cs)
             Assert.Equal(new[] { "CSV1030" }, r.Errors("Counter.LostUpdate"));
             Assert.Equal(new[] { "CSV1030" }, r.Errors("Counter.Wraps"));
+            Assert.Equal(new[] { "CSV1002" }, r.Errors("DropZeros.VisitTimes"));
+            Assert.Equal(new[] { "CSV1017" }, r.Errors("CountConstants.VisitConst"));
+            Assert.Equal(new[] { "CSV1011" }, r.Errors("ChainNode.Value"));
+            Assert.Equal(new[] { "CSV1009" }, r.Errors("IteratorBugs.Counted"));
+            Assert.Equal(new[] { "CSV1002" }, r.Errors("IteratorBugs.FirstTracked"));
+            Assert.Equal(new[] { "CSV1003" }, r.Errors("IteratorBugs.Heads"));
             Assert.Equal(new[] { "CSV1004" }, r.Errors("Counter.TwoReads"));
             Assert.Equal(new[] { "CSV1030" }, r.Errors("Counter.Torn"));
             Assert.Equal(new[] { "CSV1030" }, r.Errors("Ticket.Next"));

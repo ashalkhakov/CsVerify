@@ -119,6 +119,12 @@ public static class ListContracts<T>
   that writes a field). Your overrides inherit the stub's contract, and are checked against it like any override
   ([Object-oriented code](objects.md#object-oriented-code)). The library's own overrides (`StreamWriter.Write`) keep
   the contract of the member they override: trusted, like the rest.
+- **A library's class as a base.** Your class may derive from one (`class B : Abs`). Its overrides inherit the contracts
+  of the members they override, as above. Its constructor calls the base's, which must be known to run no code of yours:
+  a constructor that calls a virtual member runs your override before your constructor's body does. The library's
+  [spec assembly](#a-librarys-own-contracts-spec-assemblies) says whether it may. Where it may, or there is no spec assembly, a
+  constructor of your class is not verified (CSV1902), nor is a method that makes an object of a class whose
+  constructor you didn't write.
 - **Async stubs.** A stub declared `async` (`public static async Task<int> ReadAsync(Stream @this, ...)`) specifies
   what awaiting the member gives: `Spec.Ensures<int>(r => r <= count)` is of the awaited value. A call of the member
   that is not awaited at once gets no contract. The conformance tests wait for the task.
@@ -328,7 +334,7 @@ and has its spec assembly, for `net10.0`; for `net8.0` it is [built erased](eras
 | a private field in it (`_count`), or an auto-property | a [model function](#model-functions-model) of the object, or of the struct's value |
 | a property with a setter | what the setter sets: the property's model, and nothing else |
 | a struct's member that may change it | a stub that takes `ref @this`; one that doesn't change it says so |
-| a generic class's or method's contract | the same, with its type parameters |
+| a generic class's, interface's or method's contract | the same, with its type parameters |
 | a record's own constructor | what it sets: each parameter's property |
 | an immutable type's `[Invariant]` | what its record's own constructor requires, and what every object of it is known to have |
 | a private constant, a private `[Pure]` or expression-bodied function | its value, its definition written out |
@@ -345,10 +351,13 @@ assembly, a line for each member a user can call or implement:
 ```csharp
 [assembly: SpecHeader("M:Acme.Person.Birthday", Writes = new[] { "Acme.Ranges_Contracts.StateOf.Acme_Person_Age" }, WritesHidden = true)]
 [assembly: SpecHeader("M:Acme.ISource.Next", Frame = "Nothing", WritesAnything = true)]
+[assembly: SpecHeader("M:Acme.IRule.Limit", ReadsOnlyOwnState = true)]
 ```
 
 So a call of `Birthday()`, which has no contract, keeps the person's `Name`; and a class of yours that implements `ISource` is
-held to changing nothing in `Next()`, which the library's own proofs of code that calls it count on. You write none of this.
+held to changing nothing in `Next()`, which the library's own proofs of code that calls it count on. The library's proofs may
+keep `rule.Limit()` through such a call, so a class of yours whose `Limit()` reads a static field that changes, or a stream, is
+reported (CSV1018). You write none of this.
 A stub of your own for a member replaces the library's stub and its header.
 
 **What is left out** is reported as a warning at the member, CSV1038, with the reason. What that means depends on who

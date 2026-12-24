@@ -47,8 +47,8 @@ namespace CsVerify.Tests
 
         private static void Check((SpecAssemblyResult spec, VerificationResult program) r, params (string method, string errors)[] expected)
         {
-            foreach (var (method, errors) in expected)
-                Assert.True(string.Join(",", r.program.Errors(method).Distinct()) == errors, r.program.Explain(method) + "\n" + r.spec.Source + "\n" + string.Join("\n", r.spec.LeftOut));
+            var wrong = expected.Where(x => string.Join(",", r.program.Errors(x.method).Distinct()) != x.errors).Select(x => x.method + ": " + r.program.Explain(x.method)).ToList();
+            Assert.True(wrong.Count == 0, string.Join("\n", wrong) + "\n" + r.spec.Source + "\n" + string.Join("\n", r.spec.LeftOut));
         }
 
         [Fact]
@@ -321,6 +321,139 @@ public static class C
     static void Kept(ISource s, Good g) { Spec.Requires(g.N == 1); s.Next(); Spec.Assert(g.N == 1); }
 }");
             Check(r, ("Good.Next", ""), ("Bad.Next", "CSV1017"), ("Good.set_Size", ""), ("Bad.get_Size", "CSV1017"), ("GoodOf.Next", ""), ("GoodOf.Put", ""), ("BadOf.Put", "CSV1017"), ("C.Kept", ""));
+        }
+
+        [Fact]
+        public void AGenericInterfacesContract_IsInherited_AtItsTypeArguments()
+        {
+            var r = Use(@"using CsVerify;
+namespace Acme
+{
+    public interface IConv<T> { int To(T t); T Same(T t); [Pure] int Size { get; } void Put(T t, int n); }
+    [ContractClassFor(typeof(IConv<>))]
+    internal abstract class ConvContract<T> : IConv<T>
+    {
+        public int To(T t) { Spec.Ensures<int>(r => r >= 0); return 0; }
+        public T Same(T t) { Spec.Ensures<T>(r => Ghost.Of(r) == Ghost.Of(t)); return t; }
+        [Pure] public int Size { get { Spec.Ensures<int>(r => r >= 0); return 0; } }
+        public void Put(T t, int n) { Spec.Requires(n > 0); Spec.Modifies(ObjSet.Of(this)); }
+    }
+    public interface IKeyed<K> where K : class { K Key(K k); }
+    [ContractClassFor(typeof(IKeyed<>))]
+    internal abstract class KeyedContract<K> : IKeyed<K> where K : class { public K Key(K k) { Spec.Ensures<K>(r => r == k); return k; } }
+}", @"
+using Acme;
+public sealed class Good : IConv<int> { private int _n; public int To(int t) => 1; public int Same(int t) => t; [Pure] public int Size => 3; public void Put(int t, int n) { _n = 10 / n; } }
+public sealed class Bad : IConv<int> { public static int N; public int To(int t) => -1; public int Same(int t) { return t / 2; } [Pure] public int Size => -3; public void Put(int t, int n) { Spec.Requires(n > 1); } }
+public sealed class Texts : IConv<string> { public int To(string t) => t.Length; public string Same(string t) => t; [Pure] public int Size => 0; public void Put(string t, int n) { } }
+public sealed class BadTexts : IConv<string> { public int To(string t) => t.Length - 1; public string Same(string t) => ""x""; [Pure] public int Size => 0; public void Put(string t, int n) { } }
+public sealed class Any<T> : IConv<T> { public int To(T t) => 0; public T Same(T t) => t; [Pure] public int Size => 0; public void Put(T t, int n) { } }
+public sealed class BadAny<T> : IConv<T> { public T Other; public BadAny(T o) { Other = o; } public int To(T t) => 0; public T Same(T t) { return Other; } [Pure] public int Size => 0; public void Put(T t, int n) { } }
+public sealed class Obj { }
+public sealed class KO : IKeyed<Obj> { public Obj Key(Obj k) => k; }
+public sealed class BadKO : IKeyed<Obj> { public Obj Key(Obj k) { return new Obj(); } }
+public sealed class KS : IKeyed<string> { public string Key(string k) => k; }
+public static class P
+{
+    public static void Use(IConv<int> c) { var n = c.To(3); Spec.Assert(n >= 0); var s = c.Same(5); Spec.Assert(s == 5); }
+    public static void Wrong(IConv<int> c) { var n = c.To(3); Spec.Assert(n > 0); }
+    public static void Class(Good g) { var n = g.To(3); Spec.Assert(n >= 0); }
+}");
+            Check(r, ("Good.To", ""), ("Good.Same", ""), ("Good.get_Size", ""), ("Good.Put", ""), ("Bad.To", "CSV1002"), ("Bad.Same", "CSV1002"), ("Bad.get_Size", "CSV1002"), ("Bad.Put", "CSV1018"),
+                ("Texts.To", ""), ("Texts.Same", ""), ("Texts.Put", ""), ("BadTexts.To", "CSV1002"), ("BadTexts.Same", "CSV1002"), ("Any.To", ""), ("Any.Same", ""), ("BadAny.Same", "CSV1002"),
+                ("KO.Key", ""), ("BadKO.Key", "CSV1002"), ("KS.Key", ""),
+                ("P.Use", ""), ("P.Wrong", "CSV1004"), ("P.Class", ""));
+        }
+
+        [Fact]
+        public void AClassOfALibrarys_IsDerivedFrom()
+        {
+            var r = Use(@"using CsVerify;
+namespace Acme
+{
+    public abstract class Abs
+    {
+        private int _calls;
+        public int Calls => _calls;
+        public abstract int Get(int i);
+        public abstract int Least { get; }
+        public virtual int Twice(int i) { Spec.Requires(0 <= i && i < 1000); Spec.Ensures<int>(r => r >= i); return i * 2; }
+        public int Both(int i) { Spec.Requires(i > 0); Spec.Modifies(ObjSet.Of(this)); Spec.Ensures<int>(r => r > 0); Spec.Ensures(Calls == 1); _calls = 1; return Get(i); }
+        public virtual void Note() { }
+    }
+    [ContractClassFor(typeof(Abs))]
+    internal abstract class AbsContract : Abs
+    {
+        public override int Get(int i) { Spec.Requires(i > 0); Spec.Ensures<int>(r => r > 0); return 1; }
+        [Pure] public override int Least { get { Spec.Ensures<int>(r => r >= 0); return 0; } }
+    }
+    public abstract class Of<T> { public abstract T Next(T t); public abstract int Count(T t); }
+    [ContractClassFor(typeof(Of<>))]
+    internal abstract class OfContract<U> : Of<U>
+    {
+        public override U Next(U u) { Spec.Ensures<U>(r => Ghost.Of(r) == Ghost.Of(u)); return u; }
+        public override int Count(U u) { Spec.Ensures<int>(r => r > 0); return 1; }
+    }
+    public class Plain { public Plain(int n) { Spec.Requires(n > 0); } public Plain() { } public virtual int V() { Spec.Ensures<int>(r => r >= 0); return 0; } }
+}", @"
+using Acme;
+public sealed class Good : Abs { public int N; public override int Get(int i) { Spec.Assert(i > 0); return 3; } [Pure] public override int Least => 0; public override int Twice(int i) => i; }
+public sealed class Bad : Abs { public int N; public override int Get(int i) => 0; [Pure] public override int Least => -1; public override int Twice(int i) => i - 1; public override void Note() { N = 1; } }
+public sealed class More : Abs { public override int Get(int i) { Spec.Requires(i > 1); return i; } [Pure] public override int Least => 0; }
+public sealed class Ints : Of<int> { public override int Next(int t) => t; public override int Count(int t) => 1; }
+public sealed class BadInts : Of<int> { public override int Next(int t) { return t / 2; } public override int Count(int t) => 0; }
+public class P1 : Plain { public override int V() => 1; }
+public class P2 : Plain { public P2() : base(0) { } public override int V() => -1; }
+public class P3 : P1 { public override int V() => -1; }
+public static class P
+{
+    public static void Use(Abs a) { var n = a.Get(3); Spec.Assert(n > 0); }
+    public static void Wrong(Abs a) { a.Get(0); }
+    public static void Mine() { var g = new Good(); var n = g.Get(2); Spec.Assert(n > 0); var m = g.Both(1); Spec.Assert(m > 0 && g.Calls == 1); }
+    public static void MineWrong() { var g = new Good(); g.Both(0); }
+    public static void Kept(Abs a, Good g) { Spec.Requires(g.N == 1); a.Note(); Spec.Assert(g.N == 1); }
+}");
+            Check(r, ("Good.Get", ""), ("Good.get_Least", ""), ("Good.Twice", ""), ("Bad.Get", "CSV1002"), ("Bad.get_Least", "CSV1002"), ("Bad.Twice", "CSV1002"), ("Bad.Note", "CSV1017"), ("More.Get", "CSV1018"),
+                ("Ints.Next", ""), ("Ints.Count", ""), ("BadInts.Next", "CSV1002"), ("BadInts.Count", "CSV1002"), ("P1.V", ""), ("P2.V", "CSV1002"), ("P3.V", "CSV1002"), ("P2..ctor", "CSV1001"),
+                ("P.Use", ""), ("P.Wrong", "CSV1001"), ("P.Mine", ""), ("P.MineWrong", "CSV1001"), ("P.Kept", ""));
+        }
+
+        [Fact]
+        public void ALibrarysBaseConstructor_MayRunAnOverride()
+        {
+            var r = Use(@"using System.Collections.Generic;
+using CsVerify;
+namespace Acme
+{
+    public class Calls { public Calls() { Hook(); } public virtual void Hook() { Spec.Modifies(ObjSet.Of(this)); } }
+    public class Quiet { protected int _q; public int Open; public Quiet() { _q = 1; } public virtual int V() => 0; }
+    public class Asks { public Asks(int n) { Spec.Requires(n > 0); } public Asks(int[] a) { a[0] = 1; } public virtual int V() => 0; }
+    public class Guards { public Guards(string? s) { System.ArgumentNullException.ThrowIfNull(s); } }
+}", @"
+using Acme;
+public class C1 : Calls { public int N = 1; public override void Hook() { Spec.Modifies(ObjSet.Of(this)); N = 5; } }
+public class C2 : Calls { public int N; public C2() { Spec.Ensures(N == 0); } public override void Hook() { Spec.Modifies(ObjSet.Of(this)); N = 5; } }
+public class Q1 : Quiet { public int N = 1; public override int V() => N; }
+public class Q2 : Quiet { public int N; public Q2() { Spec.Ensures(N == 2); N = 2; } }
+public class Q3 : Quiet { public int N = 3; public Q3(int n) { Spec.Ensures(N == 3); } }
+public class Q4 : Quiet { public void Set() { _q = 4; } public int Read() { Open = 3; return Open; } }
+public class Q5(int n) : Quiet { public int N = n; }
+public class A1 : Asks { public A1() : base(0) { } }
+public class A2 : Asks { public A2(int[] a) : base(a) { Spec.Requires(a.Length > 0 && a[0] == 7); Spec.Ensures(a[0] == 7); } }
+public class A3() : Asks(0);
+public class G1(string s) : Guards(s);
+public class G2(string? s) : Guards(s);
+
+public static class P
+{
+    public static void One() { var c = new C1(); Spec.Assert(c.N == 1); }
+    public static void Two() { var c = new C2(); Spec.Assert(c.N == 0); }
+    public static void Quiet1() { var q = new Q1(); Spec.Assert(q.N == 1); }
+    public static void Quiet2() { var q = new Q2(); Spec.Assert(q.N == 2); }
+    public static void Made(int[] a) { Spec.Requires(a.Length > 0 && a[0] == 7); new Asks(a); Spec.Assert(a[0] == 7); }
+}");
+            Check(r, ("C2..ctor", "CSV1902"), ("P.One", "CSV1902"), ("Q1.V", ""), ("Q2..ctor", ""), ("Q3..ctor", ""), ("A1..ctor", "CSV1001"), ("A2..ctor", "CSV1002"), ("A3..ctor", "CSV1001"),
+                ("G1..ctor", ""), ("G2..ctor", ""), ("P.Quiet1", ""), ("P.Quiet2", ""), ("P.Made", "CSV1004"));
         }
 
         [Fact]

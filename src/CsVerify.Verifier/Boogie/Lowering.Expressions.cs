@@ -1386,6 +1386,9 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
         {
             switch (e)
             {
+                // (an enumerator, where its loop's finally disposes of it: MoveNext was called on it)
+                case IIsNullOperation { Operand: var en } when EnumeratorOf(en) is IFlowCaptureReferenceOperation er && _forEach.TryGetValue(er.Id, out var fe) && fe.Opaque:
+                    return KLit.False;
                 case IIsNullOperation isNull:
                     return IsNull(Expr(Unconverted(isNull.Operand)));
                 default: return ExprOther(e);
@@ -1831,13 +1834,19 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
 
         private KExpr DataAsObject(IConversionOperation dobj)
         {
-            var value = Declare("t$" + _temps++, dobj.Operand.Type);
-            Emit(KAssign.Of(value, Expr(dobj.Operand)));
-            var t = Declare("t$" + _temps++, dobj.Type);
+            return DataObject(Expr(dobj.Operand), dobj.Operand.Type, dobj.Type);
+        }
+
+        /// <summary>A data value as an object of this type (object, a type parameter): a reference of its own, which holds it.</summary>
+        private KExpr DataObject(KExpr data, ITypeSymbol of, ITypeSymbol type)
+        {
+            var value = Declare("t$" + _temps++, of);
+            Emit(KAssign.Of(value, data));
+            var t = Declare("t$" + _temps++, type);
             Emit(KHavoc.Of(t));
             Emit(KAssume.Of(Eq(IsNull(new KVar(t)), IsNull(new KVar(value))), Why.Made));
             // (it holds the value: what a cast back gives)
-            if (Unboxed(new KVar(t), dobj.Operand.Type) is var (isOne, held))
+            if (Unboxed(new KVar(t), of) is var (isOne, held))
             {
                 Emit(KAssume.Of(Implies(NotNull(new KVar(t)), AndAlso(isOne, Eq(held, new KVar(value)))), Why.Made));
             }
@@ -2239,8 +2248,13 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                 Emit(KCheck.Of(KLit.False, "CSV1015", at, notAssumedAfter: true,
                     message: $"'this' escapes the constructor of {type.Name}, whose invariant reads '{later.Name}', which the object's initializer may set after"));
             }
+            else if (GoesDownItsFields?.Invoke(type) == true && InstanceFields(type).FirstOrDefault(f => SetByInitializers(f) && IsRef(FieldType(f))) is ISymbol set)
+            {
+                Emit(KCheck.Of(KLit.False, "CSV1015", at, notAssumedAfter: true,
+                    message: $"'this' escapes the constructor of {type.Name}, whose '{set.Name}' the object's initializer may set after: what it holds is taken to be built before the object"));
+            }
             // (where there is something to have built, or the constructor keeps its object to itself till then, OwnTillHanded)
-            else if (HasObjectInvariant(type) || InstanceFields(type).Any(f => MathTypes.SaysNotNull(FieldType(f))) || _p.OwnTillHanded)
+            else if (ReliedOnOnceBuilt(type) || InstanceFields(type).Any(f => MathTypes.SaysNotNull(FieldType(f))) || _p.OwnTillHanded)
             {
                 _p.ThisEscapes = true;
                 Emit(new KBuilt { Type = type, At = at });
@@ -2282,13 +2296,28 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
 
         private KExpr MoveNextOfAnyEnumerable(IInvocationOperation om)
         {
-            // (the sequence's code runs, called from here: it may change anything code called may)
-            _p.HavocsAll = true;
-            _p.CallsDelegates = true;
-            Emit(new KHavocAll());
+            CodeOfAnyEnumerable();
             var more = Declare("t$" + _temps++, _model.Compilation.GetSpecialType(SpecialType.System_Boolean));
             Emit(KHavoc.Of(more));
             return new KVar(more);
+        }
+
+        /// <summary>A loop's enumerator, where its finally casts it to IDisposable.</summary>
+        private static IOperation EnumeratorOf(IOperation op)
+        {
+            while (op is IConversionOperation { OperatorMethod: null } c)
+            {
+                op = c.Operand;
+            }
+            return op;
+        }
+
+        /// <summary>The sequence's code runs, called from here: it may change anything code called may.</summary>
+        private void CodeOfAnyEnumerable()
+        {
+            _p.HavocsAll = true;
+            _p.CallsDelegates = true;
+            Emit(new KHavocAll());
         }
 
         private KExpr IntegerMathCall(IInvocationOperation im)

@@ -113,6 +113,16 @@ namespace CsVerify.Verifier
         /// converts it without a cast (an int to an int?, a value to its base). Not a conversion to the type the
         /// expression already has (a conditional's, typed by what it is assigned to).
         /// </summary>
+        /// <summary>An expression's operation: unchecked(e), which has none of its own, is e's (what is within reads its context from its syntax).</summary>
+        private static IOperation OperationOf(SemanticModel model, ExpressionSyntax e)
+        {
+            while (e is CheckedExpressionSyntax or ParenthesizedExpressionSyntax)
+            {
+                e = e is CheckedExpressionSyntax c ? c.Expression : ((ParenthesizedExpressionSyntax)e).Expression;
+            }
+            return model.GetOperation(e);
+        }
+
         private static IOperation Returned(IOperation value)
         {
             while (value?.Parent is IConversionOperation { IsImplicit: true } c && c.Syntax == value.Syntax)
@@ -285,7 +295,7 @@ namespace CsVerify.Verifier
                 } // (a stub's body is not a definition)
                 if ((c.IsPure || SpecSymbols.IsPredicate(method)) && !c.IsTrusted)
                 {
-                    c.PureBody = Returned(c.Model.GetOperation(exprBody));
+                    c.PureBody = Returned(OperationOf(c.Model, exprBody));
                 }
                 return c;
             }
@@ -337,9 +347,14 @@ namespace CsVerify.Verifier
             }
             rest.RemoveAll(s => s is ExpressionStatementSyntax es && es.Expression is InvocationExpressionSyntax inv &&
                                 c.Model.GetOperation(inv) is IInvocationOperation op && SpecSymbols.IsSpecClass(op.TargetMethod.ContainingType) && op.TargetMethod.Name == "Unfold");
+            // (unchecked { return e; }: what is within reads its context from its syntax)
+            while (rest.Count == 1 && rest[0] is CheckedStatementSyntax within)
+            {
+                rest = within.Block.Statements.ToList();
+            }
             if ((c.IsPure || SpecSymbols.IsPredicate(method)) && !c.IsTrusted && rest.Count == 1 && rest[0] is ReturnStatementSyntax ret && ret.Expression != null)
             {
-                c.PureBody = Returned(c.Model.GetOperation(ret.Expression));
+                c.PureBody = Returned(OperationOf(c.Model, ret.Expression));
             }
             else if (c.IsPure && !c.IsTrusted && rest.Count > 0)
             {

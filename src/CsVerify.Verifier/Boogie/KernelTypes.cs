@@ -705,7 +705,7 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>A type argument for a type parameter: any that boxes for an unconstrained one, a reference for a constrained one.</summary>
         public static bool Instantiates(ITypeParameterSymbol p, ITypeSymbol a) =>
-            IsTypeParameter(p) ? IsGenericParameter(a) || Boxes(a) : IsRefParameter(p) && (IsRefParameter(a) || IsRef(a) && !(a is ITypeParameterSymbol));
+            IsTypeParameter(p) ? IsGenericParameter(a) || Boxes(a) : IsRefParameter(p) && (IsRefParameter(a) || (IsRef(a) || IsException(a) || IsDelegate(a)) && !(a is ITypeParameterSymbol));
 
         /// <summary>A ghost value (Ghost&lt;T&gt;): erased, the value itself.</summary>
         public static bool IsGhost(ITypeSymbol t) => SpecSymbols.IsCsVerifyType(t, "Ghost`1");
@@ -985,6 +985,10 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>Is a lambda one of this run's procedures (not a helper's under --only, which the run doesn't translate)?</summary>
         [System.ThreadStatic] public static System.Func<IMethodSymbol, bool> LambdaOfRun;
         [System.ThreadStatic] public static System.Func<Microsoft.CodeAnalysis.Operations.IInvocationOperation, bool> WritesFieldsAt;
+
+        /// <summary>May enumerating this sequence, in the method of this contract, write (StaticChecks.WritesAsEnumerated)?</summary>
+        [System.ThreadStatic] public static System.Func<Contract, IOperation, bool> WritesAsEnumerated;
+
         /// <summary>May a library member run the program's code (what it is handed, its receiver)? A stub's call changes what it says, and, where it may, anything.</summary>
         [System.ThreadStatic] public static System.Func<IMethodSymbol, bool> RunsUserCode;
         /// <summary>The program's methods that override or implement a member (the Engine's).</summary>
@@ -1092,6 +1096,13 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>A function of the state, which takes every map of it (BoogieTranslator.TakesState).</summary>
         [System.ThreadStatic] public static System.Func<IMethodSymbol, bool> WholeStateFunction;
+
+        /// <summary>May a member's value depend on state in no object of the program's (FieldEffects.ReadsOutsideObjects), and all it runs of the program's.</summary>
+        [System.ThreadStatic] public static System.Func<IMethodSymbol, bool> ReadsOutsideObjects;
+
+        /// <summary>May a member's value depend on a static field, a readonly one's too (which its type's initialization sets)?</summary>
+        [System.ThreadStatic] public static System.Func<IMethodSymbol, bool> ReadsStatics;
+        [System.ThreadStatic] public static System.Func<IMethodSymbol, IReadOnlyList<IMethodSymbol>> RunsOf;
         /// <summary>The semantic model of a tree of the program's (the Engine's, made once).</summary>
         [System.ThreadStatic] public static System.Func<SyntaxTree, SemanticModel> TreeModel;
         /// <summary>The fields of the new object a constructor sets (which FieldEffectsOf leaves out).</summary>
@@ -1849,6 +1860,18 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         public const string HiddenMap = "$F.$M.Hidden";
 
+        /// <summary>
+        /// The same of each of a library's collections that the kernel has no model of, which a collection interface may
+        /// be: a part of the state, which such an interface is read of.
+        /// </summary>
+        public const string UnmodeledMap = "$F.$M.Unmodeled";
+
+        /// <summary>
+        /// What a library keeps in its own objects. No frame is of it: a method whose Spec.Modifies is empty may still
+        /// append to a log, so no caller may take it to be as it was.
+        /// </summary>
+        public static bool IsLibraryState(string map) => map is HiddenMap or UnmodeledMap;
+
         /// <summary>The names of the models stubs declare ([Model] functions of a library object that is no collection, UserModel).</summary>
         public const string UserModelPrefix = "$F.$M.User.";
 
@@ -1871,6 +1894,7 @@ namespace CsVerify.Verifier.Boogie
             new HeapMap { Name = LengthMap, Kind = MapKind.Model, Value = "int" },
             new HeapMap { Name = VersionMap, Kind = MapKind.Model, Value = "int" },
             new HeapMap { Name = HiddenMap, Kind = MapKind.Model, Value = "int" },
+            new HeapMap { Name = UnmodeledMap, Kind = MapKind.Model, Value = "int" },
             new HeapMap { Name = BoxItems, Kind = MapKind.Model, Keys = new[] { "int" }, Value = "Box", Range = BoxKindName },
             new HeapMap { Name = TrackerState, Kind = MapKind.Tracker, Keys = new[] { "Ref" }, Value = "int" },
             new HeapMap { Name = TrackerUnsaved, Kind = MapKind.Tracker, Value = "bool" },
@@ -1997,12 +2021,16 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>
         /// A class of the library's a class of the program's may derive from (Collection&lt;T&gt;, say): its state is the
         /// library's; a call of its members on the object may run the program's overrides of them (Lowering's library calls
-        /// forget everything where it does). Not the collections the kernel models, an exception, a task, a context.
+        /// forget everything where it does). Not the collections the kernel models, an exception, a task, a context, an entity.
         /// </summary>
         public static bool IsLibraryBase(ITypeSymbol t) =>
             t is INamedTypeSymbol { TypeKind: TypeKind.Class, IsSealed: false, IsStatic: false } b && b.DeclaringSyntaxReferences.Length == 0 && b.SpecialType == SpecialType.None &&
-            b.ContainingNamespace?.ToDisplayString() is string ns && ns.StartsWith("System") && !IsCollection(b) && CollectionKind(b) == null && !IsException(b) &&
-            !IsTaskLike(b) && !IsContext(b) && !IsSemaphore(b) && !IsDelegate(b);
+            b.ContainingNamespace?.ToDisplayString() is string ns && !ns.StartsWith("CsVerify") && !IsCollection(b) && CollectionKind(b) == null && !IsException(b) &&
+            !IsTaskLike(b) && Ef?.IsContextType(b) != true && !MetadataEntities.IsEntity(b) && !IsSemaphore(b) && !IsDelegate(b);
+
+        /// <summary>A library base that isn't the framework's: what its constructor does, its spec assembly says.</summary>
+        public static bool IsReferencedBase(ITypeSymbol t) =>
+            IsLibraryBase(t) && t.ContainingNamespace.ToDisplayString() is string ns && ns != "System" && !ns.StartsWith("System.");
 
         /// <summary>The library's exception class (System.Exception and those derived from it), a base of a program's exception class.</summary>
         public static bool IsLibraryException(ITypeSymbol t) => t is INamedTypeSymbol { TypeKind: TypeKind.Class } b && b.DeclaringSyntaxReferences.Length == 0 && IsException(b);
@@ -2154,7 +2182,7 @@ namespace CsVerify.Verifier.Boogie
         private static bool MemberOfTheSubset(INamedTypeSymbol n, ISymbol m) =>
             // (what C# writes for a record: its Equals, its EqualityContract, whose calls aren't translated)
             n.IsRecord && m.IsImplicitlyDeclared && m is IMethodSymbol or IPropertySymbol ||
-            (m is IMethodSymbol mm ? MethodOfTheSubset(n, mm) : m is IPropertySymbol pp ? !pp.IsOverride || pp.OverriddenProperty?.DeclaringSyntaxReferences.Length > 0 : !m.IsVirtual && !m.IsAbstract && !m.IsOverride) &&
+            (m is IMethodSymbol mm ? MethodOfTheSubset(n, mm) : m is IPropertySymbol pp ? !pp.IsOverride || pp.OverriddenProperty?.DeclaringSyntaxReferences.Length > 0 || IsLibraryBase(pp.OverriddenProperty?.ContainingType) : !m.IsVirtual && !m.IsAbstract && !m.IsOverride) &&
             // ([Sensitive] is the taint analysis's to follow: no state of the kernel's)
             !(m is IFieldSymbol && CsVerifyAttributes(m) && !OnlyGuardedBy(m) && !OnlySensitive(m)) &&
             !(m is IPropertySymbol && m.GetAttributes().Any(a => a.AttributeClass?.ContainingNamespace?.ToDisplayString() == SpecSymbols.Namespace && a.AttributeClass.Name is not ("PureAttribute" or "GuardedByAttribute" or "RunsConcurrentlyAttribute" or "SensitiveAttribute")));
@@ -2233,6 +2261,19 @@ namespace CsVerify.Verifier.Boogie
         public static bool HasObjectInvariant(ITypeSymbol t) => ObjectInvariants(t).Any();
 
         /// <summary>
+        /// An immutable class of the program with a [Pure] member (or a lemma) that recurses and states no measure: it goes
+        /// down what the class's readonly fields hold, each built before the object (Checks' BuiltBefore).
+        /// </summary>
+        [System.ThreadStatic] public static System.Func<INamedTypeSymbol, bool> GoesDownItsFields;
+
+        /// <summary>A class of whose built objects something is known that their fields say: a constructor writes none of them once this has escaped it.</summary>
+        public static bool ReliedOnOnceBuilt(ITypeSymbol t) => HasObjectInvariant(t) || t is INamedTypeSymbol n && GoesDownItsFields?.Invoke(n) == true;
+
+        /// <summary>A property an object's initializer may set, after its constructor.</summary>
+        public static bool SetByInitializers(ISymbol field) =>
+            (field as IPropertySymbol ?? (field as IFieldSymbol)?.AssociatedSymbol as IPropertySymbol) is { SetMethod.IsInitOnly: true };
+
+        /// <summary>
         /// A mutable class with invariants (not [Owned]): its invariant is the contract of trusted code about it.
         /// Assumed of an object trusted code gives (a [Trusted] method's result, a row an EF query reads) and proved of
         /// one given to it (a [Trusted] method's argument, an entity SaveChanges writes). In verified code nothing is
@@ -2262,7 +2303,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     b = b.BaseType;
                 }
-                return b != null && (HasInvariantMethods(d) ||
+                return b != null && (HasInvariantMethods(d) || GoesDownItsFields?.Invoke(d) == true ||
                     d.GetMembers().Any(m => !m.IsStatic && IsField(m) && MathTypes.SaysNotNull(FieldType(m)) && !HasInitializer(m)));
             }
             INamedTypeSymbol Find(INamespaceOrTypeSymbol scope)

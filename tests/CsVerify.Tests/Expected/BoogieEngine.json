@@ -1097,6 +1097,17 @@
     "CellPredicateBugs.WriteFoldedCell@CellPredicateBugs.cs:21": [
       "CSV1016@27"
     ],
+    "ChainNode.Accept@VisitorBugs.cs:74": [],
+    "ChainNode.Value@VisitorBugs.cs:73": [
+      "CSV1011@73"
+    ],
+    "Const..ctor@VisitorBugs.cs:33": [],
+    "Const.Accept@VisitorBugs.cs:35": [],
+    "Const.Value@VisitorBugs.cs:34": [],
+    "CountConstants.VisitConst@VisitorBugs.cs:65": [
+      "CSV1017@65"
+    ],
+    "CountConstants.VisitTimes@VisitorBugs.cs:66": [],
     "Counter.Grows@AtomicBugs.cs:11": [],
     "Counter.Grows64@AtomicBugs.cs:12": [],
     "Counter.LostUpdate@AtomicBugs.cs:15": [
@@ -1138,6 +1149,10 @@
     "Dial..ctor@ShareBugs.cs:12": [],
     "Dial.Valid@ShareBugs.cs:10": [],
     "Dimmer.Valid@FieldPermissionBugs.cs:16": [],
+    "DropZeros.VisitConst@VisitorBugs.cs:49": [],
+    "DropZeros.VisitTimes@VisitorBugs.cs:51": [
+      "CSV1002@55"
+    ],
     "ExceptionBugs.AtLeastOne@ExceptionBugs.cs:17": [
       "CSV1002@21"
     ],
@@ -1207,6 +1222,16 @@
     "Holder.Valid@FrameBugs.cs:16": [],
     "Ins..ctor@TreeBugs.cs:43": [],
     "Interval.Valid@DataBugs.cs:29": [],
+    "IteratorBugs.Counted@IteratorBugs.cs:11": [
+      "CSV1009@24"
+    ],
+    "IteratorBugs.FirstTracked@IteratorBugs.cs:35": [
+      "CSV1002@42"
+    ],
+    "IteratorBugs.Heads@IteratorBugs.cs:49": [
+      "CSV1003@55"
+    ],
+    "IteratorBugs.Tracked@IteratorBugs.cs:27": [],
     "Jobs.Early@LockBugs.cs:90": [
       "CSV1026@93"
     ],
@@ -1571,6 +1596,9 @@
       "CSV1015@96"
     ],
     "Tile.Valid@OopBugs.cs:93": [],
+    "Times..ctor@VisitorBugs.cs:41": [],
+    "Times.Accept@VisitorBugs.cs:43": [],
+    "Times.Value@VisitorBugs.cs:42": [],
     "Tray..ctor@CellPredicateBugs.cs:8": [
       "CSV1014@8"
     ],
@@ -1639,6 +1667,9 @@
     "AcslByExample.Swap@AcslByExample.cs:347": [],
     "AcslByExample.SwapRanges@AcslByExample.cs:211": [],
     "AcslByExample.UpperBound@AcslByExample.cs:159": [],
+    "Add..ctor@Visitors.cs:67": [],
+    "Add.Accept@Visitors.cs:69": [],
+    "Add.Value@Visitors.cs:68": [],
     "Approvals.Approve@Callbacks.cs:94": [],
     "Approvals.ApproveLarge.<lambda:108>@Callbacks.cs:108:42": [],
     "Approvals.ApproveLarge@Callbacks.cs:102": [],
@@ -1961,6 +1992,10 @@
     "DiningPhilosophers.SomeoneCanMove@DiningPhilosophers.cs:114": [],
     "DiningPhilosophers.Valid@DiningPhilosophers.cs:34": [],
     "DlNode..ctor@AtsDlSeg.cs:19": [],
+    "DropIdentities.VisitAdd@Visitors.cs:117": [],
+    "DropIdentities.VisitMul@Visitors.cs:126": [],
+    "DropIdentities.VisitNeg@Visitors.cs:111": [],
+    "DropIdentities.VisitNum@Visitors.cs:109": [],
     "DynArray..ctor@AtsDynArray.cs:17": [],
     "DynamicFrames.Demo@DynamicFrames.cs:54": [],
     "ExceptionSamples.Digit@Exceptions.cs:11": [],
@@ -1998,6 +2033,10 @@
     "FloatSamples.Side@Floats.cs:60": [],
     "FloatSamples.Union@Floats.cs:19": [],
     "FloatSamples.Valid@Floats.cs:15": [],
+    "FoldConstants.VisitAdd@Visitors.cs:91": [],
+    "FoldConstants.VisitMul@Visitors.cs:98": [],
+    "FoldConstants.VisitNeg@Visitors.cs:85": [],
+    "FoldConstants.VisitNum@Visitors.cs:83": [],
     "Gauge..ctor@Shares.cs:17": [],
     "Gauge.Valid@Shares.cs:15": [],
     "Gauge.Widen@Shares.cs:25": [],
@@ -2143,6 +2182,9 @@
     "MemoryModel.Demo@MemoryModel.cs:47": [],
     "MemoryModel.Holds@MemoryModel.cs:24": [],
     "MemoryModel.ToArray@MemoryModel.cs:35": [],
+    "Mul..ctor@Visitors.cs:75": [],
+    "Mul.Accept@Visitors.cs:77": [],
+    "Mul.Value@Visitors.cs:76": [],
     "MyInterlockedExchangeExampleClass..cctor@InterlockedTryLock.cs:18": [],
     "MyInterlockedExchangeExampleClass.Main.<lambda:29>@InterlockedTryLock.cs:29:46": [],
     "MyInterlockedExchangeExampleClass.Main@InterlockedTryLock.cs:23": [],
@@ -2162,16 +2204,25 @@
     "Naturals.ValueAdd@Naturals.cs:50": [],
     "Naturals.ValueInjective@Naturals.cs:73": [],
     "Naturals.ValueLt@Naturals.cs:61": [],
+    "Neg..ctor@Visitors.cs:59": [],
+    "Neg.Accept@Visitors.cs:61": [],
+    "Neg.Value@Visitors.cs:60": [],
     "NullAudit.Record@Owned.cs:41": [],
     "Nulls.CountPresent@Nulls.cs:37": [],
     "Nulls.Demo@Nulls.cs:49": [],
     "Nulls.LengthOr@Nulls.cs:11": [],
     "Nulls.OrEmpty@Nulls.cs:18": [],
     "Nulls.TotalLength@Nulls.cs:25": [],
+    "Num..ctor@Visitors.cs:51": [],
+    "Num.Accept@Visitors.cs:53": [],
+    "Num.Value@Visitors.cs:52": [],
     "Oop.Demo@Oop.cs:188": [],
     "Oop.Nine@Oop.cs:181": [],
     "Oop.TotalArea@Oop.cs:156": [],
     "Oop.Transfer@Oop.cs:170": [],
+    "Optimizer.Example@Visitors.cs:160": [],
+    "Optimizer.Repeat@Visitors.cs:147": [],
+    "Optimizer.Run@Visitors.cs:139": [],
     "OrderCache..ctor@AsyncService.cs:37": [],
     "OrderCache.GetAsync@AsyncService.cs:39": [],
     "OrderCache.HitsAsync@AsyncService.cs:65": [],
@@ -2232,6 +2283,11 @@
     "Secrets.Audit@Secrets.cs:54": [],
     "Secrets.Login@Secrets.cs:42": [],
     "Secrets.Mask@Secrets.cs:39": [],
+    "Sequences.Averages@Iterators.cs:54": [],
+    "Sequences.Collatz@Iterators.cs:36": [],
+    "Sequences.FirstPositive@Iterators.cs:77": [],
+    "Sequences.InBatches@Iterators.cs:16": [],
+    "Sequences.Peak@Iterators.cs:87": [],
     "SharedAccount..ctor@Locks.cs:37": [],
     "SharedAccount.Balance@Locks.cs:64": [],
     "SharedAccount.Deposit@Locks.cs:43": [],

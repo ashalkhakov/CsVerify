@@ -4,7 +4,7 @@
 
 Run-time integers are C#'s, and specifications are mathematics, as with ACSL's `int` and `integer`:
 - **Default context.** C# silently wraps, which is almost always a bug, so overflow is a proof obligation (CSV1010) for `+ - *`, `++`, compound assignment, unary minus and explicit narrowing casts.
-- **`unchecked(...)` or an `unchecked { }` block.** The wrap-around is modelled exactly, as modular arithmetic: `unchecked(int.MaxValue + 1) == int.MinValue` is provable. Use it for code that means it, such as hashing.
+- **`unchecked(...)` or an `unchecked { }` block.** The wrap-around is modelled exactly, as modular arithmetic: `unchecked(int.MaxValue + 1) == int.MinValue` is provable. Use it for code that means it, such as hashing. It means the same in the definition of a `[Pure]` member and in a specification, the one place where those aren't mathematical.
 - **`checked(...)`, `checked { }`, or a project with `CheckForOverflowUnderflow`.** Overflow throws, so ordinary code goes on only if it didn't, and may assume so. That's partial correctness: `checked(sum + a[i])` is the honest "throws if the sum leaves `int`". `Math.Abs(MinValue)` and `MinValue / -1` throw in .NET even when unchecked, and are treated the same way.
 - **Compound assignment.** `x op= y` assigns `x op y`, whatever the operator is (C# 12.21.4): `changed |= Step()` on `bool` always runs `Step()`, as `|` does and `||` doesn't; `s += n` is the string's `+`; `total += price` is your own operator, called under its contract; `b += 1` on a `byte` is `b = (byte)(b + 1)`. As an expression it is the value assigned.
 - **Proofs.** A `[Pure]` function or lemma may not throw, so there `checked` is no excuse and the bound must be proved.

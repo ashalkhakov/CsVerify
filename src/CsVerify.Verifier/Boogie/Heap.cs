@@ -148,6 +148,13 @@ namespace CsVerify.Verifier.Boogie
                             {
                                 p.Source.AddAnyWrite(map);
                             }
+                            if (fs.Initial && !fs.OnThis)
+                            {
+                                stmts.Add(new HAllocation(done: false));
+                                stmts.Add(MMapUpdate.Of(map, fs.Instance, fs.Value));
+                                stmts.Add(new HAllocation(done: true, of: fs.Instance));
+                                break;
+                            }
                             stmts.Add(MMapUpdate.Of(map, fs.Instance, fs.Value));
                             break;
                         }
@@ -156,6 +163,7 @@ namespace CsVerify.Verifier.Boogie
                             var t = new MVar(n.Var);
                             p.Source.AddModifies("$Alloc");
                             p.Source.AddAnyWrite("$Alloc");
+                            stmts.Add(new HAllocation(done: false));
                             Allocate(stmts, n.Var);
                             foreach (var field in InstanceFields(n.Type))
                             {
@@ -171,6 +179,7 @@ namespace CsVerify.Verifier.Boogie
                             }
                             if (n.Ctor != null)
                             {
+                                stmts.Add(new HAllocation(done: true));
                                 // (or it throws, as a call may)
                                 if (n.ThrowsTo != null)
                                 {
@@ -199,6 +208,7 @@ namespace CsVerify.Verifier.Boogie
                                     stmts.Add(MHavoc.Of(u));
                                     stmts.Add(MMapUpdate.Of(FieldMap(field), t, new MVar(u)));
                                 }
+                                stmts.Add(new HAllocation(done: true));
                             }
                             break;
                         }
@@ -295,10 +305,13 @@ namespace CsVerify.Verifier.Boogie
                             }
                             break;
                         case MLambda lam:
-                            // (a new reference: no other delegate's facts are its)
+                            // (a new reference, or one made before: the compiler keeps the delegate of a static method, or
+                            // of a lambda that captures nothing, or nothing new)
                             p.Source.AddModifies("$Alloc");
                             p.Source.AddAnyWrite("$Alloc");
                             Allocate(stmts, lam.Var);
+                            stmts.Add(MHavoc.Of(lam.Var));
+                            stmts.Add(MAssume.Of(AndAlso(NotNull(new MVar(lam.Var)), Sel("$Alloc", new MVar(lam.Var))), Why.Made));
                             stmts.Add(lam);
                             break;
                         case IHeapStmt same:

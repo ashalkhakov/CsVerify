@@ -69,6 +69,16 @@ if grep -F "MSB3073" bug.txt; then
 fi
 rm Shop.Core/Planted.cs
 
+# (and at its file, whose name may have letters the console's code page lacks)
+if command -v chcp.com > /dev/null; then chcp.com 437 > /dev/null || true; fi
+printf 'namespace Shop.Core;\npublic static class Named\n{\n    public static int First(int[] a) => a[0];\n}\n' > Shop.Core/Файл.cs
+if dotnet build -tl:off -p:CsVerifyEnabled=true > named.txt 2>&1; then
+    echo "error: the build passed with a planted out-of-bounds read" >&2
+    exit 1
+fi
+grep -F "Файл.cs(4,41,4,45): error CSV1003" named.txt
+rm Shop.Core/Файл.cs
+
 # generated code: the SDK's global usings and a source generator's output reach the verifier and erasure, compiled
 # with the program, not verified
 printf 'using System.Text.RegularExpressions;\nnamespace Shop.Core;\npublic static partial class Codes\n{\n    [GeneratedRegex("^[A-Z]{3}$")]\n    public static partial Regex ThreeLetters();\n    public static int Count(List<int> xs) => xs.Count;\n}\n' > Shop.Core/Codes.cs

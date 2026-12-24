@@ -404,8 +404,8 @@ namespace CsVerify.Verifier.Boogie
         private static KExpr FrameOf(Contract contract, FrameDefault frame, IMethodSymbol m) =>
             m.ContainingType != null && SpecSymbols.IsOwned(m.ContainingType) ? null
             // (a library object's constructor, whose stub names no object it changes: the new one's state alone, unless its
-            // library says that it writes other objects')
-            : MakesLibraryObject(m) ? (contract.Header is { } header && (header.WritesAnything || header.Writes.Count > 0) ? null : KLit.NoObjects) : frame switch
+            // library says that it writes other objects', or an array)
+            : MakesLibraryObject(m) ? (contract.Header is { } header && (header.WritesAnything || header.WritesArrays || header.Writes.Count > 0) ? null : KLit.NoObjects) : frame switch
             {
                 FrameDefault.Nothing => KLit.NoObjects,
                 FrameDefault.Self => new KOp("set.of", new KVar("this")),

@@ -680,6 +680,8 @@ namespace CsVerify.Verifier.Boogie
         {
             switch (x)
             {
+                case { } de when IsDelegateEquality(de):
+                    return DelegateEquality(de, mode);
                 // (decimals: Lowering.Decimals)
                 case { } dm when IsDecimal(dm.LeftOperand.Type) && IsDecimal(dm.RightOperand.Type):
                     return DecimalBinary(dm, mode);
@@ -933,7 +935,7 @@ namespace CsVerify.Verifier.Boogie
                 }
                 var both = AndAlso(NotNull(l), NotNull(r));
                 var u = Underlying(nb.Type);
-                var sum = mode.InSpec ? new KOp(Op(nb.OperatorKind), Ite(both, NullableValue(l, t), KLit.Zero), Ite(both, NullableValue(r, t), KLit.Zero)) : Arith(Op(nb.OperatorKind), Ite(both, NullableValue(l, t), KLit.Zero), Ite(both, NullableValue(r, t), KLit.Zero), u, nb.Syntax, nb.IsChecked);
+                var sum = mode.InSpec ? InContext(new KOp(Op(nb.OperatorKind), Ite(both, NullableValue(l, t), KLit.Zero), Ite(both, NullableValue(r, t), KLit.Zero)), u, nb.Syntax, nb.IsChecked) : Arith(Op(nb.OperatorKind), Ite(both, NullableValue(l, t), KLit.Zero), Ite(both, NullableValue(r, t), KLit.Zero), u, nb.Syntax, nb.IsChecked);
                 if (!mode.InSpec)
                 {
                     var tv = Declare("t$" + _temps++, u);
@@ -1427,10 +1429,12 @@ namespace CsVerify.Verifier.Boogie
             };
         }
 
-        private KExpr StringUpcast(IConversionOperation so, LowerMode mode)
+        private KExpr StringUpcast(IConversionOperation so, LowerMode mode) => StringObject(HoistedOperand(so.Operand, mode), so.Type);
+
+        /// <summary>A string as an object of this type (object, a type parameter): a reference of its own, whose contents it is.</summary>
+        private KExpr StringObject(KExpr sv, ITypeSymbol type)
         {
-            var sv = HoistedOperand(so.Operand, mode);
-            var o = Declare("t$" + _temps++, so.Type);
+            var o = Declare("t$" + _temps++, type);
             Emit(KHavoc.Of(o));
             Emit(KAssume.Of(Eq(IsNull(new KVar(o)), IsNull(sv)), Why.Made));
             // (the object's contents: the same object, the same string)
@@ -1686,7 +1690,9 @@ namespace CsVerify.Verifier.Boogie
         /// operator says before it asks Equals; two are some relation not known ($dataEq in a specification, a value not
         /// known in code).
         /// </summary>
-        private KExpr EqualityNotKnown(KExpr l, KExpr r, Operator eq, LowerMode mode)
+        private KExpr EqualityNotKnown(KExpr l, KExpr r, Operator eq, LowerMode mode) => EqualityNotKnown(l, r, eq.OperatorKind, eq.Type, mode);
+
+        private KExpr EqualityNotKnown(KExpr l, KExpr r, BinaryOperatorKind kind, ITypeSymbol type, LowerMode mode)
         {
             KExpr two;
             if (mode.InSpec)
@@ -1695,11 +1701,27 @@ namespace CsVerify.Verifier.Boogie
             }
             else
             {
-                var unknown = Declare("t$" + _temps++, eq.Type);
+                var unknown = Declare("t$" + _temps++, type);
                 Emit(KHavoc.Of(unknown));
                 two = new KVar(unknown);
             }
             var same = OrElse(Eq(l, r), two);
+            return kind == BinaryOperatorKind.Equals ? same : Not(same);
+        }
+
+        /// <summary>
+        /// Two delegates compared by ==, neither the literal null: equal where they are one object, and where they are made
+        /// of the same methods of the same objects, which isn't known; not equal where one alone is null.
+        /// </summary>
+        private static bool IsDelegateEquality(Operator eq) =>
+            eq.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals && IsDelegate(eq.LeftOperand.Type) && IsDelegate(eq.RightOperand.Type) &&
+            !IsNullLiteral(eq.LeftOperand) && !IsNullLiteral(eq.RightOperand);
+
+        private KExpr DelegateEquality(Operator eq, LowerMode mode)
+        {
+            var v = mode.InSpec ? new[] { Lower(eq.LeftOperand, mode), Lower(eq.RightOperand, mode) } : Operands(eq.LeftOperand, eq.RightOperand);
+            var alike = EqualityNotKnown(v[0], v[1], BinaryOperatorKind.Equals, eq.Type, mode);
+            var same = AndAlso(Eq(IsNull(v[0]), IsNull(v[1])), alike);
             return eq.OperatorKind == BinaryOperatorKind.Equals ? same : Not(same);
         }
 

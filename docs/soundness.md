@@ -160,8 +160,10 @@ conditions is where the verifier's work is, so a change to a mechanism must keep
 | Mechanism | Sound because | Condition kept |
 |---|---|---|
 | `[Pure]`, `[GhostFunction]` | Definitional extension (Shoenfield 1967); fuel (Amin, Leino & Rompf 2014) | Proved total (CSV1011), free of effects (CSV0013), unfolded within its precondition (CSV1012) |
-| A function in its own proof | Induction on the measure (Floyd 1967) | Any use of its recursion group, in code or in a specification, is at a smaller one; in its postcondition, itself is its result |
+| A function in its own proof | Induction on the measure (Floyd 1967) | Any use of its recursion group, in code or in a specification, is at a smaller one, an override reached through the member it answers included; in its postcondition, itself is its result |
 | Where a function's axioms hold | Functions underspecified outside their domain, as in Dafny (Leino 2010) | One guard (`Checks.Domain`, and its precondition; over a predicate, of the instance's snapshots) for its definition, postconditions and unfoldings ([boogie.md](boogie.md)) |
+| The default measure of an object | Objects are built one after another, so "built before" is well-founded | A readonly field holds only what was built before its object: `this` doesn't escape before its fields are set (CSV1015) |
+| A function keeps its value over a call that changes nothing there was | Framing by reachability: what was there refers only to what was | The call's frame keeps every map it writes; the function names no object it isn't given |
 | Data records, tuples | Algebraic data types (Barrett, Shikanian & Tinelli 2007) | The hierarchy is closed (N4) |
 | `Spec.Equal` where `Equals` is unknown | An uninterpreted relation | Fixed in one contract, fresh at each call |
 

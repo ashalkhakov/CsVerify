@@ -17,6 +17,7 @@ namespace CsVerify.Analyzers
             WritesAnything = Is("WritesAnything");
             WritesArrays = Is("WritesArrays");
             WritesHidden = Is("WritesHidden");
+            ReadsOnlyOwnState = Is("ReadsOnlyOwnState");
             UnsaidToCallers = Text("UnsaidToCallers");
             UnsaidToImplementers = Text("UnsaidToImplementers");
         }
@@ -26,6 +27,7 @@ namespace CsVerify.Analyzers
         public bool WritesAnything { get; }
         public bool WritesArrays { get; }
         public bool WritesHidden { get; }
+        public bool ReadsOnlyOwnState { get; }
         public string UnsaidToCallers { get; }
         public string UnsaidToImplementers { get; }
 

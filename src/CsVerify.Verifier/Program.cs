@@ -64,7 +64,7 @@ options:
        csverify spec --out <file> ...   writes a library's contracts as an assembly of their own (csverify spec -h)";
 
         /// <summary>
-        /// Whether diagnostics are printed with the end of the code they are about: the MSBuild targets ask for it. (By
+        /// Whether diagnostics are printed for MSBuild, with the end of the code they are about, in UTF-8: its targets ask for it. (By
         /// the environment, not an option: the package's targets may run an older tool, which would refuse the option)
         /// </summary>
         private static bool WithEnds => Environment.GetEnvironmentVariable("CSVERIFY_ERROR_END") == "1";
@@ -98,11 +98,20 @@ options:
             }
         }
 
+        private static TextWriter Utf8(Stream to) => TextWriter.Synchronized(new StreamWriter(to, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false)) { AutoFlush = true });
+
         public static int Main(string[] args)
         {
             if (OperatingSystem.IsWindows())
             {
                 _colors = (Console.ForegroundColor, Console.BackgroundColor);
+            }
+            // (read by MSBuild, as UTF-8: the console's code page on Windows may lack a path's letters. The writers', not
+            // Console.OutputEncoding, which would change the code page of the console the build runs in)
+            if (WithEnds)
+            {
+                Console.SetOut(Utf8(Console.OpenStandardOutput()));
+                Console.SetError(Utf8(Console.OpenStandardError()));
             }
             if (args.Length > 0 && args[0] == "erase")
             {

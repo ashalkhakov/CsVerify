@@ -938,6 +938,10 @@ namespace CsVerify.Verifier.Boogie
                     var version = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Int32));
                     Emit(KHavoc.Of(version));
                     Emit(KRow.Of(VersionMap, given, new KVar(version)));
+                    _p.Models[UnmodeledMap] = MapOf(UnmodeledMap);
+                    var state = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Int32));
+                    Emit(KHavoc.Of(state));
+                    Emit(KRow.Of(UnmodeledMap, given, new KVar(state)));
                 }
             }
             // (an object it's handed whose state the kernel has no model of: what a [Pure] member reads of it may be
@@ -1750,7 +1754,8 @@ namespace CsVerify.Verifier.Boogie
         private KExpr InvokeCore(IMethodSymbol callee, IOperation instance, IReadOnlyList<IArgumentOperation> arguments, SyntaxNode at, KExpr value)
         {
             // (a generic method's type arguments: references where its parameters are constrained to them)
-            if (callee.IsGenericMethod && !callee.OriginalDefinition.TypeParameters.Zip(callee.TypeArguments).All(x => Instantiates(x.First, x.Second)))
+            // (or a value the kernel compares by its contents, a string, a data value: handed over as an object that holds it)
+            if (callee.IsGenericMethod && !callee.OriginalDefinition.TypeParameters.Zip(callee.TypeArguments).All(x => Instantiates(x.First, x.Second) || HandedAsObject(callee.OriginalDefinition, x.First, x.Second)))
             {
                 throw new NotTranslated("a call of " + callee.Name + " with its type arguments");
             }
@@ -1958,7 +1963,7 @@ namespace CsVerify.Verifier.Boogie
                     Emit(KAssume.Of(NoNulls(args[ordinal], kt), Why.Library));
                     continue;
                 }
-                args[ordinal] = list ? Compared(inValues[k], callee.Parameters[ordinal]) : Box(inValues[k], callee.Parameters[ordinal].Type, ins[k].Parameter.Type);
+                args[ordinal] = list ? Compared(inValues[k], callee.Parameters[ordinal]) : AsObject(inValues[k], callee.Parameters[ordinal].Type, ins[k].Parameter.Type);
             }
             if (value != null)
             {
@@ -2217,8 +2222,55 @@ namespace CsVerify.Verifier.Boogie
             {
                 return given0;
             }
+            if (IsRefParameter(Returns(callee)) && (IsException(gives) || IsDelegate(gives)))
+            {
+                return given0;
+            }
+            if (ByContents(Returns(callee), gives))
+            {
+                return FromObject(given0, gives);
+            }
             OfItsType(given0, Returns(callee), gives);
             return given0;
+        }
+
+        /// <summary>
+        /// May a method of the program's take values of this type for its T : class, which the kernel compares by their
+        /// contents? T's == is of references, so each is handed over as an object that holds it: where the method takes
+        /// and gives a T itself, not a list or a function of them.
+        /// </summary>
+        private static bool HandedAsObject(IMethodSymbol definition, ITypeParameterSymbol p, ITypeSymbol a)
+        {
+            bool Mentions(ITypeSymbol t) => SymbolEqualityComparer.Default.Equals(t, p) || t switch
+            {
+                IArrayTypeSymbol array => Mentions(array.ElementType),
+                INamedTypeSymbol n => n.TypeArguments.Any(Mentions) || n.ContainingType != null && Mentions(n.ContainingType),
+                _ => false,
+            };
+            bool Itself(ITypeSymbol t) => t == null || SymbolEqualityComparer.Default.Equals(t, p) || !Mentions(t);
+            return ByContents(p, a) && definition.DeclaringSyntaxReferences.Length > 0 && Itself(Returns(definition)) &&
+                   definition.Parameters.All(x => Itself(x.Type) && (x.RefKind == RefKind.None || !Mentions(x.Type)));
+        }
+
+        /// <summary>A string or a data value for a type parameter of references.</summary>
+        private static bool ByContents(ITypeSymbol taken, ITypeSymbol given) => IsRefParameter(taken) && (IsString(given) || IsData(given));
+
+        /// <summary>An argument as the callee takes it: boxed for a T, as an object that holds it for a T : class.</summary>
+        private KExpr AsObject(KExpr v, ITypeSymbol taken, ITypeSymbol given) =>
+            !ByContents(taken, given) ? Box(v, taken, given) : IsString(given) ? StringObject(v, taken) : DataObject(v, given, taken);
+
+        /// <summary>The value that the T : class generic code gives holds, null where it is.</summary>
+        private KExpr FromObject(KExpr o, ITypeSymbol given)
+        {
+            if (IsString(given))
+            {
+                var text = new KOp("$strOf", o);
+                Emit(KAssume.Of(Eq(IsNull(text), IsNull(o)), Why.Typed));
+                return text;
+            }
+            var (isOne, held) = Unboxed(o, given).Value;
+            Emit(KAssume.Of(Implies(NotNull(o), AndAlso(isOne, NotNull(held))), Why.Typed));
+            return Ite(IsNull(o), KLit.Null, held);
         }
 
         /// <summary>

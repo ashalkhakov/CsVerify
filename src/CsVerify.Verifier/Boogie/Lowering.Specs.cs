@@ -496,7 +496,7 @@ namespace CsVerify.Verifier.Boogie
                 case IUnaryOperation u when u.OperatorKind == UnaryOperatorKind.Not: return Not(Spec(u.Operand, result));
                 case IUnaryOperation bn when bn.OperatorKind == UnaryOperatorKind.BitwiseNegation && IsIntegral(bn.Type): return Complement(Spec(bn.Operand, result), bn.Type);
                 case IUnaryOperation u when u.OperatorKind == UnaryOperatorKind.Minus && _codeArith: return Arith("-", KLit.Zero, Spec(u.Operand, result), u.Type, u.Syntax, u.IsChecked);
-                case IUnaryOperation u when u.OperatorKind == UnaryOperatorKind.Minus: return Minus(KLit.Zero, Spec(u.Operand, result));
+                case IUnaryOperation u when u.OperatorKind == UnaryOperatorKind.Minus: return InContext(Minus(KLit.Zero, Spec(u.Operand, result)), u.Type, u.Syntax, u.IsChecked);
                 case IUnaryOperation u when u.OperatorKind == UnaryOperatorKind.Plus: return Spec(u.Operand, result);
                 default: return SpecOther(e, result);
             }
@@ -1287,9 +1287,9 @@ namespace CsVerify.Verifier.Boogie
                 BinaryOperatorKind.Multiply when _codeArith => Arith("*", l, r, b.Type, b.Syntax, b.IsChecked),
                 BinaryOperatorKind.Divide when _codeArith => Arith("/", l, r, b.Type, b.Syntax, b.IsChecked),
                 BinaryOperatorKind.Remainder when _codeArith => Arith("%", l, r, b.Type, b.Syntax, b.IsChecked),
-                BinaryOperatorKind.Add => Plus(l, r),
-                BinaryOperatorKind.Subtract => Minus(l, r),
-                BinaryOperatorKind.Multiply => Times(l, r),
+                BinaryOperatorKind.Add => InContext(Plus(l, r), b.Type, b.Syntax, b.IsChecked),
+                BinaryOperatorKind.Subtract => InContext(Minus(l, r), b.Type, b.Syntax, b.IsChecked),
+                BinaryOperatorKind.Multiply => InContext(Times(l, r), b.Type, b.Syntax, b.IsChecked),
                 BinaryOperatorKind.Divide => new KArith
                 {
                     Op = "/",
@@ -1323,12 +1323,18 @@ namespace CsVerify.Verifier.Boogie
             };
         }
 
-        private KExpr SpecUncheckedNarrowing(IConversionOperation nc, IParameterSymbol result)
+        private KExpr SpecUncheckedNarrowing(IConversionOperation nc, IParameterSymbol result) => Wrapped(Spec(nc.Operand, result), nc.Type);
+
+        /// <summary>A number as an integer type holds it: modulo its size, from its least.</summary>
+        private static KExpr Wrapped(KExpr value, ITypeSymbol type)
         {
-            var (lo, hi) = Range(nc.Type);
-            var size = Number(hi - lo + 1);
-            return Plus(new KOp("emod", Minus(Spec(nc.Operand, result), Number(lo)), size), Number(lo));
+            var (lo, hi) = Range(type);
+            return Plus(new KOp("emod", Minus(value, Number(lo)), Number(hi - lo + 1)), Number(lo));
         }
+
+        /// <summary>Integer arithmetic of a specification, or of a function's definition: mathematics, but where it says unchecked, which wraps around as code's does.</summary>
+        private static KExpr InContext(KExpr value, ITypeSymbol type, SyntaxNode at, bool isChecked) =>
+            !isChecked && IsIntegral(type) && InUnchecked(at) ? Wrapped(value, type) : value;
 
         private KExpr SpecStubParameter(IParameterReferenceOperation p)
         {

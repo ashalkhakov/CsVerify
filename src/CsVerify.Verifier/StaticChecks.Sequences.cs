@@ -58,6 +58,24 @@ namespace CsVerify.Verifier
             }
         }
 
+        /// <summary>
+        /// May this sequence write as it is enumerated: a query of a lambda or a method that writes, an iterator whose body
+        /// writes, an object of the program's whose enumerator does? Then what it writes, it writes between the elements.
+        /// </summary>
+        internal static bool WritesAsEnumerated(Engine engine, Contract contract, IOperation sequence)
+        {
+            var checks = new StaticChecks(engine, contract, new MethodResult());
+            return Own(sequence).Any(op => op switch
+            {
+                IInvocationOperation call when IsLibrary(call.TargetMethod) && IsHandedSequence(call.Type) =>
+                    call.Arguments.Any(a => a.Parameter?.Type.TypeKind == TypeKind.Delegate && checks.Writes(a.Value) != null),
+                IInvocationOperation call => checks.IteratorWrites(call.TargetMethod) != null,
+                IPropertyReferenceOperation { Property.GetMethod: { } getter } => checks.IteratorWrites(getter) != null,
+                IConversionOperation { Operand.Type: INamedTypeSymbol from } => !IsHandedSequence(from) && checks.EnumeratorWrites(from) != null,
+                _ => false,
+            });
+        }
+
         /// <summary>The operations of a body, but those of a lambda or a local function inside it (checked as its own).</summary>
         private static IEnumerable<IOperation> Own(IOperation body)
         {
