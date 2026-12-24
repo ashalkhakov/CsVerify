@@ -929,7 +929,15 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>What a method gives back: an async one's task's result (null for none); else its return type (null for void).</summary>
         public static ITypeSymbol Returns(IMethodSymbol m) =>
-            IsTaskMethod(m) || IsTaskLike(m.ReturnType) && AsyncStub?.Invoke(m.OriginalDefinition) == true ? ((INamedTypeSymbol)m.ReturnType).TypeArguments.FirstOrDefault() : m.ReturnsVoid ? null : m.ReturnType;
+            IsTaskMethod(m) || IsTaskLike(m.ReturnType) && AsyncStub?.Invoke(m.OriginalDefinition) == true ? ((INamedTypeSymbol)ReturnType(m)).TypeArguments.FirstOrDefault() : m.ReturnsVoid ? null : ReturnType(m);
+
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IMethodSymbol, ITypeSymbol> _lambdaReturns = new System.Runtime.CompilerServices.ConditionalWeakTable<IMethodSymbol, ITypeSymbol>();
+
+        /// <summary>A method's return type; a lambda's, as the delegate type it is given to has it (one inferred says nothing of null itself).</summary>
+        private static ITypeSymbol ReturnType(IMethodSymbol m) =>
+            m.MethodKind != MethodKind.AnonymousFunction ? m.ReturnType : _lambdaReturns.GetValue(m, static l =>
+                l.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is { } at && Compilation?.HoldsTree(at.SyntaxTree) == true &&
+                Compilation.ModelOf(at.SyntaxTree).GetTypeInfo(at).ConvertedType is INamedTypeSymbol { DelegateInvokeMethod.ReturnType: { } given } && SymbolEqualityComparer.Default.Equals(given, l.ReturnType) ? given : l.ReturnType);
 
         /// <summary>A lock's object (readonly, of type object): no state of the kernel's.</summary>
         /// <summary>A field of an object that only the object's own construction writes: a readonly field, or an
@@ -1068,6 +1076,10 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>The Engine's effects of a library member with a stub: the fields it writes, reads, and whether it may use arrays.</summary>
         [System.ThreadStatic] public static System.Func<IMethodSymbol, IEnumerable<ISymbol>> FieldWrites, FieldReads;
         [System.ThreadStatic] public static System.Func<IMethodSymbol, bool> MayTouchArrays;
+        /// <summary>When a type is initialized, and by what code.</summary>
+        [System.ThreadStatic] public static StaticInitialization Statics;
+        /// <summary>What code does to the program's fields.</summary>
+        [System.ThreadStatic] public static FieldEffects Fields;
         /// <summary>CsVerify's effects analysis of a method: the fields it (or what it calls) writes, and whether it may write any.</summary>
         [System.ThreadStatic] public static System.Func<IMethodSymbol, (IEnumerable<ISymbol> fields, bool all)> FieldEffectsOf;
         /// <summary>The same, less what the members the kernel has a model of (those the predicate holds of) write.</summary>
@@ -1640,6 +1652,9 @@ namespace CsVerify.Verifier.Boogie
         public static bool IsPair(ITypeSymbol t) =>
             t is INamedTypeSymbol { Arity: 2 } n && n.OriginalDefinition.ToDisplayString() == "System.Collections.Generic.KeyValuePair<TKey, TValue>" &&
             n.TypeArguments.All(a => IsAnyValue(a) || IsBoxElement(a));
+
+        /// <summary>A pair's Key (0) or Value (1), as a function of it.</summary>
+        public static string PairPart(ITypeSymbol pair, int k) => (k == 0 ? "$kvp.Key." : "$kvp.Value.") + Kind(((INamedTypeSymbol)pair).TypeArguments[k]);
 
         /// <summary>
         /// A value's kind, as Boogie keeps it: an integer type's name, Boolean, Guid (its id), Value (a DateTime's
@@ -2248,7 +2263,7 @@ namespace CsVerify.Verifier.Boogie
                     b = b.BaseType;
                 }
                 return b != null && (HasInvariantMethods(d) ||
-                    d.GetMembers().Any(m => !m.IsStatic && IsField(m) && IsNullable(FieldType(m)) && NotNullable(FieldType(m)) && !HasInitializer(m)));
+                    d.GetMembers().Any(m => !m.IsStatic && IsField(m) && MathTypes.SaysNotNull(FieldType(m)) && !HasInitializer(m)));
             }
             INamedTypeSymbol Find(INamespaceOrTypeSymbol scope)
             {
@@ -2285,10 +2300,13 @@ namespace CsVerify.Verifier.Boogie
         private static bool CsVerifyAttributes(ISymbol s) =>
             s.GetAttributes().Any(a => a.AttributeClass?.ContainingNamespace?.ToDisplayString() == SpecSymbols.Namespace);
 
+        /// <summary>A generic type, or one within one: its static fields are each instantiation's own.</summary>
+        private static bool IsGeneric(INamedTypeSymbol t) => t != null && (t.Arity > 0 || IsGeneric(t.ContainingType));
+
         /// <summary>A field the kernel has: a heap field (an instance field or auto-property, or a mutable static field) of a class in the subset, of a type in it.</summary>
         public static bool IsField(ISymbol s) =>
             s != null && FieldEffects.IsHeapField(s) && InSubset(FieldType(s)) && !IsLockObject(s) && // (a lock's object: no state of the kernel's)
-            (s.IsStatic ? s.ContainingType.Arity == 0 && s.ContainingType.ContainingType == null && (!CsVerifyAttributes(s) || OnlyGuardedBy(s)) : IsClass(s.ContainingType) || MetadataEntities.IsEntity(s.ContainingType));
+            (s.IsStatic ? !IsGeneric(s.ContainingType) && (!CsVerifyAttributes(s) || OnlyGuardedBy(s)) : IsClass(s.ContainingType) || MetadataEntities.IsEntity(s.ContainingType));
 
         /// <summary>The type of the values a field holds: its definition's, or its one instantiation's (a library's generic base), whichever of its symbols is asked of.</summary>
         public static ITypeSymbol FieldType(ISymbol s) =>
@@ -2537,6 +2555,8 @@ namespace CsVerify.Verifier.Boogie
         public static bool StaticStartsWithObject(ISymbol field) =>
             field.IsStatic && field.DeclaringSyntaxReferences.Select(r => r.GetSyntax())
                 .Select(d => d is VariableDeclaratorSyntax v ? v.Initializer?.Value : (d as PropertyDeclarationSyntax)?.Initializer?.Value).Any(value =>
+                // (a struct's: whatever it is, that it holds no null is proved where the type is initialized, StaticInitialization)
+                value != null && FieldType(field) is { IsValueType: true } held && MathTypes.SaysNotNull(held) ||
                 value is BaseObjectCreationExpressionSyntax || value is ArrayCreationExpressionSyntax ||
                 value is ImplicitArrayCreationExpressionSyntax || value is CollectionExpressionSyntax ||
                 value is LiteralExpressionSyntax l && l.IsKind(SyntaxKind.StringLiteralExpression) ||

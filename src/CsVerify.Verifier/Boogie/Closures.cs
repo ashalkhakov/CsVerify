@@ -207,6 +207,7 @@ namespace CsVerify.Verifier.Boogie
             MLambda s => new[] { s.Var },
             MInvoke s => new[] { s.Result },
             MCall s => s.RefOuts.Select(x => x.var).Append(s.Result).Append(s.ThisOut),
+            MFork { Call: { } s } => s.RefOuts.Select(x => x.var).Append(s.ThisOut),
             _ => Enumerable.Empty<string>(),
         };
     }

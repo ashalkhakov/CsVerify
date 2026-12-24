@@ -40,6 +40,77 @@ namespace CsVerify.Verifier.Boogie
                 $"cannot prove termination: measure '{string.Join(", ", theirs.Decreases.Select(d => d.Syntax))}' of '{c.Callee.Name}' might not decrease or might be negative"));
         }
 
+        /// <summary>The measure at entry, for the uses of the method's recursion group in specifications (null: not made yet).</summary>
+        private List<MExpr> _measureAtEntry;
+
+        /// <summary>
+        /// A function named in a specification says its definition and postconditions. So in the proof of a function or a
+        /// lemma of its recursion group it is one more recursive call, and its measure is smaller, as Dafny asks. (In its
+        /// own postcondition, a function at its own arguments is its result: OfItself.)
+        /// </summary>
+        private void Founded(KFnCall fn, MExpr receiver, MExpr[] args, Action<MExpr> need)
+        {
+            if (!(_p.Contract?.IsPure == true || _p.Contract?.IsLemma == true || _p.Ghost) || !_program.Recursive(_p.Method, fn.Callee) || _inPostcondition && IsItself(fn.Callee, receiver, args))
+            {
+                return;
+            }
+            var theirs = _program.Signature(fn.Callee).Decreases;
+            if (_p.Decreases == null || theirs == null || theirs.Count != _p.Decreases.Count)
+            {
+                var never = new MOp("&&", MLit.False, MLit.False);
+                _founded.Add(never);
+                need(never);
+                return;
+            }
+            // (a measure is of numbers: what it names itself is taken as it is)
+            if (_measuring)
+            {
+                return;
+            }
+            _measuring = true;
+            var saved = _facts.ToList();
+            try
+            {
+                _measureAtEntry ??= _p.Decreases.Select(d => (MExpr)Old(Spec(d, out _))).ToList();
+                var given = Given(fn.Callee, receiver, args);
+                var smaller = Lexicographic(theirs.Select(d => Spec(d, out _).Substitute(given)).ToList(), _measureAtEntry);
+                _founded.Add(smaller);
+                need(smaller);
+            }
+            finally
+            {
+                _measuring = false;
+                _facts.Clear();
+                _facts.AddRange(saved);
+            }
+        }
+
+        private bool _measuring, _inPostcondition;
+
+        /// <summary>The conditions Founded asks: of this proof alone, so not promised with a postcondition as what makes it well-defined is.</summary>
+        private readonly HashSet<MExpr> _founded = new HashSet<MExpr>(ReferenceEqualityComparer.Instance);
+
+        /// <summary>Is it this method, at its own parameters?</summary>
+        private bool IsItself(IMethodSymbol f, MExpr receiver, IReadOnlyList<MExpr> args) =>
+            SymbolEqualityComparer.Default.Equals(f.OriginalDefinition, _p.Method.OriginalDefinition) && (receiver == null || Same(receiver, new MVar("this"))) &&
+            args.Count == _p.Method.Parameters.Length && args.Select((a, k) => Same(a, new MVar(Local(_p.Method.Parameters[k])))).All(s => s);
+
+        /// <summary>
+        /// A postcondition, in the function's own proof: the function at its own arguments is its result; one over a
+        /// predicate, its value where the instance was unfolded, by the name no axiom is about.
+        /// </summary>
+        private MExpr OfItself(MExpr e) => !_program.IsFunction(_p.Method) ? e : e.Rewrite(x =>
+        {
+            if (!(x is MFnApp { MapsAt: null } f))
+            {
+                return null;
+            }
+            var receiver = _p.Method.IsStatic ? null : f.Args.FirstOrDefault();
+            return !IsItself(f.Callee, receiver, f.Args.Skip(_p.Method.IsStatic ? 0 : 1).ToList()) ? null
+                : f.Snap != null ? new MFnApp { Callee = f.Callee, Function = f.Function + BeingProved, Args = f.Args, Snap = f.Snap }
+                : (MExpr)new MVar("result");
+        });
+
         /// <summary>A recursive call without measures on both: a proof doesn't terminate (CSV1011); other code isn't checked to (a warning).</summary>
         private void WithoutMeasure(KCall c)
         {

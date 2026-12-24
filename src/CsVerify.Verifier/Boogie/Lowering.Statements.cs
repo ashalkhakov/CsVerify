@@ -105,12 +105,14 @@ namespace CsVerify.Verifier.Boogie
             } // (this(...): the constructor it calls runs them, called on this as base(...) is)
             _block = KBlock.Of("init", -1, jump: new KGoto("b0"));
             _p.AddBlock(_block);
+            NothingSet();
             int n = 0;
             foreach (var (member, init) in FieldEffects.Initializers(_m.ContainingType, _m.IsStatic))
             {
                 // (a constant's value is a term's; a lock's object: no state of the kernel's)
                 if (member is IFieldSymbol { IsConst: true } || IsLockObject(member))
                 {
+                    SetNow(member, init);
                     continue;
                 }
                 var model = _model;
@@ -124,6 +126,7 @@ namespace CsVerify.Verifier.Boogie
                         IPropertyInitializerOperation p => ControlFlowGraph.Create(p),
                         _ => throw new NotTranslated("the initializer of " + member.Name),
                     }, member, $"init{n++}$");
+                    SetNow(member, init);
                 }
                 finally
                 {
@@ -170,12 +173,18 @@ namespace CsVerify.Verifier.Boogie
                     // (a member the kernel keeps nothing of, a struct's static one: its value evaluated all the same)
                     if (!IsField(member) && op is ISimpleAssignmentOperation { Target: IMemberReferenceOperation { Member: var to } } set && SymbolEqualityComparer.Default.Equals(to, member))
                     {
-                        Evaluate(set.Value);
+                        ReadsOnlySet(op);
+                        NotNullSet(member, Once(Expr(set.Value), set.Value.Type), set.Value.Syntax);
+                        AllStarted(op);
                         continue;
                     }
+                    ReadsOnlySet(op);
                     Statement(op);
+                    AllStarted(op);
                 }
+                ReadsOnlySet(b.BranchValue);
                 Branch(b);
+                AllStarted(b.BranchValue);
             }
             foreach (var b in _p.Blocks.Skip(first))
             {
@@ -241,6 +250,7 @@ namespace CsVerify.Verifier.Boogie
                 }
             }
             LockInvariantsEstablished();
+            AllSet();
             _p.AddBlock(KBlock.Of("b0", 0, jump: KReturn.Of(_decl)));
             return _p;
         }
@@ -343,7 +353,12 @@ namespace CsVerify.Verifier.Boogie
                 case IReturnOperation { Kind: OperationKind.YieldReturn } yr:
                     if (yr.ReturnedValue != null)
                     {
-                        Emit(KAssign.Of(Declare("t$" + _temps++, yr.ReturnedValue.Type), Expr(yr.ReturnedValue)));
+                        var given = Hoisted(Expr(yr.ReturnedValue), yr.ReturnedValue.Type);
+                        // (whoever enumerates it takes each element to be what the sequence's type says)
+                        if (_m.ReturnType is INamedTypeSymbol { TypeArguments: { Length: 1 } of } && MathTypes.SaysHeld(of[0]))
+                        {
+                            Emit(KCheck.Of(Held(given, of[0]), "CSV1014", yr.Syntax, $"'{yr.ReturnedValue.Syntax}' might be null, but '{_m.Name}' gives a sequence of {of[0].ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)}, which is not nullable"));
+                        }
                     }
                     CallersRun();
                     return;
@@ -887,10 +902,11 @@ namespace CsVerify.Verifier.Boogie
                         Emit(KAssign.Of(kept, values[k]));
                         values[k] = new KVar(kept);
                     }
-                    if (IsNullable(handed[k].Parameter.Type) && NotNullable(handed[k].Parameter.Type))
+                    NotNullTypeArgument(values[k], handed[k].Parameter, handed[k].Value.Syntax);
+                    if (MathTypes.SaysNotNull(handed[k].Parameter.Type))
                     {
                         Emit(KCheck.Of(
-                            NotNull(values[k]),
+                            NoNulls(values[k], handed[k].Parameter.Type),
                             "CSV1014",
                             handed[k].Value.Syntax,
                             $"'{handed[k].Value.Syntax}' might be null, but parameter '{handed[k].Parameter.Name}' of '{ctor.ContainingType.Name}' is not nullable"));
@@ -977,7 +993,7 @@ namespace CsVerify.Verifier.Boogie
                         Store(member, none);
                     }
                 }
-                foreach (var member in t.GetMembers().Where(x => made && !x.IsStatic && IsField(x) && !initialized.Contains(x) && !IsLockObject(x) && IsNullable(FieldType(x)) && NotNullable(FieldType(x))))
+                foreach (var member in t.GetMembers().Where(x => made && !x.IsStatic && IsField(x) && !initialized.Contains(x) && !IsLockObject(x) && MathTypes.SaysNotNull(FieldType(x))))
                 {
                     Store(member, Unknown(FieldType(member)));
                 }
@@ -1178,9 +1194,9 @@ namespace CsVerify.Verifier.Boogie
                         At = dc.Syntax,
                     });
                 }
-                else if (IsRef(parts[k].Type) && NotNullable(field.Type))
+                else if (MathTypes.SaysNotNull(field.Type))
                 {
-                    Emit(KAssume.Of(NotNull(new KVar(local)), Why.Nullable));
+                    Emit(KAssume.Of(NoNulls(new KVar(local), field.Type), Why.Invariant));
                 }
                 if (HasInvariants(parts[k].Type))
                 {
@@ -1233,10 +1249,22 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>A struct's member written: the value it's in made anew, of the others and this one, and written where it is.</summary>
         private void StructWrite(IOperation whole, int k, KExpr value)
         {
+            // (in an array's cell, which a sequence made of the array may be read through: what is written holds no null)
+            var member = StructFields(whole.Type)[k].Type;
+            if (MathTypes.SaysNotNull(member) && InCell(whole))
+            {
+                value = Hoisted(value, member);
+                Emit(KCheck.Of(NoNulls(value, member), "CSV1014", whole.Syntax.Parent ?? whole.Syntax, $"'{whole.Syntax.Parent ?? whole.Syntax}' might store null, but its type is not nullable"));
+            }
             var was = Expr(whole);
             var parts = StructFields(whole.Type).Select((f, j) => j == k ? value : TupleItem(was, whole.Type, j)).ToArray();
             StructWritten(whole, MakeTuple(whole.Type, parts));
         }
+
+        private static bool InCell(IOperation place) => place is IArrayElementReferenceOperation || StructMember(place) is var (of, _) && InCell(of);
+
+        /// <summary>The struct in a cell is being written for one member of it (StructWritten).</summary>
+        private bool _member;
 
         /// <summary>A public field of a library's struct (Vector3's X), as its definition has it; null of any other field.</summary>
         private static IFieldSymbol LibraryStructField(IFieldReferenceOperation f) =>
@@ -1309,7 +1337,15 @@ namespace CsVerify.Verifier.Boogie
                     return;
                 case IParameterReferenceOperation { Parameter.RefKind: RefKind.None } p when !_assigned.ContainsKey(p.Parameter): throw new NotTranslated("a struct parameter written");
                 default:
-                    Assign(whole, now);
+                    _member = true;
+                    try
+                    {
+                        Assign(whole, now);
+                    }
+                    finally
+                    {
+                        _member = false;
+                    }
                     return;
             }
         }
@@ -1402,9 +1438,9 @@ namespace CsVerify.Verifier.Boogie
                 {
                     var made = Capture(dcr.Id, dcr.Type);
                     var prop = dfp.Property.OriginalDefinition;
-                    if (IsNullable(prop.Type) && NotNullable(prop.Type))
+                    if (MathTypes.SaysNotNull(prop.Type))
                     {
-                        Emit(KCheck.Of(NotNull(value), "CSV1014", dfp.Syntax.Parent ?? dfp.Syntax, $"'{dfp.Syntax.Parent ?? dfp.Syntax}' might be null, but property '{prop.Name}' is not nullable"));
+                        Emit(KCheck.Of(NoNulls(value, prop.Type), "CSV1014", dfp.Syntax.Parent ?? dfp.Syntax, $"'{dfp.Syntax.Parent ?? dfp.Syntax}' might be null, but property '{prop.Name}' is not nullable"));
                     }
                     // (its constructor's arguments, each read back from the field that holds it: a value of the case only
                     // where every field is such a one, else the copy is a value no construction gives)
@@ -1423,9 +1459,11 @@ namespace CsVerify.Verifier.Boogie
                     Invoke(sp.Property.SetMethod, sp.Instance, sp.Arguments, sp.Syntax, value);
                     return;
                 // (a static readonly field the kernel doesn't have, set where it's initialized: its value, not kept)
-                case IFieldReferenceOperation { Field: { IsStatic: true, IsReadOnly: true } srw } when StaticReadonly(srw) != null:
+                case IFieldReferenceOperation { Field: { IsStatic: true, IsReadOnly: true } srw } sr when StaticReadonly(srw) != null:
+                    NotNullSet(srw, value, sr.Syntax);
                     return;
-                case IPropertyReferenceOperation { Property: { IsStatic: true } spw } when StaticReadonly(spw) != null:
+                case IPropertyReferenceOperation { Property: { IsStatic: true } spw } sp1 when StaticReadonly(spw) != null:
+                    NotNullSet(spw, value, sp1.Syntax);
                     return;
                 case IFieldReferenceOperation _: case IPropertyReferenceOperation _:
                 {
@@ -1468,6 +1506,7 @@ namespace CsVerify.Verifier.Boogie
                         Array = v[0],
                         Index = CellOf(ix),
                         Value = value,
+                        Member = _member,
                         ArrayType = me.ArrayReference.Type,
                         At = me.Syntax,
                         ArrayAt = me.ArrayReference.Syntax,
@@ -1483,6 +1522,7 @@ namespace CsVerify.Verifier.Boogie
                         Array = v[0],
                         Index = v[1],
                         Value = value,
+                        Member = _member,
                         ArrayType = e.ArrayReference.Type,
                         At = e.Syntax,
                         ArrayAt = e.ArrayReference.Syntax,
@@ -1491,6 +1531,12 @@ namespace CsVerify.Verifier.Boogie
                 }
                 case IParameterReferenceOperation p when p.Parameter.RefKind is RefKind.Ref or RefKind.Out && InSubset(p.Parameter.Type) && !IsShare(p.Parameter.Type):
                 {
+                    // (it may be an array's cell: no null is written there, even for a while)
+                    if (p.Parameter.RefKind == RefKind.Ref && !_member && MathTypes.SaysNotNull(p.Parameter.Type))
+                    {
+                        value = Hoisted(value, p.Parameter.Type);
+                        Emit(KCheck.Of(NoNulls(value, p.Parameter.Type), "CSV1014", p.Syntax.Parent ?? p.Syntax, $"'{p.Syntax.Parent ?? p.Syntax}' might store null, but '{p.Parameter.Name}' is not nullable"));
+                    }
                     Emit(KAssign.Of(Local(p.Parameter), value));
                     return;
                 }
@@ -1533,10 +1579,6 @@ namespace CsVerify.Verifier.Boogie
                     thenBlock.AddStmt(KAssume.Of(cond, Why.Path));
                     elseBlock.AddStmt(KAssume.Of(Not(cond), Why.Path));
                 }
-                thenBlock.Jump = Edge(b, b.ConditionalSuccessor);
-                elseBlock.Jump = Edge(b, fall);
-                Next(b, b.ConditionalSuccessor.Destination, thenBlock);
-                Next(b, fall?.Destination, elseBlock);
                 // (the C# condition is true on the then edge when it jumps on true)
                 if (b.ConditionKind == ControlFlowConditionKind.WhenTrue)
                 {
@@ -1546,16 +1588,12 @@ namespace CsVerify.Verifier.Boogie
                 {
                     FlagTakenOn(b, elseBlock, thenBlock);
                 }
-                if (b.ConditionalSuccessor.Destination?.Kind == BasicBlockKind.Exit)
-                {
-                    TasksAwaited(thenBlock);
-                }
-                if (fall?.Destination?.Kind == BasicBlockKind.Exit)
-                {
-                    TasksAwaited(elseBlock);
-                }
                 _p.AddBlock(thenBlock);
                 _p.AddBlock(elseBlock);
+                _block = thenBlock;
+                WayOut(b, b.ConditionalSuccessor, value: null);
+                _block = elseBlock;
+                WayOut(b, fall, value: null);
                 return;
             }
             if (fall?.Semantics == ControlFlowBranchSemantics.Return && b.BranchValue != null)
@@ -1564,14 +1602,21 @@ namespace CsVerify.Verifier.Boogie
                 HelperCandidates(b.BranchValue);
                 CountCandidates(b.BranchValue);
                 KindCandidate(b.BranchValue);
+                HeldCandidate(b.BranchValue);
             }
-            else if (fall?.Semantics == ControlFlowBranchSemantics.Throw || fall?.Semantics == ControlFlowBranchSemantics.Rethrow)
+            WayOut(b, fall, b.BranchValue);
+        }
+
+        /// <summary>The way out of a block by one of its branches, from the code so far (a value: what the branch throws).</summary>
+        private void WayOut(BasicBlock b, ControlFlowBranch branch, IOperation value)
+        {
+            if (branch?.Semantics == ControlFlowBranchSemantics.Throw || branch?.Semantics == ControlFlowBranchSemantics.Rethrow)
             {
                 // (a path that throws need not meet the postcondition: it ends, or, where exceptions are seen, goes to the
                 // handlers; a rethrow, past this try's)
                 // (the throw the compiler adds to a switch expression, for a value no arm matches: the switch must cover
                 // every value it gets, a failure the program didn't write)
-                if (fall.Semantics == ControlFlowBranchSemantics.Throw && b.BranchValue?.Syntax is Microsoft.CodeAnalysis.CSharp.Syntax.SwitchExpressionSyntax missed &&
+                if (branch.Semantics == ControlFlowBranchSemantics.Throw && value?.Syntax is Microsoft.CodeAnalysis.CSharp.Syntax.SwitchExpressionSyntax missed &&
                     !InSpec(missed) && !(_p.Ghost || _contract.IsPure && !_contract.InferredPure || _contract.IsLemma))
                 {
                     Emit(KCheck.Of(
@@ -1583,6 +1628,11 @@ namespace CsVerify.Verifier.Boogie
                     return;
                 }
                 var target = ThrowTarget(b.EnclosingRegion);
+                // (throw; in a handler: what it caught, whatever was thrown and caught in it since)
+                if (branch.Semantics == ControlFlowBranchSemantics.Rethrow && target != null)
+                {
+                    Rethrown(b.EnclosingRegion);
+                }
                 // (a proof may not escape its obligations by throwing; a function may, where its body is its definition:
                 // there it isn't defined (Partial), and what it throws no try of its own catches)
                 if ((_p.Ghost || _contract.IsPure || _contract.IsLemma) && !(_p.Partial && !_p.Ghost && TryOf(b.EnclosingRegion) == null))
@@ -1590,41 +1640,42 @@ namespace CsVerify.Verifier.Boogie
                     Emit(KCheck.Of(
                         KLit.False,
                         "CSV1011",
-                        b.BranchValue?.Syntax ?? b.Operations.LastOrDefault()?.Syntax ?? _decl,
+                        value?.Syntax ?? b.Operations.LastOrDefault()?.Syntax ?? _decl,
                         "a lemma or [Pure] function must not throw"));
                 }
-                if (fall.Semantics == ControlFlowBranchSemantics.Throw && b.BranchValue != null)
+                if (branch.Semantics == ControlFlowBranchSemantics.Throw && value != null)
                 {
                     Emit(new KThrow
                     {
-                        Value = Expr(b.BranchValue),
+                        Value = Expr(value),
                         Seen = target != null,
-                        At = b.BranchValue.Syntax,
+                        At = value.Syntax,
                     });
                 }
                 _block.Jump = target == null ? new KStop() : new KGoto(target);
                 return;
             }
             // (a return: every task it started was awaited, else a failure in it would be lost; through a finally, once it's run)
-            if (fall?.Destination?.Kind == BasicBlockKind.Exit && !fall.FinallyRegions.Any(f => !_erased.Contains(f.EnclosingRegion)))
+            if (branch?.Destination?.Kind == BasicBlockKind.Exit && !branch.FinallyRegions.Any(f => !_erased.Contains(f.EnclosingRegion)))
             {
                 TasksAwaited(_block);
             }
             // (a constructor's end: the invariants of its object's locks hold, before anyone can take them)
             // (a static constructor's: its type's static locks')
             // (not an initializer's: the constructor's body is yet to run)
-            if (fall?.Destination?.Kind == BasicBlockKind.Exit && _graphName == "" && (_p.IsCtor || _m.MethodKind == MethodKind.StaticConstructor))
+            if (branch?.Destination?.Kind == BasicBlockKind.Exit && _graphName == "" && (_p.IsCtor || _m.MethodKind == MethodKind.StaticConstructor))
             {
                 LockInvariantsEstablished();
+                AllSet();
             }
             // (the end of a finally: on to where whatever ran it was going)
-            if (fall?.Semantics == ControlFlowBranchSemantics.StructuredExceptionHandling && FinallyOf(b.EnclosingRegion) is ControlFlowRegion fin)
+            if (branch?.Semantics == ControlFlowBranchSemantics.StructuredExceptionHandling && FinallyOf(b.EnclosingRegion) is ControlFlowRegion fin)
             {
                 _finEnds.Add((fin, _block));
                 return;
             }
-            _block.Jump = Edge(b, fall);
-            Next(b, fall?.Destination, _block);
+            _block.Jump = Edge(b, branch);
+            Next(b, branch?.Destination, _block);
         }
 
         /// <summary>A constructor's end: the invariants of its object's locks are proved (a static one's: its type's static locks').</summary>

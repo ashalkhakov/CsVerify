@@ -29,7 +29,7 @@ namespace CsLemon
         public bool bContent;             /* True if this symbol ever carries content */
         /* The following fields are used by MULTITERMINALs only */
         public int nsubsym;               /* Number of constituent symbols in the MULTI */
-        public Symbol[]? subsym;          /* Array of constituent symbols */
+        public Symbol?[]? subsym;         /* Array of constituent symbols */
 
         /* (checked accessors for what C takes for granted: Checks) */
 
@@ -38,7 +38,7 @@ namespace CsLemon
         {
             Spec.Ensures(0 <= k);
             Checks.That(subsym != null && 0 <= k && k < subsym.Length && subsym[k] != null);
-            return subsym![k];
+            return subsym![k]!;
         }
 
         /// <summary>The first-set, once FindFirstSets has made one for every symbol.</summary>

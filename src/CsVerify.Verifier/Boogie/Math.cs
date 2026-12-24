@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -636,12 +637,13 @@ namespace CsVerify.Verifier.Boogie
         };
 
         /// <summary>A call as an exception sees it: of this method, receiver and arguments, its ref and out arguments those.</summary>
-        public static MCall Thrown(IMethodSymbol callee, MExpr receiver, MExpr[] args, List<(int param, string var)> refOuts) => new MCall
+        public static MCall Thrown(IMethodSymbol callee, MExpr receiver, MExpr[] args, List<(int param, string var)> refOuts, string thisOut = null) => new MCall
         {
             Callee = callee,
             Receiver = receiver,
             Args = args,
             RefOuts = refOuts,
+            ThisOut = thisOut,
         };
 
         /// <summary>A new object's constructor, called on it (t, the object).</summary>
@@ -806,12 +808,16 @@ namespace CsVerify.Verifier.Boogie
 
         public Why Why;
 
-        public static MAssume Of(MExpr cond, Why why, bool always = false) => new MAssume
+        public static MAssume Of(MExpr cond, Why why, bool always = false, [CallerFilePath] string file = null, [CallerLineNumber] int line = 0)
         {
-            Cond = cond,
-            Why = why,
-            Always = always,
-        };
+            AssumedAt.Note(file, line);
+            return new MAssume
+            {
+                Cond = cond,
+                Why = why,
+                Always = always,
+            };
+        }
     }
 
     internal sealed class MHavoc : MStmt, IHeapStmt

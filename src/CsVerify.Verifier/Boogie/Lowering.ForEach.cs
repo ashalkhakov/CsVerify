@@ -318,11 +318,11 @@ namespace CsVerify.Verifier.Boogie
             // (an element of a collection (not an array's, which the heap has) of a non-nullable reference type isn't null, as
             // C#'s nullable analysis has it; the collection's element type says, as a var loop variable is nullable)
             var declared = fe.View == null && CollectionKind(fe.Type) != "Dictionary" ? ElementOf(fe.Type) : null;
-            if (current != null && !fe.String && !IsArray(fe.Type) && declared != null && IsNullable(declared) && NotNullable(declared))
+            if (current != null && !fe.String && !IsArray(fe.Type) && MathTypes.SaysHeld(declared) && !(fe.Query != null && MayHoldNull(fe.Query)))
             {
                 var e = Declare("t$" + _temps++, fe.Element);
                 Emit(KAssign.Of(e, current));
-                Emit(KAssume.Of(NotNull(new KVar(e)), Why.Nullable));
+                Emit(KAssume.Of(Held(new KVar(e), declared), Why.Stored));
                 return new KVar(e);
             }
             return current;
@@ -339,9 +339,9 @@ namespace CsVerify.Verifier.Boogie
             {
                 var e = Declare("t$" + _temps++, fe.Element);
                 Emit(KHavoc.Of(e));
-                if (IsNullable(fe.Element) && NotNullable(fe.Element))
+                if (MathTypes.SaysHeld(fe.Element))
                 {
-                    Emit(KAssume.Of(NotNull(new KVar(e)), Why.Nullable));
+                    Emit(KAssume.Of(Held(new KVar(e), fe.Element), Why.Stored));
                 }
                 return new KVar(e);
             }
@@ -379,9 +379,9 @@ namespace CsVerify.Verifier.Boogie
             // (a value it has: which isn't modeled; of a type not nullable, not null, as what the dictionary was given wasn't)
             else if (fe.View == "Values")
             {
-                if (IsNullable(fe.Element) && NotNullable(fe.Element))
+                if (MathTypes.SaysHeld(fe.Element))
                 {
-                    Emit(KAssume.Of(NotNull(new KVar(v)), Why.Nullable));
+                    Emit(KAssume.Of(Held(new KVar(v), fe.Element), Why.Stored));
                 }
             }
             else if (CollectionKind(fe.Collection) == "Dictionary")
@@ -391,6 +391,11 @@ namespace CsVerify.Verifier.Boogie
                 Emit(KAssume.Of(
                 AndAlso(Sel(ModelOf("Domain", fe.Collection).Name, new KVar(fe.Array), key),
                              Eq(FromItem(Sel(ModelOf("Entries", fe.Collection).Name, new KVar(fe.Array), key), fe.Collection.TypeArguments[1]), value)), Why.Library));
+                // (each checked where it was put there)
+                if (MathTypes.SaysHeld(fe.Element))
+                {
+                    Emit(KAssume.Of(Held(new KVar(v), fe.Element), Why.Stored));
+                }
             }
             // (a set's: one of its members, as the version at the start has them, in some order)
             else if (CollectionKind(fe.Collection) == "HashSet")

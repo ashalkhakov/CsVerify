@@ -32,7 +32,7 @@ namespace CsVerify.Tests
         [InlineData("static bool M(ConcurrentDictionary<int, Item> d, int k) { return d.TryGetValue(k, out var v); }")]
         [InlineData("static int M(ChannelReader<Order> r) { if (r.TryRead(out var v) && v != null) return v.Id; return 0; }")]
         [InlineData("static async Task<int> M(ChannelReader<Order?> r) { var v = await r.ReadAsync(); return v != null ? v.Id : 0; }")]
-        [InlineData("static string[] M(string[] ids) { using var s = new CancellationTokenSource(); return ids.Select(i => s.Token.ToString()).ToArray(); }")]
+        [InlineData("static string[] M(string[] ids) { using var s = new CancellationTokenSource(); return ids.Select(i => s.Token.ToString() ?? i).ToArray(); }")]
         public void Proved(string m) => Assert.Empty(Errors(m));
 
         [Theory]

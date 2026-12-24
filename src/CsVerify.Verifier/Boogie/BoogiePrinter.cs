@@ -513,6 +513,19 @@ namespace CsVerify.Verifier.Boogie
 
         private static string MapParams => string.Join(", ", ElementTypes.Select(t => $"h{ElementMap(t)}: [Ref][int]{ElementValue(t)}"));
 
+        /// <summary>The prelude with every section of it, whatever a program would apply: what PreludeModel.bpl is a model of.</summary>
+        internal static string WholePrelude()
+        {
+            var printer = new BoogiePrinter();
+            printer.Prelude();
+            var lines = printer._lines.ToArray();
+            foreach (var (line, _, text) in printer._optional)
+            {
+                lines[line - 1] = text;
+            }
+            return string.Join("\n", lines);
+        }
+
         private static readonly string[] FloatBoxes = { "float24e8", "float53e11" };
 
         /// <summary>What every program has: C#'s division, fuel, and the heap of arrays (Dafny's encoding).</summary>
@@ -540,6 +553,9 @@ namespace CsVerify.Verifier.Boogie
             {
                 Line($"axiom (forall x: {t} :: {{ $box.{t}(x) }} $unbox.Ref($box.{t}(x)) == null && $box.{t}(x) != $box.Ref(null));");
             }
+            // (a type parameter's value is what its type argument says of nulls: MathTypes.OfArgument)
+            Optional("$ofarg", "function $ofarg(t: int, b: Box): bool;");
+            Optional("$ofarg", "axiom (forall t: int, b: Box :: { $ofarg(t, b) } b != $box.Ref(null) ==> $ofarg(t, b));");
             // (a box read as an integer type's value: within the type's range, and the value itself of a box of one)
             foreach (var (name, lo, hi) in Widths.Keys.Select(t => (NameOf(t), Range(t).lo, Range(t).hi)).Concat(RangedUnboxes))
             {
@@ -890,15 +906,15 @@ namespace CsVerify.Verifier.Boogie
             Line("axiom (forall s: Ref, i: int :: { sat(s, i) } 0 <= sat(s, i) && sat(s, i) <= 65535);");
             Line("function sl(s: Ref): int { if s == null then 0 else slen(s) }");
             Line("function scat(a: Ref, b: Ref): Ref;");
-            Line("// (a concatenation is as long as both: one too long throws OutOfMemoryException, a path not followed)");
-            Line("axiom (forall a: Ref, b: Ref :: { scat(a, b) } scat(a, b) != null && slen(scat(a, b)) == sl(a) + sl(b));");
-            Line("axiom (forall a: Ref, b: Ref, i: int :: { sat(scat(a, b), i) } 0 <= i && i < sl(a) + sl(b) ==> sat(scat(a, b), i) == (if i < sl(a) then sat(a, i) else sat(b, i - sl(a))));");
+            Line("// (a concatenation is as long as both. There is none of two that are too long: code's throws, and a specification's is some string)");
+            Line("axiom (forall a: Ref, b: Ref :: { scat(a, b) } scat(a, b) != null && (sl(a) + sl(b) <= 2147483647 ==> slen(scat(a, b)) == sl(a) + sl(b)));");
+            Line("axiom (forall a: Ref, b: Ref, i: int :: { sat(scat(a, b), i) } 0 <= i && i < sl(a) + sl(b) && sl(a) + sl(b) <= 2147483647 ==> sat(scat(a, b), i) == (if i < sl(a) then sat(a, i) else sat(b, i - sl(a))));");
             Line("function sdiff(a: Ref, b: Ref): int;");
             Optional("$keyed", "// a collection's string key: the string itself, marked; two marked keys of one content are one key (a string is its characters)");
             Optional(new[] { "$keyed", "$eqk" }, "function $key(s: Ref): bool;");
             Optional(new[] { "$keyed", "$eqk" }, "function $keyed(s: Ref): Ref;");
             Optional("$keyed", "axiom (forall s: Ref :: { $keyed(s) } $keyed(s) == s && $key(s));");
-            Optional("$keyed", "axiom (forall a: Ref, b: Ref :: { $key(a), $key(b) } a != null && b != null && a != b && slen(a) == slen(b) ==> 0 <= sdiff(a, b) && sdiff(a, b) < slen(a) && sat(a, sdiff(a, b)) != sat(b, sdiff(a, b)));");
+            Optional("$keyed", "axiom (forall a: Ref, b: Ref :: { $key(a), $key(b) } $key(a) && $key(b) && a != null && b != null && a != b && slen(a) == slen(b) ==> 0 <= sdiff(a, b) && sdiff(a, b) < slen(a) && sat(a, sdiff(a, b)) != sat(b, sdiff(a, b)));");
             Line("// what is read from memory is in its type's range");
             Line("function $InRange(" + string.Join(", ", IntegerMaps.Select(t => $"{Param(t)}: [Ref][int]int")) + "): bool { " +
                  string.Join(" && ", IntegerMaps.Select(t =>
@@ -1602,9 +1618,9 @@ namespace CsVerify.Verifier.Boogie
                 Line(Axiom($"{pre} ==> {E(e, cx)}", ps, bound, app));
             }
             // (trusted for its annotations: a non-nullable result isn't null; an integer one is in its type's range)
-            if (IsNullable(m.ReturnType) && NotNullable(m.ReturnType))
+            if (MathTypes.SaysNotNull(m.ReturnType))
             {
-                Line(Axiom($"{app} != null", ps, bound, app));
+                Line(Axiom(E(MathTypes.NoNulls(new MLit(app), m.ReturnType), InProcedure), ps, bound, app));
             }
             if (IsIntegral(m.ReturnType))
             {
@@ -2147,18 +2163,22 @@ namespace CsVerify.Verifier.Boogie
         }
 
         /// <summary>
-        /// A callee's twin, for the way it throws: its inputs, what it modifies, an exception that isn't null, and only
-        /// what its EnsuresOnThrow clauses say of it (nothing of its postconditions).
+        /// A callee's twin, for the way it throws: its inputs, what it modifies, an exception that isn't null, what its ref
+        /// and out parameters (a struct's this) are by then, and only what its EnsuresOnThrow clauses say of it (nothing
+        /// of its postconditions).
         /// </summary>
         public void Throws(KProcedure callee, ISet<string> modifies, List<(ITypeSymbol type, MExpr cond)> clauses)
         {
             var m = callee.Method;
             var ins = m.Parameters.Where(x => x.RefKind == RefKind.Ref).Select(Local).ToHashSet();
-            var cx = new Context { Ins = ins };
-            var ps = string.Join(", ", (callee.HasThis ? new[] { "this: Ref" } : new string[0])
+            if (callee.StructRefThis)
+            {
+                ins.Add("this");
+            }
+            var ps = string.Join(", ", (callee.HasThis ? new[] { callee.StructRefThis ? "this$in: Ref" : "this: Ref" } : new string[0])
                 .Concat(m.Parameters.Where(x => x.RefKind != RefKind.Out).Select(x => $"{Local(x)}{(x.RefKind == RefKind.Ref ? "$in" : "")}: {TypeOf(x.Type)}")));
             Starts(callee.Name + "$throws");
-            Line($"procedure {callee.Name}$throws({ps}) returns (ex: Ref);");
+            Line($"procedure {callee.Name}$throws({ps}) returns ({string.Join(", ", new[] { "ex: Ref" }.Concat(callee.StructRefThis ? new[] { "this: Ref" } : new string[0]).Concat(m.Parameters.Where(x => x.RefKind is RefKind.Ref or RefKind.Out).Select(x => $"{Local(x)}: {TypeOf(x.Type)}")))});");
             if (modifies.Count > 0)
             {
                 Line($"  modifies {string.Join(", ", Heap.Globals.Where(modifies.Contains).Concat(Variables(modifies.Where(IsObjectMap).OrderBy(x => x, System.StringComparer.Ordinal))))};");
@@ -2173,6 +2193,11 @@ namespace CsVerify.Verifier.Boogie
                 }
             }
             Line("  free ensures ex != null;");
+            // (each write of a ref parameter is checked, as it may be an array's cell)
+            foreach (var x in m.Parameters.Where(x => x.RefKind == RefKind.Ref && MathTypes.SaysNotNull(x.Type)))
+            {
+                Line($"  free ensures {E(MathTypes.NoNulls(new MVar(Local(x)), x.Type), new Context { Ins = ins })};");
+            }
             foreach (var (type, cond) in clauses)
             {
                 Line($"  free ensures {E(Implies(Checks.Is(new MVar("ex"), type), cond), new Context
@@ -2196,6 +2221,7 @@ namespace CsVerify.Verifier.Boogie
             Line("const i#none: Inst;");
             Line("function i#kind(q: Inst): int;");
             Line("axiom i#kind(i#none) == 0;");
+            Line($"function {Checks.SnapshotOf}(s: int, q: Inst): bool;");
             int kind = 0;
             foreach (var p in preds.OrderBy(x => Checks.InstanceName(x), System.StringComparer.Ordinal))
             {
@@ -2548,41 +2574,50 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>
         /// A function over a predicate: of the instance's snapshot and its arguments, its value what folding and unfolding
-        /// the instance say (no axioms but its range).
+        /// the instance say. Its axioms are of the snapshots of an instance, where its precondition holds in the
+        /// snapshot's state.
         /// </summary>
-        public void FunctionOverPredicate(HProcedure p)
+        public void FunctionOverPredicate(HProcedure p, IMethodSymbol pred, int[] map)
         {
             var m = p.Source.Method;
             var name = FunctionName(m);
             var ps = string.Join("", m.Parameters.Select(x => $", {Local(x)}: {TypeOf(x.Type)}"));
             Line($"function {name}(s: int{ps}): {TypeOf(m.ReturnType)};");
+            Line($"function {name}{Checks.BeingProved}(s: int{ps}): {TypeOf(m.ReturnType)};");
             var app = $"{name}(s{string.Join("", m.Parameters.Select(x => ", " + Local(x)))})";
             if (!p.Source.Ghost && IsIntegral(m.ReturnType))
             {
                 Line($"axiom (forall s: int{ps} :: {{ {app} }} {E(MathTypes.InRange(new MLit(app), m.ReturnType), InProcedure)});");
             }
-            // its postconditions, of every snapshot, where its precondition's facts hold (those that read no memory: an
-            // axiom is about every state)
-            var cx = new Context { Result = app };
-            // (one that may throw: within its domain; where that reads memory, no state's fact, and none is stated)
-            var domain = p.Ensures.Where(e => e.Domain).Select(e => e.Expr).ToList();
-            var pre = p.Domain.Concat(p.Requires.Select(r => r.Expr)).Where(r => !ReadsMemory(r)).Concat(domain).Select(r => E(r, cx)).DefaultIfEmpty("true");
-            // (conjunct by conjunct: those of them that read no memory)
-            foreach (var e in p.Ensures.Where(e => !e.Domain && !domain.Any(ReadsMemory)).SelectMany(e => e.Expr.Conjuncts()).Where(e => !ReadsMemory(e)))
+            // where it is defined: its arguments of its parameters' types, s a snapshot of the instance, its precondition
+            // and (one that may throw) its domain, all read in the snapshot's state
+            var vars = m.Parameters.Select(Local).ToHashSet();
+            var instance = Checks.InstanceOver(pred, map, m.Parameters.Select(x => (MExpr)new MVar(Local(x))).ToArray());
+            var own = E(instance, InProcedure);
+            MExpr OfItsOwn(MExpr e) => e.Rewrite(x => x is MOp { Op: "sel" } sel && sel.Args[0] is MVar { Name: "psnap" } && E(sel.Args[1], InProcedure) == own ? new MLit("s") : null);
+            var guard = p.Domain.Concat(p.Requires.Select(r => r.Expr)).Concat(p.Ensures.Where(e => e.Domain).Select(e => e.Expr)).Select(OfItsOwn).ToList();
+            // (one that the snapshot's state doesn't say, of another snapshot: no axioms, then)
+            if (!guard.All(g => Closed(g, vars)))
             {
-                Line($"axiom (forall s: int{ps} :: {{ {app} }} {string.Join(" && ", pre)} ==> {E(e, cx)});");
+                return;
+            }
+            UsesState = true;
+            var cx = new Context
+            {
+                Result = app,
+                MapAt = x => $"$st.{x}($sst(s))",
+            };
+            var within = string.Join(" && ", new[] { $"{Checks.SnapshotOf}(s, {own})" }.Concat(guard.Where(g => !g.IsTrue).Select(g => E(g, cx))));
+            // its postconditions (conjunct by conjunct: those of them that read no memory)
+            foreach (var e in p.Ensures.Where(e => !e.Domain).SelectMany(e => e.Expr.Conjuncts()).Where(e => !e.IsTrue && !ReadsMemory(e)))
+            {
+                Line($"axiom (forall s: int{ps} :: {{ {app} }} {within} ==> {E(e, cx)});");
             }
             // (its value is its body, read in the snapshot's state: so the functions over one snapshot agree with each
             // other; where its body reads no snapshot of its own)
-            if (p.FunctionBody != null && Closed(p.FunctionBody, m.Parameters.Select(Local).ToHashSet()))
+            if (p.FunctionBody != null && Closed(p.FunctionBody, vars))
             {
-                UsesState = true;
-                var bx = new Context
-                {
-                    Result = app,
-                    MapAt = map => $"$st.{map}($sst(s))",
-                };
-                Line($"axiom (forall s: int{ps} :: {{ {app} }} {p.Domain.Select(d => E(d, bx)).DefaultIfEmpty("true").Aggregate((a, b) => a + " && " + b)} ==> {app} == {E(p.FunctionBody, bx)});");
+                Line($"axiom (forall s: int{ps} :: {{ {app} }} {within} ==> {app} == {E(p.FunctionBody, cx)});");
             }
         }
 
@@ -2595,7 +2630,7 @@ namespace CsVerify.Verifier.Boogie
             MOp op => op.Args.All(a => Closed(a, vars)),
             MQuant q => Closed(q.Range ?? MLit.True, vars) && Closed(q.Body, vars),
             MMapLambda l => Closed(l.Body, vars),
-            MFnApp f => f.Snap == null && f.MapsAt == null && f.Args.All(a => Closed(a, vars)),
+            MFnApp f => (f.Snap == null || f.Snap is MLit) && f.MapsAt == null && f.Args.All(a => Closed(a, vars)),
             _ => false,
         };
 
@@ -3107,8 +3142,14 @@ namespace CsVerify.Verifier.Boogie
                 // (and the views in the packages it gets)
                 .Concat(m.Parameters.Where(x => IsPackage(x.Type) && x.RefKind is RefKind.None or RefKind.Ref)
                     .SelectMany(x => PackageViews(x.Type).Select(f => $"{FieldFunction(f)}({Local(x)}{(x.RefKind == RefKind.Ref ? "$in" : "")})"))).ToList();
-            Kept(modifies.Where(OwnedMaps.Contains), $"old($Alloc[o]){OutsideViews("o", views, p)}");
-            if (KernelTypes.Trees && modifies.Contains("$root"))
+            // (and those its precondition gives it permission to. Through a predicate, any: its callers know what they kept)
+            var given = p.Source.Requires.SelectMany(r => r.Expr.Atoms()).ToList();
+            views.AddRange(given.Select(x => x is KAcc a ? a.Obj : x is KFieldAcc f ? f.Obj : null).Where(x => x != null).Select(x => E(Old(MathTerms.Math(x)), cx)).Distinct());
+            if (!given.OfType<KInst>().Any())
+            {
+                Kept(modifies.Where(OwnedMaps.Contains), $"old($Alloc[o]){OutsideViews("o", views, p)}");
+            }
+            if (KernelTypes.Trees && modifies.Contains("$root") && !given.OfType<KInst>().Any())
             {
                 Line($"  free ensures (forall o: Ref :: {{ $root[o] }} old($Alloc[o]){OutsideViews("o", views, p)} ==> $root[o] == old($root[o]));");
             }
@@ -3213,7 +3254,17 @@ namespace CsVerify.Verifier.Boogie
                     Line($"  free ensures {DataFacts(Local(x), x.Type, cx)};");
                 }
                 // (a library member's, as its nullability says: [MaybeNullWhen(b)] not null where it returns !b)
-                if (m.DeclaringSyntaxReferences.Length == 0 && IsNullable(x.Type))
+                if (m.DeclaringSyntaxReferences.Length == 0 && !IsNullable(x.Type))
+                {
+                    // (a struct's fields: where the type parameter it is for is said not to be null)
+                    if (MathTypes.SaysNotNull(x.Type) && !x.OriginalDefinition.GetAttributes().Any(a => a.AttributeClass?.Name is "MaybeNullAttribute"))
+                    {
+                        var held = E(MathTypes.NoNulls(new MVar(Local(x)), x.Type), cx);
+                        var when = x.OriginalDefinition.GetAttributes().FirstOrDefault(a => a.AttributeClass?.Name == "MaybeNullWhenAttribute")?.ConstructorArguments.FirstOrDefault().Value as bool?;
+                        Line($"  free ensures {(when == null ? "" : when == true ? "!result ==> " : "result ==> ")}{held};");
+                    }
+                }
+                else if (m.DeclaringSyntaxReferences.Length == 0)
                 {
                     if (StaticChecks.IsNonNullable(x))
                     {
@@ -3224,9 +3275,9 @@ namespace CsVerify.Verifier.Boogie
                         Line($"  free ensures {(when ? "result" : "!result")} ==> {Local(x)} != null;");
                     }
                 }
-                else if (IsNullable(x.Type) && NotNullable(x.Type))
+                else if (MathTypes.SaysNotNull(x.Type))
                 {
-                    Line($"  free ensures {Local(x)} != null;");
+                    Line($"  free ensures {E(MathTypes.NoNulls(new MVar(Local(x)), x.Type), cx)};");
                 }
             }
             // (one that speaks of snapshots of predicate instances, the procedure's own state, is checked and assumed in its body)
@@ -3291,9 +3342,13 @@ namespace CsVerify.Verifier.Boogie
                     Line($"  free ensures {Apply(built, "result")};");
                 }
             }
-            if (Returns(m) != null && IsNullable(Returns(m)) && NotNullable(Returns(m)))
+            if (MathTypes.SaysNotNull(Returns(m)))
             {
-                Line("  free ensures result != null;");
+                Line($"  free ensures {E(MathTypes.NoNulls(new MVar("result"), Returns(m)), cx)};");
+            }
+            if (Checks.StructBuilt(p.Source))
+            {
+                Line($"  free ensures {E(MathTypes.NoNulls(new MVar("this"), m.ContainingType), cx)};");
             }
             if (Returns(m) != null && IsData(Returns(m)))
             {
@@ -3302,11 +3357,11 @@ namespace CsVerify.Verifier.Boogie
             // (a constructor has set the fields that may not be null: it asserts so at each return)
             if (p.Source.IsCtor)
             {
-                foreach (var f in InstanceFields(m.ContainingType).Where(f => IsNullable(FieldType(f)) && NotNullable(FieldType(f)) &&
+                foreach (var f in InstanceFields(m.ContainingType).Where(f => MathTypes.SaysNotNull(FieldType(f)) &&
                                                                          (!Checks.IsRequired(f) || m.GetAttributes().Any(a => a.AttributeClass?.Name == "SetsRequiredMembersAttribute"))))
                 {
                     Names(FieldMap(f));
-                    Line($"  free ensures {RowAt(FieldMap(f), "this")} != null;");
+                    Line($"  free ensures {E(MathTypes.NoNulls(Sel(FieldMap(f), new MVar("this")), FieldType(f)), cx)};");
                 }
             }
             if (header || p.Source.Abstract)
@@ -3654,6 +3709,15 @@ namespace CsVerify.Verifier.Boogie
                     Line($"  free requires {fact};");
                 }
             }
+            // (what a call gives a params array holds no null where its type says so: Lowering.Filled)
+            foreach (var x in m.Parameters.Where(x => Lowering.FilledParameter(x) != null))
+            {
+                var row = KernelTypes.Elements(x.Type);
+                Names(row);
+                var (array, held) = (new MVar(Local(x)), ((IArrayTypeSymbol)x.Type).ElementType);
+                var cell = Sel(row, array, new MVar("i$p"));
+                Line($"  free requires (forall i$p: int :: {{ {E(cell, cx)} }} {Local(x)} != null && 0 <= i$p && i$p < len({Local(x)}) ==> {E(MathTypes.Held(MathTypes.FromItem(cell, held), held), cx)});");
+            }
             // (a primary constructor's parameter its members read: a value of its type, not null if it's non-nullable)
             foreach (var x in p.Source.IsCtor ? Enumerable.Empty<IParameterSymbol>() : p.Source.PrimaryParameters.OrderBy(x => x.Name, System.StringComparer.Ordinal))
             {
@@ -3758,10 +3822,15 @@ namespace CsVerify.Verifier.Boogie
             {
                 yield return $"{name} != null";
             }
-            // (a tuple's or an anonymous object's non-nullable members: as their types say, checked where a call is given one)
-            foreach (var part in MathTypes.NotNullParts(new MVar(local), type))
+            // (a type parameter's: as its type argument says, checked at each call)
+            if (x != null && x.RefKind is RefKind.None or RefKind.In && !mathematical && !MathTypes.SaysNotNull(type) && MathTypes.SaysHeld(type))
             {
-                yield return E(NotNull(part), cx);
+                yield return E(MathTypes.Held(new MVar(local), type), cx);
+            }
+            // (a struct's or a tuple's non-nullable parts: as their types say, checked where a call is given one)
+            foreach (var part in MathTypes.NotNullParts(new MVar(local), type.WithNullableAnnotation(NullableAnnotation.None)))
+            {
+                yield return E(part, cx);
             }
             // (a view's object is its tree's root)
             if (KernelTypes.Trees && x != null && HoldsView(x))
@@ -4016,7 +4085,7 @@ namespace CsVerify.Verifier.Boogie
                         _calls?.Add(Name(fork.Call.Callee));
                         Calls(Name(fork.Call.Callee) + "$throws");
                         StateThereNow(fork.Call.Callee);
-                        Line($"    call ex$ := {Name(fork.Call.Callee)}$throws({string.Join(", ", (fork.Call.Receiver == null ? given : new[] { fork.Call.Receiver }.Concat(given)).Select(a => E(a, cx)))});");
+                        Line($"    call {string.Join(", ", fork.Call.RefOuts.OrderBy(x => x.param).Select(x => x.var).Prepend(fork.Call.ThisOut).Prepend("ex$").Where(x => x != null))} := {Name(fork.Call.Callee)}$throws({string.Join(", ", (fork.Call.Receiver == null ? given : new[] { fork.Call.Receiver }.Concat(given)).Select(a => E(a, cx)))});");
                         Throwing.Add(fork.Call.Callee);
                     }
                     else

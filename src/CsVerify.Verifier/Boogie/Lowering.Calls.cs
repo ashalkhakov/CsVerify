@@ -523,6 +523,7 @@ namespace CsVerify.Verifier.Boogie
         {
             var m = call.TargetMethod;
             var ordered = call.Arguments.OrderBy(a => a.Parameter.Ordinal).ToList();
+            WrittenAsAny(call);
             // (Sort(a): a written, its order the comparer's, as its stub has it)
             if (m.Name == "Sort" && ordered.Count == 1 && IsArray(Unconverted(ordered[0].Value).Type))
             {
@@ -1133,14 +1134,24 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>An argument of a type parameter's that this call's type argument says is never null (a Box&lt;string&gt;'s T): checked.</summary>
         private void NotNullTypeArgument(KExpr value, IParameterSymbol x, SyntaxNode at)
         {
-            if (x.OriginalDefinition.Type is ITypeParameterSymbol && x.OriginalDefinition.Type.NullableAnnotation != NullableAnnotation.Annotated && IsNullable(x.Type) && NotNullable(x.Type))
+            FilledArgument(value, x, at);
+            if (x.OriginalDefinition.Type is ITypeParameterSymbol && x.OriginalDefinition.Type.NullableAnnotation != NullableAnnotation.Annotated && MathTypes.SaysHeld(x.Type))
             {
-                Emit(KCheck.Of(NotNull(value), "CSV1014", at, $"'{at}' might be null, but parameter '{x.Name}' of '{x.ContainingSymbol.Name}' is not nullable: its type is {x.Type.ToDisplayString()}"));
+                Emit(KCheck.Of(Held(value, x.Type), "CSV1014", at, $"'{at}' might be null, but parameter '{x.Name}' of '{x.ContainingSymbol.Name}' is not nullable: its type is {x.Type.ToDisplayString()}"));
             }
         }
 
         private KExpr Call(IInvocationOperation call)
         {
+            if (!ReferenceEquals(_lastStarted, call))
+            {
+                Starts(call);
+            }
+            _lastStarted = null;
+            if (call.TargetMethod.MethodKind == MethodKind.LocalFunction)
+            {
+                HandsOverThis(call.TargetMethod.DeclaringSyntaxReferences.Select(r => OperationAt(r.GetSyntax())).FirstOrDefault());
+            }
             if (SpanExpr(call, LowerMode.Code) is KExpr span)
             {
                 return span;
@@ -1236,6 +1247,7 @@ namespace CsVerify.Verifier.Boogie
             // handed over writes the boxes' map, a part of it. That is no change of the program's: each collection's
             // count and items are what they were. Not that the two states are one: a state gives its maps back, so that
             // would say the map wasn't written)
+            _p.UsesState = true;
             var was = new KVar(LinqMap("St"));
             Emit(KAssume.Of(Eq(was, new KOp("$state")), Why.Unchanged));
             ItemsViewed(list, known, generic, boxes, at, returned);
@@ -1698,6 +1710,10 @@ namespace CsVerify.Verifier.Boogie
                 }
                 var map = Elements(fa.Type);
                 var elem = ((IArrayTypeSymbol)fa.Type).ElementType;
+                if (MathTypes.SaysHeld(elem))
+                {
+                    Emit(KCheck.Of(Held(v[1], elem), "CSV1014", call.Syntax, $"'{call.Syntax}' might store null in an array of {elem.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)}, which is not nullable"));
+                }
                 var row = LinqMap("[int]" + ElementValue(map));
                 Emit(KRow.Of(map, v[0], new KVar(row), at: call.Syntax));
                 Emit(KSpecStmt.AssumedFree(KQuant.ForAll("i$f", Eq(Sel(row, new KVar("i$f")), ToItem(v[1], elem))), call.Syntax, argumentAt: call.Syntax));
@@ -1921,9 +1937,11 @@ namespace CsVerify.Verifier.Boogie
             var receiver = localThis ? new KVar("this") : call.Instance == null ? null : onThis ? Expr(call.Instance) : values[0];
             var inValues = call.Instance == null || onThis ? values : values.Skip(1).ToArray();
             var args = new KExpr[ordered.Count + (value == null ? 0 : 1)];
+            var raw = new Dictionary<int, KExpr>();
             for (int k = 0; k < ins.Count; k++)
             {
                 var ordinal = ins[k].Parameter.Ordinal;
+                raw[ordinal] = inValues[k];
                 // (a dictionary has no null key, whatever its key's type says: its members throw)
                 if (list && CollectionKind(callee.ContainingType) == "Dictionary" && callee.OriginalDefinition.Parameters[ordinal].Type is ITypeParameterSymbol { Ordinal: 0 } &&
                     !IsBoxElement(callee.Parameters[ordinal].Type) && IsNullable(callee.Parameters[ordinal].Type) && !NotNullParameter(callee.Parameters[ordinal]))
@@ -1931,6 +1949,15 @@ namespace CsVerify.Verifier.Boogie
                     Emit(KCheck.Of(NotNull(inValues[k]), "CSV1014", ins[k].Syntax, $"'{ins[k].Syntax}' might be null, which is no key of a dictionary"));
                 }
                 // (a collection's key, of a dictionary or a set: as it compares them; a list's elements are what they are)
+                if (list && MathTypes.SaysNotNull(callee.Parameters[ordinal].Type) && callee.Parameters[ordinal].Type.IsValueType && Compared(inValues[k], callee.Parameters[ordinal]) is KOp key)
+                {
+                    // (as it is compared it holds null where it does: checked of the value itself)
+                    var kt = callee.Parameters[ordinal].Type;
+                    Emit(KCheck.Of(NoNulls(inValues[k], kt), "CSV1014", ins[k].Syntax, $"'{ins[k].Syntax}' might hold null, but its members of parameter '{callee.Parameters[ordinal].Name}' of '{callee.Name}' are not nullable"));
+                    args[ordinal] = Hoisted(key, kt);
+                    Emit(KAssume.Of(NoNulls(args[ordinal], kt), Why.Library));
+                    continue;
+                }
                 args[ordinal] = list ? Compared(inValues[k], callee.Parameters[ordinal]) : Box(inValues[k], callee.Parameters[ordinal].Type, ins[k].Parameter.Type);
             }
             if (value != null)
@@ -1983,14 +2010,12 @@ namespace CsVerify.Verifier.Boogie
                 argsAt = argsAt.Concat(localCaptures.Select(_ => at)).ToArray();
             }
             // (a T that the call's type arguments say is never null: its argument isn't, as what the member gives of T isn't)
-            if (IsGenericLibraryMember(constructed))
+            // (the callee's own types say the rest: Checks.Arguments)
+            for (int k = 0; k < args.Length && k < callee.Parameters.Length && !_p.Ghost; k++)
             {
-                for (int k = 0; k < args.Length && k < callee.Parameters.Length; k++)
+                if (callee.Parameters[k].RefKind != RefKind.Out && k < constructed.Parameters.Length && (callee.Parameters[k].Type is ITypeParameterSymbol || callee.Parameters[k].IsParams))
                 {
-                    if (callee.Parameters[k].RefKind != RefKind.Out)
-                    {
-                        NotNullTypeArgument(Unbox(args[k], callee.Parameters[k].Type, constructed.Parameters[k].Type), constructed.Parameters[k], argsAt[k]);
-                    }
+                    NotNullTypeArgument(raw.TryGetValue(k, out var given) ? given : Unbox(args[k], callee.Parameters[k].Type, constructed.Parameters[k].Type), constructed.Parameters[k], argsAt[k]);
                 }
             }
             var gives = Returns(constructed);
@@ -2038,12 +2063,27 @@ namespace CsVerify.Verifier.Boogie
             {
                 OnlyLent(l, callee);
             }
-            // (where the call throws, a copy isn't written back: what it had written by then of a shared variable isn't known)
-            if (throwsTo != null)
+            // (where it throws, what it has written by then of what it was given by reference is written all the same)
+            void Back()
             {
-                foreach (var l in lent.Where(l => l.Written && l.Copied && l.Variable != null && _p.Cells.ContainsKey(l.Variable)))
+                foreach (var (variable, box, taken, given) in boxed)
                 {
-                    Emit(KHavoc.Of(l.Variable));
+                    Emit(KAssign.Of(variable, Unbox(new KVar(box), taken, given)));
+                }
+            }
+            if (throwsTo != null && _phase != 1 && (boxed.Count > 0 || lent.Any(l => l.Written && l.Copied)))
+            {
+                var normal = _block;
+                _block = new KBlock { Label = $"e${_edges++}", Ordinal = normal.Ordinal, Jump = new KGoto(throwsTo) };
+                _p.AddBlock(_block);
+                throwsTo = _block.Label;
+                var places = _operandOf.ToList();
+                Back();
+                CopyBack(lent);
+                _block = normal;
+                foreach (var place in places)
+                {
+                    _operandOf[place.Key] = place.Value;
                 }
             }
             Emit(new KCall
@@ -2063,10 +2103,7 @@ namespace CsVerify.Verifier.Boogie
                 At = call.Syntax,
                 RefOuts = refOuts,
             });
-            foreach (var (variable, box, taken, given) in boxed)
-            {
-                Emit(KAssign.Of(variable, Unbox(new KVar(box), taken, given)));
-            }
+            Back();
             // (and back: the items of each list it was handed are here what that code left of them)
             foreach (var (given, known, generic) in handed)
             {
@@ -2102,6 +2139,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 CountFacts(callee, receiver, onThis, args, result, call.Syntax);
                 KindFact(callee, result, call.Syntax);
+                HeldFact(callee, constructed, result, call.Syntax);
             }
             // (a [Pure] member an override may answer, called through its object: its value is the function's, as a call
             // of Dafny's function is, each override's function being that of its own objects. Not base.M(), which is
@@ -2167,11 +2205,18 @@ namespace CsVerify.Verifier.Boogie
             {
                 Emit(KAssume.Of(Eq(new KVar(result), Box(Unbox(new KVar(result), Returns(callee), gives), Returns(callee), gives)), Why.Typed));
             }
+            var given0 = list || gives == null ? new KVar(result) : Unbox(new KVar(result), Returns(callee), gives);
+            // (what a library's member gives of a type parameter's is what it was given, each checked where it was)
+            if ((list || IsGenericLibraryMember(constructed)) && constructed.OriginalDefinition.ReturnType is ITypeParameterSymbol { NullableAnnotation: not NullableAnnotation.Annotated } &&
+                MathTypes.SaysHeld(gives) && !constructed.OriginalDefinition.GetReturnTypeAttributes().Any(a => a.AttributeClass?.Name == "MaybeNullAttribute"))
+            {
+                given0 = Hoisted(given0, gives);
+                Emit(KAssume.Of(Held(given0, gives), Why.Library));
+            }
             if (list || gives == null)
             {
-                return new KVar(result);
+                return given0;
             }
-            var given0 = Unbox(new KVar(result), Returns(callee), gives);
             OfItsType(given0, Returns(callee), gives);
             return given0;
         }

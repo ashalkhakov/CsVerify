@@ -194,13 +194,13 @@ namespace Samples.Good
                 if (next > phase)
                 {
                     Longer(phase + 1, next, w);
-                    Spec.Assert((phase + 1) * w == phase * w + w);
+                    Arith.MulDistributes(w, phase, 1); // (phase + 1) * w == phase * w + w
                     since = n + 1;
                     phase = next;
                 }
             }
             Longer(phase + 1, 3 * s.Serving + 3, w);
-            Spec.Assert((phase + 1) * w == phase * w + w);
+            Arith.MulDistributes(w, phase, 1);
             return s;
         }
     }

@@ -41,9 +41,9 @@ namespace CsVerify.Verifier.Boogie
                 {
                     Assume(AtReturn(f), Why.Stored);
                 }
-                WellDefined(e.Wf.Select(AtReturn).ToList(), e.Source.At, before);
-                Assert(AtReturn(e.Math), At("CSV1002", ret.At, $"postcondition '{e.Source.At}' might not hold on this return path"));
-                before.Add(AtReturn(e.Math));
+                WellDefined(e.Wf.Select(AtReturn).Select(OfItself).ToList(), e.Source.At, before);
+                Assert(OfItself(AtReturn(e.Math)), At("CSV1002", ret.At, $"postcondition '{e.Source.At}' might not hold on this return path"));
+                before.Add(OfItself(AtReturn(e.Math)));
             }
         }
 
@@ -74,9 +74,9 @@ namespace CsVerify.Verifier.Boogie
         private void NotNullAtReturn(KReturn ret)
         {
             var m = _p.Method;
-            foreach (var param in m.Parameters.Where(x => x.RefKind is RefKind.Ref or RefKind.Out && IsNullable(x.Type) && NotNullable(x.Type)))
+            foreach (var param in m.Parameters.Where(x => x.RefKind is RefKind.Ref or RefKind.Out && MathTypes.SaysNotNull(x.Type)))
             {
-                Assert(NotNull(new MVar(Local(param))), At("CSV1014", ret.At, $"'{param.Name}' might be null on return, but its type '{param.Type}' is not nullable"));
+                Assert(MathTypes.NoNulls(new MVar(Local(param)), param.Type), At("CSV1014", ret.At, $"'{param.Name}' might be null on return, but its type '{param.Type}' is not nullable"));
             }
             // (of a constructor with no body, StaticChecks.ImplicitConstructorNulls says it, of the declarations)
             if (_p.IsCtor && !(ret.At is Microsoft.CodeAnalysis.CSharp.Syntax.TypeDeclarationSyntax))
@@ -86,17 +86,36 @@ namespace CsVerify.Verifier.Boogie
                     if (!IsRequired(field) || m.GetAttributes().Any(a => a.AttributeClass?.Name == "SetsRequiredMembersAttribute"))
                     {
                         AssumeBuilt(field);
-                        Assert(NotNull(Sel(FieldMap(field), new MVar("this"))),
-                            At("CSV1014", ret.At, $"field '{field.Name}' is not nullable, but might be null when the constructor of {m.ContainingType.Name} returns"));
+                        Assert(MathTypes.NoNulls(Sel(FieldMap(field), new MVar("this")), FieldType(field)),
+                            At("CSV1014", ret.At, FieldType(field).IsValueType
+                                ? $"field '{field.Name}' might still be its default when the constructor of {m.ContainingType.Name} returns, which holds null where '{FieldType(field).Name}' says there is none"
+                                : $"field '{field.Name}' is not nullable, but might be null when the constructor of {m.ContainingType.Name} returns"));
                     }
                 }
             }
-            if (Returns(m) != null && IsNullable(Returns(m)) && NotNullable(Returns(m)))
+            // (a struct's constructor, or a method that writes this: the struct it leaves)
+            if (StructBuilt(_p))
             {
-                Assert(NotNull(new MVar("result")), At("CSV1014", ret.At, $"'{(m.MethodKind == MethodKind.AnonymousFunction ? "the lambda" : m.Name)}' might return null, but its return type '{m.ReturnType}' is not nullable" +
+                Assert(MathTypes.NoNulls(new MVar("this"), m.ContainingType), At("CSV1014", ret.At, $"a field of {m.ContainingType.Name} that is not nullable might be null when '{(_p.IsCtor ? "the constructor" : m.Name)}' returns"));
+            }
+            if (m.MethodKind == MethodKind.AnonymousFunction && !MathTypes.SaysNotNull(Returns(m)) && MathTypes.SaysHeld(Returns(m)))
+            {
+                Assert(MathTypes.Held(new MVar("result"), Returns(m)), At("CSV1014", ret.At, $"'the lambda' might return null, where its type argument may say it doesn't: its return type is {Returns(m)}"));
+            }
+            if (MathTypes.SaysNotNull(Returns(m)))
+            {
+                Assert(MathTypes.NoNulls(new MVar("result"), Returns(m)), At("CSV1014", ret.At, $"'{(m.MethodKind == MethodKind.AnonymousFunction ? "the lambda" : m.Name)}' might return null, but its return type '{(m.MethodKind == MethodKind.AnonymousFunction ? Returns(m) : m.ReturnType)}' is not nullable" +
                     NullReasons(ret.At is Microsoft.CodeAnalysis.CSharp.Syntax.ReturnStatementSyntax rs ? rs.Expression : ret.At is Microsoft.CodeAnalysis.CSharp.Syntax.ArrowExpressionClauseSyntax ar ? ar.Expression : ret.At)));
             }
         }
+
+        /// <summary>
+        /// Does a procedure leave a struct in this, with every field that isn't nullable set? A constructor does (but of a
+        /// struct with required members, which its caller sets), and a method that writes this.
+        /// </summary>
+        internal static bool StructBuilt(KProcedure p) =>
+            p.StructThis && MathTypes.SaysNotNull(p.Method.ContainingType) &&
+            (p.StructRefThis || !p.Method.ContainingType.GetMembers().Any(IsRequired) || p.Method.GetAttributes().Any(a => a.AttributeClass?.Name == "SetsRequiredMembersAttribute"));
 
         // ------------------------------------------------------------------ statements
 
@@ -466,7 +485,7 @@ namespace CsVerify.Verifier.Boogie
             }
             if (NonNullField(fs.Field))
             {
-                Assert(NotNull(value), At("CSV1014", fs.At, $"'{fs.At}' might store null, but field '{fs.Field.Name}' is not nullable"));
+                Assert(MathTypes.NoNulls(value, FieldType(fs.Field)), At("CSV1014", fs.At, $"'{fs.At}' might store null, but field '{fs.Field.Name}' is not nullable"));
             }
             // (an immutable object's invariant is relied on once it is handed over: its fields are as they were then)
             if (_p.ThisEscapes && fs.OnThis && HasObjectInvariant(_p.Method.ContainingType))
@@ -495,7 +514,7 @@ namespace CsVerify.Verifier.Boogie
         {
             if (_p.ThisEscapes)
             {
-                Emit(MAssume.Of(Implies(new MVar(BuiltFlag), NotNull(Sel(FieldMap(field), new MVar("this")))), Why.Proved));
+                Emit(MAssume.Of(Implies(new MVar(BuiltFlag), MathTypes.NoNulls(Sel(FieldMap(field), new MVar("this")), FieldType(field))), Why.Proved));
             }
         }
 
@@ -508,7 +527,7 @@ namespace CsVerify.Verifier.Boogie
             foreach (var field in InstanceFields(b.Type).Where(ReadNonNull))
             {
                 AssumeBuilt(field);
-                Assert(NotNull(Sel(FieldMap(field), new MVar("this"))),
+                Assert(MathTypes.NoNulls(Sel(FieldMap(field), new MVar("this")), FieldType(field)),
                     At("CSV1015", b.At, $"'this' escapes the constructor of {b.Type.Name} before its field '{field.Name}', which is not nullable, is set"));
             }
             ProveObjectInvariant(b.Type, new MVar("this"), b.At, $"when 'this' escapes the constructor of {b.Type.Name}");
@@ -733,6 +752,11 @@ namespace CsVerify.Verifier.Boogie
             if (_p.UsesCells)
             {
                 Assert(Ge(Cell(a, i), MLit.FullPermission), At("CSV1016", st.At, $"'{st.At}' writes a cell this method has no Spec.Acc for"));
+            }
+            // (a sequence made of the array once none of its elements was null has none still: Lowering.Filled)
+            if (!st.Member && st.ArrayType is IArrayTypeSymbol { ElementType: var held } && MathTypes.SaysHeld(held))
+            {
+                Assert(MathTypes.Held(value, held), At("CSV1014", st.At, $"'{st.At}' might store null in an array of {held.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)}, which is not nullable"));
             }
             Emit(MStore.Of(st, a, i, value));
             return;

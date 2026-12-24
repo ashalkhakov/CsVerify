@@ -320,8 +320,9 @@ public static class F
             var r = Harness.Verify(Usings + @"public static class G
 {
     public static T HeadA<T>(T[] xs) { Spec.Requires(xs.Length > 0); return xs[0]; }
-    public static R[] MapA<T, R>(T[] xs, Func<T, R> f)
+    public static R[] MapA<T, R>(T[] xs, Func<T, R> f) where T : notnull
     {
+        Spec.Requires(Spec.Forall(0, xs.Length, i => xs[i] != null));
         Spec.Requires(Spec.ChangesNothing(f));
         Spec.Requires(Spec.Forall(0, xs.Length, i => Spec.Pre(f, xs[i])));
         Spec.Ensures<R[]>(r => r.Length == xs.Length);

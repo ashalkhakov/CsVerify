@@ -87,12 +87,15 @@ namespace CsVerify.Verifier.Boogie
 
         public static KProcedure Lower(IMethodSymbol m, Contract contract, SyntaxNode decl, SemanticModel model, MethodResult result,
                                        Func<IMethodSymbol, bool> isProcedure, Func<IMethodSymbol, bool> isFunction, Func<string, string> literal = null, Func<IMethodSymbol, Contract> contractOf = null,
-                                       bool contractOnly = false, ControlFlowGraph graph = null) =>
-            new Lowering(m, contract, decl, model, result, isProcedure, isFunction, literal, contractOf)
+                                       bool contractOnly = false, ControlFlowGraph graph = null)
+        {
+            AssumedAt.Of = result;
+            return new Lowering(m, contract, decl, model, result, isProcedure, isFunction, literal, contractOf)
             {
                 _contractOnly = contractOnly,
                 _graph = graph,
             }.Run();
+        }
 
         /// <summary>A lambda's or a local function's flow graph (its enclosing method's gives it).</summary>
         private ControlFlowGraph _graph;
@@ -234,22 +237,12 @@ namespace CsVerify.Verifier.Boogie
                 _p.AddBlock(KBlock.Of("b0", 0, jump: KReturn.Of(_decl)));
                 return _p;
             }
-            // (Dafny's dynamic frames: what it may write. An [Owned] class's objects are framed by their views instead)
-            if (_contract.Modifies != null)
+            // (an [Owned] class's objects change through their views, not by Spec.Modifies: CSV1017)
+            if (_contract.Modifies != null && SpecSymbols.IsOwned(_m.ContainingType))
             {
-                // (an [Owned] class's objects change through their views, not by Spec.Modifies: CSV1017)
-                if (SpecSymbols.IsOwned(_m.ContainingType))
-                {
-                    _ownedModifies = true;
-                }
-                _p.Frame = Spec(_contract.Modifies, null);
-                LentRoots(_contract.Modifies);
+                _ownedModifies = true;
             }
-            else
-            {
-                _p.Frame = FrameOf(_contract, _contract.Default, _m);
-                _p.FrameIsDefault = _p.Frame != null;
-            }
+            Framed(_contract);
             ContractOf(this, _contract);
             LibraryCalls();
             if (KernelTypes.Trees && !_m.IsStatic && SpecSymbols.IsOwned(_m.ContainingType) && _contract.Reads == null && (_contract.IsPure || _isFunction(_m)))
@@ -575,14 +568,19 @@ namespace CsVerify.Verifier.Boogie
                 {
                     // (a tracked database query's facts, guarded where it is read: Lowering.Ef's _known, for its statement)
                     _known = null;
+                    ReadsOnlySet(op);
                     Statement(op);
+                    AllStarted(op);
+                    SetBy(op);
                     // (while a task it started runs alongside, what the method doesn't hold is forgotten from each statement to the next)
                     if (AllTasks().Any() && !InSpec(op.Syntax))
                     {
                         Alongside();
                     }
                 }
+                ReadsOnlySet(b.BranchValue);
                 Branch(b);
+                AllStarted(b.BranchValue);
             }
             // (the confined locals, for the loops' frames: none once code of its own was started, which may reach anything)
             if (!_opaque)
@@ -591,6 +589,7 @@ namespace CsVerify.Verifier.Boogie
             }
             NewCellsOnEntry();
             SharedAtHeads();
+            StructsAtHeads();
             // (a loop fact's value on the loop's entry, taken on each way in)
             foreach (var (h, var, value) in _entryValues)
             {
@@ -625,6 +624,7 @@ namespace CsVerify.Verifier.Boogie
                     Jump = new KStop(),
                 });
             }
+            FilterEnds();
             FinallyEnds();
             ValidAtReturn();
             NoRecordUnread();
@@ -836,6 +836,26 @@ namespace CsVerify.Verifier.Boogie
 
         private static KExpr Still(string variable, KExpr was, bool same) =>
             same ? Eq(new KVar(variable), was) : OrElse(NotNull(new KVar(variable)), Eq(new KVar(variable), was));
+
+        /// <summary>
+        /// At each loop's head, of each struct or tuple the loop writes: that it holds no null where its type says so
+        /// (MathTypes.NotNullParts), as Houdini's candidate. (A reference's writes are each checked; a struct may be its default.)
+        /// </summary>
+        private void StructsAtHeads()
+        {
+            foreach (var (h, last) in _p.LoopBodies)
+            {
+                var written = _p.Blocks.Where(b => b.Ordinal >= h && b.Ordinal <= last).SelectMany(b => b.Stmts).OfType<KAssign>().Select(a => a.Var).ToHashSet();
+                foreach (var l in _p.Locals.Where(l => l.Symbol != null && l.Type is { IsValueType: true } or ITypeParameterSymbol && written.Contains(l.Name) && MathTypes.SaysHeld(l.Type)).ToList())
+                {
+                    if (!_p.Candidates.TryGetValue(h, out var facts))
+                    {
+                        _p.Candidates[h] = facts = new List<KSpec>();
+                    }
+                    facts.Add(KSpec.Of(Held(new KVar(l.Name), l.Type), _p.LoopSyntax.TryGetValue(h, out var loop) ? loop : _decl));
+                }
+            }
+        }
 
         /// <summary>The same at each loop's head, given what each was where the loop was entered: of one the loop doesn't write, for the first.</summary>
         private void SharedAtHeads()

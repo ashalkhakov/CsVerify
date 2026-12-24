@@ -14,7 +14,10 @@ namespace CsVerify.Verifier.Boogie
         private static readonly HashSet<string> Snaps = new HashSet<string> { "psnap" };
 
         /// <summary>The snapshot of the instance a function over a predicate is applied to, at these arguments.</summary>
-        private static MExpr Snap(IMethodSymbol pred, int[] map, MExpr[] args)
+        private static MExpr Snap(IMethodSymbol pred, int[] map, MExpr[] args) => Sel("psnap", InstanceOver(pred, map, args));
+
+        /// <summary>The instance a function over a predicate is applied to, at these arguments.</summary>
+        internal static MExpr InstanceOver(IMethodSymbol pred, int[] map, MExpr[] args)
         {
             var instArgs = new MExpr[pred.Parameters.Length];
             for (int k = 0; k < map.Length; k++)
@@ -24,8 +27,14 @@ namespace CsVerify.Verifier.Boogie
                     instArgs[map[k]] = args[k];
                 }
             }
-            return Sel("psnap", Instance(pred, instArgs));
+            return Instance(pred, instArgs);
         }
+
+        /// <summary>
+        /// This is a snapshot of this instance: of a state its body holds in. What the axioms of the functions over the
+        /// predicate are guarded by, and said only where a snapshot is made or received (SnapFacts).
+        /// </summary>
+        internal const string SnapshotOf = "$snapOf";
 
         /// <summary>
         /// A new snapshot of an instance (received, or folded): nothing is known of the functions over it yet. Unless a
@@ -38,6 +47,7 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         private void SnapFacts(IMethodSymbol pred, MExpr[] args, MExpr g)
         {
+            IsSnapshot(pred, args, g);
             var sig = _program.Signature(pred);
             if (sig.FunctionBody == null)
             {
@@ -49,8 +59,22 @@ namespace CsVerify.Verifier.Boogie
             Walk(sig.FunctionBody, given, g, body);
             foreach (var (gg, f) in body.Facts.Where(x => IsPlain(x.f) && IsPlain(x.g)))
             {
-                _p.UsesState = true;
                 Assume(Implication(InSnapshot(gg, snap), InSnapshot(f, snap)), Why.Proved);
+            }
+        }
+
+        private void IsSnapshot(IMethodSymbol pred, MExpr[] args, MExpr g)
+        {
+            _p.UsesState = true;
+            Assume(Implication(g, new MOp(SnapshotOf, Sel("psnap", Instance(pred, args)), Instance(pred, args))), Why.Proved);
+        }
+
+        /// <summary>The instances a precondition gives, where it is checked to be well-defined: nothing is received there, but its snapshots are of them.</summary>
+        private void SnapshotsGiven(KExpr requires)
+        {
+            foreach (var inst in requires.Atoms().OfType<KInst>())
+            {
+                IsSnapshot(inst.Pred, inst.Args.Select(a => SpecGiven(a, new Dictionary<string, MExpr>())).ToArray(), MLit.True);
             }
         }
 
@@ -74,6 +98,13 @@ namespace CsVerify.Verifier.Boogie
                 {
                     continue;
                 }
+                // (in a function's own proof, its value here by another name, which no axiom is about: they say its
+                // postconditions, which are what is being proved; and not what uses it, whose axioms are proved by its)
+                var itself = SymbolEqualityComparer.Default.Equals(f.OriginalDefinition, _p.Method.OriginalDefinition);
+                if (!itself && _program.IsFunction(_p.Method) && _program.Uses(f, _p.Method))
+                {
+                    continue;
+                }
                 var sig = _program.Signature(f);
                 if (sig.FunctionBody == null)
                 {
@@ -86,7 +117,7 @@ namespace CsVerify.Verifier.Boogie
                 var app = new MFnApp
                 {
                     Callee = f,
-                    Function = FunctionName(f),
+                    Function = FunctionName(f) + (itself ? BeingProved : ""),
                     Args = args,
                     Snap = Sel("psnap", p),
                 };
@@ -101,6 +132,9 @@ namespace CsVerify.Verifier.Boogie
                 Assume(fact, Why.Contract);
             }
         }
+
+        /// <summary>A function's value in its own proof: a name of its own, defined where its instance is unfolded and by nothing else.</summary>
+        internal const string BeingProved = "#own";
 
         private MExpr SpecGiven(KExpr x, Dictionary<string, MExpr> given)
         {

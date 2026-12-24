@@ -55,11 +55,11 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         public static IEnumerable<MExpr> OfParameter(MExpr v, IParameterSymbol x)
         {
-            if (IsNullable(x.Type) && (NotNullable(x.Type) || NotNullParameter(x)))
+            if (IsNullable(x.Type) && !NotNullable(x.Type) && NotNullParameter(x))
             {
                 yield return NotNull(v);
             }
-            foreach (var part in (x.ContainingSymbol is IMethodSymbol m && Mathematical(m) ? Enumerable.Empty<MExpr>() : InTypesRange(v, x.Type)).Concat(NotNullParts(v, x.Type).Select(NotNull)))
+            foreach (var part in (x.ContainingSymbol is IMethodSymbol m && Mathematical(m) ? Enumerable.Empty<MExpr>() : InTypesRange(v, x.Type)).Concat(NotNullParts(v, x.Type)))
             {
                 yield return part;
             }
@@ -68,22 +68,70 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>v, and each of its parts, within its type's range.</summary>
         public static IEnumerable<MExpr> InTypesRange(MExpr v, ITypeSymbol t) => PartsWithin(v, t).Prepend(Within(v, t)).Where(x => x != null);
 
-        /// <summary>A tuple's or an anonymous object's members of a non-nullable reference type.</summary>
-        public static IEnumerable<MExpr> NotNullParts(MExpr v, ITypeSymbol t)
+        /// <summary>
+        /// What a type says of its values' nulls: v isn't null, where t is a reference type not nullable, nor is any part
+        /// of it of such a type, at any depth: a struct's field, a tuple's or an anonymous object's item, a pair's key and
+        /// value, those of a nullable struct's value where it has one. The runtime keeps to none of it (default(S)), so
+        /// it is proved wherever a value is handed over (CSV1014), and assumed only of one that was.
+        /// </summary>
+        /// <param name="held">Of a value put in a collection, a sequence or a delegate's hands: a type parameter's is what its argument says too (OfArgument).</param>
+        public static IEnumerable<MExpr> NotNullParts(MExpr v, ITypeSymbol t, int depth = 0, bool held = false)
         {
-            if (!IsTuple(t))
+            if (t == null || depth > 8)
             {
                 yield break;
             }
-            var parts = PartsOf(t);
-            for (int k = 0; k < parts.Count; k++)
+            if (held && t is ITypeParameterSymbol { IsValueType: false, NullableAnnotation: NullableAnnotation.NotAnnotated } tp)
             {
-                if (IsNullable(parts[k]) && NotNullable(parts[k]))
+                yield return OfArgument(v, tp);
+                yield break;
+            }
+            if (IsNullable(t) && NotNullable(t))
+            {
+                yield return NotNull(v);
+            }
+            if (IsNullableValue(t))
+            {
+                var inner = NotNullParts(new MOp(NullableValueFunction(t), v), Underlying(t), depth + 1, held).ToList();
+                if (inner.Count > 0)
                 {
-                    yield return TupleItem(v, t, k);
+                    yield return Implies(NotNull(v), AndAll(inner));
+                }
+                yield break;
+            }
+            var parts = IsPair(t) ? ((INamedTypeSymbol)t).TypeArguments.Select((a, k) => ((MExpr)new MOp(PairPart(t, k), v), a))
+                : IsTuple(t) || IsStruct(t) ? PartsOf(t).Select((p, k) => (TupleItem(v, t, k), p)) : Enumerable.Empty<(MExpr, ITypeSymbol)>();
+            foreach (var (part, type) in parts)
+            {
+                foreach (var inner in NotNullParts(part, type, depth + 1, held))
+                {
+                    yield return inner;
                 }
             }
         }
+
+        /// <summary>All of them (NotNullParts); true of a type that says nothing.</summary>
+        public static MExpr NoNulls(MExpr v, ITypeSymbol t) => NotNullParts(v, t).ToList() is { Count: > 0 } all ? AndAll(all) : MLit.True;
+
+        /// <summary>
+        /// A type parameter's value is what its type argument says of nulls: not null for string, anything for string?.
+        /// Generic code doesn't know which, so it is a predicate nothing is known of but that a value not null has it
+        /// (Fähndrich and Leino's annotation on a type parameter); a default(T) can't be shown to.
+        /// </summary>
+        private static MExpr OfArgument(MExpr v, ITypeParameterSymbol t)
+        {
+            var box = TypeOf(t) == "Ref" ? new MOp("$box.Ref", v) : v;
+            return t.HasNotNullConstraint ? Ne(box, new MOp("$box.Ref", MLit.Null))
+                : new MOp("$ofarg", MLit.Of(t.DeclaringMethod != null ? 100 + t.Ordinal : t.Ordinal), box);
+        }
+
+        /// <summary>What a type says of the nulls of a value held in a collection, a sequence or a delegate's hands; true of one that says nothing.</summary>
+        public static MExpr Held(MExpr v, ITypeSymbol t) => NotNullParts(v, t, held: true).ToList() is { Count: > 0 } all ? AndAll(all) : MLit.True;
+
+        public static bool SaysHeld(ITypeSymbol t) => NotNullParts(MLit.Null, t, held: true).Any();
+
+        /// <summary>Does a type say anything of its values' nulls?</summary>
+        public static bool SaysNotNull(ITypeSymbol t) => NotNullParts(MLit.Null, t).Any();
 
         public static MExpr StructDefault(ITypeSymbol t) =>
             new MOp(TupleMaker(t), StructFields(t).Select((f, k) => Box(Default(f.Type), LayoutOf(t)[k], f.Type)).ToArray());

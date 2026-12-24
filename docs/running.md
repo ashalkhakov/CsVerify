@@ -210,7 +210,7 @@ an option in `CsVerifyArgs` is unknown. After a failure the next build verifies 
 
 An IDE lists these in its error list or build window once it has built with `CsVerifyEnabled=true` (a property of the
 project, or of its `Directory.Build.props`), and opens the code from there. They are a build's errors: they don't change
-as you type, unlike the analyzers' (CSV0001 to CSV0032), and whether they are also underlined in the editor is up to
+as you type, unlike the analyzers' (CSV0001 to CSV0040), and whether they are also underlined in the editor is up to
 the IDE. The CsVerify extensions for [VS Code](vscode.md) and [Visual Studio](visual-studio.md) verify a project as you
 save, and underline them.
 
@@ -239,6 +239,7 @@ environment it prints the end too, as in a build.
 | CSV0030 | analyzer | a `[Sensitive]` value, or an object whose text shows one, reaches a log, or an exception's message ([Secrets and logs](taint.md)) |
 | CSV0031 | analyzer | `Sealed.Unseal` outside the body of an `[Unseals]` method |
 | CSV0032 | analyzer | an `[Unseals]` method without a precondition (its access check) |
+| CSV0040 | analyzer | an array used as one of another element type (a `string[]` as an `object[]`) where it might be written, or where only its type would be known: storing in it could throw `ArrayTypeMismatchException` |
 | CSV1000 | build | the project isn't verified (or its proofs aren't erased): the other errors say where, or it says why the verifier didn't run |
 | CSV1001 | verifier | callee precondition might not hold |
 | CSV1002 | verifier | postcondition might not hold on a return path |
@@ -278,6 +279,9 @@ environment it prints the end too, as in a build.
 | CSV1036 | verifier | two operations at once on a `DbContext`: an asynchronous one not awaited where it starts, or a context used by code that runs alongside (`Task.Run`, threads, `Parallel`) |
 | CSV1037 | verifier | a sequence that writes as it is enumerated, handed on instead of enumerated where it is made: a query of a lambda or a method that writes, an iterator that writes, an object of the program's whose enumerator writes (reported in every check profile: a method reads a sequence it is handed as a value) |
 | CSV1038 | `csverify spec` | a warning: a contract, or a part of one, left out of the library's [spec assembly](library-contracts.md#a-librarys-own-contracts-spec-assemblies), and why |
+| CSV1039 | verifier | a static member that might be read before its type's initialization has set it, or set again after it was read |
+| CSV1040 | verifier | static initializers change more than their own type's static members, and the type has no static constructor: .NET may run them at any time before those are used |
+| CSV1041 | verifier | an exception filter that relies on state, or changes state, that the call which threw may still be cleaning up: filters run before `finally` blocks |
 | CSV1030 | verifier | an `[Atomic]` field's write that might not be a step from what it replaces, a step that might not be transitive, a plain use of one that isn't `volatile`, or one that can't be atomic (its type, `readonly`, `[GuardedBy]`, a struct, an `[Owned]` class, an ill-formed step, a function or invariant reading it) |
 | CSV1900 | verifier | warning: a value the verifier treats as unknown (sound), or a misplaced spec |
 | CSV1998 | verifier | Z3 stopped answering, past its own timeout, and was stopped: the rest of the method is not verified |

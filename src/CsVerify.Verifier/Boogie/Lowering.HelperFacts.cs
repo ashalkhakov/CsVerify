@@ -263,6 +263,44 @@ namespace CsVerify.Verifier.Boogie
             });
         }
 
+        // ------------------------------------------------------------------ a generic method's result
+
+        /// <summary>
+        /// A method that gives a type parameter's value may give a default(T), which its caller's type argument may say
+        /// it isn't: so nothing is known of it by its type. That each return gives what the type argument says (one of
+        /// its arguments, a collection's element) is a candidate postcondition.
+        /// </summary>
+        private static bool GivesOfParameter(IMethodSymbol m) =>
+            m.OriginalDefinition is { MethodKind: MethodKind.Ordinary or MethodKind.PropertyGet, IsAbstract: false, IsVirtual: false, IsOverride: false, IsExtern: false, IsAsync: false, ReturnType: ITypeParameterSymbol } def &&
+            (def.AssociatedSymbol ?? def).DeclaringSyntaxReferences.Length == 1 && MathTypes.SaysHeld(def.ReturnType);
+
+        private static Fact HeldKey(IMethodSymbol m) => new Fact(m, "held");
+
+        private void HeldCandidate(IOperation returned)
+        {
+            if (_m == null || !GivesOfParameter(_m) || _p.Ghost || _contract.IsPure)
+            {
+                return;
+            }
+            var check = KCheck.Of(Held(new KVar("result"), _m.OriginalDefinition.ReturnType), Checks.Candidate, returned.Syntax, "a generic method's result");
+            check.Key = HeldKey(_m);
+            Emit(check);
+        }
+
+        private void HeldFact(IMethodSymbol callee, IMethodSymbol constructed, string result, SyntaxNode at)
+        {
+            if (result == null || _awaiting || !GivesOfParameter(callee) || _contractOf?.Invoke(callee) is not Contract { IsPure: false } || !MathTypes.SaysHeld(Returns(constructed)))
+            {
+                return;
+            }
+            Emit(new KFactUse
+            {
+                Cond = Held(Unbox(new KVar(result), Returns(callee), Returns(constructed)), Returns(constructed)),
+                Key = HeldKey(callee),
+                At = at,
+            });
+        }
+
         /// <summary>The query parameter of this method a query reads, through operators that keep, drop or map its rows one to one; else null.</summary>
         private IParameterSymbol GivenRows(IOperation op)
         {

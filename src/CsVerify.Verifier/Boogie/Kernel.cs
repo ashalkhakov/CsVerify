@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -678,6 +679,8 @@ namespace CsVerify.Verifier.Boogie
         public SyntaxNode At, ArrayAt;
         /// <summary>A rectangular array's cell: each index checked against its dimension already, not against the length.</summary>
         public bool Unchecked;
+        /// <summary>A member of the struct in a cell is written: that member's value is checked not to hold null, not the whole struct's.</summary>
+        public bool Member;
         /// <summary>A span's cell: of its base, which a span within bounds has (no null check).</summary>
         public bool NoNull;
         /// <summary>After Checks: checked.</summary>
@@ -980,12 +983,16 @@ namespace CsVerify.Verifier.Boogie
 
         public Why Why;
 
-        public static KAssume Of(KExpr cond, Why why, bool always = false) => new KAssume
+        public static KAssume Of(KExpr cond, Why why, bool always = false, [CallerFilePath] string file = null, [CallerLineNumber] int line = 0)
         {
-            Cond = cond,
-            Why = why,
-            Always = always,
-        };
+            AssumedAt.Note(file, line);
+            return new KAssume
+            {
+                Cond = cond,
+                Why = why,
+                Always = always,
+            };
+        }
     }
 
     /// <summary>An expression evaluated though nothing uses its value: what its evaluation may throw is still checked.</summary>
@@ -1032,14 +1039,18 @@ namespace CsVerify.Verifier.Boogie
             Assume = true,
         };
 
-        public static KSpecStmt AssumedFree(KExpr spec, SyntaxNode at, SyntaxNode argumentAt = null) => new KSpecStmt
+        public static KSpecStmt AssumedFree(KExpr spec, SyntaxNode at, SyntaxNode argumentAt = null, [CallerFilePath] string file = null, [CallerLineNumber] int line = 0)
         {
-            Spec = spec,
-            At = at,
-            ArgumentAt = argumentAt,
-            Assume = true,
-            Free = true,
-        };
+            AssumedAt.Note(file, line);
+            return new KSpecStmt
+            {
+                Spec = spec,
+                At = at,
+                ArgumentAt = argumentAt,
+                Assume = true,
+                Free = true,
+            };
+        }
     }
 
     /// <summary>After Heap: map[Ref] := Value, or map[Ref][Index] := Value.</summary>

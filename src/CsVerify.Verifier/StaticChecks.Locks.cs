@@ -10,7 +10,7 @@ namespace CsVerify.Verifier
     /// <summary>
     /// Locks (see LockGuards). What a lock guards is reachable only under it, which is checked from the syntax, as in
     /// Clang's thread safety analysis (CSV1023). So no other thread writes it while this one holds the lock, and the
-    /// assumption that nothing else writes the state a method uses (A4) is proved for it. Entering a lock forgets what it
+    /// assumption that nothing else writes the state a method uses (A7) is proved for it. Entering a lock forgets what it
     /// guards, since others have had it, and gives its invariants; leaving it, or a call that might enter it again,
     /// must restore them (CSV1024).
     /// </summary>

@@ -113,10 +113,10 @@ namespace CsVerify.Verifier.Boogie
                         Assert(within,
                             le.Domain != null ? At("CSV1001", le.At, $"'{le.At}' might throw: its key might not be in '{le.ArrayAt}'") : At("CSV1003", le.At, $"index in '{le.At}' might be out of range"));
                         var item = Sel(model, a, i);
-                        if (le.ItemType != null && KernelTypes.IsNullable(le.ItemType) && KernelTypes.NotNullable(le.ItemType))
+                        if (MathTypes.SaysHeld(le.ItemType))
                         {
                             // (of the element itself, whatever the conditions it is read under: a fact of each index)
-                            Emit(MAssume.Of(Implies(AndAlso(NotNull(a), within), NotNull(item)), Why.Nullable, always: true));
+                            Emit(MAssume.Of(Implies(AndAlso(NotNull(a), within), MathTypes.Held(item, le.ItemType)), Why.Stored, always: true));
                         }
                         return item;
                     });

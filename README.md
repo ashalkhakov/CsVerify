@@ -183,6 +183,7 @@ Examples:
 How it works:
 
 - [How it works](https://github.com/ashalkhakov/CsVerify/blob/master/docs/how-it-works.md) and [the Boogie translation](https://github.com/ashalkhakov/CsVerify/blob/master/docs/boogie.md)
+- [Testing the verifier](https://github.com/ashalkhakov/CsVerify/blob/master/docs/testing.md): what looks for false proofs, and what isn't looked at
 - [CsVerify and Coyote](https://github.com/ashalkhakov/CsVerify/blob/master/docs/coyote.md): the concurrent samples run under a systematic scheduler
 - [Building from source](https://github.com/ashalkhakov/CsVerify/blob/master/docs/building.md)
 

@@ -128,6 +128,22 @@ public static bool Seg(SNode? from, SNode? to, int n) =>
 
 The styles mix: a method can have a `Spec.Modifies` frame and hold views, and an `[Owned]` class's methods can call framed methods.
 
+## Arrays of another element type
+
+C# lets a `string[]` be used as an `object[]`, and throws `ArrayTypeMismatchException` when something else is stored in it.
+CsVerify takes an array of type `T[]` for one made as a `T[]`. A converted one may be read, kept in a local, and passed to a
+method that only reads it. Anything else is reported (CSV0040): storing in it, taking a reference to an element, making a
+`Span<T>`, `Memory<T>` or `ArraySegment<T>` of it, returning it, keeping it in a field or a collection. Make a `T[]` and copy the elements, or take an
+`IReadOnlyList<T>` or `ReadOnlySpan<T>` where you only read. Arrays of values, and of sealed classes such as `string`, have
+no such problem.
+
+## What a static constructor does
+
+A type's static constructor runs at the first use of a static member or a constructor of it. What it changes outside its
+own static members is therefore part of what each such use may change, and of the frame of the method that uses it. If it
+may throw, so may the use (`TypeInitializationException`). Static initializers of a type with no static constructor may run at
+any earlier time, so such ones may change only their own type's static members and the objects they make (CSV1040).
+
 ## Object-oriented code
 
 Verification is modular, with behavioural subtyping (Liskov), as in Dafny, Spec# and JML. A call through a base type is checked against the base's contract, and every override is checked against that contract too.
@@ -185,7 +201,7 @@ Verification is modular, with behavioural subtyping (Liskov), as in Dafny, Spec#
   - **Tests and casts.** `is`, `as`, patterns and casts use this. A downcast is assumed in ordinary code (a failed cast throws) and must be proved in proofs (CSV1011).
   - **Generics.** Generic types are not modelled.
 - **Constructors.** `base(...)` and `this(...)` are checked calls on the object being built: preconditions checked, postconditions assumed. Field initializers run before `base(...)`, and not with `this(...)`.
-- **Tuples and anonymous objects.** Their members of a non-nullable reference type aren't null where one is a parameter (a lambda's over a `List<(long Row, MemberId Id)>` too); a call given a tuple that might hold null there is CSV1014.
+- **Tuples and anonymous objects.** Their members of a non-nullable reference type aren't null where one is a parameter (a lambda's over a `List<(long Row, MemberId Id)>` too); a call given a tuple that might hold null there is CSV1014. The same goes for a struct's fields: one nothing has set yet (`default`, `new S()`, a new array's element, an object's field) holds nulls, and can't be handed over as if it didn't.
 - **Readonly arrays.** A `readonly` instance field of a class that only its initializer sets, to an array whose length it says (`new T[n]`, an array initializer, a collection expression of elements, a string literal's `ToCharArray()`), is that long in every built object: `digits.Length == 10` after `readonly char[] digits = "0123456789".ToCharArray()`.
 - **Properties with code** are methods. A getter or setter with a body is verified and called with its contract, and so is an abstract, virtual or interface accessor. A `[Pure]` property is a function usable in specifications.
 - **Invariants of immutable classes.** In a class whose instance fields, its own and its bases', are all `readonly` or auto-properties without a setter (a sealed record that is no data type too), an `[Invariant]`:

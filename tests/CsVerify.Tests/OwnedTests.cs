@@ -32,6 +32,22 @@ public interface IAudit { void Record(int amount); }
             Assert.Equal(new[] { "CSV1016" }, Errors("M", "static void M(Account a, in Own<Account> v) { Spec.Requires(v.Obj.Value == a); a.Deposit(1); }"));
         }
 
+        /// <summary>A callee may change what its precondition gives it permission to, however it says so; the rest is as it was.</summary>
+        [Theory]
+        [InlineData("One", "Spec.Acc(p, nameof(Q.Pos)) && p.Pos < 5", "")]
+        [InlineData("Whole", "Spec.Acc(p) && p.Pos < 5", "")]
+        [InlineData("Folded", "Small(p)", "Spec.Fold(Small(p)); ")]
+        public void WhatACallMayChange_IsWhatItHasPermissionTo(string callee, string requires, string before)
+        {
+            var source = "[Owned] public sealed class Q { public int Pos; } public static class C { [Predicate] public static bool Small(Q p) => Spec.Acc(p) && p.Pos < 5; " +
+                         $"static void {callee}(Q p) {{ Spec.Requires({requires}); Spec.Ensures(Spec.Acc(p, nameof(Q.Pos))); {(before == "" ? "" : "Spec.Unfold(Small(p)); ")}p.Pos = p.Pos + 1; }} " +
+                         $"static void M(Q p, Q q) {{ Spec.Requires(Spec.Acc(p) && Spec.Acc(q) && p.Pos == 0 && q.Pos == 7); {before}{callee}(p); Spec.Assert(q.Pos == 7); Spec.Assert(p.Pos == 0); }} }}";
+            var result = Harness.Verify(source);
+            Assert.Empty(result.Errors(callee));
+            Assert.Equal(new[] { "CSV1004" }, result.Errors("M"));
+            Assert.Contains("p.Pos == 0", result.Explain("M"));
+        }
+
         [Fact]
         public void Views_AreMadeOnlyForNewObjects()
         {

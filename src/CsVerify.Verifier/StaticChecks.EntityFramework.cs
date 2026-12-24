@@ -12,7 +12,7 @@ namespace CsVerify.Verifier
     {
         private EfModel Ef => _engine.Ef;
 
-        private static bool IsEfMethod(IMethodSymbol m) =>
+        internal static bool IsEfMethod(IMethodSymbol m) =>
             m.ContainingNamespace?.ToDisplayString() is string ns && (ns == "Microsoft.EntityFrameworkCore" || ns.StartsWith("Microsoft.EntityFrameworkCore."));
 
         private static bool IsTransactionType(ITypeSymbol t) =>

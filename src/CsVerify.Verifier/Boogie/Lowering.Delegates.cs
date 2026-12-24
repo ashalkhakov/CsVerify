@@ -60,9 +60,14 @@ namespace CsVerify.Verifier.Boogie
             {
                 throw new NotTranslated("a call of a delegate of " + call.Instance?.Type);
             }
-            var throwsTo = _cfgBlock != null ? ThrowTarget(_cfgBlock.EnclosingRegion) : null;
+            var throwsTo = _cfgBlock != null ? ThrowTarget(_cfgBlock.EnclosingRegion, unfinished: true) : null;
             var values = Operands(new[] { call.Instance }.Concat(call.Arguments.OrderBy(a => a.Parameter.Ordinal).Select(a => a.Value)).ToArray());
             var key = FuncKey(call.Instance.Type);
+            // (the code it runs takes its arguments to be what its parameters' types say)
+            foreach (var (a, k) in call.Arguments.OrderBy(a => a.Parameter.Ordinal).Select((a, k) => (a, k + 1)).Where(x => MathTypes.SaysHeld(x.a.Parameter.Type)))
+            {
+                Emit(KCheck.Of(Held(values[k], a.Parameter.Type), "CSV1014", a.Syntax, $"'{a.Value.Syntax}' might be null, but parameter '{a.Parameter.Name}' of {call.Instance.Type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)} is not nullable"));
+            }
             _p.AddDelegateKey(key);
             _p.CallsDelegates = true;
             var result = call.TargetMethod.ReturnsVoid ? null : Declare("t$" + _temps++, call.TargetMethod.ReturnType);
@@ -94,9 +99,9 @@ namespace CsVerify.Verifier.Boogie
                 DelegateAt = call.Instance.Syntax,
             });
             // (what it gives isn't null where its type says so: each lambda and method made one is checked to, CSV1014)
-            if (result != null && NotNullable(call.TargetMethod.ReturnType))
+            if (result != null && MathTypes.SaysHeld(call.TargetMethod.ReturnType))
             {
-                Emit(KAssume.Of(NotNull(new KVar(result)), Why.Contract));
+                Emit(KAssume.Of(Held(new KVar(result), call.TargetMethod.ReturnType), Why.Contract));
             }
             // (a value of its type: a decimal's or a DateTime's within its range)
             if (result != null && RangeWithin(call.TargetMethod.ReturnType) != null && MathTypes.OfType(new MVar(result), call.TargetMethod.ReturnType) is MExpr within)

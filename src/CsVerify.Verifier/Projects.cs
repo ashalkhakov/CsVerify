@@ -71,7 +71,9 @@ namespace CsVerify.Verifier
 
         /// <summary>How sources are parsed to be verified: with these symbols, and the one specifications are compiled under.</summary>
         public static CSharpParseOptions Parse(IEnumerable<string> symbols) =>
-            new CSharpParseOptions(LanguageVersion.Latest, preprocessorSymbols: symbols.Prepend(CsVerify.Analyzers.SpecSymbols.SpecSymbol));
+            new CSharpParseOptions(LanguageVersion.Latest, preprocessorSymbols: symbols.Prepend(CsVerify.Analyzers.SpecSymbols.SpecSymbol))
+                // (the nullable analysis, where its warnings are off too: what an expression's type says of null is its answer)
+                .WithFeatures(new[] { new KeyValuePair<string, string>("run-nullable-analysis", "always") });
     }
 
     /// <summary>Response files (@file.rsp): one argument per line; a line "-r path" is an option and its value.</summary>

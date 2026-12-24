@@ -414,6 +414,9 @@ namespace CsVerify.Verifier.Boogie
             }
         }
 
+        public bool Uses(IMethodSymbol a, IMethodSymbol b) =>
+            SymbolEqualityComparer.Default.Equals(a.OriginalDefinition, b.OriginalDefinition) || _reaches.TryGetValue(a.OriginalDefinition, out var from) && from.Contains(b.OriginalDefinition);
+
         public bool Recursive(IMethodSymbol a, IMethodSymbol b) =>
             _reaches.TryGetValue(b, out var fromB) && fromB.Contains(a) && _reaches.TryGetValue(a, out var fromA) && fromA.Contains(b);
 
@@ -934,9 +937,9 @@ namespace CsVerify.Verifier.Boogie
             {
                 // (its lines are its method's: a definition Boogie doesn't type check leaves that method out, not all)
                 var from = _printer.NextLine;
-                if (OverPredicate(p.Source.Method) != null)
+                if (OverPredicate(p.Source.Method) is (IMethodSymbol over, int[] map))
                 {
-                    _printer.FunctionOverPredicate(p);
+                    _printer.FunctionOverPredicate(p, over, map);
                 }
                 else
                 {

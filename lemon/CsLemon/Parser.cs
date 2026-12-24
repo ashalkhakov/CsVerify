@@ -228,8 +228,8 @@ namespace CsLemon
             Spec.Requires(msp.nsubsym >= 0);
             Spec.Modifies(ObjSet.Of(msp));
             Spec.Ensures(msp.subsym != null && msp.subsym.Length == msp.nsubsym);
-            Symbol[] n = new Symbol[msp.nsubsym];
-            Symbol[]? old = msp.subsym;
+            Symbol?[] n = new Symbol?[msp.nsubsym];
+            Symbol?[]? old = msp.subsym;
             if (old != null)
             {
                 for (int i = 0; i < old.Length && i < n.Length; i++)
@@ -483,7 +483,7 @@ namespace CsLemon
                             msp = new Symbol();   /* calloc: all fields zero */
                             msp.type = SymbolType.MULTITERMINAL;
                             msp.nsubsym = 1;
-                            msp.subsym = new Symbol[1];
+                            msp.subsym = new Symbol?[1];
                             msp.subsym[0] = origsp;
                             msp.name = origsp.name;
                             psp.rhs[psp.nrhs - 1] = msp;

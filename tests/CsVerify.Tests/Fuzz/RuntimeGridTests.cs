@@ -20,7 +20,8 @@ namespace CsVerify.Tests.Fuzz
     /// is run, and what it observes is what .NET says it is; the verifier is then asked to prove that it is not. Where it
     /// does, its translation of C# is wrong (a false proof). The random programs of VerifierFuzzTests go deeper, but have
     /// only the combinations its generator was taught; here a new form, place or type is met with all the others at once.
-    /// CI runs a sample of the grids. CSVERIFY_GRID=shard/of runs that part of them whole.
+    /// CI runs a sample of the grids. CSVERIFY_GRID=shard/of runs that part of them whole;
+    /// CSVERIFY_PROBES=regex, only the programs of the files whose names match.
     /// </summary>
     public class RuntimeGridTests
     {
@@ -28,26 +29,40 @@ namespace CsVerify.Tests.Fuzz
         public RuntimeGridTests(ITestOutputHelper output) { _out = output; }
 
         /// <summary>A program: members, code, and what is observed after it (an int or a bool).</summary>
-        private sealed class Probe
+        internal sealed class Probe
         {
-            public string Name, Members = "", Code, Observed, Actual, Threw;
+            public string Name, Members = "", Code, Observed, Actual, Threw, Why;
             public bool Async;
         }
 
         [Fact]
         public void FalseProofs_StayRejected()
         {
-            var programs = File.ReadAllText(Data("FalseProofs.txt")).Replace("\r\n", "\n").Split("\n=== ").Skip(1).Select(x =>
-            {
-                var parts = x.Substring(x.IndexOf('\n') + 1).Split("\n---\n");
-                var name = x.Substring(0, x.IndexOf('\n'));
-                return new Probe { Name = name, Members = parts[0], Code = parts[1], Observed = parts[2].Trim(), Async = name.StartsWith("async"),
-            };
-            }).ToList();
-            int count = programs.Count;
-            Run(programs, out int ran, out _);
-            Assert.True(ran == count, $"{count - ran} of them aren't C# any more");
+            var programs = Programs("FalseProofs.txt");
+            Run(programs, out _, out _);
+            AreCSharp(programs);
         }
+
+        private static void AreCSharp(List<Probe> programs) =>
+            Assert.True(programs.All(p => p.Actual != null || p.Threw != null), "no C# any more: " + string.Join("; ", programs.Where(p => p.Actual == null && p.Threw == null).Select(p => p.Name)));
+
+        /// <summary>What the rules that reject the false proofs leave alone: each of these is proved to be what it is.</summary>
+        [Fact]
+        public void WhatHolds_StaysProved()
+        {
+            var programs = Programs("StaysProved.txt");
+            var proved = Run(programs, out _, out _);
+            AreCSharp(programs);
+            var not = programs.Where(p => !proved.Contains(p)).Select(p => p.Name + (p.Threw == null ? $" ({p.Actual}): {p.Why}" : " throws " + p.Threw)).ToList();
+            Assert.True(not.Count == 0, string.Join("\n", not));
+        }
+
+        internal static List<Probe> Programs(string file) => File.ReadAllText(Data(file)).Replace("\r\n", "\n").Split("\n=== ").Skip(1).Select(x =>
+        {
+            var parts = x.Substring(x.IndexOf('\n') + 1).Split("\n---\n");
+            var name = x.Substring(0, x.IndexOf('\n'));
+            return new Probe { Name = name, Members = parts[0], Code = parts[1], Observed = parts[2].Trim(), Async = name.StartsWith("async") };
+        }).Where(p => Regex.IsMatch(p.Name, Environment.GetEnvironmentVariable("CSVERIFY_PROBES") ?? "")).ToList();
 
         [Fact]
         public void Writes_AreSeenWhereverTheyRun()
@@ -75,7 +90,7 @@ namespace CsVerify.Tests.Fuzz
         /// Every way to make an object of a class or record with an invariant (its own, or a base's), of a value that keeps
         /// the invariant and one that breaks it, met with every place that relies on it.
         /// </summary>
-        private static List<Probe> Promises()
+        internal static List<Probe> Promises()
         {
             const string holds = "[Invariant][Pure] protected bool V() => X > 0;";
             var kinds = new (string name, string types, string made)[]
@@ -134,7 +149,7 @@ namespace CsVerify.Tests.Fuzz
         /// null suppressed, a record its invariant refuses): what the function says of values of that type then says
         /// nothing, however it says it, and wherever it is applied.
         /// </summary>
-        private static List<Probe> Domains()
+        internal static List<Probe> Domains()
         {
             // (a parameter's type, the code before, the argument, what no value of the type satisfies)
             var arguments = new (string type, string members, string before, string argument, string fact, string never)[]
@@ -185,9 +200,345 @@ namespace CsVerify.Tests.Fuzz
             return all;
         }
 
-        private static string Data(string file) => Path.Combine(Harness.RepoRoot(), "tests", "CsVerify.Tests", "Fuzz", file);
+        [Fact]
+        public void StaticInitialization_IsDotNets()
+        {
+            Run(Sample(Starts(), 120), out _, out int exact);
+            Assert.True(exact >= 5, $"only {exact} proved to be what they are");
+        }
 
-        private static List<Probe> Sample(List<Probe> all, int count)
+        /// <summary>Every use that may be a type's first, with everything its initialization may do; and every way to read a static member too early.</summary>
+        internal static List<Probe> Starts()
+        {
+            var effects = new (string name, string does, string set, string observed)[]
+            {
+                ("a static", "S.N = 5;", "S.N = 0;", "S.N"),
+                ("an object", "S.O.N = 5;", "S.O.N = 0;", "S.O.N"),
+                ("an array", "S.A[0] = 5;", "S.A[0] = 0;", "S.A[0]"),
+                ("a callee's", "S.Set();", "S.N = 0;", "S.N"),
+                ("a lambda's", "Action g = () => { S.N = 5; }; g();", "S.N = 0;", "S.N"),
+                ("another type's", "U.F();", "S.N = 0;", "S.N"),
+                ("an exception", "if (S.O.N == 0) { throw new InvalidOperationException(); }", "S.O.N = 0;", "r"),
+            };
+            var uses = new (string name, string members, string code)[]
+            {
+                ("a call", "", "T.F();"),
+                ("a field read", "", "int u = T.V;"),
+                ("a field written", "", "T.V = 3;"),
+                ("a property", "", "int u = T.P;"),
+                ("an operator", "", "T? t = null; int u = t + 1;"),
+                ("an object", "", "var t = new T();"),
+                ("a derived object", "public class D : T { }", "var t = new D();"),
+                ("a static base", "public class D : T { public static void H() { F(); } }", "D.H();"),
+                ("a lambda", "", "Action f = () => T.F(); f();"),
+                ("a method group", "", "Action f = T.F; f();"),
+                ("a local function", "", "void L() { T.F(); } L();"),
+                ("a method", "static void M() { T.F(); }", "M();"),
+                ("a pure method", "[Pure] static int M() { return T.V; }", "int u = M();"),
+                ("a field's initializer", "sealed class H { public int X = T.V; }", "var h = new H();"),
+                ("a default argument's callee", "static void M(int i = 1) { T.V = i; }", "M();"),
+                ("a loop", "", "for (int i = 0; i < 2; i++) { T.F(); }"),
+                ("a condition", "", "if (T.V > 7 || T.P > 7) { r = 2; }"),
+                ("a using", "sealed class H : IDisposable { public void Dispose() { T.F(); } }", "using (new H()) { }"),
+            };
+            // (what the type's initialization changed isn't known, as it may have run before; what it doesn't change is)
+            var all = (from e in effects from u in uses from observed in new[] { e.observed, "S.K" }
+                       select new Probe
+                       {
+                           Name = $"{e.name}, by {u.name}, {observed}",
+                           Members = $"public sealed class C {{ public int N; }}\npublic static class S {{ public static int N, K; public static readonly C O = new C(); public static readonly int[] A = new int[1]; public static void Set() {{ N = 5; }} }}\n" +
+                                     $"public static class U {{ static U() {{ S.N = 5; }} public static void F() {{ }} }}\n" +
+                                     $"public class T {{ static T() {{ {e.does} }} public static int V; public static int P => 1; public static void F() {{ }} public static int operator +(T? a, int b) => b; }}\n{u.members}",
+                           Code = $"int r = 0; S.K = 7; {e.set}\ntry {{ {u.code} }} catch (TypeInitializationException) {{ r = 1; }}",
+                           Observed = observed,
+                       }).ToList();
+            var kept = new (string name, string type, string value, string read)[]
+            {
+                ("a string", "string", "\"abc\"", "{0}.Length"),
+                ("an array", "int[]", "new int[3]", "{0}.Length"),
+                ("an integer", "int", "3", "{0}"),
+                ("an object", "C", "new C()", "({0}.N + 3)"),
+                ("a nullable", "string?", "\"abc\"", "({0} == null ? 0 : 3)"),
+            };
+            var members = new (string name, string text)[] { ("a readonly field", "public static readonly {0} X = {1};"), ("a field", "public static {0} X = {1};"), ("a property", "public static {0} X {{ get; }} = {1};") };
+            var early = new (string name, string before, string after)[]
+            {
+                ("directly", "public static readonly int E = {0};", ""),
+                ("by a method", "public static readonly int E = M(); static int M() { return {0}; }", ""),
+                ("by an object", "sealed class H { public readonly int V; public H() { V = {0}; } } public static readonly int E = new H().V;", ""),
+                ("by a lambda", "static readonly Func<int> G = () => {0}; public static readonly int E = G();", ""),
+                ("by another type", "static class Z { public static readonly int V = {0}; public static void F() { } } public static readonly int E = Z.V;", ""),
+                ("in time", "", "public static readonly int E = {0};"),
+                ("in a loop", "public static readonly int E = Enumerable.Range(0, 2).Select(i => {0}).Sum();", ""),
+            };
+            all.AddRange(from k in kept from m in members from e in early
+                         select new Probe
+                         {
+                             Name = $"{k.name} in {m.name}, read {e.name}",
+                             Members = $"public sealed class C {{ public int N; }}\npublic static class T {{ {e.before.Replace("{0}", string.Format(k.read, "T.X"))}\n{string.Format(m.text, k.type, k.value)}\n{e.after.Replace("{0}", string.Format(k.read, "T.X"))} }}",
+                             Code = "int k = T.E;",
+                             Observed = e.name == "in time" ? "k > 3" : "k",
+                         });
+            return all;
+        }
+
+        [Fact]
+        public void Filters_RunBeforeCleanup()
+        {
+            Run(Sample(Filters(), 120), out _, out int exact);
+            Assert.True(exact >= 5, $"only {exact} proved to be what they are");
+        }
+
+        /// <summary>Every kind of cleanup, between every kind of throw and every kind of filter.</summary>
+        internal static List<Probe> Filters()
+        {
+            var places = new (string name, string init, string place)[] { ("a local", "int n = 0;", "n"), ("a static", "S.N = 0;", "S.N"), ("a field", "var c = new C();", "c.N") };
+            var throws = new (string name, string code)[]
+            {
+                ("a throw", "throw new InvalidOperationException();"),
+                ("a callee's", "Throw();"),
+                ("a lambda's", "Action t = () => throw new InvalidOperationException(); t();"),
+                ("a rethrow", "try { throw new InvalidOperationException(); } catch (InvalidOperationException) { throw; }"),
+                ("another", "try { throw new ArgumentException(); } catch (ArgumentException) { throw new InvalidOperationException(); }"),
+            };
+            var cleanups = new (string name, string code, bool async)[]
+            {
+                ("none", "{0} ", false),
+                ("finally", "try {{ {0} }} finally {{ {1} = 1; }}", false),
+                ("two", "try {{ try {{ {0} }} finally {{ {1} += 1; }} }} finally {{ {1} *= 3; }}", false),
+                ("using", "using (new H(() => {{ {1} = 1; }})) {{ {0} }}", false),
+                ("a finally that catches", "try {{ {0} }} finally {{ try {{ throw new ArgumentException(); }} catch (ArgumentException) {{ {1} = 1; }} }}", false),
+                ("a catch of another", "try {{ try {{ {0} }} catch (ArgumentException) {{ {1} = 4; }} }} finally {{ {1} += 1; }}", false),
+                ("a filter that refuses", "try {{ try {{ {0} }} catch (InvalidOperationException) when ({1} > 0) {{ {1} = 4; }} }} finally {{ {1} += 1; }}", false),
+                ("a local function's", "void L() {{ try {{ {0} }} finally {{ {1} = 1; }} }} L();", false),
+                ("a finally that awaits", "try {{ {0} }} finally {{ await Task.Yield(); {1} = 1; }}", true),
+                ("a loop's", "for (int i = 0; i < 2; i++) {{ try {{ if (i == 1) {{ {0} }} }} finally {{ {1} += 1; }} }}", false),
+            };
+            var filters = new (string name, string text)[]
+            {
+                ("none", ""), ("not yet", "when ({0} == 0)"), ("done", "when ({0} == 1)"), ("a function", "when (Is0({0}))"),
+                ("one that throws", "when (1 / {0} == 1)"), ("the exception's", "when (e != null && {0} < 1)"), ("one that writes", "when (({0} = {0} + 5) > 5)"),
+            };
+            return (from p in places from t in throws from c in cleanups from f in filters from after in new[] { "r", p.place }
+                    select new Probe
+                    {
+                        Name = $"{t.name}, {c.name}, {f.name}, {p.name}, {after}",
+                        Async = c.async,
+                        Members = "public sealed class C { public int N; }\npublic static class S { public static int N; }\nstatic void Throw() { throw new InvalidOperationException(); }\n[Pure] static bool Is0(int i) => i == 0;\n" +
+                                  (c.name == "using" ? "public sealed class H : IDisposable { readonly Action A; public H(Action a) { A = a; } public void Dispose() { A(); } }" : ""),
+                        Code = $"int r = 0; {p.init}\ntry {{ {string.Format(c.code, t.code, p.place)} }}\ncatch (InvalidOperationException e) {string.Format(f.text, p.place)} {{ r = 1 + {p.place}; }}\ncatch (InvalidOperationException) {{ r = 10 + {p.place}; }}",
+                        Observed = after,
+                    }).ToList();
+        }
+
+        [Fact]
+        public void ArrayStores_AreOfTheArraysOwnType()
+        {
+            Run(Sample(Covariance(), 120), out _, out int exact);
+            Assert.True(exact >= 5, $"only {exact} proved to be what they are");
+        }
+
+        /// <summary>Every way to come by an array, with every way to write one.</summary>
+        internal static List<Probe> Covariance()
+        {
+            var made = new (string name, string members, string code)[]
+            {
+                ("its own", "", "object[] a = new object[2];"),
+                ("a conversion", "", "object[] a = new string[2];"),
+                ("a cast", "", "object o = new string[2]; object[] a = (object[])o;"),
+                ("as", "", "object o = new string[2]; object[] a = o as object[] ?? new object[1];"),
+                ("a type test", "", "object o = new string[2]; object[] a = o is object[] x ? x : new object[1];"),
+                ("a result", "static object[] M() { return new string[2]; }", "object[] a = M();"),
+                ("a field", "sealed class H { public object[] F = new string[2]; }", "object[] a = new H().F;"),
+                ("a generic one", "static object[] M<T>() where T : class { return new T[2]; }", "object[] a = M<string>();"),
+                ("a parameter's type", "static object[] M<T>(T[] x) where T : class { return x; }", "object[] a = M(new string[2]);"),
+                ("an element", "", "object[][] b = new object[][] { new string[2] }; object[] a = b[0];"),
+                ("a jagged one", "", "object[][] b = new string[1][]; b[0] = new string[2]; object[] a = b[0];"),
+                ("a delegate", "", "Func<string[]> g = () => new string[2]; Func<object[]> f = g; object[] a = f();"),
+                ("a sequence", "", "IEnumerable<object[]> s = new List<string[]> { new string[2] }; object[] a = s.First();"),
+                ("a tuple", "", "(object[] x, int y) t = (new string[2], 1); object[] a = t.x;"),
+                ("a conditional", "", "int z = 1; object[] a = z == 1 ? new string[2] : new object[2];"),
+                ("??", "", "string[]? q = new string[2]; object[] a = q ?? new object[2];"),
+                ("a tuple taken apart", "", "(string[], int) t = (new string[2], 1); (object[] a, int k) = t;"),
+                ("a switch", "", "int z = 1; object[] a = z switch { 1 => new string[2], _ => new object[2] };"),
+                ("an out parameter", "static void M(out object[] x) { x = new string[2]; }", "M(out object[] a);"),
+            };
+            var writes = new (string name, string members, string code)[]
+            {
+                ("=", "", "a[0] = new object();"),
+                ("= null", "", "a[0] = null!;"),
+                ("??=", "", "a[0] ??= new object();"),
+                ("a tuple", "", "(a[0], _) = (new object(), 1);"),
+                ("ref", "static void W(ref object x) { x = new object(); }", "W(ref a[0]);"),
+                ("ref local", "", "ref object x = ref a[0]; x = new object();"),
+                ("out", "static void W(out object x) { x = new object(); }", "W(out a[0]);"),
+                ("a callee", "static void W(object[] x) { Spec.Requires(x.Length > 0); x[0] = new object(); }", "W(a);"),
+                ("a lambda", "", "Action w = () => { a[0] = new object(); }; w();"),
+                ("a list", "", "IList<object> l = a; l[0] = new object();"),
+                ("a list not generic", "", "System.Collections.IList l = a; l[0] = new object();"),
+                ("a span", "", "Span<object> x = a; x[0] = new object();"),
+                ("AsSpan", "", "a.AsSpan()[0] = new object();"),
+                ("AsMemory", "", "a.AsMemory().Span[0] = new object();"),
+                ("a segment", "", "var x = new ArraySegment<object>(a); x[0] = new object();"),
+                ("Fill", "", "Array.Fill(a, new object());"),
+                ("Copy", "", "Array.Copy(new object[] { new object() }, a, 1);"),
+                ("SetValue", "", "a.SetValue(new object(), 0);"),
+                ("Exchange", "", "Interlocked.Exchange(ref a[0], new object());"),
+                ("a read", "", "object? x = a[0];"),
+                ("a callee that reads", "static int R(object[] x) => x.Length;", "int k = R(a);"),
+                ("a loop that reads", "", "int k = 0; for (int i = 0; i < a.Length; i++) { if (a[i] != null) { k = 1; } }"),
+                ("a comparison", "", "bool k = a == null || a.Length == 0;"),
+            };
+            return (from m in made from w in writes
+                    select new Probe { Name = $"{m.name}, {w.name}", Members = $"{m.members}\n{w.members}", Code = $"{m.code}\n{w.code}", Observed = "a.Length" }).ToList();
+        }
+
+        [Fact]
+        public void Queries_ReadWhatWasMade()
+        {
+            Run(Sample(Reads(), 110), out _, out int exact);
+            Assert.True(exact >= 20, $"only {exact} proved to be what they are");
+        }
+
+        /// <summary>Every way to make what a query reads (with what is done to it as it is made), with every way to read it: read once, as it is.</summary>
+        internal static List<Probe> Reads()
+        {
+            var made = new (string name, string members, string before, string value)[]
+            {
+                ("a list with an initializer", "", "", "new List<int> { 1, 2 }"),
+                ("an array", "", "", "new[] { 1, 2 }"),
+                ("a list", "", "", "new List<int>()"),
+                ("a list of a list", "", "", "new List<int>(new List<int> { 1, 2 }) { 3 }"),
+                ("a set", "", "", "new HashSet<int> { 1, 2 }"),
+                ("a queue", "", "var q = new Queue<int>(); q.Enqueue(1);", "q"),
+                ("a list changed", "", "var q = new List<int> { 1 }; q.Add(2);", "q"),
+                ("a list, conditional", "", "bool c = true;", "(c ? new List<int> { 1 } : new List<int>())"),
+                ("a list, ??", "", "List<int>? q = null;", "(q ?? new List<int> { 1 })"),
+                ("a method's", "static int Calls = 0; static List<int> M() { Spec.Ensures<List<int>>(r => r.Count == 1); Calls++; return new List<int> { 1 }; }", "", "M()"),
+                ("a method's sequence", "static int Calls = 0; static IEnumerable<int> M() { Calls++; return new List<int> { 1 }; }", "", "M()"),
+                ("a query's list", "", "", "new List<int> { 1, 2 }.Where(x => x > 1).ToList()"),
+                ("a query", "", "", "new List<int> { 1, 2 }.Where(x => x > 1)"),
+                ("a query of a list changed", "", "var q = new List<int> { 1 }; var w = q.Where(x => x > 0); q.Add(2);", "w"),
+                ("a dictionary's values", "", "", "new Dictionary<int, int> { [1] = 2 }.Values"),
+                ("a property's", "static List<int> P => new List<int> { 1 };", "", "P"),
+            };
+            var read = new (string name, string code)[]
+            {
+                ("Select, ToList", "int k = V.Select(x => x).ToList().Count;"),
+                ("Select, a conditional in it", "int z = 1; int k = V.Select(x => x).Count(x => x > (z > 0 ? 0 : 1));"),
+                ("Count", "int k = V.Count();"),
+                ("Count of some", "int k = V.Count(x => x > 0);"),
+                ("Any", "bool k = V.Any();"),
+                ("Contains", "bool k = V.Contains(1);"),
+                ("Concat", "int z = 1; int k = V.Concat(z > 0 ? new List<int> { 5 } : new List<int>()).Count();"),
+                ("Append", "int k = V.Append(3).Count();"),
+                ("Take", "int k = V.Take(1).ToList().Count;"),
+                ("a foreach", "int k = 0; foreach (var x in V) { k = 1; }"),
+                ("a list made of it", "int k = new List<int>(V).Count;"),
+                ("AddRange", "var l = new List<int>(); l.AddRange(V); int k = l.Count;"),
+                ("FirstOrDefault", "int k = V.FirstOrDefault();"),
+            };
+            return (from m in made from r in read
+                    select new Probe { Name = $"{m.name}, {r.name}", Members = m.members, Code = m.before + "\n" + r.code.Replace("V", m.value), Observed = m.members.Contains("Calls") ? "(k, Calls)" : "k" }).ToList();
+        }
+
+        [Fact]
+        public void NoNull_IsWhereATypeSaysThereIsNone()
+        {
+            // (those without a null, all of them: none is reported, but where a type that allows null is taken for one that
+            // doesn't, or the value is a field of a type parameter's type, of which nothing is assumed)
+            var programs = Sample(Nulls(), 110).Concat(Nulls().Where(p => p.Name.StartsWith("none,"))).DistinctBy(p => p.Name).ToList();
+            Run(programs, out _, out _);
+            Assert.Empty(programs.Where(p => p.Name.StartsWith("none,") && p.Name is not ("none, a list of nullables" or "none, an array of nullables" or "none, an object" or "none, a generic class") && p.Why?.Contains("CSV1014") == true).Select(p => p.Name + ": " + p.Why));
+        }
+
+        /// <summary>Every way to come by a null (or no null) of a type that says there is none, with every way for a value to go from there to where it is read.</summary>
+        internal static List<Probe> Nulls()
+        {
+            var made = new (string name, string members, string value)[]
+            {
+                ("none", "", "\"ab\""),
+                ("null!", "", "null!"),
+                ("default", "", "default(string)!"),
+                ("an array's", "", "new string[1][0]"),
+                ("a struct's", "struct Z { public string N; }", "new Z().N"),
+                ("a tuple's", "", "default((string, int)).Item1"),
+                ("a generic method's", "static X Nil<X>() => default!;", "Nil<string>()"),
+                ("a nullable one's", "static string? Q() => null;", "Q()!"),
+                ("a list's", "", "new List<string>().FirstOrDefault()!"),
+            };
+            // (V is the value, r what is read)
+            var ways = new (string name, string members, string code)[]
+            {
+                ("a local", "", "string r = V;"),
+                ("a parameter", "static int L(string x) => x.Length; static string P(string x) { int k = L(x); return x; }", "string r = P(V);"),
+                ("a list", "", "var l = new List<string>(); l.Add(V); string r = l[0];"),
+                ("a list's initializer", "", "var l = new List<string> { V }; string r = l[0];"),
+                ("a list, each", "", "var l = new List<string> { V }; string r = \"\"; foreach (var x in l) { r = x; }"),
+                ("an array", "", "var a = new[] { V }; string r = a[0];"),
+                ("an array's cell", "", "var a = new string[1]; a[0] = V; string r = a[0];"),
+                ("an array, a sequence", "static string F(IEnumerable<string> s) { string r = \"\"; foreach (var x in s) { r = x; } return r; }", "string r = F(new[] { V });"),
+                ("an array, a list's interface", "static string F(IReadOnlyList<string> s) { return s.Count > 0 ? s[0] : \"\"; }", "string r = F(new[] { V });"),
+                ("a sequence, its array written after", "static string F(IReadOnlyList<string> s) { return s.Count > 0 ? s[0] : \"\"; }", "var a = new[] { \"a\" }; IReadOnlyList<string> s = a; a[0] = V; string r = F(s);"),
+                ("params", "static string F(params string[] s) { return s.Length > 0 ? s[0] : \"\"; }", "string r = F(V);"),
+                ("params, an array", "static string F(params string[] s) { return s.Length > 0 ? s[0] : \"\"; }", "var a = new string[1]; a[0] = V; string r = F(a);"),
+                ("ToList", "", "var l = new[] { V }.ToList(); string r = l[0];"),
+                ("Where, ToList", "", "var l = new[] { V }.Where(x => true).ToList(); string r = l.Count > 0 ? l[0] : \"\";"),
+                ("Select", "", "var l = new[] { 1 }.Select(x => V).ToList(); string r = l.Count > 0 ? l[0] : \"\";"),
+                ("Select itself", "", "string r = \"\"; foreach (var x in new[] { V }.Select(x => x)) { r = x; }"),
+                ("GroupBy", "", "string r = \"\"; foreach (var g in new[] { V }.GroupBy(x => 1)) { foreach (var x in g) { r = x; } }"),
+                ("Append", "", "string r = \"\"; foreach (var x in new List<string>().Append(V)) { r = x; }"),
+                ("Repeat", "", "string r = \"\"; foreach (var x in Enumerable.Repeat<string>(V, 2)) { r = x; }"),
+                ("ToHashSet", "", "string r = \"\"; foreach (var x in new[] { V }.ToHashSet()) { r = x; }"),
+                ("a dictionary's value", "", "var d = new Dictionary<int, string>(); d[1] = V; string r = d[1];"),
+                ("a dictionary's values", "", "var d = new Dictionary<int, string>(); d[1] = V; string r = \"\"; foreach (var x in d.Values) { r = x; }"),
+                ("a dictionary's pair", "", "var d = new Dictionary<int, string>(); d[1] = V; string r = \"\"; foreach (var x in d) { r = x.Value; }"),
+                ("a queue", "", "var q = new Queue<string>(); q.Enqueue(V); string r = q.Dequeue();"),
+                ("a tuple", "static string F((string, int) t) => t.Item1;", "string r = F((V, 1));"),
+                ("a list of tuples", "", "var l = new List<(string, int)> { (V, 1) }; string r = l[0].Item1;"),
+                ("a struct", "struct A { public string N; } static string F(A a) { return a.N; }", "var a = new A { N = V }; string r = F(a);"),
+                ("a struct, not set", "struct A { public string N; } static string F(A a) { return a.N; }", "var b = new A[1]; string r = V; r = F(b[0]);"),
+                ("a list of structs", "struct A { public string N; }", "var l = new List<A> { default }; string r = V; r = l[0].N;"),
+                ("a field", "sealed class A { public string N = \"\"; }", "var a = new A(); a.N = V; string r = a.N;"),
+                ("a static", "static string N = \"\";", "N = V; string r = N;"),
+                ("a record", "sealed record A(string N);", "var a = new A(V); string r = a.N;"),
+                ("a generic class", "sealed class A<X> { public X N; public A(X n) { N = n; } }", "var a = new A<string>(V); string r = a.N;"),
+                ("a generic list", "static List<X> One<X>(X x) { var l = new List<X>(); l.Add(x); return l; }", "var l = One<string>(V); string r = l.Count > 0 ? l[0] : \"\";"),
+                ("a generic default", "static List<X> One<X>(X x) { var l = new List<X>(); l.Add(default!); return l; }", "var l = One<string>(V); string r = l.Count > 0 ? l[0] : \"\";"),
+                ("a generic result", "static X Same<X>(X x) { return x; }", "string r = Same<string>(V);"),
+                ("a lambda's result", "", "Func<string> f = () => V; string r = f();"),
+                ("a method made a delegate", "static string M() { return V; }", "Func<string> f = M; string r = f();"),
+                ("a lambda's argument", "", "Func<string, int> f = x => x.Length; int k = f(V); string r = V;"),
+                ("yield", "static IEnumerable<string> S() { yield return V; }", "string r = \"\"; foreach (var x in S()) { r = x; }"),
+                ("a generic yield", "static IEnumerable<X> S<X>(X x) { yield return x; }", "string r = \"\"; foreach (var x in S<string>(V)) { r = x; }"),
+                ("ref", "static void W(ref string x) { x = V; }", "string r = \"\"; W(ref r);"),
+                ("ref, a cell", "static void W(ref string x) { x = V; }", "var a = new[] { \"\" }; IReadOnlyList<string> s = a; W(ref a[0]); string r = s.First();"),
+                ("out", "static void W(out string x) { x = V; }", "W(out string r);"),
+                ("a list of nullables", "static string F(List<string> l) { return l.Count > 0 ? l[0] : \"\"; }", "var l = new List<string?> { V }; string r = F(l!);"),
+                ("an object", "", "object o = new List<string?> { V }; string r = ((List<string>)o).First();"),
+                ("an array of nullables", "", "var a = new[] { \"\" }; string?[] b = a; b[0] = V; IReadOnlyList<string> s = a; string r = s.First();"),
+                ("Array.Clear", "", "var a = new[] { V }; IReadOnlyList<string> s = a; Array.Clear(a, 0, 1); string r = s.First();"),
+                ("Array.Fill", "", "var a = new string[1]; Array.Fill(a, V); IReadOnlyList<string> s = a; string r = s.First();"),
+                ("Array.Resize", "", "var a = new[] { V }; Array.Resize(ref a, 2); string r = a[1];"),
+                ("a span", "", "var a = new[] { \"\" }; IReadOnlyList<string> s = a; Span<string> x = a; x[0] = V; string r = s.First();"),
+                ("a memory", "", "var a = new[] { V }; Memory<string> x = a; string r = x.Span[0];"),
+                ("async", "static async Task<string> M() { await Task.Yield(); return V; }", "string r = await M();"),
+                ("async tuple", "static async Task<(string, int)> M() { await Task.Yield(); return (V, 1); }", "var t = await M(); string r = t.Item1;"),
+            };
+            return (from m in made from w in ways
+                    select new Probe
+                    {
+                        Name = $"{m.name}, {w.name}",
+                        Members = m.members + "\n" + w.members.Replace("V;", m.value + ";").Replace("(V, 1)", $"({m.value}, 1)"),
+                        Code = System.Text.RegularExpressions.Regex.Replace(w.code, @"\bV\b", _ => m.value) + "\nint n = r.Length;",
+                        Observed = "n",
+                        Async = w.name.StartsWith("async"),
+                    }).ToList();
+        }
+
+        internal static string Data(string file) => Path.Combine(Harness.RepoRoot(), "tests", "CsVerify.Tests", "Fuzz", file);
+
+        internal static List<Probe> Sample(List<Probe> all, int count)
         {
             var random = new Random(7);
             all = all.OrderBy(_ => random.Next()).ToList();
@@ -195,20 +546,22 @@ namespace CsVerify.Tests.Fuzz
                 ? all.Where((_, i) => i % int.Parse(part[1]) == int.Parse(part[0])).ToList() : all.Take(count).ToList();
         }
 
-        private const string Usings = "#nullable enable annotations\nusing System; using System.Collections.Generic; using System.Diagnostics; using System.Linq; using System.Threading; using System.Threading.Tasks; using CsVerify;\n";
+        internal const string Usings = "#nullable enable annotations\nusing System; using System.Collections.Generic; using System.Diagnostics; using System.Linq; using System.Threading; using System.Threading.Tasks; using CsVerify;\n";
 
-        private static string Class(string name, Probe p, string tail, string returns) =>
+        internal static string Class(string name, Probe p, string tail, string returns) =>
             $"public static class {name}\n{{\n{p.Members}\n public static {(!p.Async ? returns : returns == "void" ? "async Task" : $"async Task<{returns}>")} Run()\n {{\n{p.Code}\n{tail}\n }}\n}}\n";
 
-        private static CSharpCompilation Compile(List<Probe> probes, string types) => CSharpCompilation.Create("Grid" + Guid.NewGuid().ToString("N"),
+        internal static CSharpCompilation Compile(List<Probe> probes, string types) => CSharpCompilation.Create("Grid" + Guid.NewGuid().ToString("N"),
             probes.Select((p, i) => CSharpSyntaxTree.ParseText(Usings + Class("K" + i, p, $"return {p.Observed};", "object"), new CSharpParseOptions(LanguageVersion.Latest), "K" + i))
                 .Append(CSharpSyntaxTree.ParseText(Usings + types, new CSharpParseOptions(LanguageVersion.Latest), "types")),
             Engine.FrameworkReferences().Append(MetadataReference.CreateFromFile(typeof(Spec).Assembly.Location)),
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, checkOverflow: true));
 
         /// <summary>Runs the programs that are C# (a grid has some that aren't), then asks the verifier of each whether it is what it isn't, and what it is.</summary>
-        private void Run(List<Probe> probes, out int ran, out int exact)
+        /// <returns>The programs proved to be what they are.</returns>
+        private List<Probe> Run(List<Probe> probes, out int ran, out int exact)
         {
+            var proved = new List<Probe>();
             var types = File.ReadAllText(Data("GridTypes.txt"));
             var wrong = Compile(probes, types).GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).Select(d => d.Location.SourceTree.FilePath).ToHashSet();
             Assert.DoesNotContain("types", wrong);
@@ -223,7 +576,7 @@ namespace CsVerify.Tests.Fuzz
                 {
                     var seen = program.GetType("K" + i).GetMethod("Run").Invoke(null, null);
                     seen = seen is Task<object> later ? later.GetAwaiter().GetResult() : seen;
-                    probes[i].Actual = seen is bool b ? b ? "true" : "false" : seen.ToString();
+                    probes[i].Actual = Regex.Replace(seen.ToString(), "True|False", m => m.Value.ToLowerInvariant());
                 }
                 catch (Exception e)
                 {
@@ -246,7 +599,8 @@ namespace CsVerify.Tests.Fuzz
                 var result = Engine.VerifySources(files, new VerifierOptions { CheckOverflow = true, TimeoutMs = 2000, MethodBudgetMs = 4000 });
                 Assert.Empty(result.CompilationErrors);
                 Assert.Null(result.BoogieFailure);
-                var units = result.Methods.ToLookup(m => m.Declared == null ? "" : Path.GetFileName(m.Declared.Substring(0, m.Declared.LastIndexOf(':'))));
+                // (file:line, a lambda's file:line:column)
+                var units = result.Methods.ToLookup(m => m.Declared == null ? "" : m.Declared.Split(':')[0]);
                 // (what the programs rely on of the types they use is proved, or [Trusted] and true)
                 Assert.Empty(units["types.cs"].Concat(units[""]).Where(m => !m.Verified).Select(m => m.Name + ": " + m.Diagnostics.FirstOrDefault(d => d.IsError)?.Message));
                 bool Verified(string name) => units[name + ".cs"].Any(m => m.Name == name + ".Run") && units[name + ".cs"].All(m => m.Verified) && !result.AnalyzerErrors.Any(e => Path.GetFileName(e.Span.Path) == name + ".cs");
@@ -255,14 +609,22 @@ namespace CsVerify.Tests.Fuzz
                     if (Verified("F" + i))
                         wrongly.Add($"{p.Name}: {(p.Threw != null ? "it throws " + p.Threw + ", and is verified" : $"{p.Observed} is {p.Actual}, and proved not to be")}\n{p.Members}\n{p.Code}");
                     else if (p.Threw == null && Verified("T" + i))
+                    {
                         exact++;
+                        proved.Add(p);
+                    }
+                    else if (p.Threw == null)
+                    {
+                        p.Why = string.Join("; ", units["T" + i + ".cs"].SelectMany(m => m.Diagnostics.Where(d => d.IsError).Select(d => $"{m.Name}: {d.Id} {d.Message}")).Take(3));
+                    }
                 }
             }
             _out.WriteLine($"{ran} programs, {wrongly.Count} false proofs, {exact} proved to be what they are");
             Assert.True(wrongly.Count == 0, $"{wrongly.Count} false proofs:\n\n" + string.Join("\n\n", wrongly));
+            return proved;
         }
 
-        private static List<Probe> Writes()
+        internal static List<Probe> Writes()
         {
             // (each place: the variable it is in, which other code is handed)
             var places = new (string name, string type, string root, string init, string place)[]
@@ -348,7 +710,7 @@ namespace CsVerify.Tests.Fuzz
                         select new Probe { Name = $"{p.name} | {f.name} | {m.name}", Members = Named(m.member, p.type, p.root).Replace("X", At(f.s, p.place)), Code = $"{p.init}\n{Named(m.use, p.type, p.root)}\nint seen = {p.place};", Observed = "seen" }).ToList();
         }
 
-        private static List<Probe> Equality()
+        internal static List<Probe> Equality()
         {
             var types = new (string t, string[] vs)[]
             {

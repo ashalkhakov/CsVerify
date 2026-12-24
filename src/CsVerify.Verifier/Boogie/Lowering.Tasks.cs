@@ -163,9 +163,9 @@ namespace CsVerify.Verifier.Boogie
             }
             var r = Declare("t$" + _temps++, type);
             Emit(KHavoc.Of(r));
-            if (notNull && IsNullable(type) && NotNullable(type))
+            if (notNull && MathTypes.SaysNotNull(type))
             {
-                Emit(KAssume.Of(NotNull(new KVar(r)), Why.Contract));
+                Emit(KAssume.Of(NoNulls(new KVar(r), type), Why.Contract));
             }
             if (ValueOfType(new KVar(r), type) is KExpr ofType)
             {
@@ -887,9 +887,9 @@ namespace CsVerify.Verifier.Boogie
                 var unknown = Declare("t$" + _temps++, tt.TypeArguments[0]);
                 Emit(KHavoc.Of(unknown));
                 // (not null, where the code it runs doesn't return that)
-                if (IsNullable(tt.TypeArguments[0]) && NotNullable(tt.TypeArguments[0]))
+                if (MathTypes.SaysNotNull(tt.TypeArguments[0]))
                 {
-                    Emit(KAssume.Of(NotNull(new KVar(unknown)), Why.Contract));
+                    Emit(KAssume.Of(NoNulls(new KVar(unknown), tt.TypeArguments[0]), Why.Contract));
                 }
                 result = new KVar(unknown);
             }
@@ -1071,9 +1071,9 @@ namespace CsVerify.Verifier.Boogie
                 {
                     var u = Declare("t$" + _temps++, rt.TypeArguments[0]);
                     Emit(KHavoc.Of(u));
-                    if (IsNullable(rt.TypeArguments[0]) && NotNullable(rt.TypeArguments[0]))
+                    if (MathTypes.SaysNotNull(rt.TypeArguments[0]))
                     {
-                        Emit(KAssume.Of(NotNull(new KVar(u)), Why.Contract));
+                        Emit(KAssume.Of(NoNulls(new KVar(u), rt.TypeArguments[0]), Why.Contract));
                     }
                     t.Result = u;
                 }

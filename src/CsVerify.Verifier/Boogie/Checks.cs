@@ -14,6 +14,8 @@ namespace CsVerify.Verifier.Boogie
         bool CheckOverflow { get; }
         /// <summary>Is a call of b from a recursive (b calls a back, or is a)?</summary>
         bool Recursive(IMethodSymbol a, IMethodSymbol b);
+        /// <summary>Is a b, or does it call b, itself or through what it calls?</summary>
+        bool Uses(IMethodSymbol a, IMethodSymbol b);
         Contract ContractOf(IMethodSymbol m);
         /// <summary>A callee's requires and measure, lowered over its parameters.</summary>
         KProcedure Signature(IMethodSymbol m);
@@ -69,6 +71,7 @@ namespace CsVerify.Verifier.Boogie
 
         public static MProcedure Run(KProcedure p, IProgramFacts facts)
         {
+            AssumedAt.Of = p.Result;
             var c = new Checks(p, facts);
             c.Run();
             return c._m;
@@ -338,7 +341,7 @@ namespace CsVerify.Verifier.Boogie
             return causes;
         }
 
-        private void Assume(MExpr cond, Why why) => Emit(MAssume.Of(cond, why));
+        private void Assume(MExpr cond, Why why, [System.Runtime.CompilerServices.CallerFilePath] string file = null, [System.Runtime.CompilerServices.CallerLineNumber] int line = 0) => Emit(MAssume.Of(cond, why, file: file, line: line));
 
         /// <summary>
         /// What reading a specification lets one assume (a non-nullable field of a built object isn't null), where
@@ -378,7 +381,7 @@ namespace CsVerify.Verifier.Boogie
             Implies(AndAlso(Sel("$Alloc", o), NotNull(v)), Sel("$Alloc", v));
 
         /// <summary>A field whose value, once its object is built, is never null.</summary>
-        private static bool NonNullField(ISymbol field) => (!field.IsStatic || StaticStartsWithObject(field)) && IsNullable(FieldType(field)) && NotNullable(FieldType(field));
+        private static bool NonNullField(ISymbol field) => (!field.IsStatic || StaticStartsWithObject(field)) && MathTypes.SaysNotNull(FieldType(field));
 
         /// <summary>
         /// A field read as never null: one whose type says so (NonNullField), but an entity's reference navigation. EF
@@ -448,6 +451,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     Assume(f, Why.Stored);
                 }
+                SnapshotsGiven(r.Source.Expr);
                 WellDefined(r.Wf, r.Source.At, before);
                 before.Add(r.Math);
             }
@@ -519,11 +523,15 @@ namespace CsVerify.Verifier.Boogie
         {
             var m = _p.Method;
             var requires = _p.Requires.Select(r => new Clause(r, Spec(r.Expr, out var wf), wf, Take())).ToList();
+            var promised = new List<List<MExpr>>();
+            _inPostcondition = true;
             var ensures = _p.Ensures.Select(e =>
             {
                 var math = OldAtEntry(Spec(e.Expr, out var wf));
+                promised.Add(wf.Where(w => !w.Subterms().Any(_founded.Contains)).Select(OldAtEntry).ToList());
                 return new Clause(e, math, wf.Select(OldAtEntry).ToList(), Take().Select(OldAtEntry).ToList());
             }).ToList();
+            _inPostcondition = false;
             _m.Domain = Domain(_p);
             _m.Requires = requires.Select(r => new MSpec
             {
@@ -535,11 +543,11 @@ namespace CsVerify.Verifier.Boogie
             // (a postcondition that holds is well-defined, which each return checks, with those before it holding
             // (CSV1012): promised with it, so that a caller's specification may read what it does)
             _m.Ensures = new List<MSpec>();
-            foreach (var e in ensures)
+            foreach (var (e, wf) in ensures.Zip(promised))
             {
-                if (e.Wf.Count > 0)
+                if (wf.Count > 0)
                 {
-                    _m.Ensures.Add(new MSpec { Expr = And(e.Wf), At = e.Source.At });
+                    _m.Ensures.Add(new MSpec { Expr = And(wf), At = e.Source.At });
                 }
                 _m.Ensures.Add(new MSpec { Expr = e.Math, At = e.Source.At, Domain = e.Source.Expr is KOp { Op: "$domain" } });
             }

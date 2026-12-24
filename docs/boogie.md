@@ -128,6 +128,7 @@ update of the heap at the object and the field (`KMapUpdate`); an array allocati
 allocated, with its elements the default or the initializer's; `new C(...)` allocates an object the same way, sets its
 fields to their defaults and calls the constructor on it. What a procedure writes is what it modifies; a field it
 writes only at the object its constructor builds, or at objects it allocates, keeps its value at every other object.
+A constructor's `Spec.Modifies` has its own object in it, named or not: the object is allocated before its constructor runs.
 It also gives each loop its frame: what none of its statements may write is as it was when the loop was entered
 (below, "A loop keeps what it doesn't write").
 
@@ -511,7 +512,8 @@ field holds is in its container's tree, and isn't its root.
 - Any other write of an `[Owns]` field is CSV1016; a read of one in code assumes the tree fact of what it holds.
 - `Own.Tree(x)` in a specification is the set of objects in x's tree.
 - A call's frame is the trees it doesn't own: a procedure that writes `[Owned]` fields ensures each unchanged at every
-  object allocated before whose root then wasn't the root of `this` or of a view it got (`old($root[o]) !=
+  object allocated before whose root then wasn't the root of `this`, of a view it got, or of an object its precondition
+  gives it `Spec.Acc` of (one that takes a predicate says nothing itself: the caller keeps what it still holds) (`old($root[o]) !=
   old($root[this])`), and `$root` unchanged there too; a constructor's `this` is new, so its frame stays `o != this`.
 - Where a view's invariant is assumed, so is that its reference fields hold allocated objects, so a constructor called
   in between can't have changed them.
@@ -574,7 +576,8 @@ many of each instance it holds, and `owner: [Ref]Inst`, which instance each fold
 `Spec.AccRead` a read share of them (Viper's quantified permissions over a range). A procedure that exchanges cells (its
 contract names some, it folds or unfolds a predicate holding some, or it calls what takes some) keeps
 `cells: [Ref][int]real` (1.0 whole, ε a share) and `cowner: [Ref][int]Inst`:
-- one whose contract names cells holds none but those it is given; any other holds every cell, but those it gives;
+- one whose contract names cells holds none but those it is given; any other holds every cell, but those it gives (and never more than all of one: a new
+  array that comes with its `Spec.Acc` is not held twice);
 - writing `a[i]` needs the whole cell (CSV1016); a new array's cells are all in hand;
 - received cells are added (and, where it holds only what it is given, weren't whole already); given ones must be in
   hand (CSV1016); folded ones are owned by the instance, and unfolding splits them as objects are split;
@@ -603,8 +606,12 @@ from, to, n)`, with no definition of its own: at each fold and unfold of the ins
 its value for the instance's snapshot is its body, read then (nobody writes a folded footprint, so that is what it
 was folded with). A snapshot is the procedure's own state, so a precondition or postcondition that names one is
 checked and assumed in the body (at a call, at entry, after the call), not in Boogie's header; `old(...)` of it is of
-the snapshots at entry (`psnap$entry`), or, in a caller, of those and of the memory just before the call. Its
-postconditions that read no memory are axioms of every snapshot.
+the snapshots at entry (`psnap$entry`), or, in a caller, of those and of the memory just before the call.
+
+Its axioms (its definition, and its postconditions that read no memory) hold where it is defined: of a snapshot of the
+instance (`$snapOf(s, i)`, said only where a snapshot is made or received, with the body's facts), where its whole
+precondition holds in the snapshot's state. In its own proof its value goes by another name (`f#own`), defined where the
+instance is unfolded and by nothing else: its postconditions' axioms would prove them. What calls it isn't defined there.
 
 A function over a predicate may take more than the instance's parameters (`Key(t, i)` over `Table(t)`): at a fold or
 unfold its value is defined for every value of the others. A snapshot has a state too (`$sst(s)`, of the memory's
@@ -693,7 +700,7 @@ comparison in code does (of one length and different, they differ somewhere).
 **LINQ.** LINQ to Objects is read member by member as its definitions (`Bcl/Linq.cs`) say
 (Lowering.Linq): a source the verifier indexes (an array, a List, a list interface, a string's chars) is a sequence
 of a length and elements, read where the call is (not null, CSV1013). Where it is read, the elements of a collection or
-a sequence of a type that has no null are not null, all of them (`OfElementType`, [A10](soundness.md)); an array's are
+a sequence of a type that has no null are not null, all of them (`OfElementType`; checked where each was put in, `Lowering.Filled`); an array's are
 what the heap holds. So are the elements of a sequence of which only the type is known (`SomeOf`: what a lambda that
 is called gives, where its own procedure shows it returns none; a query's rows), and what a library's call gives in a
 lambda (`QuietValue`), by its result's type. That is where a lambda's argument gets it from: a parameter the lambda gives no type (a query
@@ -1169,7 +1176,8 @@ names its own parameter (`where T : IKey<T>`), or a class that instantiates an i
 elements in one map, `$E.Object: [Ref][int]Ref`, beside the scalars' maps; a new one's elements are null. An element
 read in code is allocated where it isn't null, as a field's value is, and of its class's invariant. An element may be
 null whatever its type says (C# lets `new string[n]` hold nulls): a precondition rules nulls
-out. Array covariance isn't checked (a `Square[]` passed as a `Shape[]` and given a `Rectangle`). A null pattern of a reference (`x is null`, `is not null`, `is { } y`, `is C y` of its own class) is
+out. An array of static type `Shape[]` was made as one: a `Square[]` converted to it may only be read
+(CSV0040, `ArrayVarianceAnalyzer`), so a store needs no check of its own. A null pattern of a reference (`x is null`, `is not null`, `is { } y`, `is C y` of its own class) is
 a null test.
 
 A `[Pure]` member whose every override is `[Pure]` writes nothing when called, whichever override runs.
@@ -1467,7 +1475,11 @@ exception type, where classes have dynamic types too: see "Dynamic types").
 
 - An exception filter (`catch (E e) when (cond)`): the handler's type is tested, then its filter runs; false, the
   exception goes on to the next handler (or outward) as if the type hadn't matched. An exception thrown inside a filter
-  makes it false, as in .NET.
+  makes it false, as in .NET. The search for a handler comes before the `finally` blocks on the way to it, as the CLR's
+  first pass does: where a filter may run beyond a `finally`, each raise's way out carries which are still to run
+  (`Search`, `Dispatch`), and they run once a handler takes the exception (`Unwind`). A `finally` that awaits is run where
+  it is come to: the compiler makes it a catch and a new throw. A call's own cleanup hasn't run either: a filter that
+  reads what the call may write is of either value, and one that relies on it, or changes it, is reported (CSV1041).
 
 - A program's exception class is a class: its fields are on the heap, `new E(...)` runs its constructor (a library
   base's constructor, `base(message)`, keeps nothing), and it has `dtype` and `sub` like any class, so `catch`, `is`,
@@ -2047,6 +2059,13 @@ setter of its own, assigned a value that branches (`P = x ?? throw ...`), has it
 
 **Static auto-properties** are the static fields they are kept in: one without a setter a static readonly field (a
 value of the run's that never changes, not known which), one with a setter a static field.
+
+**A type's initialization** is a unit of its own (`C..cctor`): its static initializers in order, then its static
+constructor. All other code takes a static member for set: not null where its type says so, a readonly one of one
+value. So before each step of that unit, every static member of the type that the step may read, itself or by what it
+calls, must be set (`$set$F`, CSV1039; `StaticInitialization.ReadBy`), and at its end each one not nullable is
+(CSV1014). What the initialization changes outside its type happens where the type is used: a call of `C..cctor` before a
+static member or a constructor is, unless it changes nothing (`Starts`), and `FieldEffects` counts it among the user's.
 
 **A library's own operator of values** that the kernel has no model of (`TimeSpan * double`, `TimeSpan / TimeSpan`)
 reaches none of the program's objects: its operands are evaluated, it changes nothing, what it gives is a value not

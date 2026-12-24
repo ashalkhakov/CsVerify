@@ -169,6 +169,27 @@ namespace CsVerify.Verifier.Boogie
             return new KVar(t);
         }
 
+        private KExpr Held(KExpr v, ITypeSymbol t) => NoNulls(v, t, held: true);
+
+        /// <summary>What a value's type says of its nulls (MathTypes.NotNullParts), true of one that says nothing. Of a value with parts, kept in a variable first.</summary>
+        private KExpr NoNulls(KExpr v, ITypeSymbol t, bool held = false)
+        {
+            if (!(held ? MathTypes.SaysHeld(t) : MathTypes.SaysNotNull(t)))
+            {
+                return KLit.True;
+            }
+            if (IsNullable(t) && NotNullable(t))
+            {
+                return NotNull(v);
+            }
+            if (IsPair(t))
+            {
+                _p.AddPair((Kind(((INamedTypeSymbol)t).TypeArguments[0]), Kind(((INamedTypeSymbol)t).TypeArguments[1])));
+            }
+            var value = MathTerms.Math(v is KVar ? v : Hoisted(v, t));
+            return KernelTerms.Of(held ? MathTypes.Held(value, t) : MathTypes.NoNulls(value, t));
+        }
+
         /// <summary>
         /// A collection: of the subset's values, or, in a collection member's stub (written over List&lt;T&gt;), the
         /// collection it is for; null for anything else.
@@ -458,6 +479,26 @@ namespace CsVerify.Verifier.Boogie
             {
                 return LentHere(lent);
             }
+            if (e != null && _filling.Add(e.Syntax))
+            {
+                try
+                {
+                    if (BecomesSequence(e) is ITypeSymbol element)
+                    {
+                        return Filled(e, Hoisted(Expr(e), e.Type), element);
+                    }
+                    if (GivesFilled(e))
+                    {
+                        return HeldBy(Hoisted(Expr(e), e.Type), (IArrayTypeSymbol)e.Type, e.Syntax);
+                    }
+                }
+                finally
+                {
+                    _filling.Remove(e.Syntax);
+                }
+            }
+            Starts(e);
+            _lastStarted = e;
             // (a data value's, a span's: Lowering.Data's and Lowering.Spans')
             if (DataExpr(e, LowerMode.Code) is KExpr data)
             {
@@ -520,9 +561,9 @@ namespace CsVerify.Verifier.Boogie
                 // changes, not known which; not null where its type says so)
                 case IPropertyReferenceOperation { Property: { IsStatic: true } fixedOnce } spr when StaticReadonly(fixedOnce) is KExpr spv:
                 {
-                    if (IsNullable(spr.Type) && NotNullable(spr.Type))
+                    if (StaticInitialization.IsKnownNotNull(fixedOnce))
                     {
-                        Emit(KAssume.Of(NotNull(spv), Why.Stored));
+                        Emit(KAssume.Of(NoNulls(spv, spr.Type), Why.Stored));
                     }
                     if (IsIntegral(spr.Type))
                     {
@@ -558,9 +599,9 @@ namespace CsVerify.Verifier.Boogie
                 {
                     var v = Declare("t$" + _temps++, acur.Element);
                     Emit(KHavoc.Of(v));
-                    if (IsNullable(acur.Element) && NotNullable(acur.Element))
+                    if (MathTypes.SaysHeld(acur.Element))
                     {
-                        Emit(KAssume.Of(NotNull(new KVar(v)), Why.Nullable));
+                        Emit(KAssume.Of(Held(new KVar(v), acur.Element), Why.Stored));
                     }
                     return new KVar(v);
                 }
@@ -594,12 +635,6 @@ namespace CsVerify.Verifier.Boogie
                 case IPropertyReferenceOperation kp when IsPair(kp.Instance?.Type) && kp.Property.Name is "Key" or "Value":
                 {
                     var member = Pair(Expr(kp.Instance), kp.Instance.Type, kp.Property.Name);
-                    // (a pair's Key and Value are of its type arguments: not null where those aren't nullable, as C#'s
-                    // nullable analysis has them where they're read, as a field's value is of its type)
-                    if (IsNullable(kp.Type) && kp.Syntax.SyntaxTree == _model.SyntaxTree && TypeAt(kp.Syntax).Nullability.FlowState == NullableFlowState.NotNull)
-                    {
-                        Emit(KAssume.Of(NotNull(member), Why.Nullable));
-                    }
                     return member;
                 }
                 // (a given task's Result: a value not known)
@@ -640,9 +675,9 @@ namespace CsVerify.Verifier.Boogie
                 // where its type says so)
                 case IFieldReferenceOperation { Field: { IsStatic: true, IsReadOnly: true } srr } when StaticReadonly(srr) is KExpr srv:
                 {
-                    if (IsNullable(srr.Type) && NotNullable(srr.Type))
+                    if (StaticInitialization.IsKnownNotNull(srr))
                     {
-                        Emit(KAssume.Of(NotNull(srv), Why.Stored));
+                        Emit(KAssume.Of(NoNulls(srv, srr.Type), Why.Stored));
                     }
                     if (IsIntegral(srr.Type))
                     {
@@ -1128,7 +1163,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                     return new KVar("this");
                 // (this, in a constructor, as a value: handed over, which takes a built object, CSV1015)
                 case IInstanceReferenceOperation ti when _p.IsCtor && ti.ReferenceKind == InstanceReferenceKind.ContainingTypeInstance:
-                    return ThisInConstructor(ti);
+                    return ThisInConstructor(ti.Syntax);
                 // (a property pattern's receiver: what it matches)
                 case IInstanceReferenceOperation { ReferenceKind: InstanceReferenceKind.PatternInput } when _patternInput != null:
                     return _patternInput;
@@ -1360,6 +1395,11 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
         /// <summary>Expr of a delegate creation: its forms, in order; any other as ExprOther.</summary>
         private KExpr ExprOfDelegateCreation(IOperation e)
         {
+            if (_p.IsCtor && e is IDelegateCreationOperation { Target: var target })
+            {
+                HandsOverThis(target is IMethodReferenceOperation { Method: { MethodKind: MethodKind.LocalFunction } local }
+                    ? local.DeclaringSyntaxReferences.Select(r => OperationAt(r.GetSyntax())).FirstOrDefault() : LambdaOf(target) ?? target);
+            }
             switch (e)
             {
                 // (a method group made a delegate of a contract: its contract checked against the type's, CSV1029;
@@ -1375,6 +1415,15 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                                                         mr.Method.OriginalDefinition.TypeParameters.Zip(mr.Method.TypeArguments).All(x => Instantiates(x.First, x.Second))) &&
                                                        (mr.Method.IsStatic || mr.Instance != null && IsRef(mr.Instance.Type)) &&
                                                        !SymbolEqualityComparer.Default.Equals(mr.Method.OriginalDefinition, _m.OriginalDefinition):
+                    if (mr.Method.Parameters.Any(x => FilledParameter(x) != null))
+                    {
+                        Emit(KCheck.Of(KLit.False, "CSV1014", mg.Syntax, $"'{mg.Syntax}' takes a params array whose elements are not nullable, which a call of the delegate doesn't check: use a lambda"));
+                    }
+                    // (what a method gives of a type parameter's isn't checked: a default(T) may be returned)
+                    if (mr.Method.OriginalDefinition.ReturnType is ITypeParameterSymbol { IsValueType: false } && MathTypes.SaysHeld(((INamedTypeSymbol)mg.Type).DelegateInvokeMethod.ReturnType))
+                    {
+                        Emit(KCheck.Of(KLit.False, "CSV1014", mg.Syntax, $"'{mg.Syntax}' might return null, which {mg.Type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)} says it doesn't: its result is a type parameter's"));
+                    }
                     return MethodGroup(mg, mr.Method, mr.Method.IsStatic ? null : mr.Instance);
                 default: return ExprOther(e);
             }
@@ -1438,9 +1487,9 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             MayThrow();
             var r = Declare("t$" + _temps++, op.ReturnType);
             Emit(KHavoc.Of(r));
-            if (IsNullable(op.ReturnType) && NotNullable(op.ReturnType))
+            if (MathTypes.SaysNotNull(op.ReturnType))
             {
-                Emit(KAssume.Of(NotNull(new KVar(r)), Why.Contract));
+                Emit(KAssume.Of(NoNulls(new KVar(r), op.ReturnType), Why.Contract));
             }
             return new KVar(r);
         }
@@ -1454,7 +1503,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             }
             var lt = Declare("t$" + _temps++, lockRead.Type);
             Emit(KHavoc.Of(lt));
-            if (NotNullable(lockRead.Field.Type))
+            if (NotNullable(lockRead.Field.Type) && (!lockRead.Field.IsStatic || StaticInitialization.IsKnownNotNull(lockRead.Field)))
             {
                 Emit(KAssume.Of(NotNull(new KVar(lt)), Why.Stored));
             }
@@ -1875,6 +1924,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             // (a generic class's constructor takes boxes for its T: new Box<int>(3))
             for (int k = 0; k < args.Length; k++)
             {
+                NotNullTypeArgument(args[k], ordered[k].Parameter, ordered[k].Value.Syntax);
                 args[k] = Box(args[k], ctor.Parameters[ordered[k].Parameter.Ordinal].Type, ordered[k].Parameter.Type);
             }
             var t = Declare("t$" + _temps++, oc.Type);
@@ -2174,28 +2224,37 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
         /// already (KBuilt). An object of a derived class isn't while its base's constructor runs, where its own
         /// constructor is yet to set a field or establish an invariant.
         /// </summary>
-        private KExpr ThisInConstructor(IInstanceReferenceOperation ti)
+        private KExpr ThisInConstructor(SyntaxNode at)
         {
             var type = _m.ContainingType;
             if (BuiltLater(type) is INamedTypeSymbol derived)
             {
-                Emit(KCheck.Of(KLit.False, "CSV1015", ti.Syntax, notAssumedAfter: true,
+                Emit(KCheck.Of(KLit.False, "CSV1015", at, notAssumedAfter: true,
                     message: $"'this' escapes the constructor of {type.Name} before the constructor of {derived.Name}, which derives from it, has built the object"));
             }
             // (and one whose initializer may yet set what its invariants read)
             else if (ObjectInvariants(type).SelectMany(i => FieldReads?.Invoke(i.OriginalDefinition) ?? Enumerable.Empty<ISymbol>())
                          .FirstOrDefault(f => f is IPropertySymbol { SetMethod.IsInitOnly: true }) is ISymbol later)
             {
-                Emit(KCheck.Of(KLit.False, "CSV1015", ti.Syntax, notAssumedAfter: true,
+                Emit(KCheck.Of(KLit.False, "CSV1015", at, notAssumedAfter: true,
                     message: $"'this' escapes the constructor of {type.Name}, whose invariant reads '{later.Name}', which the object's initializer may set after"));
             }
             // (where there is something to have built, or the constructor keeps its object to itself till then, OwnTillHanded)
-            else if (HasObjectInvariant(type) || InstanceFields(type).Any(f => IsNullable(FieldType(f)) && NotNullable(FieldType(f))) || _p.OwnTillHanded)
+            else if (HasObjectInvariant(type) || InstanceFields(type).Any(f => MathTypes.SaysNotNull(FieldType(f))) || _p.OwnTillHanded)
             {
                 _p.ThisEscapes = true;
-                Emit(new KBuilt { Type = type, At = ti.Syntax });
+                Emit(new KBuilt { Type = type, At = at });
             }
             return new KVar("this");
+        }
+
+        /// <summary>In a constructor, a lambda or a local function that uses this: it takes it for a built object, as any code of its own does.</summary>
+        private void HandsOverThis(IOperation code)
+        {
+            if (_p.IsCtor && code != null && code.DescendantsAndSelf().Any(o => o is IInstanceReferenceOperation { ReferenceKind: InstanceReferenceKind.ContainingTypeInstance }))
+            {
+                ThisInConstructor(code.Syntax);
+            }
         }
 
         private KExpr NewLibraryException(IObjectCreationOperation ne)

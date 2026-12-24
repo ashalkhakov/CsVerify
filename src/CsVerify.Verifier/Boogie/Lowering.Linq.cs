@@ -146,7 +146,8 @@ namespace CsVerify.Verifier.Boogie
         }
 
         /// <summary>A fact of what a query's result is (a definition, the bounds of a count or an index), whatever the rows hold.</summary>
-        private void ShapeFact(KExpr fact, SyntaxNode at, KExpr where = null) => Emit(KSpecStmt.AssumedFree(Named(Lifted(Leaving(fact), where)), at, argumentAt: at));
+        private void ShapeFact(KExpr fact, SyntaxNode at, KExpr where = null, [System.Runtime.CompilerServices.CallerFilePath] string file = null, [System.Runtime.CompilerServices.CallerLineNumber] int line = 0) =>
+            Emit(KSpecStmt.AssumedFree(Named(Lifted(Leaving(fact), where)), at, argumentAt: at, file: file, line: line));
 
         /// <summary>
         /// The bound indices a comprehension is compiled under, the outermost first, each with its range: a
@@ -1277,13 +1278,27 @@ namespace CsVerify.Verifier.Boogie
             return op is IParameterReferenceOperation p && IsQueryHandle(p.Type);
         }
 
+        /// <summary>
+        /// Is a captured value one its evaluation gave (an object made, a collection, what a method returned)? It is read
+        /// from its capture: evaluated again, it would be another, and what was done to it since not done to that. A query
+        /// isn't: it runs where it is enumerated.
+        /// </summary>
+        private bool MadeAlready(IOperation captured)
+        {
+            captured = Unconverted(captured);
+            return captured.Type is ITypeSymbol t && InSubset(t) && (IsArray(t) || IsCollection(t) || IsSequence(t)) && !IsLinqGroup(t) && SourceHelper(captured) == null &&
+                   TableOf(captured) == null && !(KernelTypes.Ef != null && IsLocalView(captured)) &&
+                   (IsArray(t) || IsCollection(t) || !(captured is ITranslatedQueryOperation || captured is ILocalReferenceOperation l && _lazyQueries.ContainsKey(l.Local) ||
+                       captured is IInvocationOperation q && (IsEnumerableCall(q.TargetMethod) || IsQueryableMethod(q.TargetMethod) || IsEfMethod(q.TargetMethod) || DefinitionOf(q.TargetMethod) != null)));
+        }
+
         /// <summary>A LINQ source as a sequence, read now: a query of the members here, or an array, a List, a list interface.</summary>
         private LSeq Sequence(IOperation op)
         {
             var src = Unconverted(op);
             // (a query the control flow graph captured: what it captured)
             // (and query syntax: the calls it is)
-            while (src is IFlowCaptureReferenceOperation r && _captured.TryGetValue(r.Id, out var v) || src is ITranslatedQueryOperation ||
+            while (src is IFlowCaptureReferenceOperation r && _captured.TryGetValue(r.Id, out var v) && !MadeAlready(v) || src is ITranslatedQueryOperation ||
                    src is ILocalReferenceOperation lq && _lazyQueries.ContainsKey(lq.Local) ||
                    SourceHelper(src) != null)
             {
@@ -1299,12 +1314,12 @@ namespace CsVerify.Verifier.Boogie
                 var group = Expr(src);
                 ShapeFact(Lt(KLit.Zero, GroupLength(group)), src.Syntax);
                 var at = Atom();
-                return new LSeq
+                return OfElementType(new LSeq
                 {
                     Length = GroupLength(group),
                     Elem = KAbs.Of(at, GroupElement(group, at, member)),
                     Type = member,
-                };
+                }, src.Syntax);
             }
             // (an EF operator of the whole query written past a filter, an order or a page, Include after Where: applied to
             // the table its query reads, as EF does)
@@ -1402,10 +1417,10 @@ namespace CsVerify.Verifier.Boogie
                 var v1 = Atom();
                 ShapeFact(Over(KLit.Zero, count, v1, Eq(FromItem(Sel(ModelOf("Entries", dictionary).Name, new KVar(d), Key(Sel(keys, v1), kv[0])), kv[1]), Sel(values, v1))), src.Syntax);
                 // (a value of a type not nullable isn't null, as what the dictionary was given wasn't)
-                if (IsNullable(kv[1]) && NotNullable(kv[1]))
+                if (MathTypes.SaysHeld(kv[1]))
                 {
                     var v2 = Atom();
-                    ShapeFact(Over(KLit.Zero, count, v2, NotNull(Sel(values, v2))), src.Syntax);
+                    ShapeFact(Over(KLit.Zero, count, v2, KernelTerms.Of(MathTypes.Held(MathTerms.Math(Sel(values, v2)), kv[1]))), src.Syntax);
                 }
                 return new LSeq { Length = count, Elem = KAbs.Of(at, Sel(values, at)), Type = kv[1] };
             }
@@ -1561,11 +1576,6 @@ namespace CsVerify.Verifier.Boogie
             }, src.Syntax);
         }
 
-        /// <summary>
-        /// A collection's elements, or a sequence's, are values of its element type: of a reference type that has no
-        /// null, not null (soundness.md, A10). Said where it is read as a sequence, of all of them, so that what a
-        /// query makes of them (the first, a lambda's argument, a member of an object made of one) has it.
-        /// </summary>
         /// <summary>Some elements, of which only their type is known (OfElementType): as many as a number not negative, each a map's made here.</summary>
         private LSeq SomeOf(ITypeSymbol element, SyntaxNode at)
         {
@@ -1577,12 +1587,17 @@ namespace CsVerify.Verifier.Boogie
             return OfElementType(new LSeq { Length = new KVar(n), Elem = KAbs.Of(i, Sel(items, i)), Type = element }, at);
         }
 
+        /// <summary>
+        /// A collection's elements, or a sequence's, are what its element type says of null, as was checked where each was
+        /// put in. Said where it is read as a sequence, of all of them, so that what a query makes of them (the first, a
+        /// lambda's argument, a member of an object made of one) has it.
+        /// </summary>
         private LSeq OfElementType(LSeq s, SyntaxNode at)
         {
-            if (IsNullable(s.Type) && NotNullable(s.Type))
+            if (MathTypes.SaysHeld(s.Type))
             {
                 var i = Atom();
-                ShapeFact(Over(KLit.Zero, s.Length, i, NotNull(s.Elem.At(i))), at);
+                ShapeFact(Over(KLit.Zero, s.Length, i, KernelTerms.Of(MathTypes.Held(MathTerms.Math(s.Elem.At(i)), s.Type))), at);
             }
             return s;
         }
@@ -1692,6 +1707,16 @@ namespace CsVerify.Verifier.Boogie
             var m = q.TargetMethod;
             var args = q.Arguments.OrderBy(a => a.Parameter.Ordinal).ToList();
             var resultElem = ElementOf(q.Type);
+            // (as the nullable analysis has it: an operation's type says nothing of null)
+            resultElem = ElementOf(q.Syntax is Microsoft.CodeAnalysis.CSharp.Syntax.ExpressionSyntax ? TypeAt(q.Syntax).Type : null) is ITypeSymbol said && SymbolEqualityComparer.Default.Equals(said, resultElem) ? said : resultElem;
+            // (its groups are sequences, each element of which is what its type says: so must the source's be)
+            if (m.Name is "GroupBy" or "GroupJoin" or "ToLookup" or "Chunk" && _inDatabase == 0)
+            {
+                foreach (var source in args.Where(a => a.Parameter.Type is INamedTypeSymbol { IsGenericType: true, TypeKind: TypeKind.Interface } && MathTypes.SaysHeld(ElementOf(Unconverted(a.Value).Type)) && MayHoldNull(a.Value)))
+                {
+                    NoneNull(Sequence(source.Value), source.Value.Syntax, $"'{source.Value.Syntax}' might hold null, where {m.Name} makes sequences of its elements, whose type is not nullable");
+                }
+            }
             // (a database's that says nothing of what it gives: some rows, of the type)
             if (KernelTypes.Ef != null && DatabaseUnknown(q))
             {
@@ -1773,6 +1798,7 @@ namespace CsVerify.Verifier.Boogie
                     var given = Operands(args[0].Value, args[1].Value);
                     Emit(KAssign.Of(x, given[0]));
                     Emit(KAssign.Of(count, given[1]));
+                    PutIn(new KVar(x), resultElem, args[0].Value.Syntax, "Repeat");
                     CheckPrecondition(Ge(new KVar(count), KLit.Zero), "count >= 0", q.Syntax, "Repeat");
                     return new LSeq { Length = new KVar(count), Elem = KAbs.Of(Atom(), new KVar(x)), Type = resultElem };
                 }
@@ -1911,6 +1937,11 @@ namespace CsVerify.Verifier.Boogie
                 {
                     var src = Sequence(args[0].Value);
                     var x = Operand(args[1].Value, LowerMode.Code);
+                    if (MathTypes.SaysHeld(resultElem))
+                    {
+                        x = Hoisted(x, resultElem);
+                        PutIn(x, resultElem, args[1].Value.Syntax, m.Name);
+                    }
                     bool end = m.Name == "Append";
                     var i = Atom();
                     return new LSeq
@@ -3096,9 +3127,9 @@ namespace CsVerify.Verifier.Boogie
                     }
                     var folded = Declare("t$" + _temps++, callType);
                     Emit(KHavoc.Of(folded));
-                    if (IsNullable(callType) && NotNullable(callType))
+                    if (MathTypes.SaysNotNull(callType))
                     {
-                        Emit(KAssume.Of(NotNull(new KVar(folded)), Why.Contract));
+                        Emit(KAssume.Of(NoNulls(new KVar(folded), callType), Why.Contract));
                     }
                     return new KVar(folded);
                 }
@@ -3155,7 +3186,11 @@ namespace CsVerify.Verifier.Boogie
                 return null;
             }
             // (as it reads now: its source evaluated, each lambda one a query can read)
-            Sequence(call);
+            var now = Sequence(call);
+            if (MathTypes.SaysHeld(now.Type) && MayHoldNull(call))
+            {
+                NoneNull(now, call.Syntax, $"'{call.Syntax}' might hold null, where it becomes a sequence of {now.Type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)}, which is not nullable");
+            }
             // (it runs when the query is enumerated, in whatever state that is: verified on its own, of any element,
             // not of what the source holds here; a precondition it states isn't known to hold then)
             foreach (var fn in call.DescendantsAndSelf().Select(o => o as IAnonymousFunctionOperation ?? (o is IFlowAnonymousFunctionOperation flow ? LambdaBySymbol(flow) : null)).Where(o => o != null).ToList())

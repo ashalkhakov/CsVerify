@@ -53,6 +53,7 @@ namespace CsVerify.Analyzers
             "'{0}' holds a {1} that {2} owns, but {3}");
 
         private const string Taint = "CsVerify.Taint";
+        private const string Arrays = "CsVerify.Arrays";
 
         public static readonly DiagnosticDescriptor SensitiveLogged = Error("CSV0030", Taint,
             "Sensitive value reaches a log",
@@ -65,6 +66,10 @@ namespace CsVerify.Analyzers
         public static readonly DiagnosticDescriptor UnsealsWithoutCheck = Error("CSV0032", Taint,
             "[Unseals] method without a precondition",
             "'{0}' is marked [Unseals] but has no precondition: its preconditions are the access check that unsealing needs");
+
+        public static readonly DiagnosticDescriptor ArrayVariance = Error("CSV0040", Arrays,
+            "Array used as one of another element type",
+            "{0}");
 
         public static readonly DiagnosticDescriptor GhostOutsideSpec = Error("CSV0010", Ghosts,
             "Ghost value read outside a specification",

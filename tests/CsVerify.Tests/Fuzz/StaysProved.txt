@@ -1,0 +1,157 @@
+Programs the verifier proves to do what they do when run: a rule that rejects one of them asks too much.
+=== static init: a field after the one it needs
+public static class B { static readonly int[] C = new int[3]; public static readonly int K = Make(); static int Make() { Spec.Ensures<int>(r => r >= 0); return C.Length; } }
+---
+int k = B.K; bool r = B.K == k;
+---
+r
+=== static init: nothing changed outside
+public static class Log { public static int N; } public static class B { static B() { } public static int F() { return 1; } }
+---
+Log.N = 0; B.F();
+---
+Log.N
+=== static init: its own fields only
+public static class Log { public static int N; } public static class B { static int _next; static readonly int[] T = new int[4]; static B() { _next = 3; for (int i = 0; i < 4; i++) { Spec.Invariant(i >= 0); T[i] = i; } } public static int F() { return 1; } }
+---
+Log.N = 0; int[] a = { 1 }; B.F(); int r = Log.N + a[0];
+---
+r
+=== static init: set by the constructor, then used by what it calls
+public static class B { static readonly int[] C; static B() { C = new int[3]; Fill(); } static void Fill() { if (C.Length > 0) C[0] = 1; } public static int F() { Spec.Ensures<int>(r => r == 1); return 1; } }
+---
+int r = B.F();
+---
+r
+=== static init: set on both ways
+public static class B { static readonly string S; public static readonly int K; static B() { if (Environment.ProcessorCount > 1) { S = "a"; } else { S = "b"; } K = S.Length; } public static int F() { Spec.Ensures<int>(r => r == 1); return 1; } }
+---
+int r = B.F();
+---
+r
+=== filter: after an inner finally, its handler
+
+---
+int n = 0, r = 0; try { try { throw new InvalidOperationException(); } finally { n = 1; } } catch (InvalidOperationException) when (r == 0) { r = n; }
+---
+r
+=== filter: one that decides
+
+---
+int n = 0, r = 0; try { try { throw new InvalidOperationException(); } finally { n = 1; } } catch (InvalidOperationException) when (n == 0) { r = 1; } catch (InvalidOperationException) { r = 2; }
+---
+r
+=== filter: a rethrow in nested trys
+
+---
+int r = 0; try { try { try { throw new InvalidOperationException(); } catch (InvalidOperationException) { r = 1; throw; } } finally { r += 2; } } catch (Exception) { r += 4; }
+---
+r
+=== array: stores into what was made here
+
+---
+object[] a = new object[1]; a[0] = new object(); string[] s = new string[1]; s[0] = "x"; int r = s[0].Length;
+---
+r
+=== array: a parameter written
+public class B { public int N; } public class D : B { } static void Put(B[] a, B b) { Spec.Requires(a.Length > 0); Spec.Ensures(a[0] == b); a[0] = b; }
+---
+var a = new B[1]; var d = new D(); Put(a, d); bool r = a[0] == d;
+---
+r
+=== array: a covariant one, only read
+static int Count(object[] a) { Spec.Ensures<int>(r => r == a.Length); object? x = a.Length > 0 ? a[0] : null; return a.Length; }
+---
+int r = Count(new string[2]);
+---
+r
+=== array: null into any
+
+---
+object?[] a = new string?[1]; a[0] = null; bool r = a[0] == null;
+---
+r
+=== array: a field's, made in the constructor
+public sealed class Stack { readonly object[] _a; int _n; public Stack() { _a = new object[2]; } public int Push(object o) { Spec.Ensures<int>(r => r == 1); if (_n >= 0 && _n < _a.Length) { _a[_n] = o; } return 1; } }
+---
+int r = new Stack().Push(new object());
+---
+r
+=== by reference: what is promised of it, thrown
+static void U(ref int n) { Spec.EnsuresOnThrow<InvalidOperationException>(n == 1); n = 1; throw new InvalidOperationException(); }
+---
+int r = 1, n = 0; try { U(ref n); } catch (InvalidOperationException) { r = n; }
+---
+r
+=== static init: a helper that fills its own object
+public sealed class Table { public int N; } public static class B { public static readonly Table T = Make(); static Table Make() { var t = new Table(); t.N = 3; return t; } } public static class Log { public static int N; }
+---
+Log.N = 0; bool k = B.T != null;
+---
+Log.N
+=== array: a read-only span of a converted one
+static int Count(ReadOnlySpan<object> s) { Spec.Ensures<int>(r => r == 1); return 1; }
+---
+string[] a = new string[1]; int r = Count(a);
+---
+r
+=== a lambda in a constructor, its fields set
+public sealed class C { public readonly string S; public int N; public C() { S = "x"; Func<int> f = () => 1; N = f(); } }
+---
+var c = new C(); bool k = c.S != null;
+---
+k
+=== static init: a lambda kept, that would write where it is called
+public static class Log { public static int N; } public static class B { public static readonly Action A = () => { Log.N = 5; }; public static readonly int K = 1; }
+---
+Log.N = 0; var a = B.A;
+---
+Log.N
+=== static init: a list of an interface's objects
+public interface IRule { int Go(); } public sealed class Rule : IRule { public int Go() => 1; } public static class Log { public static int N; } public static class B { public static readonly List<IRule> L = new List<IRule> { new Rule() }; }
+---
+Log.N = 0; bool k = B.L != null;
+---
+Log.N
+=== filter: takes a lock, none held
+public sealed class G { private readonly object _l = new object(); [GuardedBy(nameof(_l))] private int _g; [LockInvariant(nameof(_l))][Pure] private bool Ok() => _g >= 0; public G() { _g = 0; } int Get() { Spec.Ensures<int>(r => r >= 0); lock (_l) { return _g; } } public int Run() { Spec.Ensures<int>(r => r >= 0); int seen = 0; try { throw new InvalidOperationException(); } catch (InvalidOperationException) when ((seen = Get()) > -5) { } return seen; } }
+---
+int k = new G().Run(); bool b = k >= 0;
+---
+b
+=== null: a struct made whole
+public struct Z { public string N; public Z(string n) { N = n; } } static int L(Z z) => z.N.Length;
+---
+int k = L(new Z("ab")); bool b = k >= 0;
+---
+b
+=== null: a list's elements
+static int L(List<string> l) { int k = 0; foreach (var x in l) { k = x.Length; } return k; }
+---
+int k = L(new List<string> { "a", "b" }); bool b = k == k;
+---
+b
+=== null: an array filled, then a sequence
+static int L(IEnumerable<string> s) { int k = 0; foreach (var x in s) { k = x.Length; } return k; }
+---
+var a = new string[2]; a[0] = "a"; a[1] = "b"; int k = L(a); bool b = k == k;
+---
+b
+=== null: slots, of a type that says so
+
+---
+var a = new string?[2]; a[0] = "a"; bool b = a[0] != null;
+---
+b
+=== null: a generic list
+static List<X> One<X>(X x) { var l = new List<X>(); l.Add(x); return l; }
+---
+var l = One("a"); bool b = l != null;
+---
+b
+=== null: a query of a list
+
+---
+var l = new List<string> { "a" }.Select(x => x + "b").ToList(); bool b = l.Count == 1;
+---
+b

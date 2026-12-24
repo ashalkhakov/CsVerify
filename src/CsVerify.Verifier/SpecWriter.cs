@@ -246,7 +246,23 @@ namespace CsVerify.Verifier
              n.GetMembers().OfType<IFieldSymbol>().Where(x => !x.IsStatic).All(x => AsksOnlyParts(x.Type, seen)));
 
         /// <summary>The fields a call may change, but those of a library's object it makes, which none had before.</summary>
-        private (HashSet<ISymbol> fields, bool all) WritesOf(IMethodSymbol m) => _engine.Fields.WritesOf(m, made =>
+        /// <summary>(And what initializing the member's type may, which its first use runs.)</summary>
+        private (HashSet<ISymbol> fields, bool all) WritesOf(IMethodSymbol m)
+        {
+            var (fields, all) = Written(m);
+            foreach (var initializer in StaticInitialization.AllBefore(m, null))
+            {
+                var (more, any) = Written(initializer);
+                fields.UnionWith(more);
+                all |= any;
+            }
+            return (fields, all);
+        }
+
+        private bool WritesArrays(IMethodSymbol m) =>
+            _engine.MayWriteHeap(m) || StaticInitialization.AllBefore(m, null).Any(_engine.MayWriteHeap);
+
+        private (HashSet<ISymbol> fields, bool all) Written(IMethodSymbol m) => _engine.Fields.WritesOf(m, made =>
             made.MethodKind == MethodKind.Constructor && !Own(made) && _engine.ContractOf(made.OriginalDefinition) is { IsStub: true, Modifies: null } && !_engine.Fields.RunsUserCode(made));
 
         private static ITypeSymbol TypeOf(ISymbol field) => (field as IFieldSymbol)?.Type ?? ((IPropertySymbol)field).Type;
@@ -796,7 +812,7 @@ namespace CsVerify.Verifier
                 {
                     says.Add($"Writes = new[] {{ {string.Join(", ", writes.Where(w => w != null).Distinct().OrderBy(w => w, StringComparer.Ordinal).Select(w => SymbolDisplay.FormatLiteral(w, true)))} }}");
                 }
-                bool arrays = _engine.MayWriteHeap(m);
+                bool arrays = WritesArrays(m);
                 if (arrays)
                 {
                     says.Add("WritesArrays = true");

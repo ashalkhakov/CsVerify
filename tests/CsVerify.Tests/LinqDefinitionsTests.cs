@@ -692,6 +692,29 @@ public static class T
         }
 
         [Fact]
+        public void WhatAQueryGives_HoldsNoNullWhereItsTypeSaysSo()
+        {
+            // (an array's elements may be null whatever its type says: checked where they become a sequence's, or a dictionary's values)
+            var r = Harness.Verify(@"#nullable enable
+using System.Collections.Generic;
+using System.Linq;
+public static class T
+{
+    public static void Values() { var xs = new[] { ""a"", ""bb"" }; var d = xs.ToDictionary(x => x); foreach (var v in d.Values) { int k = v.Length; } }
+    public static void Lengths() { var xs = new[] { ""a"", ""bb"" }; var d = xs.ToDictionary(x => x, x => x.Length); int n = d.Count; }
+    public static IEnumerable<string> Mapped() { var xs = new[] { ""a"", ""bb"" }; return xs.Select(x => x); }
+    public static IEnumerable<string> Constant() { var xs = new[] { 1, 2 }; return xs.Select(x => ""a""); }
+    public static void NullValues() { var xs = new string[1]; var d = xs.ToDictionary(x => 1); foreach (var v in d.Values) { int k = v.Length; } }
+    public static void NullSelected() { var xs = new string[1]; var d = xs.ToDictionary(x => 1, x => x); int n = d.Count; }
+    public static IEnumerable<string> NullMapped() { var xs = new string[2]; return xs.Select(x => x); }
+}");
+            Verifies(r, "T.Values", "T.Lengths", "T.Mapped", "T.Constant");
+            Assert.Equal(new[] { "CSV1014" }, r.Errors("T.NullValues"));
+            Assert.Equal(new[] { "CSV1014" }, r.Errors("T.NullSelected"));
+            Assert.Equal(new[] { "CSV1014" }, r.Errors("T.NullMapped"));
+        }
+
+        [Fact]
         public void ASequenceMadeOfNoSource_IsItsDefinitionToo()
         {
             // (Range, Repeat and Empty have no source; Order's key is its definition's own lambda, x => x)

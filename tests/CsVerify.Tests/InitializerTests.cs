@@ -1,3 +1,4 @@
+using System.Linq;
 using Xunit;
 
 namespace CsVerify.Tests
@@ -115,6 +116,27 @@ public class Never
 }");
             Assert.Empty(r.Errors("Late..ctor"));
             Assert.Equal(new[] { "CSV1024" }, r.Errors("Never..ctor"));
+        }
+
+        [Fact]
+        public void WhatALibraryConstructorRuns_IsJudgedByWhatItIsGiven()
+        {
+            // (a set made of another in a static initializer: it runs no code of the program's; of elements whose Equals changes something, it does)
+            var r = Harness.Verify(@"using System.Collections.Generic;
+public enum K { A, B, C }
+public static class Quiet
+{
+    public static readonly IReadOnlySet<K> One = new HashSet<K> { K.A, K.B };
+    public static readonly HashSet<K> All = new HashSet<K>(One) { K.C };
+}
+public static class Log { public static int N; }
+public sealed class Loud { public override bool Equals(object o) { Log.N = 1; return true; } public override int GetHashCode() => 1; }
+public static class Runs
+{
+    public static readonly HashSet<Loud> Some = new HashSet<Loud>(new Loud[] { new Loud(), new Loud() });
+}");
+            Assert.DoesNotContain(r.Methods, m => m.Name.Contains("Quiet") && m.Diagnostics.Any(d => d.IsError));
+            Assert.Contains(r.Methods, m => m.Name.Contains("Runs") && m.Diagnostics.Any(d => d.Id == "CSV1040"));
         }
     }
 }
