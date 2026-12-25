@@ -216,5 +216,27 @@ public static class P
             Assert.Equal(new[] { "CSV1004" }, r.Errors("P.Stale"));
             Assert.Equal(new[] { "CSV1004" }, r.Errors("P.Keeps"));
         }
+
+        /// <summary>A sequence that writes, kept as an element of a collection: enumerated later, by whoever reads the element.</summary>
+        [Theory]
+        [InlineData("var l = new List<IEnumerable<int>>(); l.Add(xs.Select(x => Bump(r, x)));", "l[0]", true)]
+        [InlineData("var l = new List<IEnumerable<int>> { xs.Select(x => Bump(r, x)) };", "l[0]", true)]
+        [InlineData("var l = new Queue<IEnumerable<int>>(); l.Enqueue(xs.Select(x => Bump(r, x)));", "l.Dequeue()", true)]
+        [InlineData("var l = new Dictionary<int, IEnumerable<int>>(); l.TryAdd(1, xs.Select(x => Bump(r, x)));", "l[1]", true)]
+        [InlineData("var l = Enumerable.Repeat(xs.Select(x => Bump(r, x)), 1).ToList();", "l[0]", true)]
+        [InlineData("var l = new List<IEnumerable<int>>(); l.Add(xs.Select(x => x));", "l[0]", false)]
+        [InlineData("var l = new List<int>(); l.AddRange(xs.Select(x => Bump(r, x)));", "l", false)]
+        public void AWritingSequence_KeptAsAnElement_IsReported(string make, string read, bool reported)
+        {
+            var result = Harness.Verify(@"using System.Collections.Generic; using System.Linq; using CsVerify;
+public sealed class Box { public int Seen { get; set; } }
+public static class P
+{
+    static int Bump(Box r, int x) { r.Seen = x; return x; }
+    static int Count(Box r, IEnumerable<int> xs) { Spec.Ensures<int>(_ => r.Seen == Spec.Old(r.Seen)); return xs.ToList().Count; }
+    public static void Go(Box r, List<int> xs) { " + make + @" int was = r.Seen; Count(r, " + read + @"); Spec.Assert(r.Seen == was); }
+}");
+            Assert.Equal(reported, result.Diagnostics.Any(d => d.Id == "CSV1037"));
+        }
     }
 }

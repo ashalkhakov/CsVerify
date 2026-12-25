@@ -1698,6 +1698,7 @@ public static class Reads
     public static bool SameYear(DateTime d, TimeSpan t) { Spec.Ensures<bool>(r => r); return d.Year == d.Year && t.Days == t.Days; }
     public static bool SameKind(DateTime d) { Spec.Ensures<bool>(r => r); return d.Kind == d.Kind; }
     public static bool YearKnown(DateTime d) { Spec.Ensures<bool>(r => r); return d.Year > 0; }
+    public static bool YearHoped(DateTime d) { Spec.Ensures<bool>(r => r); return d.Year > 1; }
 }
 public static class Ticks
 {
@@ -1722,9 +1723,10 @@ public static class Ticks
             Assert.Equal(new[] { "CSV1013" }, r.Errors("Another"));
             // (a getter nothing says is a function, whose body isn't one: code, a value at each read)
             Assert.Equal(new[] { "CSV1013" }, r.Errors("Code"));
-            // (a DateTime's Kind is not its ticks'; a property's value is no more than a function's)
+            // (a DateTime's Kind is not its ticks'; a year is from 1 to 9999, and which isn't known)
             Assert.Equal(new[] { "CSV1002" }, r.Errors("SameKind"));
-            Assert.Equal(new[] { "CSV1002" }, r.Errors("YearKnown"));
+            Assert.True(r.Errors("YearKnown").Length == 0, r.Explain("YearKnown"));
+            Assert.Equal(new[] { "CSV1002" }, r.Errors("YearHoped"));
             Assert.Equal(new[] { "CSV1002" }, r.Errors("Hoped"));
         }
 

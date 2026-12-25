@@ -321,6 +321,9 @@ namespace CsVerify.Verifier
                 }
                 switch (parent)
                 {
+                    // (given for a type parameter's, List<T>.Add(T)'s: an element, kept as it is and enumerated by whoever reads it)
+                    case IArgumentOperation { Parameter: { } p } when !IsHandedSequence(p.OriginalDefinition.Type):
+                        return false;
                     case IArgumentOperation { Parent: IInvocationOperation call } when IsLibrary(call.TargetMethod):
                         if (IsHandedSequence(call.Type))
                         {
