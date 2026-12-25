@@ -49,15 +49,37 @@ namespace CsVerify.Verifier.Boogie
             var name = "$vp." + Ident(p.Instance.Type.ToDisplayString() + "." + p.Property.Name);
             _p.AddFunction($"function {name}(v: int): {TypeOf(p.Type)};");
             (BigInteger lo, BigInteger hi)? range =
-                IsIntegral(p.Type) ? Range(p.Type)
+                PartOfTime(p.Property.Name) ?? (IsIntegral(p.Type) ? Range(p.Type)
                 : p.Type.ToDisplayString() == "System.DateTime" ? (BigInteger.Zero, MaxTicks)
-                : p.Type.ToDisplayString() == "System.TimeSpan" ? (long.MinValue, long.MaxValue) : ((BigInteger, BigInteger)?)null;
+                : p.Type.ToDisplayString() == "System.TimeSpan" ? (long.MinValue, long.MaxValue) : ((BigInteger, BigInteger)?)null);
             if (range is { } r)
             {
                 _p.AddFunction($"axiom (forall v: int :: {{ {name}(v) }} {r.lo} <= {name}(v) && {name}(v) <= {r.hi});");
             }
             return name;
         }
+
+        /// <summary>
+        /// The values a part of a date or a time takes, as its documentation gives them; a TimeSpan's (Hours, where a
+        /// DateTime has Hour) has the sign of the whole. Null for a property that is no part.
+        /// </summary>
+        private static (BigInteger lo, BigInteger hi)? PartOfTime(string property) => property switch
+        {
+            "Year" => (1, 9999),
+            "Month" => (1, 12),
+            "Day" => (1, 31),
+            "DayOfYear" => (1, 366),
+            "DayOfWeek" => (0, 6),
+            "Hour" => (0, 23),
+            "Minute" or "Second" => (0, 59),
+            "Millisecond" or "Microsecond" => (0, 999),
+            "Nanosecond" => (0, 900),
+            "Hours" => (-23, 23),
+            "Minutes" or "Seconds" => (-59, 59),
+            "Milliseconds" or "Microseconds" => (-999, 999),
+            "Nanoseconds" => (-900, 900),
+            _ => null,
+        };
 
         /// <summary>
         /// The method a DateTime's or a TimeSpan's own + or - is (d.Add(t), d.Subtract(t), d.AddTicks(n):

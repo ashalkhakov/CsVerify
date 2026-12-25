@@ -35,10 +35,17 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>Each solver's end of output: done when its process's output ends.</summary>
         private static readonly ConditionalWeakTable<SMTLibSolver, Task> Ends = new ConditionalWeakTable<SMTLibSolver, Task>();
 
-        /// <summary>These solvers for the run these options are for.</summary>
-        public static void Use(CommandLineOptions options)
+        private readonly uint _queryLimit;
+
+        private SolverFactory(uint queryLimit)
         {
-            options.TheProverFactory = new SolverFactory();
+            _queryLimit = queryLimit;
+        }
+
+        /// <summary>These solvers for the run these options are for, each query given this long (milliseconds).</summary>
+        public static void Use(CommandLineOptions options, uint queryLimit)
+        {
+            options.TheProverFactory = new SolverFactory(queryLimit);
             var create = options.CreateSolver;
             options.CreateSolver = (libOptions, solverOptions) => Watched(create(libOptions, solverOptions));
         }
@@ -64,14 +71,23 @@ namespace CsVerify.Verifier.Boogie
         }
 
         protected override SMTLibProcessTheoremProver SpawnProver(SMTLibOptions libOptions, ProverOptions options, VCExpressionGenerator gen, SMTLibProverContext ctx) =>
-            options.BatchMode ? base.SpawnProver(libOptions, options, gen, ctx) : new Solver(libOptions, (SMTLibSolverOptions)options, gen, ctx);
+            options.BatchMode ? base.SpawnProver(libOptions, options, gen, ctx) : new Solver(libOptions, (SMTLibSolverOptions)options, gen, ctx, _queryLimit);
 
         private sealed class Solver : SMTLibInteractiveTheoremProver
         {
-            public Solver(SMTLibOptions libOptions, SMTLibSolverOptions options, VCExpressionGenerator gen, SMTLibProverContext ctx)
+            private readonly uint _queryLimit;
+
+            public Solver(SMTLibOptions libOptions, SMTLibSolverOptions options, VCExpressionGenerator gen, SMTLibProverContext ctx, uint queryLimit)
                 : base(libOptions, options, gen, ctx)
             {
+                _queryLimit = queryLimit;
             }
+
+            /// <summary>
+            /// The limit is of the query alone. Boogie is given none (0): with one it also waits only that long for the
+            /// condition to be made and written out, all its own work, and ends the whole run where that takes longer.
+            /// </summary>
+            public override void SetTimeout(uint ms) => base.SetTimeout(ms == 0 ? _queryLimit : ms);
 
             /// <summary>A check or reset of it failed: it isn't used again.</summary>
             private volatile bool _broken;
@@ -87,9 +103,12 @@ namespace CsVerify.Verifier.Boogie
                 catch (Exception e) when (!(e is OperationCanceledException))
                 {
                     _broken = true;
-                    throw;
+                    throw OfThisCheck(e);
                 }
             }
+
+            /// <summary>A dead solver's exception ends Boogie's run; an IOException, only the check it was in (the procedure skipped, not verified).</summary>
+            private static Exception OfThisCheck(Exception e) => e is ProverDiedException ? new IOException("the solver died", e) : e;
 
             public override async Task Reset(VCExpressionGenerator generator)
             {
@@ -102,7 +121,7 @@ namespace CsVerify.Verifier.Boogie
                 catch (Exception e) when (!(e is OperationCanceledException))
                 {
                     _broken = true;
-                    throw;
+                    throw OfThisCheck(e);
                 }
             }
 

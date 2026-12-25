@@ -109,6 +109,37 @@ namespace CsVerify.Verifier.Boogie
             }
         }
 
+        /// <summary>
+        /// In a constructor, a field that isn't nullable and that a loop sets: not null at the loop's head, a candidate as
+        /// LoopFacts' are (the loop forgets what the field held, and the constructor must return with it set).
+        /// </summary>
+        private void BuiltLoopFacts(HashSet<int> heads)
+        {
+            if (_m == null || _m.IsStatic || _m.ContainingType.IsValueType)
+            {
+                return;
+            }
+            foreach (var h in heads.OrderBy(x => x))
+            {
+                if (!_p.LoopSyntax.TryGetValue(h, out var loop) || !(OperationAt(loop) is IOperation body))
+                {
+                    continue;
+                }
+                var set = body.Descendants().OfType<IAssignmentOperation>().Select(a => a.Target).OfType<IMemberReferenceOperation>()
+                    .Where(t => t.Instance is IInstanceReferenceOperation && IsField(t.Member) && MathTypes.SaysNotNull(FieldType(t.Member)))
+                    .GroupBy(t => t.Member, SymbolEqualityComparer.Default).Select(g => g.First()).ToList();
+                foreach (var t in set)
+                {
+                    var value = new KField { Field = t.Member, Instance = new KVar("this"), OnThis = true, At = loop, InstanceAt = loop };
+                    if (!_p.Candidates.TryGetValue(h, out var facts))
+                    {
+                        _p.Candidates[h] = facts = new List<KSpec>();
+                    }
+                    facts.Add(KSpec.Of(NoNulls(value, FieldType(t.Member)), loop));
+                }
+            }
+        }
+
         /// <summary>The variable is the value where the loop is entered, on each way in.</summary>
         private void AtLoopEntry(int head, string var, KExpr value)
         {

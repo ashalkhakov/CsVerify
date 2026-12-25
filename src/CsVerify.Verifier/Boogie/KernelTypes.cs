@@ -2072,10 +2072,11 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>
         /// An interface's member of the subset: abstract (a static one too, whose uses through a type parameter are
         /// refused, Lowering.StaticMembers), none of CsVerify's attributes but [Pure] and
-        /// [RunsConcurrently] (its task runs alongside its caller, which the concurrency checks see).
+        /// [RunsConcurrently] (its task runs alongside its caller, which the concurrency checks see); or a constant, whose
+        /// uses are its value.
         /// </summary>
         private static bool InterfaceMemberOfTheSubset(ISymbol m) =>
-            m.IsAbstract && !m.GetAttributes().Any(a => a.AttributeClass?.ContainingNamespace?.ToDisplayString() == SpecSymbols.Namespace && a.AttributeClass.Name is not ("RunsConcurrentlyAttribute" or "PureAttribute"));
+            m is IFieldSymbol { IsConst: true } || m.IsAbstract && !m.GetAttributes().Any(a => a.AttributeClass?.ContainingNamespace?.ToDisplayString() == SpecSymbols.Namespace && a.AttributeClass.Name is not ("RunsConcurrentlyAttribute" or "PureAttribute"));
 
         /// <summary>
         /// A property computed by code (or an abstract or an interface one, specified by its contract): its getter and

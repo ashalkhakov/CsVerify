@@ -184,16 +184,11 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>Not async, or async returning a task, and code (not [Pure], not a lemma).</summary>
         private static bool AsyncInSubset(IMethodSymbol m, Contract c) => !m.IsAsync || IsTaskLike(m.ReturnType) && !c.IsPure && !c.IsLemma;
 
-        /// <summary>Not generic, or generic but not virtual, each type parameter one the translation models.</summary>
-        private static bool GenericInSubset(IMethodSymbol m)
-        {
-            if (!m.IsGenericMethod)
-            {
-                return true;
-            }
-            var nonVirtual = !m.IsVirtual && !m.IsAbstract && !m.IsOverride;
-            return nonVirtual && m.TypeParameters.All(IsGenericParameter);
-        }
+        /// <summary>
+        /// Not generic, or each type parameter one the translation models. A virtual one too: an override's T and the
+        /// overridden member's are the same type at a call, and values of either are boxes.
+        /// </summary>
+        private static bool GenericInSubset(IMethodSymbol m) => !m.IsGenericMethod || m.TypeParameters.All(IsGenericParameter);
 
         /// <summary>It gives back nothing, or a value of a type of the subset.</summary>
         private static bool ReturnsInSubset(IMethodSymbol m)
@@ -1823,6 +1818,9 @@ namespace CsVerify.Verifier.Boogie
         {
             // (a List<string>'s and a List<string?>'s member are one symbol here, and write the same)
             var each = _pending.GroupBy<HProcedure, IMethodSymbol>(p => p.Source.Method, SymbolEqualityComparer.Default).Select(g => g.First()).ToList();
+            var ofModel = new Dictionary<IMethodSymbol, HashSet<string>>(SymbolEqualityComparer.Default);
+            HashSet<string> MapsOf(IMethodSymbol model) =>
+                ofModel.TryGetValue(model, out var maps) ? maps : ofModel[model] = new HashSet<string>(_allMaps.Where(x => IsModelOf(x, model)));
             var sets = each.ToDictionary(p => p.Source.Method, p => new HashSet<string>(own(p)), (IEqualityComparer<IMethodSymbol>)SymbolEqualityComparer.Default);
             // (a virtual member's call may run any override: what each does, it does; one of them not here, anything)
             // (of the writes at objects a caller had: not a collection's member called only on collections made here)
@@ -1882,7 +1880,7 @@ namespace CsVerify.Verifier.Boogie
                     {
                         if (f is IMethodSymbol model)
                         {
-                            kept.RemoveWhere(x => IsModelOf(x, model));
+                            kept.ExceptWith(MapsOf(model));
                         }
                         else
                         {
@@ -1897,23 +1895,26 @@ namespace CsVerify.Verifier.Boogie
             {
                 sets[p.Source.Method].UnionWith(_allMaps);
             }
-            for (bool grew = true; grew;)
+            // (the least fixed point: a member whose set grew is propagated to its callers again)
+            var callers = edges.SelectMany(e => e.Value.Select(c => (caller: e.Key, callee: c))).Where(e => sets.ContainsKey(e.callee))
+                .ToLookup(e => e.callee, e => e.caller, (IEqualityComparer<IMethodSymbol>)SymbolEqualityComparer.Default);
+            var work = new Queue<IMethodSymbol>(sets.Keys);
+            var waiting = new HashSet<IMethodSymbol>(work, SymbolEqualityComparer.Default);
+            while (work.Count > 0)
             {
-                grew = false;
-                foreach (var p in _pending)
+                var callee = work.Dequeue();
+                waiting.Remove(callee);
+                foreach (var caller in callers[callee])
                 {
-                    foreach (var c in edges[p.Source.Method])
+                    var set = sets[caller];
+                    int before = set.Count;
+                    if (!ReferenceEquals(set, sets[callee]))
                     {
-                        if (sets.TryGetValue(c, out var w))
-                        {
-                            foreach (var g in w.ToList())
-                            {
-                                if (sets[p.Source.Method].Add(g))
-                                {
-                                    grew = true;
-                                }
-                            }
-                        }
+                        set.UnionWith(sets[callee]);
+                    }
+                    if (set.Count > before && waiting.Add(caller))
+                    {
+                        work.Enqueue(caller);
                     }
                 }
             }

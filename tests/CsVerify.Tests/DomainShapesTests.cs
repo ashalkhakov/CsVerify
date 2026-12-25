@@ -900,5 +900,62 @@ public sealed class Catalogue
             // (of a value type there is no null to give: an empty source throws)
             Fails(r, "CSV1001", "Least");
         }
+
+        [Fact]
+        public void APartOfADate_IsWithinItsRange()
+        {
+            var r = Harness.Verify(@"
+public static class Days
+{
+    public static DateOnly WeekStart(DateOnly d) => d.AddDays(-(((int)d.DayOfWeek + 6) % 7));
+    public static int Years(DateOnly t, DateOnly b) { var a = checked(t.Year - b.Year); return -a; }
+    public static int Hours(TimeSpan t) { Spec.Ensures<int>(r => r >= -23 && r <= 23); return t.Hours; }
+    public static int NoSign(TimeSpan t) { Spec.Ensures<int>(r => r >= 0); return t.Hours; }
+    public static int Short(DateTime t) { Spec.Ensures<int>(r => r <= 30); return t.Day; }
+}");
+            foreach (var m in new[] { "WeekStart", "Years", "Hours" })
+            {
+                Assert.True(r.Errors(m).Length == 0, r.Explain(m));
+            }
+            Assert.Equal(new[] { "CSV1002" }, r.Errors("NoSign"));
+            Assert.Equal(new[] { "CSV1002" }, r.Errors("Short"));
+        }
+
+        [Fact]
+        public void ADefaultKey_InAPrecondition_IsTheKeysDefault()
+        {
+            var r = Harness.Verify(@"
+public readonly record struct RowKey(long Value);
+public sealed class Row { public RowKey Id { get; } public Row(RowKey id) { Spec.Ensures(Id == id); Id = id; } }
+public static class Rows
+{
+    public static int Add(Row r) { Spec.Requires(r.Id == default); Spec.Assert(r.Id.Value == 0); return 1; }
+    public static int New() => Add(new Row(default));
+    public static int Kept() => Add(new Row(new RowKey(1)));
+}");
+            foreach (var m in new[] { "Rows.Add", "Rows.New" })
+            {
+                Assert.True(r.Errors(m).Length == 0, r.Explain(m));
+            }
+            Assert.Equal(new[] { "CSV1001" }, r.Errors("Rows.Kept"));
+        }
+
+        [Fact]
+        public void AnInterfaceWithAConstant_IsOfTheSubset()
+        {
+            var r = Harness.Verify(@"
+public interface IShelf { const int Most = 5; const string Label = ""shelf""; int Take(int n); }
+public sealed class Shelf : IShelf
+{
+    public int Take(int n) { Spec.Ensures<int>(r => r <= IShelf.Most); return n > IShelf.Most ? IShelf.Most : n; }
+    public int Over(int n) { Spec.Ensures<int>(r => r <= IShelf.Most); return IShelf.Most + 1; }
+    public static int Through(IShelf s) => s.Take(1);
+}");
+            foreach (var m in new[] { "Shelf.Take", "Shelf.Through" })
+            {
+                Assert.True(r.Errors(m).Length == 0, r.Explain(m));
+            }
+            Assert.Equal(new[] { "CSV1002" }, r.Errors("Shelf.Over"));
+        }
     }
 }

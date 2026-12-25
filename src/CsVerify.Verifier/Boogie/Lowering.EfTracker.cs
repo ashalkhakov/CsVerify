@@ -1737,6 +1737,20 @@ namespace CsVerify.Verifier.Boogie
                 WriteColumn(column, RefOnce(by), RefOnce(of), set.e, value, target.Syntax);
                 return true;
             }
+            // (a shadow column that is only a value: none is kept of it, each read is one not known, and what tracks the
+            // entity is told as of any column's write)
+            if (pr.Property.Name == "CurrentValue" && value != null && StaticColumn(held) is { p: null, shadow: { } name } hidden && hidden.e.ShadowPlain.Contains(name) &&
+                SymbolEqualityComparer.Default.Equals(pr.Type, hidden.type))
+            {
+                var (_, of, _) = EntryParts(held, null, spec: false);
+                var row = RefOnce(of);
+                if (IsNullable(hidden.type) && hidden.e.ShadowNotNull.Contains(name))
+                {
+                    Emit(KCheck.Of(NotNull(value), "CSV1014", target.Syntax, $"'{target.Syntax}' is set to a value that might be null, and the column {name} isn't nullable"));
+                }
+                ColumnWritten(row, new[] { hidden.e });
+                return true;
+            }
             if (pr.Property.Name != "State" || IsPropertyEntry(held.Type))
             {
                 throw new NotTranslated("EF's " + pr.Property.Name + " of an entry, set");
@@ -1859,7 +1873,13 @@ namespace CsVerify.Verifier.Boogie
             {
                 typed = KernelTypes.Ef.EntityOf(b);
             }
-            Touched(o, typed != null ? new[] { typed } : entities);
+            ColumnWritten(o, typed != null ? new[] { typed } : entities);
+        }
+
+        /// <summary>A column of an entity was written: each context that tracks it has changes to save, and tracks it modified where it was unchanged.</summary>
+        private void ColumnWritten(KExpr o, IReadOnlyCollection<EfModel.Entity> entities)
+        {
+            Touched(o, entities);
             var c = new KVar("c$");
             Emit(KRow.Of(UnsavedMap, null, MapLambda("c$", "Ref", OrElse(Ne(Sel(StateMap, c, o), I(EfDetached)), Unsaved(c)))));
             Emit(KRow.Of(

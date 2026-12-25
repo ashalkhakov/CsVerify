@@ -1,3 +1,4 @@
+using System.Linq;
 using Xunit;
 
 namespace CsVerify.Tests
@@ -59,6 +60,59 @@ public sealed class Tally
                 Assert.Equal(new[] { "CSV1002" }, r.Errors(seen));
             }
             Assert.Empty(r.Errors("Counted"));
+        }
+
+        [Fact]
+        public void ReadingASequenceHandedOn_ChangesNothing()
+        {
+            // (that enumerating it writes nothing is proved where it is handed on: so a constructor that reads one may
+            // run in a static initializer. What a sequence made here writes counts as this code's)
+            const string types = @"using System.Collections.Generic; using System.Linq;
+public sealed class Step { public Step(int at) { At = at; } public int At { get; private set; } }
+public sealed record Plan { public Plan(IEnumerable<Step> steps) { Steps = steps.OrderBy(m => m.At).ToList(); } public static readonly Plan None = new(Array.Empty<Step>()); public IReadOnlyList<Step> Steps { get; } }
+public static class Count
+{
+    public static int N;
+    public static int Of(IEnumerable<int> xs) { return xs.Count(); }
+    public static int Reads(int[] xs) { Spec.Ensures(N == Spec.Old(N)); return Of(xs); }
+    public static IEnumerable<int> Walk() { N = 1; yield return 1; }
+    public static int Walks() { return Walk().Count(); }
+    public static int Lambda(int[] xs) { var q = xs.Where(x => { N = x; return true; }); return q.Count(); }
+    public static int AfterWalk() { Spec.Ensures(N == Spec.Old(N)); return Walks(); }
+    public static int AfterLambda(int[] xs) { Spec.Ensures(N == Spec.Old(N)); return Lambda(xs); }
+}";
+            var r = Harness.Verify(types);
+            Assert.DoesNotContain(r.Methods, m => m.Name.StartsWith("Plan") && m.Diagnostics.Any(d => d.IsError));
+            Assert.Empty(r.Errors("Count.Reads"));
+            Assert.Equal(new[] { "CSV1002" }, r.Errors("AfterWalk"));
+            Assert.Equal(new[] { "CSV1002" }, r.Errors("AfterLambda"));
+            // (an enumerator of the program's that writes: any sequence may be one)
+            r = Harness.Verify(types + @"
+public sealed class Bag : IEnumerable<int> { public IEnumerator<int> GetEnumerator() { Count.N++; yield return 1; } System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator(); }
+public static class Holder { private static readonly int First = Count.Of(new Bag()); }");
+            Assert.Contains(r.Methods, m => m.Name.Contains("Holder") && m.Diagnostics.Any(d => d.Id == "CSV1040"));
+        }
+
+        [Fact]
+        public void ASequenceThatReadsARecordsProperties_IsHandedOn()
+        {
+            // (the accessors of a record's positional properties are the compiler's: they read a field, or set it)
+            var r = Harness.Verify(@"using System.Collections.Generic; using System.Linq;
+public sealed record Paid(int Day, int Pence);
+public record Entry(int Day) { public int Seen { get; set; } }
+public record struct Mark(int Day);
+public static class Months
+{
+    public static int Sum(IEnumerable<int> xs) { return xs.Count(); }
+    public static int Values(List<Paid> xs, int day) => Sum(xs.Where(x => x.Day == day).Select(x => x.Pence));
+    public static int Objects(List<Entry> xs) => Sum(xs.Select(x => x.Day));
+    public static int Writes(List<Entry> xs) => Sum(xs.Select(x => { x.Seen = 1; return x.Day; }));
+    public static int Sets(Mark[] xs) => Sum(Enumerable.Range(0, xs.Length).Select(i => { xs[i].Day = 1; return i; }));
+}");
+            Assert.DoesNotContain("CSV1037", r.Errors("Months.Values"));
+            Assert.DoesNotContain("CSV1037", r.Errors("Months.Objects"));
+            Assert.Contains("CSV1037", r.Errors("Months.Writes"));
+            Assert.NotEmpty(r.Errors("Months.Sets"));
         }
 
         [Fact]

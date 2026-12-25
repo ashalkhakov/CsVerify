@@ -259,10 +259,12 @@ namespace CsVerify.Verifier.Boogie
             int cores, BoogieTranslator program, string z3Path, int timeoutMs, List<string> split, List<string> procs = null, Dictionary<MethodResult, string> names = null,
             Dictionary<MethodResult, long> times = null)
         {
-            // (a run that a mishap of the solver's ended, not anything the program says, once more: Boogie's own wait for
-            // a check is as long as the time limit the solver is given, so a solver that answers late (its process slow
-            // to start, on Windows; a loaded machine) ends the run with a TimeoutException; a solver killed for memory,
-            // with Boogie's fatal error. The second time on threads of its own: the first run's may still be held)
+            // (procedures a mishap left without an outcome, a solver killed for memory, not anything the program says: once
+            // more, only those, the others' outcomes standing. The second time on threads of its own: the first run's may
+            // still be held. One left without an outcome again is undecided)
+            var failures = new List<(MethodResult method, VerificationDiagnostic diagnostic)>();
+            var undecided = new List<string>();
+            var facts = new List<string>();
             for (int attempt = 0; ; attempt++)
             {
                 if (!Schedulers.TryTake(out var scheduler))
@@ -270,29 +272,31 @@ namespace CsVerify.Verifier.Boogie
                     scheduler = CustomStackSizePoolTaskScheduler.Create(16 * 1024 * 1024, Math.Max(1, Environment.ProcessorCount));
                 }
                 Gate.Wait();
-                (List<(MethodResult method, VerificationDiagnostic diagnostic)> failures, List<string> undecided, List<string> facts) result;
+                (List<(MethodResult method, VerificationDiagnostic diagnostic)> failures, List<string> undecided, List<string> facts, List<string> lost, bool unended) result;
                 try
                 {
                     var alone = Interlocked.Increment(ref _running) == 1;
                     var all = cores > 0 ? cores : Environment.ProcessorCount;
-                    result = Run(scheduler, Math.Max(1, alone ? all : all / 2), program, z3Path, timeoutMs, split, procs, names, times);
-                }
-                catch (Exception e) when (attempt == 0 && SolverMishap(e))
-                {
-                    if (Environment.GetEnvironmentVariable("CSVERIFY_TRACE") != null)
-                    {
-                        Console.Error.WriteLine("[run] again, after: " + e);
-                    }
-                    continue;
+                    result = Run(scheduler, Math.Max(1, alone ? all : all / 2), program, z3Path, timeoutMs, split, procs, names, times, last: attempt > 0);
                 }
                 finally
                 {
                     Interlocked.Decrement(ref _running);
                     Gate.Release();
                 }
+                failures.AddRange(result.failures);
+                undecided = undecided.Union(result.undecided).ToList();
+                facts = facts.Union(result.facts).ToList();
                 // (given back after a run that ended: one that didn't may still hold its threads)
-                Schedulers.Add(scheduler);
-                return result;
+                if (!result.unended)
+                {
+                    Schedulers.Add(scheduler);
+                }
+                if (result.lost.Count == 0)
+                {
+                    return (failures, undecided, facts);
+                }
+                (split, procs) = split == null ? (null, result.lost) : (result.lost, procs);
             }
         }
 
@@ -309,20 +313,14 @@ namespace CsVerify.Verifier.Boogie
             }
         }
 
-        /// <summary>A run ended by the solver, not by the program: Boogie's wait for a late answer, or a solver that died.</summary>
-        private static bool SolverMishap(Exception e) =>
-            e is TimeoutException || e is AggregateException a && a.Flatten().InnerExceptions.Any(SolverMishap) ||
-            e.InnerException != null && SolverMishap(e.InnerException) ||
-            e is InvalidOperationException && (e.Message.StartsWith("Boogie: FatalError") || e.Message.Contains("Prover died") || e.Message.StartsWith("Boogie: no answer"));
-
-        private static (List<(MethodResult method, VerificationDiagnostic diagnostic)> failures, List<string> undecided, List<string> facts) Run(
+        private static (List<(MethodResult method, VerificationDiagnostic diagnostic)> failures, List<string> undecided, List<string> facts, List<string> lost, bool unended) Run(
             System.Threading.Tasks.TaskScheduler scheduler, int solvers, BoogieTranslator program, string z3Path, int timeoutMs, List<string> split,
-            List<string> procs, Dictionary<MethodResult, string> names, Dictionary<MethodResult, long> times)
+            List<string> procs, Dictionary<MethodResult, string> names, Dictionary<MethodResult, long> times, bool last)
         {
             var output = new StringWriter();
             if (Environment.GetEnvironmentVariable("CSVERIFY_TRACE") == "2")
             {
-                Console.Error.WriteLine($"[run] {(split == null ? "whole" : "split")} {timeoutMs} ms, {(split ?? procs)?.Count.ToString() ?? "all"} procedures, {program.Disabled.Count} facts left out");
+                Console.Error.WriteLine($"[run] {DateTime.Now:HH:mm:ss} {(split == null ? "whole" : "split")} {timeoutMs} ms, {(split ?? procs)?.Count.ToString() ?? "all"} procedures, {program.Disabled.Count} facts left out");
             }
             var outcomes = new OutcomePrinter();
             var options = new CommandLineOptions(output, outcomes);
@@ -336,13 +334,23 @@ namespace CsVerify.Verifier.Boogie
             // the solver's input and how long it takes, so the same program verified one time and timed out the next)
             // (/prune: a procedure's proof has only the declarations it reaches, as Dafny's has, so it doesn't depend
             // on what else the program declares)
-            options.Parse(new[] { "/proverOpt:PROVER_PATH=" + z3Path, "/timeLimit:" + Math.Max(1, timeoutMs / 1000), cores, "/normalizeDeclarationOrder:0", "/prune:1" }.Concat(EveryFailure ? new[] { "/errorLimit:0" } : new string[0]).Concat(only).Concat(extra).ToArray());
-            SolverFactory.Use(options);
+            // (the time limit is the solver's, of its query: SolverFactory. Boogie's /timeLimit is also how long it waits for
+            // its own work before the query, the condition made and written out with the axioms it uses, and past it Boogie
+            // ends the whole run; on a large program that work alone may take as long)
+            options.Parse(new[] { "/proverOpt:PROVER_PATH=" + z3Path, cores, "/normalizeDeclarationOrder:0", "/prune:1" }.Concat(EveryFailure ? new[] { "/errorLimit:0" } : new string[0]).Concat(only).Concat(extra).ToArray());
+            var limit = Math.Max(1, timeoutMs / 1000);
+            SolverFactory.Use(options, (uint)limit * 1000);
             using var engine = new ExecutionEngine(options, new EmptyVerificationResultCache(), scheduler, false);
             if (Parser.Parse(program.Text, "csverify.bpl", out Microsoft.Boogie.Program parsed, false) != 0 || parsed == null)
             {
                 throw new InvalidOperationException("the translated program doesn't parse:\n" + output);
             }
+            // (a body this run doesn't check, a rerun's of a few procedures: left out, as resolving, type checking and
+            // instantiating them all takes as long as for the whole program. Callers read the procedure's contract, which
+            // stays; one inlined where it is called is read as its body, and stays too)
+            var inlined = parsed.Procedures.Where(q => IsInline(q.Attributes)).Select(q => q.Name).ToHashSet();
+            parsed.RemoveTopLevelDeclarations(d => d is Implementation i && !((ExecutionEngineOptions)options).UserWantsToCheckRoutine(i.VerboseName) &&
+                                                   !IsInline(i.Attributes) && !inlined.Contains(i.Name));
             // (Boogie's pruning reaches an axiom from the symbols of its trigger; one with no trigger of its own, from
             // whatever it mentions)
             foreach (var axiom in parsed.Axioms)
@@ -366,10 +374,12 @@ namespace CsVerify.Verifier.Boogie
             var facts = new List<string>();
             var stats = new PipelineStatistics();
             var progress = 0;
+            var over = false;
+            var given = parsed.Implementations.Where(i => ((ExecutionEngineOptions)options).UserWantsToCheckRoutine(i.VerboseName) && !i.IsSkipVerification(options)).ToList();
             var procedureAt = parsed.Implementations.GroupBy(i => i.Name).ToDictionary(g => g.Key, g => g.First().tok.line, StringComparer.Ordinal);
             var running = engine.InferAndVerify(output, parsed, stats, "csverify", info =>
             {
-                var d = Diagnostic(program, info);
+                var d = Diagnostic(program, info, limit);
                 // (a failure is its procedure's, for what is verified again and what a later run replaces; the check that
                 // failed may be another method's, a lambda's inlined where it is applied: reported as that one's, Verify)
                 if (d.Item1 != null && d.Item2 != null && info.ImplementationName != null && procedureAt.TryGetValue(info.ImplementationName, out int head) &&
@@ -385,8 +395,11 @@ namespace CsVerify.Verifier.Boogie
                 Interlocked.Increment(ref progress);
                 lock (failures)
                 {
+                    if (over)
+                    {
+                        return;
+                    }
                     failures.Add(d);
-
                     if (d.Item2 != null)
                     {
                         lines[d.Item2] = info.Tok.line;
@@ -408,17 +421,45 @@ namespace CsVerify.Verifier.Boogie
             // (a run that goes on with nothing done for a long while has lost a solver's answer: Boogie waits for it, its
             // solvers idle, and would wait for ever. Not verified, then: what it was verifying is undecided)
             var idle = TimeSpan.FromSeconds(Math.Max(300, 5 * Math.Max(1, timeoutMs / 1000)));
-            for (var seen = -1; !running.Wait(idle);)
+            // (an error in one procedure's check ends that check: Boogie finishes the others, then throws it. Their outcomes
+            // stand; the procedure without one is lost, and why is what it threw)
+            string mishap = null;
+            bool Ended()
+            {
+                try
+                {
+                    return running.Wait(idle);
+                }
+                catch (AggregateException e)
+                {
+                    mishap = string.Join("; ", e.Flatten().InnerExceptions.Select(x => $"{x.GetType().Name}: {x.Message.Split('\n')[0].Trim()}").Distinct());
+                    if (Environment.GetEnvironmentVariable("CSVERIFY_TRACE") != null)
+                    {
+                        Console.Error.WriteLine("[run] " + e);
+                    }
+                    return true;
+                }
+            }
+            for (var seen = -1; !Ended();)
             {
                 var now = stats.VerifiedCount + stats.ErrorCount + stats.InconclusiveCount + stats.TimeoutCount + stats.OutOfResourceCount + stats.OutOfMemoryCount + Volatile.Read(ref progress);
                 if (now == seen)
                 {
-                    throw new InvalidOperationException($"Boogie: no answer from its solvers in {idle.TotalSeconds:0} s");
+                    mishap = $"no answer from its solvers in {idle.TotalSeconds:0} s";
+                    break;
                 }
                 seen = now;
             }
-            var outcome = running.Result;
-            if (outcome != PipelineOutcome.VerificationCompleted && outcome != PipelineOutcome.Done)
+            // (what is reported after this, by a run left behind, is not of this one)
+            lock (failures)
+            {
+                over = true;
+            }
+            var decided = outcomes.Outcomes.Select(o => o.impl).ToHashSet();
+            var lost = given.Where(i => !decided.Contains(i.VerboseName)).ToList();
+            // (a fatal error is a solver's: Boogie says it of the run once every other procedure is done, as an error thrown)
+            var outcome = mishap == null ? running.Result : PipelineOutcome.FatalError;
+            if (outcome != PipelineOutcome.VerificationCompleted && outcome != PipelineOutcome.Done && (outcome != PipelineOutcome.FatalError || lost.Count == 0))
             {
                 // (its reason first, on the line a diagnostic keeps: what Boogie wrote of the error)
                 var why = output.ToString().Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).LastOrDefault(l => l.Contains("rror") || l.Contains("xception"));
@@ -454,7 +495,19 @@ namespace CsVerify.Verifier.Boogie
                 {
                     continue;
                 }
-                var silent = new VerificationDiagnostic("CSV1900", false, $"Boogie's outcome for '{impl}' was {vc}, with nothing reported", head.Span);
+                Undecided(impl, line, head, $"Boogie's outcome for '{impl}' was {vc}, with nothing reported");
+            }
+            foreach (var i in last ? lost : new List<Implementation>())
+            {
+                if (!program.Lines.TryGetValue(i.tok.line, out var head) || head.Id != BoogieTranslator.Undecided || head.Method == null)
+                {
+                    throw new InvalidOperationException($"Boogie: '{i.VerboseName}' wasn't checked: {mishap ?? output.ToString().Trim()}");
+                }
+                Undecided(i.VerboseName, i.tok.line, head, $"the check of '{i.VerboseName}' ended without an answer: {mishap ?? "a solver died"}");
+            }
+            void Undecided(string impl, int line, Check head, string why)
+            {
+                var silent = new VerificationDiagnostic("CSV1900", false, why, head.Span);
                 failures.Add((head.Method, silent));
                 lines[silent] = line;
                 if (names != null)
@@ -473,11 +526,24 @@ namespace CsVerify.Verifier.Boogie
             // (one report of a check, however many paths fail it; and one of a kind at a
             // place: the first in the program)
             return (failures.Where(f => f.Item1 != null).OrderBy(f => lines[f.Item2]).GroupBy(f => (f.Item1, f.Item2.Id, f.Item2.Span.StartLinePosition, f.Item2.Span.EndLinePosition))
-                .Select(g => g.First()).ToList(), undecided, facts);
+                .Select(g => g.First()).ToList(), undecided, facts, last ? new List<string>() : lost.Select(i => i.VerboseName).ToList(), !running.IsCompleted);
+        }
+
+        /// <summary>Is a procedure read as its body where it is called ({:inline 1})?</summary>
+        private static bool IsInline(QKeyValue attributes)
+        {
+            for (; attributes != null; attributes = attributes.Next)
+            {
+                if (attributes.Key == "inline")
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         /// <summary>A failure as CsVerify reports it: the check of its line, of the kind Boogie says it is.</summary>
-        private static (MethodResult, VerificationDiagnostic) Diagnostic(BoogieTranslator program, ErrorInformation info)
+        private static (MethodResult, VerificationDiagnostic) Diagnostic(BoogieTranslator program, ErrorInformation info, int limit)
         {
             program.Lines.TryGetValue(info.Tok.line, out var at);
             var about = info.Aux.Select(a => program.Lines.TryGetValue(a.Tok.line, out var c) ? c : null).FirstOrDefault(c => c != null && c.Id == BoogieTranslator.Aux);
@@ -494,7 +560,7 @@ namespace CsVerify.Verifier.Boogie
             // (a timeout, or running out of memory or resources: nothing was decided, which isn't verified)
             if (at.Id == BoogieTranslator.Undecided)
             {
-                return (at.Method, new VerificationDiagnostic("CSV1900", false, info.Msg, at.Span));
+                return (at.Method, new VerificationDiagnostic("CSV1900", false, info.Msg.Replace("after 0 seconds", $"after {limit} seconds"), at.Span));
             }
             var (id, message) = kind switch
             {

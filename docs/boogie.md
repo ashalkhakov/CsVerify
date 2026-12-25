@@ -254,7 +254,7 @@ procedure Example.Max$int__(p$a: Ref) returns (result: int)
 | `Ref`, `null`, `$Alloc` | references, and the allocated ones |
 | `len(a)` | an array's length: a function (it never changes), between 0 and `int.MaxValue` |
 | `$E.Int32`, `$E.Char`, `$E.Boolean`, … | the elements of the arrays of each element type: `[Ref][int]int` (or `bool`) |
-| `$InRange(…)` | every element of each map is in its type's range |
+| `$InRange(…)` | every element of each map is in its type's range (expanded where it is said: of maps that are a function's arguments the solver asks which are equal) |
 
 A section of the prelude that not every program needs (multisets, what a collection behind an interface is, string
 keys, floats, manual memory) is written only in a program that applies one of its functions. The printer notes each
@@ -432,7 +432,8 @@ named. A pass that asks whether a name is a field's or the cells', or what a mod
   assumes it (but `this`'s, in its constructor; and but an EF entity's reference navigation, which EF sets, to the
   row it loads or to nothing: [Entity Framework](entity-framework.md)), and a constructor asserts at each return that it set it (CSV1014),
   as is a static one whose initializer makes an object, is a string literal or calls a method whose return type isn't
-  nullable (a static one that starts null, `= null!`, promises nothing),
+  nullable (a static one that starts null, `= null!`, promises nothing; an instance one may start so, and an assignment
+  in a constructor may set it so: an error only where the object is handed over, or its constructor returns, with it still null),
   unless it is `required`. A specification that reads one assumes it where it is evaluated.
 - A function's value has its type (Dafny's consequence axiom): a specification that applies a function whose result
   type isn't nullable assumes the value isn't null, where the function is defined (its receiver not null, its
@@ -1069,7 +1070,7 @@ override only of the program's members, an abstract member's contract from its c
 - `base(...)` in a constructor calls the base class's constructor on `this`; a new object's fields, inherited ones
   too, are their defaults; a constructor ensures the non-nullable fields it sets aren't null.
 
-- interfaces of the program's (abstract members only, their contracts from a contract class; `[RunsConcurrently]` too)
+- interfaces of the program's (abstract members and constants only, their contracts from a contract class; `[RunsConcurrently]` too)
   are references, as parameters, locals, fields and results; their members are procedures with no body, and an
   implementation inherits their contracts as an override does. So does a method that a class below its own implements
   the interface by (`class Mine : Counter, ISource`, with `Next()` in `Counter`: `Implementations.MembersOf`); where that method is a
@@ -1186,8 +1187,9 @@ exceptions and delegates. A string or a data value is compared by its contents i
 generic code, so a call hands it over as an object of its own that holds it (`$strOf`, `$valbox.of`), and what the call
 gives is what the object holds; only where the method takes and gives a `T` itself, not a `List<T>` (that call is not
 translated). A value of a type parameter may be null even under `where T : class`
-(`K?` instantiates it), so dereferencing one is checked (CSV1013). Generic instance methods, not virtual, are
-procedures as generic static ones are. A generic interface (`IKey<T>`) is one interface, as a generic class is one
+(`K?` instantiates it), so dereferencing one is checked (CSV1013). Generic instance methods are
+procedures as generic static ones are, an interface's and a virtual one too: an implementation is held to the contract
+whatever it calls its type parameter, for values of either are boxes. A generic interface (`IKey<T>`) is one interface, as a generic class is one
 class, its contract class `[ContractClassFor(typeof(IKey<>))]`. Well-formedness is coinductive: a constraint that
 names its own parameter (`where T : IKey<T>`), or a class that instantiates an interface with itself
 (`Kk : IKey<Kk>`), is checked assuming the type it is checking.
@@ -1196,7 +1198,9 @@ names its own parameter (`where T : IKey<T>`), or a class that instantiates an i
 elements in one map, `$E.Object: [Ref][int]Ref`, beside the scalars' maps; a new one's elements are null. An element
 read in code is allocated where it isn't null, as a field's value is, and of its class's invariant. An element may be
 null whatever its type says (C# lets `new string[n]` hold nulls): a precondition rules nulls
-out. An array of static type `Shape[]` was made as one: a `Square[]` converted to it may only be read
+out. A value stored is checked (CSV1014), in an initializer (`new Shape[] { a, b }`) too. That an array a method returns
+holds no null, where its elements' type says so, is an inferred postcondition (`Lowering.HelperFacts`): its callers know
+it where each return proves it (`FilledArrayTests`). An array of static type `Shape[]` was made as one: a `Square[]` converted to it may only be read
 (CSV0040, `ArrayVarianceAnalyzer`), so a store needs no check of its own. A null pattern of a reference (`x is null`, `is not null`, `is { } y`, `is C y` of its own class) is
 a null test.
 
@@ -1435,7 +1439,8 @@ through that local, even where the loop awaits or calls what may change anything
 that it never goes below, or above, its value on entry (taken on each way in). Each is an assertion at the head, an
 invariant to Boogie. One that fails (on entry, or at a back edge) is left out (its line is `assert true;`) and the
 program verified again, until every fact assumed held; that run's failures
-are what's reported. (Houdini's `/contractInfer` does the same, but which failures it reports varied from run to run.)
+are what's reported. In a constructor, a loop that sets a field whose type isn't nullable suggests that the field isn't
+null at its head. (Houdini's `/contractInfer` does the same, but which failures it reports varied from run to run.)
 
 **Exceptions.** A method is verified for partial correctness on its exceptional paths too: they are checked only
 where something sees them, a `catch` or a `Spec.EnsuresOnThrow`. Exceptions are references, of a type given by
@@ -2078,7 +2083,7 @@ too; a typed id (a record struct) is compared by its value in `Distinct` and the
 (`new Dictionary<K, V>(other)`), where no stub says more, is a new one: of a collection of its own type, what that
 one holds; of anything else, what isn't said, and it may throw. `x is var y` names any value. Objects a `Select` makes
 (`xs.Select(x => new T { A = x.A })`, of a class whose constructors run nothing) have each member the initializer
-leaves out at its type's default. `Enumerable.Range(start, count)` is
+leaves out at its type's default; made with a constructor that only stores its parameters, each member is its argument. `Enumerable.Range(start, count)` is
 `count` integers from `start` (CSV1001 where `count` may be negative or the last is past `int.MaxValue`: .NET throws),
 `Enumerable.Repeat(x, count)` `count` of `x`. An `Aggregate` whose accumulator is no integer or `double` (a string
 built up, an object) is a fold nobody defines here: its step is pure and states no precondition, its seed is
@@ -2178,8 +2183,10 @@ isn't translated. As an expression it is assigned to a variable of its own first
 the argument) is `this` where it is read, in a constructor and anywhere else.
 **Constructors' `this` as a value** (passed, stored, a call's receiver) is handed over: the object must be built
 there, its non-nullable fields set and its invariant holding (CSV1015), and is an object like any other after.
-**Deconstruction** into array cells, fields and variables, `(a[i], a[j]) = (a[j], a[i])`, reads every value first,
-then writes each target. In `Spec.Old`, a parameter the body assigns is the parameter as it came in.
+**Deconstruction** of a tuple into places, `(a[i], a[j]) = (a[j], a[i])`, evaluates what finds each target, then every
+value, then writes each target in order (C# 12.21.2): fields, properties, cells and variables, declared there or
+nested (`(x, (y, var z)) = ...`), and of a value that branches (`(State, Note) = b ? (1, null) : (2, note)`). A
+user-written `Deconstruct` in one is not translated. In `Spec.Old`, a parameter the body assigns is the parameter as it came in.
 
 **`in` parameters of values** (`in int x`) are by value: the callee can't change them.
 An argument must be a local, a parameter or an array's cell (whose callee writes no array: else CSV1901, "the cell
@@ -2335,11 +2342,16 @@ the runner marks each `{:include_dep}` in the parsed program, so the text `--boo
 attribute, and Boogie run on it with `/prune` would drop them. So a proof doesn't depend on what else the program
 declares: a lemma of arithmetic has no type table and no collection's axioms, in whatever program it is.
 
-At most two runs go at a time, sharing the cores, each on a thread pool of its own. A run that does nothing for five
-time limits (five minutes at least) has lost a solver's answer and is ended; a run that a solver ended (Boogie's fatal
-error, a dead solver, or Boogie's `TimeoutException` for an answer just past the limit) is run once more. Where the
-second run fails too, its methods are not verified (CSV1902, with Boogie's reason). `CSVERIFY_TRACE=2` prints each run
-and each failure Boogie reports.
+The time limit is on the solver's work on a query, and is given to the solver only (`SolverFactory`). Boogie's own
+`/timeLimit` is also how long it waits for its work before the query, generating the condition and writing it out with
+its axioms, and an overrun of that ends the whole run with a `TimeoutException`, whatever the other procedures came to.
+That work grows with the program and with how busy the machine is, so it is not limited.
+
+At most two runs go at a time, sharing the cores, each on a thread pool of its own. An error while one procedure is
+checked, or a run that does nothing for five time limits (five minutes at least), leaves the outcomes of the others:
+only the procedures left without one are checked once more. One left without an outcome again is undecided (CSV1900,
+then CSV1902 with the reason and the name of its check). `CSVERIFY_TRACE=2` prints each run and each failure Boogie
+reports.
 
 A solver that dies during a run (killed, out of memory) ends the check it was doing: that procedure is skipped, so
 undecided, and tried again in the next round; Boogie starts a new solver for the rest. Boogie itself would wait for

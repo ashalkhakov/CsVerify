@@ -27,6 +27,11 @@ namespace CsVerify.Verifier
             /// type's default (ValueGenerated.OnAdd, of no foreign key: what EF asks a value generator for).
             /// </summary>
             public bool Generated;
+            /// <summary>
+            /// A column that only holds a value: of no key, foreign key or index, not the database's to generate on an
+            /// update, and that may change once saved (a discriminator may not).
+            /// </summary>
+            public bool Plain;
         }
 
         /// <summary>The value of a property's type that the model stores as an SQL literal.</summary>
@@ -976,6 +981,8 @@ namespace CsVerify.Verifier
                         Token = token,
                         RowVersion = token && generated == "OnAddOrUpdate",
                         Generated = generated is "OnAdd" or "OnAddOrUpdate" && (bool)Call(p, "IsKey") && !(bool)Call(p, "IsForeignKey"),
+                        Plain = !(bool)Call(p, "IsKey") && !(bool)Call(p, "IsForeignKey") && !(bool)Call(p, "IsIndex") && generated is "Never" or "OnAdd" &&
+                                Call(p, "GetAfterSaveBehavior")?.ToString() == "Save",
                     });
                 }
                 foreach (var k in Many(Call(et, "GetKeys")))

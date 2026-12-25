@@ -69,7 +69,8 @@ namespace CsVerify.Verifier.Boogie
             switch (e)
             {
                 case null: return false;
-                case IArrayCreationOperation { Initializer.ElementValues.Length: 0 }: return false;
+                // (one written out: each element is checked as it is stored, and no other code has the array)
+                case IArrayCreationOperation { Initializer: not null, IsImplicit: false, Type: IArrayTypeSymbol { Rank: 1 } }: return false;
                 case IArrayCreationOperation { DimensionSizes: { Length: 1 } sizes, Initializer: null } when sizes[0].ConstantValue is { HasValue: true, Value: 0 }: return false;
                 case IInvocationOperation { TargetMethod: { Name: "Empty", IsStatic: true, Parameters.Length: 0 } }: return false;
             }

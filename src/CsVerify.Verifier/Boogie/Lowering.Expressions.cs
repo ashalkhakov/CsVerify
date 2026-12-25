@@ -1192,17 +1192,21 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             {
                 // (a new exception of the library's: its arguments' values aren't kept, only what is in the kernel is checked)
                 // (a list: its stub's constructor, which gives a new one)
+                // (a set or a dictionary made with a comparer)
+                case IObjectCreationOperation wc when IsCollection(wc.Type) && wc.Initializer == null && wc.Constructor != null && ComparerOf(wc) is { } comparer &&
+                                                      !(_contractOf?.Invoke(wc.Constructor.OriginalDefinition) is Contract { IsStub: true }):
+                    return MadeWithComparer(wc, comparer);
                 // (a collection made of another's elements, new Dictionary<K, V>(other), where no stub says more)
                 case IObjectCreationOperation cc when IsCollection(cc.Type) && cc.Initializer == null && cc.Constructor != null && cc.Arguments.Length == 1 &&
-                                                      !(_contractOf?.Invoke(cc.Constructor.OriginalDefinition) is Contract { IsStub: true }) && Copied(cc.Arguments[0].Value) != null:
-                    return CollectionCopy(cc);
+                                                      !(_contractOf?.Invoke(cc.Constructor.OriginalDefinition) is Contract { IsStub: true }) && Copied(cc.Arguments[0].Value) is { } copied:
+                    return CollectionCopy(cc, copied);
                 case IObjectCreationOperation lo when IsCollection(lo.Type) && lo.Initializer == null && lo.Constructor != null:
                     // (with an initializer, the elements it writes out: added one by one after this)
                     if (lo.Syntax is BaseObjectCreationExpressionSyntax { Initializer: { } written } && written.IsKind(SyntaxKind.CollectionInitializerExpression))
                     {
                         WrittenOut(written.Expressions.Count);
                     }
-                    return Invoke(lo.Constructor, null, lo.Arguments, lo.Syntax, null);
+                    return ComparesByDefault(Invoke(lo.Constructor, null, lo.Arguments, lo.Syntax, null));
                 // (a pair: a value whose Key and Value are these)
                 case IObjectCreationOperation { Initializer: null, Arguments.Length: 2 } np when IsPair(np.Type):
                 {
@@ -1676,6 +1680,17 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             var v = Operands(new[] { ac.DimensionSizes[0] }.Concat(ac.Initializer?.ElementValues ?? Enumerable.Empty<IOperation>()).ToArray());
             var size = v[0];
             var elements = ac.Initializer == null ? null : v.Skip(1).ToArray();
+            // (each element is stored in the array: a null, as any store of one, is reported; an implicit params array's
+            // where the call hands it over)
+            var element = ((IArrayTypeSymbol)ac.Type).ElementType;
+            for (int k = 0; elements != null && !ac.IsImplicit && !_p.Ghost && !InSpec(ac.Syntax) && MathTypes.SaysHeld(element) && k < elements.Length; k++)
+            {
+                var given = ac.Initializer.ElementValues[k];
+                if (Unconverted(given) is not (IObjectCreationOperation or { ConstantValue: { HasValue: true, Value: not null } }))
+                {
+                    Emit(KCheck.Of(Held(elements[k], element), "CSV1014", given.Syntax, $"'{given.Syntax}' might store null in an array of {element.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)}, which is not nullable"));
+                }
+            }
             var t = Declare("t$" + _temps++, ac.Type);
             // (a negative size throws an OverflowException)
             if (ac.DimensionSizes[0].ConstantValue is not { HasValue: true, Value: >= 0 } && OverflowTarget() is string to)
@@ -1996,14 +2011,14 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
         /// collection of its own type, what that one holds now; of anything else, what isn't said here, and it may throw
         /// (a key given twice). A sequence that is no collection is enumerated: its code runs, which may change anything.
         /// </summary>
-        private KExpr CollectionCopy(IObjectCreationOperation made)
+        private KExpr CollectionCopy(IObjectCreationOperation made, IOperation source, bool otherComparer = false)
         {
-            var source = Copied(made.Arguments[0].Value);
             var type = (INamedTypeSymbol)made.Type;
             var from = Declare("t$" + _temps++, source.Type);
             Emit(KAssign.Of(from, Expr(source)));
             Emit(KCheck.Of(NotNull(new KVar(from)), "CSV1013", source.Syntax, $"'{source.Syntax}' might be null: '{made.Syntax}' would throw ArgumentNullException"));
-            bool same = SymbolEqualityComparer.Default.Equals(source.Type.WithNullableAnnotation(NullableAnnotation.None), type.WithNullableAnnotation(NullableAnnotation.None));
+            // (of another comparer: two elements may be one key of it)
+            bool same = !otherComparer && SymbolEqualityComparer.Default.Equals(source.Type.WithNullableAnnotation(NullableAnnotation.None), type.WithNullableAnnotation(NullableAnnotation.None));
             if (!same)
             {
                 if (IsSequence(source.Type))
@@ -2020,12 +2035,14 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             }
             var t = Declare("t$" + _temps++, type);
             Emit(KNewCollection.Of(t, ModelsOf(type).Select(model =>
-                (model.Name, same ? Sel(model.Name, new KVar(from)) : (KExpr)new KVar(LinqMap(model.Row)))).ToArray()));
+                (model.Name, !same ? new KVar(LinqMap(model.Row))
+                    // (of one that compares otherwise, the same elements answer for other keys)
+                    : model.KeyKind != null && OtherComparers ? Ite(ByDefault(new KVar(from)), Sel(model.Name, new KVar(from)), new KVar(LinqMap(model.Row))) : (KExpr)Sel(model.Name, new KVar(from)))).ToArray()));
             if (ModelsOf(type).Any(model => model.Name == SizeMap))
             {
                 Emit(KAssume.Of(Ge(Sel(SizeMap, new KVar(t)), KLit.Zero), Why.Library));
             }
-            return new KVar(t);
+            return otherComparer ? new KVar(t) : ComparesByDefault(new KVar(t));
         }
 
         /// <summary>d.GetValueOrDefault(key) and d.GetValueOrDefault(key, otherwise): the dictionary's value of the key where it has it.</summary>

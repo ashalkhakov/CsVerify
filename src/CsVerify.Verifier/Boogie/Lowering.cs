@@ -436,6 +436,10 @@ namespace CsVerify.Verifier.Boogie
             ForEachInvariants();
             TrackedForEachFacts();
             BuiltListFacts();
+            if (_p.IsCtor)
+            {
+                BuiltLoopFacts(heads);
+            }
             if (_p.IsCtor || _m.MethodKind == MethodKind.StaticConstructor)
             {
                 Initializers();

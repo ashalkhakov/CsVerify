@@ -917,8 +917,10 @@ namespace CsVerify.Verifier.Boogie
             Optional(new[] { "$keyed", "$eqk" }, "function $keyed(s: Ref): Ref;");
             Optional("$keyed", "axiom (forall s: Ref :: { $keyed(s) } $keyed(s) == s && $key(s));");
             Optional("$keyed", "axiom (forall a: Ref, b: Ref :: { $key(a), $key(b) } $key(a) && $key(b) && a != null && b != null && a != b && slen(a) == slen(b) ==> 0 <= sdiff(a, b) && sdiff(a, b) < slen(a) && sat(a, sdiff(a, b)) != sat(b, sdiff(a, b)));");
+            // (expanded where it is said: of maps that are a function's arguments the solver asks which are equal, for each
+            // two an object they differ at, as of a heap that was an array)
             Line("// what is read from memory is in its type's range");
-            Line("function $InRange(" + string.Join(", ", IntegerMaps.Select(t => $"{Param(t)}: [Ref][int]int")) + "): bool { " +
+            Line("function {:inline} $InRange(" + string.Join(", ", IntegerMaps.Select(t => $"{Param(t)}: [Ref][int]int")) + "): bool { " +
                  string.Join(" && ", IntegerMaps.Select(t =>
                  {
                      var (lo, hi) = Range(t);

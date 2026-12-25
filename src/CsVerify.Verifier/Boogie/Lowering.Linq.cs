@@ -946,6 +946,19 @@ namespace CsVerify.Verifier.Boogie
                     }
                 }
             }
+            else if (oc.Initializer == null && ParametersStored(ctor) is { } stored)
+            {
+                foreach (var (member, parameter) in stored)
+                {
+                    if (oc.Arguments.FirstOrDefault(x => x.Parameter.Ordinal == parameter.Ordinal) is not { } given)
+                    {
+                        return null;
+                    }
+                    members.Add((member, given.Value));
+                }
+                // (one it doesn't store is evaluated all the same)
+                unkept.AddRange(oc.Arguments.Where(x => !stored.Any(m => m.parameter.Ordinal == x.Parameter.Ordinal)).Select(x => x.Value));
+            }
             else if (ctor.Parameters.Length == 0 && InitializersRun((INamedTypeSymbol)oc.Type) is { } run)
             {
                 // (with an initializer, or none: new Cell())
@@ -1025,6 +1038,35 @@ namespace CsVerify.Verifier.Boogie
                 default:
                     return null;
             }
+        }
+
+        /// <summary>
+        /// A constructor that only stores parameters in its class's own members, one each: each member with its
+        /// parameter. Null for any other: one that states a contract or runs a base's or an initializer, or of a class
+        /// with an invariant to prove.
+        /// </summary>
+        private List<(ISymbol member, IParameterSymbol parameter)> ParametersStored(IMethodSymbol ctor)
+        {
+            var type = ctor.ContainingType.OriginalDefinition;
+            if (ctor.Parameters.Length == 0 || ctor.Parameters.Any(p => p.RefKind != RefKind.None) || type.BaseType?.SpecialType != SpecialType.System_Object ||
+                FieldEffects.Initializers(type).Any() || SpecSymbols.StoredChecks(type).Count > 0 || HasInvariants(type) || HasObjectInvariant(type) ||
+                ctor.OriginalDefinition.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is not Microsoft.CodeAnalysis.CSharp.Syntax.ConstructorDeclarationSyntax { Initializer: null } written)
+            {
+                return null;
+            }
+            var model = written.SyntaxTree == _model.SyntaxTree ? _model : KernelTypes.TreeModel?.Invoke(written.SyntaxTree) ?? _model.Compilation.GetSemanticModel(written.SyntaxTree);
+            var sets = written.Body?.Statements.Select(x => (x as Microsoft.CodeAnalysis.CSharp.Syntax.ExpressionStatementSyntax)?.Expression) ?? new[] { written.ExpressionBody?.Expression };
+            var stored = new List<(ISymbol member, IParameterSymbol parameter)>();
+            foreach (var set in sets)
+            {
+                if (set == null || model.GetOperation(set) is not ISimpleAssignmentOperation { Target: IMemberReferenceOperation { Instance: IInstanceReferenceOperation, Member: var member }, Value: IParameterReferenceOperation { Parameter: var parameter } } ||
+                    !IsField(member) || stored.Any(m => SymbolEqualityComparer.Default.Equals(m.member, member.OriginalDefinition)))
+                {
+                    return null;
+                }
+                stored.Add((member.OriginalDefinition, parameter));
+            }
+            return stored;
         }
 
         /// <summary>
@@ -3042,6 +3084,23 @@ namespace CsVerify.Verifier.Boogie
                     LinqFact(Over(KLit.Zero, s.Length, i2, Eq(s.Elem.At(i2), rv), forall: false), at);
                     var i = Atom();
                     LinqFact(Over(KLit.Zero, s.Length, i, new KOp(name == "Max" ? "<=" : ">=", s.Elem.At(i), rv)), at);
+                    return rv;
+                }
+                // (of nullable values, in memory as in SQL: the nulls passed over, and null where every one is, or there is none)
+                case "Max" or "Min" when args.Count <= 2 && IsNullableValue(callType) && Underlying(callType) is var of &&
+                                         (IsIntegral(of) || IsOpaqueTicks(of) && (_inDatabase == 0 || of.Name is "DateTime" or "DateOnly")):
+                {
+                    var s = MappedSequence(args, call, callType);
+                    var r = Declare("t$" + _temps++, callType);
+                    Emit(KHavoc.Of(r));
+                    var rv = new KVar(r);
+                    var i = Atom();
+                    LinqFact(Implies(IsNull(rv), Over(KLit.Zero, s.Length, i, IsNull(s.Elem.At(i)))), at);
+                    var i2 = Atom();
+                    LinqFact(Implies(NotNull(rv), Over(KLit.Zero, s.Length, i2, Eq(s.Elem.At(i2), rv), forall: false)), at);
+                    var i3 = Atom();
+                    LinqFact(Over(KLit.Zero, s.Length, i3, OrElse(IsNull(s.Elem.At(i3)),
+                        AndAlso(NotNull(rv), new KOp(name == "Max" ? "<=" : ">=", NullableValue(s.Elem.At(i3), callType), NullableValue(rv, callType))))), at);
                     return rv;
                 }
                 case "Sum" when args.Count <= 2 && IsIntegral(callType):

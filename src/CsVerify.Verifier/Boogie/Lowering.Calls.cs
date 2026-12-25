@@ -2109,6 +2109,10 @@ namespace CsVerify.Verifier.Boogie
                 RefOuts = refOuts,
             });
             Back();
+            if (list)
+            {
+                KeysWritten(callee, receiver, args);
+            }
             // (and back: the items of each list it was handed are here what that code left of them)
             foreach (var (given, known, generic) in handed)
             {
@@ -2145,6 +2149,7 @@ namespace CsVerify.Verifier.Boogie
                 CountFacts(callee, receiver, onThis, args, result, call.Syntax);
                 KindFact(callee, result, call.Syntax);
                 HeldFact(callee, constructed, result, call.Syntax);
+                FilledFact(callee, result, call.Syntax);
             }
             // (a [Pure] member an override may answer, called through its object: its value is the function's, as a call
             // of Dafny's function is, each override's function being that of its own objects. Not base.M(), which is
