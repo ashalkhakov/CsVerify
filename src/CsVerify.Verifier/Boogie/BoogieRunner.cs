@@ -259,6 +259,11 @@ namespace CsVerify.Verifier.Boogie
             int cores, BoogieTranslator program, string z3Path, int timeoutMs, List<string> split, List<string> procs = null, Dictionary<MethodResult, string> names = null,
             Dictionary<MethodResult, long> times = null)
         {
+            // (none to check: nothing to run. Boogie, given no name, would check them all)
+            if ((split ?? procs) is { Count: 0 })
+            {
+                return (new List<(MethodResult, VerificationDiagnostic)>(), new List<string>(), new List<string>());
+            }
             // (procedures a mishap left without an outcome, a solver killed for memory, not anything the program says: once
             // more, only those, the others' outcomes standing. The second time on threads of its own: the first run's may
             // still be held. One left without an outcome again is undecided)
