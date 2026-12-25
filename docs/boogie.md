@@ -1259,8 +1259,22 @@ value type (a `decimal`, a struct) is not modeled: a pattern that unboxes one is
 `.Union(s)`, `.Contains(x)`), a `[Ref]bool`. Its procedure writes a field or an array's cell only of an object in `W`
 as it was on entry (`w$entry`), or allocated since (CSV1017; a constructor's own object counts as new); it calls only
 what writes within that: a callee's frame inside ours, or none needed (a callee that may write fields or arrays without
-one is CSV1017). It ensures every field and cell of an object allocated before the call, and not in `old(W)`, is as it
-was. `[Owned]` classes are framed by their views instead.
+one is CSV1017, but for an inferred one, next). Code not seen is held to it the same way (`Checks.UnknownWithinFrame`):
+a delegate's own frame (`$frame.K(d, args)`; for every argument, where a library calls it) is within ours or it changes
+nothing, the arrays a library's member may write are ours, and code of which nothing is known (`KHavocAll`) breaks it.
+A sequence that is enumerated is no such code: one handed on writes nothing then (CSV1037). It ensures every field and cell of an object allocated before the call, and not in `old(W)`, is as it
+was; but not the maps EF's operations write (`Lowering.WrittenByEf`), where it may run one: those are held to no frame.
+`[Owned]` classes are framed by their views instead.
+
+**Inferred frames.** A method that isn't overridable and gives no `Spec.Modifies` (`Lowering.InfersFrame`) may have a
+frame of no object: that each of its writes is at an object allocated since entry, and each call within that, are
+candidates (Houdini's, `Fact.Frame`), proved with its body and never reported. A caller under a frame (written, default
+or inferred itself) has a variable `quiet$k` for each such callee, assumed while the callee's candidates hold and
+asserted at the call: one refuted leaves the assumption out, so the call is CSV1017 as before. So methods that call each
+other have their frames together or not at all (the greatest fixpoint), which is sound by induction on the depth of the
+calls. `BoogieTranslator.InferredFrames` keeps only the candidates some framed method needs, and leaves out at once those
+refuted whatever the state, and what holds only by them; the solver decides the rest. A spec assembly is written without
+a proof, so it gives no inferred frame: a library's helper needs its `Spec.Modifies`.
 
 A ghost `ObjSet` field (`Ghost<ObjSet> Repr`, the Dafny tutorial's representation set) is a field map of `[Ref]bool`
 values, empty by default; `ObjSet`'s members and `==` are mathematics in ghost code too, and `Spec.Fresh(s)` says every
@@ -1751,7 +1765,8 @@ A method group of a static generic method (`Twice<int>`) is its definition's con
 result boxed where the definition's type is a `T`, as a call of it has them.
 
 Under a method's `Spec.Modifies`, a lambda or method group is made as anywhere; a call of a delegate that may change
-anything breaks the frame (CSV1017), one known to change nothing (`$nochange`, `Spec.ChangesNothing`) doesn't.
+anything breaks the frame (CSV1017), one known to change nothing (`$nochange`, `Spec.ChangesNothing`), or only what
+is in it (`Spec.Changes`), doesn't. A default frame is one.
 
 In a method that holds permissions (views, `Spec.Acc`), a delegate without a contract is given none, so a call of one,
 by the method or by a library member it's handed to, must be of one that changes nothing (`Spec.ChangesNothing`, a

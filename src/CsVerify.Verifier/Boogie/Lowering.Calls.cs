@@ -412,13 +412,13 @@ namespace CsVerify.Verifier.Boogie
             {
                 _p.HavocsAll = true;
                 _p.CallsDelegates = true;
-                Emit(new KHavocAll());
+                Emit(new KHavocAll { At = da.Syntax, Delegate = d, Key = key, Also = src });
             }
             else if (!quiet)
             {
                 _p.HavocsAll = true;
                 _p.CallsDelegates = true;
-                Emit(new KHavocAll { Unless = new KOp("$nochange", d) });
+                Emit(new KHavocAll { At = da.Syntax, Delegate = d, Key = key });
             }
             ThrownBy(lambda, quiet);
             if (call.Type == null || call.Type.SpecialType == SpecialType.System_Void || !InSubset(call.Type))
@@ -887,7 +887,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     _p.HavocsAll = true;
                     _p.CallsDelegates = true;
-                    Emit(new KHavocAll { Unless = new KOp("$nochange", dv) });
+                    Emit(new KHavocAll { At = da.Syntax, Delegate = dv, Key = key });
                 }
                 ThrownBy(lambda, quiet);
             }
@@ -897,7 +897,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 _p.HavocsAll = true;
                 _p.CallsDelegates = true;
-                Emit(new KHavocAll());
+                Emit(new KHavocAll { At = call.Syntax });
             }
             else if (arrays || cellArrays.Count > 0)
             {
@@ -906,6 +906,8 @@ namespace CsVerify.Verifier.Boogie
                 {
                     Write = arrays,
                     Plain = plain,
+                    Spans = call.Arguments.Any(a => a.ArgumentKind == ArgumentKind.Explicit && StaticChecks.IsWritableSequence(a.Parameter.Type) && !IsArray(Unconverted(a.Value).Type)) ||
+                            !m.IsStatic && StaticChecks.IsWritableSequence(m.ContainingType) && !IsArray(call.Instance?.Type),
                     At = call.Syntax,
                 };
                 if (arrays)
@@ -1606,7 +1608,7 @@ namespace CsVerify.Verifier.Boogie
                 Evaluate(Unconverted(call.Instance));
                 _p.HavocsAll = true;
                 _p.CallsDelegates = true;
-                Emit(new KHavocAll());
+                Emit(new KHavocAll { At = call.Syntax });
                 return null;
             }
             var callee = call.TargetMethod.OriginalDefinition;
@@ -2126,7 +2128,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     _p.HavocsAll = true;
                     _p.CallsDelegates = true;
-                    Emit(new KHavocAll { ProgramState = true });
+                    Emit(new KHavocAll { At = call.Syntax, ProgramState = true });
                 }
                 else
                 {

@@ -71,17 +71,8 @@ namespace CsVerify.Verifier.Boogie
             _p.AddDelegateKey(key);
             _p.CallsDelegates = true;
             var result = call.TargetMethod.ReturnsVoid ? null : Declare("t$" + _temps++, call.TargetMethod.ReturnType);
-            // (under Spec.Modifies: what it may change must be in the frame; one that changes nothing is, any other may not be, CSV1017)
-            if (_contract.Modifies != null)
-            {
-                Emit(KCheck.Of(
-                    new KOp("$nochange", values[0]),
-                    "CSV1017",
-                    call.Syntax,
-                    $"'{call.Syntax}' calls a delegate that may write anything, which Spec.Modifies doesn't allow (say what it may change with Spec.ChangesNothing)"));
-            }
             // (holding permissions: a delegate without a contract is given none, so it may only be one that changes nothing)
-            else if (_p.UsesPerm)
+            if (_p.UsesPerm && _contract.Modifies == null)
             {
                 Emit(KCheck.Of(
                     new KOp("$nochange", values[0]),

@@ -496,7 +496,7 @@ namespace CsVerify.Verifier.Boogie
                         break;
                 }
             }
-            _m.Obligations = _m.Entry.Concat(_m.Blocks.SelectMany(b => b.Stmts)).Count(s => s is MAssert a && a.Check != null || s is MCall)
+            _m.Obligations = _m.Entry.Concat(_m.Blocks.SelectMany(b => b.Stmts)).Count(s => s is MAssert a && a.Check != null && a.Check.Key?.IsFrame != true || s is MCall)
                              + _p.Contract.Ensures.Count;
         }
 
@@ -514,6 +514,9 @@ namespace CsVerify.Verifier.Boogie
                 _m.Frame = Spec(_p.Frame, out _);
                 _facts.Clear();
                 _p.AddLocal(KLocal.Of("w$entry", "[Ref]bool"));
+            }
+            if (Framed)
+            {
                 _p.AddLocal(KLocal.Of("alloc$entry", "[Ref]bool"));
             }
         }
@@ -698,8 +701,16 @@ namespace CsVerify.Verifier.Boogie
             {
                 // (the frame as it is on entry, and what was allocated then)
                 Emit(MAssign.Of("w$entry", _m.Frame));
+            }
+            if (Framed)
+            {
                 // (a constructor's object was allocated just before it ran: new, as far as its frame is concerned)
                 Emit(MAssign.Of("alloc$entry", _p.IsCtor ? Store("$Alloc", new MVar("this"), MLit.False) : new MVar("$Alloc")));
+            }
+            // (a body that writes nothing proves its frame too)
+            if (_p.InfersFrame)
+            {
+                InferredFrame(MLit.True, _p.Method.DeclaringSyntaxReferences[0].GetSyntax());
             }
         }
 

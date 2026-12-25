@@ -130,7 +130,7 @@ namespace CsVerify.Verifier.Boogie
                 var (redone0, undecidedAgain0, factsAgain) = Run(cores, program, z3Path, quick, null, factsIn, names, times);
                 failures = failures.Where(f => !redo.Contains(f.method)).Concat(redone0).ToList();
                 undecided = undecided.Where(u => !factsIn.Contains(u)).Concat(undecidedAgain0).Distinct().ToList();
-                factsIn = round > 5 ? new List<string>() : factsAgain;
+                factsIn = factsAgain;
             }
             failures = failures.Where(f => f.diagnostic.Id != Checks.Candidate).ToList();
             var redone = new HashSet<MethodResult>(failures.Where(f => f.diagnostic.Id == "CSV1900").Select(f => f.method));

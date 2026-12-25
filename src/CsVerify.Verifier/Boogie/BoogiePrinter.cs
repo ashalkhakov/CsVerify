@@ -2955,13 +2955,20 @@ namespace CsVerify.Verifier.Boogie
             {
                 return (false, null, false);
             }
-            // (a default frame says nothing of what an operation of EF's writes)
-            if (p.Source.FrameIsDefault && Lowering.WrittenByEf(map))
+            if (UnaskedOf(p, map))
             {
                 return (false, null, false);
             }
             return p.Frame != null && IsObjectState(map) ? (true, p.Frame, false) : (false, null, false);
         }
+
+        /// <summary>
+        /// A map a frame says nothing of: what an operation of EF's writes (the tracker, the columns the database gives),
+        /// which is held to no frame, of a method that may run one: its body does, or isn't seen, as where an override may
+        /// answer the call.
+        /// </summary>
+        private static bool UnaskedOf(HProcedure p, string map) =>
+            Lowering.WrittenByEf(map) && (p.Source.FrameIsDefault || !Lowering.OnlyWritesColumns(p.Source.Method));
 
         /// <summary>
         /// A method that writes only arrays it makes, as CsVerify's effects analysis finds: every other is as it was. One
@@ -3288,9 +3295,8 @@ namespace CsVerify.Verifier.Boogie
                     {
                         continue;
                     }
-                    // (a default frame says nothing of what an operation of EF's writes: a body that may answer the call may run any)
-                    // (nor any frame of what a library keeps in its objects)
-                    if (Closures.IsCell(map) || IsLibraryState(map) || p.Source.FrameIsDefault && Lowering.WrittenByEf(map))
+                    // (no frame is of what a library keeps in its objects)
+                    if (Closures.IsCell(map) || IsLibraryState(map) || UnaskedOf(p, map))
                     {
                         continue;
                     }

@@ -432,7 +432,7 @@ namespace CsVerify.Verifier.Boogie
                 // (a function's value, dropped: what it requires is checked where a statement holds its term)
                 // (a loop's enumerator the kernel doesn't look into, disposed of on every way out: an iterator's finally blocks run)
                 case IInvocationOperation { TargetMethod.Name: "Dispose" } od when EnumeratorOf(od.Instance) is IFlowCaptureReferenceOperation eo && _forEach.TryGetValue(eo.Id, out var fo) && fo.Opaque:
-                    CodeOfAnyEnumerable();
+                    CodeOfAnyEnumerable(od.Syntax);
                     return;
                 case IInvocationOperation call:
                     if (Call(call) is KFnCall dropped)

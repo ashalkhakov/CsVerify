@@ -638,12 +638,63 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>A write of an (unowned) object's field or an array's cell: within Spec.Modifies as of entry, or allocated since (CSV1017).</summary>
         private void WithinFrame(MExpr o, SyntaxNode at)
         {
-            if (_p.Frame == null)
+            WithinOurs(InFrame(o), at, $"'{at}' writes an object that is not in Spec.Modifies and was not allocated here");
+        }
+
+        /// <summary>It has a frame, or one is inferred.</summary>
+        private bool Framed => _p.Frame != null || _p.InfersFrame;
+
+        /// <summary>In the frame as of entry, or allocated since. (An inferred frame has no object.)</summary>
+        private MExpr InFrame(MExpr o) => _p.Frame == null ? Not(Sel("alloc$entry", o)) : OrElse(Sel("w$entry", o), Not(Sel("alloc$entry", o)));
+
+        /// <summary>A write is within our frame: an obligation of a written or a default frame, a candidate of an inferred one.</summary>
+        private void WithinOurs(MExpr within, SyntaxNode at, string message, bool notAssumedAfter = false)
+        {
+            if (_p.Frame != null)
+            {
+                Assert(within, At("CSV1017", at, message), notAssumedAfter);
+            }
+            else if (_p.InfersFrame)
+            {
+                InferredFrame(within, at);
+            }
+        }
+
+        /// <summary>A candidate of the inferred frame: refuted, the frame is left out, with what callers have by it.</summary>
+        private MAssert InferredFrame(MExpr within, SyntaxNode at)
+        {
+            var check = At(Candidate, at, "an inferred frame");
+            check.Key = Fact.Frame(_p.Method);
+            var candidate = MAssert.Of(within, check, notAssumedAfter: true);
+            Emit(candidate);
+            return candidate;
+        }
+
+        /// <summary>
+        /// Code that isn't seen runs, under a frame of ours: a delegate's is within it where the delegate's own frame
+        /// ($frame) is, for the arguments it's called with (null: for all); of other code nothing is known (CSV1017).
+        /// </summary>
+        private void UnknownWithinFrame(MExpr d, string key, MExpr[] args, SyntaxNode at)
+        {
+            if (!Framed)
             {
                 return;
             }
-            Assert(OrElse(Sel("w$entry", o), Not(Sel("alloc$entry", o))),
-                At("CSV1017", at, $"'{at}' writes an object that is not in Spec.Modifies and was not allocated here"));
+            if (d == null)
+            {
+                WithinOurs(MLit.False, at, $"'{at}' runs code that may write anything, which this method's frame (Spec.Modifies, or its default) doesn't allow", notAssumedAfter: true);
+                return;
+            }
+            var ps = args != null ? new List<(string name, string type)>() : KernelTypes.SignatureOf(key).Params.Select((t, k) => (name: "x$" + k, type: KernelTypes.BoogieOf(t))).ToList();
+            var o = new MVar("r$");
+            var frame = new MOp(DelegateFunction(FunctionKind.DelegateFrame, key), new[] { d }.Concat(args ?? ps.Select(p => (MExpr)new MVar(p.name))).ToArray());
+            MExpr within = MQuant.ForAll("r$", "Ref", Implies(Sel(frame, o), InFrame(o)));
+            foreach (var (name, type) in Enumerable.Reverse(ps))
+            {
+                within = MQuant.ForAll(name, type, within);
+            }
+            WithinOurs(OrElse(new MOp("$nochange", d), within), at,
+                $"'{at}' calls a delegate that may write what this method's frame (Spec.Modifies, or its default) doesn't allow: say what it may change with Spec.ChangesNothing or Spec.Changes");
         }
 
         private int _holds;

@@ -390,12 +390,23 @@ namespace CsVerify.Verifier.Boogie
             {
                 _p.Frame = FrameOf(contract, contract.Default, _m);
                 _p.FrameIsDefault = _p.Frame != null;
+                _p.InfersFrame = InfersFrame(contract, _m) && !_p.Opaque;
             }
             if (_p.Frame != null && _p.IsCtor && _p.HasThis)
             {
                 _p.Frame = new KOp("set.union", _p.Frame, new KOp("set.of", new KVar("this")));
             }
         }
+
+        /// <summary>
+        /// Is a frame inferred for it, that it writes no object there was when it was called? One of the program's, whose
+        /// body its calls choose, that says nothing of what it writes. (An iterator's body runs later, piece by piece; a
+        /// lambda's frame is its delegate's.)
+        /// </summary>
+        internal static bool InfersFrame(Contract contract, IMethodSymbol m) =>
+            contract.Modifies == null && contract.Default == FrameDefault.Inferred && !contract.IsPure && !contract.IsLemma && !contract.IsTrusted && !contract.IsStub &&
+            m.OriginalDefinition.DeclaringSyntaxReferences.Length > 0 && !m.IsIterator && m.MethodKind != MethodKind.AnonymousFunction && !Engine.IsOverridable(m.OriginalDefinition) &&
+            !(m.ContainingType != null && SpecSymbols.IsOwned(m.ContainingType));
 
         /// <summary>
         /// The frame of a member that gives no Spec.Modifies, where it isn't the one its code is found to have: no

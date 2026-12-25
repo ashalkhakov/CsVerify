@@ -783,7 +783,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             }
             _p.HavocsAll = true;
             _p.CallsDelegates = true;
-            Emit(new KHavocAll());
+            Emit(new KHavocAll { At = made.Syntax });
             var t = Unknown(null, made.Type, notNull: false);
             if (IsRefParameter(made.Type))
             {
@@ -838,7 +838,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                         {
                             _p.HavocsAll = true;
                             _p.CallsDelegates = true;
-                            Emit(new KHavocAll());
+                            Emit(new KHavocAll { At = from.Syntax, Enumerates = true });
                         }
                     }
                     var size = Unknown(_model.Compilation.GetSpecialType(SpecialType.System_Int32));
@@ -1766,7 +1766,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             {
                 _p.HavocsAll = true;
                 _p.CallsDelegates = true;
-                Emit(new KHavocAll());
+                Emit(new KHavocAll { At = value.Syntax });
             }
         }
 
@@ -2024,7 +2024,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                 {
                     _p.HavocsAll = true;
                     _p.CallsDelegates = true;
-                    Emit(new KHavocAll());
+                    Emit(new KHavocAll { At = source.Syntax, Enumerates = true });
                 }
                 MayThrow();
             }
@@ -2312,7 +2312,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
 
         private KExpr MoveNextOfAnyEnumerable(IInvocationOperation om)
         {
-            CodeOfAnyEnumerable();
+            CodeOfAnyEnumerable(om.Syntax);
             var more = Declare("t$" + _temps++, _model.Compilation.GetSpecialType(SpecialType.System_Boolean));
             Emit(KHavoc.Of(more));
             return new KVar(more);
@@ -2329,11 +2329,11 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
         }
 
         /// <summary>The sequence's code runs, called from here: it may change anything code called may.</summary>
-        private void CodeOfAnyEnumerable()
+        private void CodeOfAnyEnumerable(SyntaxNode at)
         {
             _p.HavocsAll = true;
             _p.CallsDelegates = true;
-            Emit(new KHavocAll());
+            Emit(new KHavocAll { At = at, Enumerates = true });
         }
 
         private KExpr IntegerMathCall(IInvocationOperation im)

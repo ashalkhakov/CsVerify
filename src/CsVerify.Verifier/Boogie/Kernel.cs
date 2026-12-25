@@ -638,6 +638,8 @@ namespace CsVerify.Verifier.Boogie
         public List<(KExpr array, string map, string row)> Arrays = new List<(KExpr, string, string)>();
         public List<(string map, string fresh)> Fresh = new List<(string, string)>();
         public bool Write, Plain;
+        /// <summary>It's handed a span, or is a span's: whose cells they are isn't known.</summary>
+        public bool Spans;
         public SyntaxNode At;
 
         public void AddArray((KExpr array, string map, string row) array) => Arrays.Add(array);
@@ -853,6 +855,11 @@ namespace CsVerify.Verifier.Boogie
 
         public override int GetHashCode() => unchecked(System.StringComparer.Ordinal.GetHashCode(Owner) * 31 + System.StringComparer.Ordinal.GetHashCode(Name));
 
+        /// <summary>That the method writes no object there was when it was called.</summary>
+        public static Fact Frame(IMethodSymbol method) => new Fact(method, "frame");
+
+        public bool IsFrame => Name == "frame";
+
         public override string ToString() => Owner + "#" + Name;
     }
 
@@ -899,8 +906,14 @@ namespace CsVerify.Verifier.Boogie
     /// <summary>A call of code whose contract isn't known (IDisposable.Dispose, as using calls it): it may change anything.</summary>
     internal sealed class KHavocAll : KStmt
     {
-        /// <summary>Unless this holds (a delegate's $nochange): then nothing changes.</summary>
-        public KExpr Unless;
+        public SyntaxNode At;
+        /// <summary>The code is this delegate's, of this signature, called with anything: it changes what is in its frame; null: code not known.</summary>
+        public KExpr Delegate;
+        public string Key;
+        /// <summary>With a delegate: an object the call itself writes too (the list RemoveAll is of).</summary>
+        public KExpr Also;
+        /// <summary>The code is a sequence's, enumerated: one handed on writes nothing then (CSV1037), and one made here is held to our frame where it is made.</summary>
+        public bool Enumerates;
         /// <summary>The program's fields and arrays only: not the collections' models (code an Equals runs, not the collection's).</summary>
         public bool ProgramState;
         /// <summary>The code that runs is this method's caller, which may be a constructor still making its object.</summary>
@@ -1280,6 +1293,8 @@ namespace CsVerify.Verifier.Boogie
         /// changed any context's.
         /// </summary>
         public bool FrameIsDefault;
+        /// <summary>It gives no frame and has no default: that it writes no object there was when it was called is proved of its body, if it holds (Fact.Frame).</summary>
+        public bool InfersFrame;
         /// <summary>A base's Spec.Modifies, which its own must lie within (CSV1018).</summary>
         public List<(IMethodSymbol method, KExpr frame)> BaseFrames = new List<(IMethodSymbol, KExpr)>();
         /// <summary>The roots of the trees it borrows through Spec.Modifies(Own.Tree(x)), over its parameters as on entry.</summary>

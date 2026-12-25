@@ -1803,7 +1803,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     _p.HavocsAll = true;
                     _p.CallsDelegates = true;
-                    Emit(new KHavocAll { Unless = new KOp("$nochange", d) });
+                    Emit(new KHavocAll { At = args[1].Syntax, Delegate = d, Key = key });
                 }
                 ThrownBy(lambda, quiet);
                 var some = SomeOf(resultElem, q.Syntax);

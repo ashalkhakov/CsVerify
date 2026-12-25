@@ -21,6 +21,8 @@ namespace CsVerify.Verifier.Boogie
         public string ReportAs;
         /// <summary>The inferred fact, of its candidates (Id Checks.Candidate) and of what assumes it (Id Checks.FactUse).</summary>
         public Fact Key;
+        /// <summary>Of a call, under a frame: the callee's inferred frame (Fact.Frame), which it holds by; null: none can be.</summary>
+        public Fact From;
         /// <summary>What the unknown values its conditions read come from (the library report's causes).</summary>
         public readonly HashSet<string> Causes = new HashSet<string>();
 
@@ -1162,8 +1164,10 @@ namespace CsVerify.Verifier.Boogie
                 if (!stands)
                 {
                     a.Cond = MLit.True;
+                    a.Check.From = null;
                 }
             }
+            InferredFrames();
             // (around a call of an async method: a copy of each map, for the confined objects it can't reach)
             foreach (var p in _pending)
             {
@@ -1634,6 +1638,47 @@ namespace CsVerify.Verifier.Boogie
             return _allMaps.Where(m => mine.Contains(m) && (!_classFields.Contains(m) || named.Contains(m))).ToHashSet();
         }
 
+        /// <summary>
+        /// The inferred frames asked for: of what a method with a frame calls, and of what those call in turn. One that a
+        /// write or a call refutes whatever the state is left out here, with those that hold only by it; the others are
+        /// the solver's to refute (Houdini's greatest fixpoint: methods that call each other hold together, or none does).
+        /// </summary>
+        private void InferredFrames()
+        {
+            var candidates = _pending.ToDictionary(p => p, p => p.Blocks.SelectMany(b => b.Stmts).OfType<MAssert>().Where(a => a.Check is { Id: Checks.Candidate, Key.IsFrame: true }).ToList());
+            var ofFact = candidates.Where(kv => kv.Value.Count > 0).GroupBy(kv => kv.Value[0].Check.Key).ToDictionary(g => g.Key, g => g.SelectMany(kv => kv.Value).ToList());
+            var refuted = ofFact.Where(kv => kv.Value.Any(a => a.Cond is MLit && a.Cond.Equals(MLit.False))).Select(kv => kv.Key).ToHashSet();
+            for (bool more = true; more;)
+            {
+                more = false;
+                foreach (var (fact, checks) in ofFact)
+                {
+                    more |= checks.Any(a => a.Check.From != null && refuted.Contains(a.Check.From)) && refuted.Add(fact);
+                }
+            }
+            var asked = new HashSet<Fact>();
+            var work = new Stack<Fact>(_pending.SelectMany(p => p.Blocks).SelectMany(b => b.Stmts).OfType<MAssert>()
+                .Where(a => a.Check?.From != null && a.Check.Id != Checks.Candidate).Select(a => a.Check.From));
+            while (work.Count > 0)
+            {
+                var fact = work.Pop();
+                if (!refuted.Contains(fact) && asked.Add(fact) && ofFact.TryGetValue(fact, out var checks))
+                {
+                    checks.Where(a => a.Check.From != null).ToList().ForEach(a => work.Push(a.Check.From));
+                }
+            }
+            foreach (var p in _pending)
+            {
+                bool proves = candidates[p].Count > 0 && asked.Contains(candidates[p][0].Check.Key);
+                var by = p.Blocks.SelectMany(b => b.Stmts).OfType<MAssert>().Where(a => a.Check?.From != null && (proves || a.Check.Id != Checks.Candidate)).Select(a => a.Check.From).ToHashSet();
+                foreach (var b in p.Blocks)
+                {
+                    b.Stmts.RemoveAll(s => s is MAssert { Check: { Id: Checks.Candidate, Key.IsFrame: true } } && !proves ||
+                                           s is MAssume { Check: { Id: Checks.FactUse, Key.IsFrame: true } use } && !(asked.Contains(use.Key) && by.Contains(use.Key)));
+                }
+            }
+        }
+
         private Dictionary<IMethodSymbol, KProcedure> _byMethod;
         private HashSet<string> _classFields;
 
@@ -1646,6 +1691,15 @@ namespace CsVerify.Verifier.Boogie
         public List<(MethodResult method, List<string> procedures)> LeaveOutUses()
         {
             var keys = new HashSet<Fact>(Disabled.Where(Lines.ContainsKey).Select(l => Lines[l].Key).Where(k => k != null));
+            // (a frame that holds only by one left out: left out too)
+            for (bool more = keys.Any(k => k.IsFrame); more;)
+            {
+                more = false;
+                foreach (var c in Lines.Values.Where(c => c.Id == Checks.Candidate && c.From != null && keys.Contains(c.From)))
+                {
+                    more |= keys.Add(c.Key);
+                }
+            }
             var touched = new List<(MethodResult, List<string>)>();
             foreach (var (line, c) in Lines)
             {
