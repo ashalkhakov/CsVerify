@@ -2983,7 +2983,8 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         private sealed class LoopWrites
         {
-            public int Head, Last;
+            public int Head;
+            public HashSet<int> Blocks;
             public readonly HashSet<string> Fields = new HashSet<string>(StringComparer.Ordinal);
             public readonly HashSet<string> Calls = new HashSet<string>(StringComparer.Ordinal);
             public bool Any;
@@ -3485,7 +3486,7 @@ namespace CsVerify.Verifier.Boogie
                 Line("  var $heapWas: Heap;");
                 Line("  var $allocWas: [Ref]bool;");
             }
-            _loops = p.Source.LoopBodies.Select(l => new LoopWrites { Head = l.Key, Last = l.Value }).ToList();
+            _loops = p.Source.LoopBodies.Select(l => new LoopWrites { Head = l.Key, Blocks = l.Value }).ToList();
             if (p.Source.UsesPerm)
             {
                 Line("  var perm: [Ref]bool;");
@@ -3546,7 +3547,7 @@ namespace CsVerify.Verifier.Boogie
             }
             foreach (var b in p.Blocks)
             {
-                _openLoops = _loops.Where(l => l.Head <= b.Ordinal && b.Ordinal <= l.Last).ToList();
+                _openLoops = _loops.Where(l => l.Blocks.Contains(b.Ordinal)).ToList();
                 Line($"  {b.Label}:");
                 // (a block's leading assertions and assumptions are a loop's invariants where it is a head: kept whole there)
                 // (elsewhere a check not assumed after is on a side branch: inline, a failing one would make what follows vacuous)

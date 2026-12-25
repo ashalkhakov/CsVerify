@@ -1434,13 +1434,20 @@ changes only through a call, and the method reads only through a contract, is st
 made and never hands on) that the loop doesn't reassign is as it was on the way in, but for what the loop writes
 through that local, even where the loop awaits or calls what may change anything (`c$`*h* snapshots of every map).
 
+**A loop's blocks.** What a loop writes decides what is kept across it: the frames, the snapshots and the facts at its
+head. Its blocks are its natural loop in the lowered graph (Lowering.Loops): those that go back to the head without
+passing it, through the finally run on the way and from the handler an exception goes to. A block's place in the graph
+doesn't tell: an inner loop's body and a finally come after the jump back. A cycle entered at more than one block (a
+`goto` into a loop) is CSV1901.
+
 **Loop facts.** A `for`, `while` or `do` loop without invariants gets facts inferred for it
 (Lowering.LoopFacts): from its condition (`i < n` suggests `i <= n` at the head) and, for each integer in it,
 that it never goes below, or above, its value on entry (taken on each way in). Each is an assertion at the head, an
 invariant to Boogie. One that fails (on entry, or at a back edge) is left out (its line is `assert true;`) and the
 program verified again, until every fact assumed held; that run's failures
 are what's reported. In a constructor, a loop that sets a field whose type isn't nullable suggests that the field isn't
-null at its head. (Houdini's `/contractInfer` does the same, but which failures it reports varied from run to run.)
+null at its head. Any loop that writes a local whose type may be null, as a `var`'s always is, suggests the same of the
+local, if C#'s flow analysis says no assignment of it gives null (Lowering.NoNullsAtHeads). (Houdini's `/contractInfer` does the same, but which failures it reports varied from run to run.)
 
 **Exceptions.** A method is verified for partial correctness on its exceptional paths too: they are checked only
 where something sees them, a `catch` or a `Spec.EnsuresOnThrow`. Exceptions are references, of a type given by

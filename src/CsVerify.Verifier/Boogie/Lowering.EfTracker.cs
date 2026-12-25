@@ -1385,7 +1385,7 @@ namespace CsVerify.Verifier.Boogie
             var entities = EntitiesWithInvariants().ToList();
             // (what a loop may keep of the contexts, to prove the second after it: that they hold nothing they
             // didn't where it began; or that what they came to hold in the method is valid, as the rows a query read are)
-            foreach (var (head, last) in answers ? _p.LoopBodies.OrderBy(x => x.Key) : Enumerable.Empty<KeyValuePair<int, int>>())
+            foreach (var head in answers ? _p.LoopBodies.Keys.OrderBy(x => x) : Enumerable.Empty<int>())
             {
                 var at = _p.LoopSyntax.TryGetValue(head, out var loop) ? loop : _decl;
                 if (!_p.Candidates.TryGetValue(head, out var kept))
@@ -1400,9 +1400,9 @@ namespace CsVerify.Verifier.Boogie
             }
             foreach (var (record, hold, of) in kinds)
             {
-                foreach (var (head, last) in _p.LoopBodies.OrderBy(x => x.Key))
+                foreach (var (head, body) in _p.LoopBodies.OrderBy(x => x.Key))
                 {
-                    if (!_p.Blocks.Any(b => head <= b.Ordinal && b.Ordinal <= last && b.Stmts.Any(x => x is KAssign a && (record != null ? a.Var == record : a.Var == _touched && !_ofTouched.Contains(a) || a.Var == _called && !_ofCalled.Contains(a)))))
+                    if (!_p.Blocks.Any(b => body.Contains(b.Ordinal) && b.Stmts.Any(x => x is KAssign a && (record != null ? a.Var == record : a.Var == _touched && !_ofTouched.Contains(a) || a.Var == _called && !_ofCalled.Contains(a)))))
                     {
                         continue;
                     }
