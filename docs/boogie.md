@@ -254,7 +254,7 @@ procedure Example.Max$int__(p$a: Ref) returns (result: int)
 | `Ref`, `null`, `$Alloc` | references, and the allocated ones |
 | `len(a)` | an array's length: a function (it never changes), between 0 and `int.MaxValue` |
 | `$E.Int32`, `$E.Char`, `$E.Boolean`, … | the elements of the arrays of each element type: `[Ref][int]int` (or `bool`) |
-| `$InRange(…)` | every element of each map is in its type's range (expanded where it is said: of maps that are a function's arguments the solver asks which are equal) |
+| `$InRange(…)` | every element of each map is in its type's range |
 
 A section of the prelude that not every program needs (multisets, what a collection behind an interface is, string
 keys, floats, manual memory) is written only in a program that applies one of its functions. The printer notes each
