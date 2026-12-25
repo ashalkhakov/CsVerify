@@ -120,6 +120,7 @@ namespace CsVerify.Verifier
                 e.ForeignKeys.Clear();
                 e.CollectionKeys.Clear();
                 e.ShadowNotNull.Clear();
+                e.ShadowPlain.Clear();
                 e.ReferenceColumns.Clear();
                 e.KeyColumns = new List<(List<string>, bool)>();
                 e.KeysAmong.Clear();
@@ -171,6 +172,10 @@ namespace CsVerify.Verifier
                             if (!p.Nullable)
                             {
                                 e.ShadowNotNull.Add(p.Name);
+                            }
+                            if (p.Plain && p.Column != null && !r.UniqueIndexes.Any(ix => ix.Filter?.Contains(p.Column, System.StringComparison.OrdinalIgnoreCase) == true))
+                            {
+                                e.ShadowPlain.Add(p.Name);
                             }
                         }
                         continue;

@@ -51,6 +51,9 @@ kill 9, $pid; exit;
             {
                 Assert.Equal(new[] { "CSV1902" }, r.Errors(m));
                 Assert.DoesNotContain("Boogie failed", r.Explain(m));
+                var unit = r.Methods.Single(x => x.Name == "Sums." + m);
+                Assert.True(unit.Obligations > 0);
+                Assert.Equal(0, unit.Proved);
             }
         }
 
@@ -63,6 +66,35 @@ kill 9, $pid; exit;
             }
             var r = Run(20);
             foreach (var m in new[] { "A", "B", "C" })
+            {
+                Assert.True(r.Errors(m).Length == 0, r.Explain(m));
+            }
+        }
+
+        /// <summary>Z3, started only after a while: until then, nothing written to it is read.</summary>
+        private static string LateZ3(int seconds)
+        {
+            var z3 = Z3.Find(null);
+            var path = Path.Combine(Path.GetTempPath(), $"csverify-late-z3-{Guid.NewGuid():N}");
+            if (OperatingSystem.IsWindows())
+            {
+                File.WriteAllText(path += ".cmd", $"@ping -n {seconds + 1} 127.0.0.1 >nul <nul\r\n@\"{z3}\" %*\r\n");
+                return path;
+            }
+            File.WriteAllText(path, $"#!/bin/sh\nsleep {seconds}\nexec '{z3}' \"$@\"\n");
+            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            return path;
+        }
+
+        [Fact]
+        public void TheTimeLimit_IsTheSolversOwn_NotThatOfWritingTheConditionOut()
+        {
+            // (handing a condition over takes as long as the program is large, and as the machine is busy; the limit is
+            // on proving it. Enough methods that what is written fills the pipe)
+            var many = string.Concat(Enumerable.Range(0, 60).Select(i =>
+                $"public sealed class P{i} {{ public int V{i}; public string N{i} = \"{i}\"; public int Up(int by) {{ Spec.Requires(by >= 0 && by < 9 && V{i} >= 0 && V{i} < 9); Spec.Ensures(Spec.Result<int>() >= V{i}); return V{i} + by; }} }}\n"));
+            var r = Engine.VerifySources(new[] { ("Test.cs", Harness.Usings + Methods + many) }, new VerifierOptions { Z3Path = LateZ3(3), Cores = 2, TimeoutMs = 1000 });
+            foreach (var m in new[] { "A", "B", "C", "P0.Up", "P59.Up" })
             {
                 Assert.True(r.Errors(m).Length == 0, r.Explain(m));
             }

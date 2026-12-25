@@ -14,7 +14,80 @@ namespace CsVerify.Verifier.Boogie
     internal sealed partial class Lowering
     {
         /// <summary>The blocks a loop is entered at other than its head (from before it).</summary>
-        private readonly HashSet<int> _secondEntries = new HashSet<int>();
+        /// <summary>
+        /// Each head's natural loop, as Boogie finds it: of the lowered blocks, those that go back to the head without
+        /// passing it, by their jumps and where what they throw goes (a finally run on the way, a handler that continues).
+        /// What a loop writes, and so all that's assumed at its head, is read of these: a block's place in the graph
+        /// doesn't tell, as an inner loop's body and a finally come after the jump back. One entered past its head, by a
+        /// goto, is not supported (CSV1901).
+        /// </summary>
+        private void Loops(ControlFlowGraph cfg, HashSet<int> heads)
+        {
+            var from = _p.Blocks.ToDictionary(b => b.Label, _ => new List<KBlock>());
+            var to = _p.Blocks.ToDictionary(b => b.Label, _ => new List<KBlock>());
+            var byLabel = _p.Blocks.ToDictionary(b => b.Label);
+            var thrown = _throws.ToLookup(t => t.from, t => t.to);
+            foreach (var b in _p.Blocks)
+            {
+                foreach (var target in (b.Jump is KGoto g ? g.Targets : new List<string>()).Concat(b.Starts || b.Label.StartsWith(KBlock.Start(b.Ordinal) + "$", System.StringComparison.Ordinal) ? thrown[b.Ordinal] : Enumerable.Empty<string>()).Distinct())
+                {
+                    to[b.Label].Add(byLabel[target]);
+                    from[target].Add(b);
+                }
+            }
+            HashSet<KBlock> Reached(IEnumerable<KBlock> starts, Dictionary<string, List<KBlock>> next, KBlock past)
+            {
+                var seen = new HashSet<KBlock>();
+                var left = new Stack<KBlock>(starts);
+                while (left.Count > 0)
+                {
+                    var b = left.Pop();
+                    if (b != past && seen.Add(b))
+                    {
+                        next[b.Label].ForEach(left.Push);
+                    }
+                }
+                return seen;
+            }
+            // (a way back to a head: from a block that is reached only through it)
+            var back = new HashSet<(KBlock, KBlock)>();
+            foreach (var h in heads.Where(h => byLabel.ContainsKey(KBlock.Start(h))))
+            {
+                var head = byLabel[KBlock.Start(h)];
+                var without = Reached(new[] { _p.Blocks[0] }, to, head);
+                var after = Reached(to[head.Label], to, head);
+                var ends = from[head.Label].Where(x => x == head || after.Contains(x) && !without.Contains(x)).ToList();
+                back.UnionWith(ends.Select(x => (x, head)));
+                _p.LoopBodies[h] = Reached(ends, from, head).Where(after.Contains).Select(b => b.Ordinal).Append(h).ToHashSet();
+            }
+            // (without those, no cycle is left, unless one is entered at more than one block)
+            foreach (var b in _p.Blocks)
+            {
+                to[b.Label].RemoveAll(x => back.Contains((b, x)));
+                from[b.Label].RemoveAll(x => back.Contains((x, b)));
+            }
+            var reachable = Reached(new[] { _p.Blocks[0] }, to, null);
+            var acyclic = new HashSet<KBlock>();
+            for (bool more = true; more;)
+            {
+                more = false;
+                foreach (var b in reachable.Where(b => !acyclic.Contains(b) && from[b.Label].All(x => acyclic.Contains(x) || !reachable.Contains(x))).ToList())
+                {
+                    more |= acyclic.Add(b);
+                }
+            }
+            var cyclic = reachable.Where(b => !acyclic.Contains(b) && Reached(to[b.Label], to, null).Contains(b)).ToHashSet();
+            var entered = cyclic.Where(b => from[b.Label].Any(acyclic.Contains)).OrderBy(b => b.Ordinal).Skip(1);
+            foreach (var b in entered)
+            {
+                var at = cfg.Blocks[b.Ordinal];
+                b.InsertStmt(0, KCheck.Of(
+                    KLit.False,
+                    "CSV1901",
+                    at.Operations.FirstOrDefault()?.Syntax ?? at.BranchValue?.Syntax ?? _decl,
+                    "a cycle with no single entry (a goto into a loop) is not supported"));
+            }
+        }
 
         // ------------------------------------------------------------------ loops
 
@@ -105,6 +178,37 @@ namespace CsVerify.Verifier.Boogie
                 if (facts.Count > 0)
                 {
                     _p.Candidates[h] = facts;
+                }
+            }
+        }
+
+        /// <summary>
+        /// In a constructor, a field that isn't nullable and that a loop sets: not null at the loop's head, a candidate as
+        /// LoopFacts' are (the loop forgets what the field held, and the constructor must return with it set).
+        /// </summary>
+        private void BuiltLoopFacts(HashSet<int> heads)
+        {
+            if (_m == null || _m.IsStatic || _m.ContainingType.IsValueType)
+            {
+                return;
+            }
+            foreach (var h in heads.OrderBy(x => x))
+            {
+                if (!_p.LoopSyntax.TryGetValue(h, out var loop) || !(OperationAt(loop) is IOperation body))
+                {
+                    continue;
+                }
+                var set = body.Descendants().OfType<IAssignmentOperation>().Select(a => a.Target).OfType<IMemberReferenceOperation>()
+                    .Where(t => t.Instance is IInstanceReferenceOperation && IsField(t.Member) && MathTypes.SaysNotNull(FieldType(t.Member)))
+                    .GroupBy(t => t.Member, SymbolEqualityComparer.Default).Select(g => g.First()).ToList();
+                foreach (var t in set)
+                {
+                    var value = new KField { Field = t.Member, Instance = new KVar("this"), OnThis = true, At = loop, InstanceAt = loop };
+                    if (!_p.Candidates.TryGetValue(h, out var facts))
+                    {
+                        _p.Candidates[h] = facts = new List<KSpec>();
+                    }
+                    facts.Add(KSpec.Of(NoNulls(value, FieldType(t.Member)), loop));
                 }
             }
         }

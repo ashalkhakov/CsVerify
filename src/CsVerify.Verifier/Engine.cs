@@ -273,6 +273,7 @@ namespace CsVerify.Verifier
         internal readonly DataTypes Data;
         internal readonly FieldEffects Fields;
         internal readonly StaticInitialization Statics;
+        /// <summary>The program's types, each once (a partial one has several declarations).</summary>
         internal readonly IReadOnlyList<INamedTypeSymbol> SourceTypes;
         /// <summary>Does the program use dynamic frames (Spec.Modifies/Reads/Fresh, ObjSet)? Allocation is tracked only then.</summary>
         internal readonly bool UsesDynamicFrames;
@@ -345,7 +346,7 @@ namespace CsVerify.Verifier
                 .Any(n => n.Identifier.Text == "Modifies" || n.Identifier.Text == "Reads" || n.Identifier.Text == "Fresh" || n.Identifier.Text == "ObjSet"))
                 || Models.Count > 0; // (stubs frame model state with Spec.Modifies)
             SourceTypes = UserTrees.SelectMany(t => t.GetRoot().DescendantNodes().OfType<BaseTypeDeclarationSyntax>()
-                .Select(d => compilation.ModelOf(t).GetDeclaredSymbol(d)).OfType<INamedTypeSymbol>()).ToList();
+                .Select(d => compilation.ModelOf(t).GetDeclaredSymbol(d)).OfType<INamedTypeSymbol>()).Distinct<INamedTypeSymbol>(SymbolEqualityComparer.Default).ToList();
             Levels = new LockLevels(compilation, Locks, SourceTypes);
             Atomics = new Atomics(SourceTypes);
             Ef = EfModel.For(compilation, UserTrees, SourceTypes, !options.EfStaticModel,
@@ -905,7 +906,7 @@ namespace CsVerify.Verifier
         /// The program's classes of which a contract that callers rely on isn't proved: one that implements a library's
         /// member, or overrides it, where the library's spec assembly can't say all that the library assumes of one; and
         /// one that has another assembly's class (a library's, another project's) implement an interface it doesn't know,
-        /// whose code nobody holds to it.
+        /// whose code nobody holds to it. (A referenced project's class with code of its own is held to it in that project's run.)
         /// </summary>
         internal IEnumerable<(INamedTypeSymbol type, IMethodSymbol member, string why)> UnkeptContracts() =>
             (from x in Implemented().Select(x => (x.type, x.member))
@@ -918,7 +919,7 @@ namespace CsVerify.Verifier
                     where Stubs.HeaderOf(x.member) is { ReadsOnlyOwnState: true } && Fields.ReadsOutsideObjects(x.code)
                     select (x.type, x.member, "its value may depend on a static field or on the state of a library's object (a stream's, a collection's without a model), which any call may change"))
             .Concat(from x in Implemented()
-                    where !SymbolEqualityComparer.Default.Equals(x.code.ContainingAssembly, Compilation.Assembly) && !x.code.IsImplicitlyDeclared &&
+                    where !SymbolEqualityComparer.Default.Equals(x.code.ContainingAssembly, x.type.ContainingAssembly) && !x.code.IsImplicitlyDeclared &&
                           x.type.BaseType?.AllInterfaces.Contains(x.member.ContainingType, SymbolEqualityComparer.Default) != true && Promises(x.member, x.code)
                     select (x.type, x.member, $"{x.code.ContainingType.Name}.{x.code.AssociatedSymbol?.Name ?? x.code.Name}, which implements it, is verified without it, in another assembly (write the member in {x.type.Name}, and call it there)"));
 
@@ -1057,7 +1058,7 @@ namespace CsVerify.Verifier
 
         /// <summary>What answers each interface member in each of the program's types.</summary>
         private IEnumerable<(INamedTypeSymbol type, IMethodSymbol member, IMethodSymbol code)> Implemented() =>
-            from type in SourceTypes.Distinct<INamedTypeSymbol>(SymbolEqualityComparer.Default)
+            from type in SourceTypes
             where SpecSymbols.ContractClassTarget(type) == null
             from x in Implementations.Of(type)
             select (type, x.member, x.code);
@@ -2030,16 +2031,8 @@ namespace CsVerify.Verifier
             }
             try
             {
-                // (once more if the run itself fails, as it can when the machine is loaded: talking to the solver times out)
-                try
-                {
-                    failures = only?.Count == 0 ? new List<(MethodResult, VerificationDiagnostic)>()
-                        : Boogie.BoogieRunner.Verify(translator, Z3.Find(engine.Options.Z3Path), engine.Options.TimeoutMs, engine.Options.Cores, only, times);
-                }
-                catch (Exception first) when (!(first is InvalidOperationException))
-                {
-                    failures = Boogie.BoogieRunner.Verify(translator, Z3.Find(engine.Options.Z3Path), engine.Options.TimeoutMs * 2, engine.Options.Cores, only, times);
-                }
+                failures = only?.Count == 0 ? new List<(MethodResult, VerificationDiagnostic)>()
+                    : Boogie.BoogieRunner.Verify(translator, Z3.Find(engine.Options.Z3Path), engine.Options.TimeoutMs, engine.Options.Cores, only, times);
             }
             catch (Exception e)
             {
@@ -2120,7 +2113,8 @@ namespace CsVerify.Verifier
                 }
                 x.result.AddDiagnostics(translator.Warnings(x.result));
                 x.result.Obligations = translator.Obligations.TryGetValue(x.result, out var n) ? n : 0;
-                x.result.Proved = Math.Max(0, x.result.Obligations - mine.Count(d => d.IsError));
+                // (undecided: which obligations are left isn't known, so none is counted as proved)
+                x.result.Proved = undecided != null ? 0 : Math.Max(0, x.result.Obligations - mine.Count(d => d.IsError));
                 x.result.Milliseconds = times.TryGetValue(x.result, out var ms) ? ms : 0;
                 // (past its time budget: not verified, never verified)
                 var budget = engine.Options.MethodBudgetMs * Boogie.BoogieRunner.TimeScale;

@@ -169,7 +169,7 @@ namespace CsVerify.Verifier
         private bool Own(ISymbol s) => s?.OriginalDefinition.DeclaringSyntaxReferences.Length > 0 && s.ContainingAssembly?.Name == _engine.Compilation.AssemblyName;
 
         /// <summary>The visible members of the library's visible types, in a fixed order: methods, constructors and accessors.</summary>
-        private IEnumerable<IMethodSymbol> Members() => _engine.SourceTypes.Distinct<INamedTypeSymbol>(SymbolEqualityComparer.Default)
+        private IEnumerable<IMethodSymbol> Members() => _engine.SourceTypes
             .Where(t => Own(t) && t.TypeKind is TypeKind.Class or TypeKind.Struct or TypeKind.Interface && Public((ISymbol)t) && !SpecSymbols.IsContractsClass(t))
             .OrderBy(t => t.ToDisplayString(), StringComparer.Ordinal)
             .SelectMany(t => t.GetMembers().OfType<IMethodSymbol>())
@@ -769,7 +769,7 @@ namespace CsVerify.Verifier
         // ================================================================================= headers
 
         /// <summary>The library's classes and structs, the ones its users don't see too: they may be handed an object of one.</summary>
-        private IEnumerable<INamedTypeSymbol> HeaderTypes() => _engine.SourceTypes.Distinct<INamedTypeSymbol>(SymbolEqualityComparer.Default)
+        private IEnumerable<INamedTypeSymbol> HeaderTypes() => _engine.SourceTypes
             .Where(t => Own(t) && t.TypeKind is TypeKind.Class or TypeKind.Struct && !SpecSymbols.IsContractsClass(t) && t.GetDocumentationCommentId() != null)
             .OrderBy(t => t.GetDocumentationCommentId(), StringComparer.Ordinal);
 

@@ -429,9 +429,9 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         private static void LoopFrames(MProcedure p, HProcedure h)
         {
-            foreach (var (head, last) in p.Source.LoopBodies)
+            foreach (var (head, blocks) in p.Source.LoopBodies)
             {
-                var body = p.Blocks.Where(b => b.Ordinal >= head && b.Ordinal <= last).ToList();
+                var body = p.Blocks.Where(b => blocks.Contains(b.Ordinal)).ToList();
                 var assigned = new HashSet<string>(body.SelectMany(b => b.Stmts).Select(s => s switch
                 {
                     MAssign a => a.Var, MCall c => c.Result, MInvoke iv => iv.Result, MLambda lam => lam.Var, MNew n => n.Var, MNewCollection c => c.Var, MNewObj o => o.Var, MHavoc h => h.Var, _ => null,

@@ -390,21 +390,6 @@ namespace CsVerify.Verifier.Boogie
                     _p.LoopSyntax[h] = loop;
                 }
             }
-            foreach (var h in heads)
-            {
-                _p.LoopBodies[h] = cfg.Blocks.Where(x => new[] { x.FallThroughSuccessor, x.ConditionalSuccessor }.Any(s => s?.Destination?.Ordinal == h) && x.Ordinal >= h).Max(x => x.Ordinal);
-            }
-            // (a cycle with no single entry, a goto into a loop: not supported, CSV1901)
-            foreach (var (h, last) in _p.LoopBodies)
-            {
-                foreach (var x in cfg.Blocks.Where(x => x.Ordinal < h))
-                {
-                    foreach (var d in new[] { x.FallThroughSuccessor, x.ConditionalSuccessor }.Select(s => s?.Destination).Where(d => d != null && d.Ordinal > h && d.Ordinal <= last))
-                    {
-                        _secondEntries.Add(d.Ordinal);
-                    }
-                }
-            }
             // (a parameter the body assigns is a local of it, which starts as the parameter: Boogie's parameters are
             // constants; the contract was read of the parameter already, and a postcondition is checked of the local)
             foreach (var ap in AssignedParameters())
@@ -436,6 +421,10 @@ namespace CsVerify.Verifier.Boogie
             ForEachInvariants();
             TrackedForEachFacts();
             BuiltListFacts();
+            if (_p.IsCtor)
+            {
+                BuiltLoopFacts(heads);
+            }
             if (_p.IsCtor || _m.MethodKind == MethodKind.StaticConstructor)
             {
                 Initializers();
@@ -556,14 +545,6 @@ namespace CsVerify.Verifier.Boogie
                         notAssumedAfter: true,
                         message: "a loop in a lemma or [Pure] function needs Spec.Decreases"));
                 }
-                if (_secondEntries.Contains(b.Ordinal))
-                {
-                    Emit(KCheck.Of(
-                        KLit.False,
-                        "CSV1901",
-                        b.Operations.FirstOrDefault()?.Syntax ?? b.BranchValue?.Syntax ?? _decl,
-                        "a cycle with no single entry (a goto into a loop) is not supported"));
-                }
                 foreach (var op in b.Operations)
                 {
                     // (a tracked database query's facts, guarded where it is read: Lowering.Ef's _known, for its statement)
@@ -587,33 +568,6 @@ namespace CsVerify.Verifier.Boogie
             {
                 _p.Confined = Confined().Select(l => Declare(l, l.Type)).ToList();
             }
-            NewCellsOnEntry();
-            SharedAtHeads();
-            StructsAtHeads();
-            // (a loop fact's value on the loop's entry, taken on each way in)
-            foreach (var (h, var, value) in _entryValues)
-            {
-                AtLoopEntry(h, var, value);
-            }
-            // (no task started in a loop is running at the method's entry)
-            // (each loop it's started in: the one of the last round was awaited on every way back, so at the head none is running)
-            foreach (var (aw, block, awAt, awName) in _awaitedAtEntry)
-            {
-                _p.Blocks[0].InsertStmt(0, KAssign.Of(aw, KLit.True));
-                foreach (var (h, last) in _p.LoopBodies.Where(lb => lb.Key <= block && block <= lb.Value))
-                {
-                    _p.Blocks.FirstOrDefault(x => x.Label == KBlock.Start(h))?.Stmts.Insert(0, KAssume.Of(new KVar(aw), Why.Proved));
-                    foreach (var back in _p.Blocks.Where(x => x.Ordinal >= h && x.Ordinal <= last && x.Jump is KGoto g && g.Targets.Contains(KBlock.Start(h))))
-                    {
-                        back.AddStmt(KCheck.Of(
-                            new KVar(aw),
-                            "CSV1026",
-                            awAt,
-                            notAssumedAfter: true,
-                            message: $"the task of '{awName}' might not be awaited on every path: a failure in it would be lost"));
-                    }
-                }
-            }
             if (_exitUsed)
             {
                 _p.AddBlock(new KBlock
@@ -626,6 +580,34 @@ namespace CsVerify.Verifier.Boogie
             }
             FilterEnds();
             FinallyEnds();
+            Loops(cfg, heads);
+            NewCellsOnEntry();
+            SharedAtHeads();
+            NoNullsAtHeads();
+            // (a loop fact's value on the loop's entry, taken on each way in)
+            foreach (var (h, var, value) in _entryValues)
+            {
+                AtLoopEntry(h, var, value);
+            }
+            // (no task started in a loop is running at the method's entry)
+            // (each loop it's started in: the one of the last round was awaited on every way back, so at the head none is running)
+            foreach (var (aw, block, awAt, awName) in _startedIn.Where(t => _p.LoopBodies.Values.Any(l => l.Contains(t.block))))
+            {
+                _p.Blocks[0].InsertStmt(0, KAssign.Of(aw, KLit.True));
+                foreach (var (h, body) in _p.LoopBodies.Where(l => l.Value.Contains(block)))
+                {
+                    _p.Blocks.FirstOrDefault(x => x.Label == KBlock.Start(h))?.Stmts.Insert(0, KAssume.Of(new KVar(aw), Why.Proved));
+                    foreach (var back in _p.Blocks.Where(x => body.Contains(x.Ordinal) && x.Jump is KGoto g && g.Targets.Contains(KBlock.Start(h))))
+                    {
+                        back.AddStmt(KCheck.Of(
+                            new KVar(aw),
+                            "CSV1026",
+                            awAt,
+                            notAssumedAfter: true,
+                            message: $"the task of '{awName}' might not be awaited on every path: a failure in it would be lost"));
+                    }
+                }
+            }
             ValidAtReturn();
             NoRecordUnread();
             LoopCauses();
@@ -839,13 +821,15 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>
         /// At each loop's head, of each struct or tuple the loop writes: that it holds no null where its type says so
-        /// (MathTypes.NotNullParts), as Houdini's candidate. (A reference's writes are each checked; a struct may be its default.)
+        /// (MathTypes.NotNullParts), as Houdini's candidate. (A reference's writes are each checked; a struct may be its
+        /// default.) And of each reference it writes that may be null by its type, as a var's always is, and is given only
+        /// values that aren't (NeverGivenNull): that it isn't null.
         /// </summary>
-        private void StructsAtHeads()
+        private void NoNullsAtHeads()
         {
-            foreach (var (h, last) in _p.LoopBodies)
+            foreach (var (h, body) in _p.LoopBodies)
             {
-                var written = _p.Blocks.Where(b => b.Ordinal >= h && b.Ordinal <= last).SelectMany(b => b.Stmts).OfType<KAssign>().Select(a => a.Var).ToHashSet();
+                var written = _p.Blocks.Where(b => body.Contains(b.Ordinal)).SelectMany(b => b.Stmts).OfType<KAssign>().Select(a => a.Var).ToHashSet();
                 foreach (var l in _p.Locals.Where(l => l.Symbol != null && l.Type is { IsValueType: true } or ITypeParameterSymbol && written.Contains(l.Name) && MathTypes.SaysHeld(l.Type)).ToList())
                 {
                     if (!_p.Candidates.TryGetValue(h, out var facts))
@@ -854,16 +838,49 @@ namespace CsVerify.Verifier.Boogie
                     }
                     facts.Add(KSpec.Of(Held(new KVar(l.Name), l.Type), _p.LoopSyntax.TryGetValue(h, out var loop) ? loop : _decl));
                 }
+                if (!_p.LoopSyntax.TryGetValue(h, out var at))
+                {
+                    continue;
+                }
+                foreach (var l in _p.Locals.Where(l => l.Symbol is ILocalSymbol && l.Type is { IsReferenceType: true } && IsNullable(l.Type) && !NotNullable(l.Type) &&
+                                                       written.Contains(l.Name) && NeverGivenNull((ILocalSymbol)l.Symbol, at)).ToList())
+                {
+                    if (!_p.Candidates.TryGetValue(h, out var facts))
+                    {
+                        _p.Candidates[h] = facts = new List<KSpec>();
+                    }
+                    facts.Add(KSpec.Of(NotNull(new KVar(l.Name)), at));
+                }
             }
+        }
+
+        /// <summary>
+        /// A local declared outside a loop, which each assignment of it gives a value C#'s flow analysis says isn't null.
+        /// (Only which facts are worth trying: each is proved.)
+        /// </summary>
+        private bool NeverGivenNull(ILocalSymbol local, SyntaxNode loop)
+        {
+            if (!(local.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is VariableDeclaratorSyntax declared) || loop.Span.Contains(declared.Span) || !_decl.Span.Contains(declared.Span))
+            {
+                return false;
+            }
+            var given = _decl.DescendantNodes().OfType<AssignmentExpressionSyntax>()
+                .Where(a => a.Left is IdentifierNameSyntax i && i.Identifier.ValueText == local.Name && SymbolEqualityComparer.Default.Equals(ModelAt(i).GetSymbolInfo(i).Symbol, local))
+                .Select(a => a.Right).ToList();
+            if (declared.Initializer != null)
+            {
+                given.Add(declared.Initializer.Value);
+            }
+            return given.All(v => ModelAt(v).GetTypeInfo(v).Nullability.FlowState == NullableFlowState.NotNull);
         }
 
         /// <summary>The same at each loop's head, given what each was where the loop was entered: of one the loop doesn't write, for the first.</summary>
         private void SharedAtHeads()
         {
-            foreach (var (h, last) in _p.LoopBodies)
+            foreach (var (h, body) in _p.LoopBodies)
             {
                 var head = _p.Blocks.FirstOrDefault(b => b.Label == KBlock.Start(h));
-                var written = _p.Blocks.Where(b => b.Ordinal >= h && b.Ordinal <= last).SelectMany(b => b.Stmts)
+                var written = _p.Blocks.Where(b => body.Contains(b.Ordinal)).SelectMany(b => b.Stmts)
                     .Select(s => s is KAssign a ? a.Var : s is KHavoc v ? v.Var : s is KNewCollection n ? n.Var : null).Where(v => v != null).ToHashSet();
                 foreach (var (variable, type, same) in StillKnown().Where(c => head != null && !written.Contains(_p.Cells[c.variable].cell)))
                 {

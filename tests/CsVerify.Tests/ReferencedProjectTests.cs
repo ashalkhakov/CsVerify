@@ -249,6 +249,20 @@ public static class Prices
             finally { try { System.IO.Directory.Delete(dir, true); } catch (System.IO.IOException) { } }
         }
 
+        [Fact]
+        public void AReferencedProjectsClassWithItsOwnMember_IsHeldToItsInterfaceThere()
+        {
+            const string library = @"using CsVerify;
+namespace Lib
+{
+    public interface ISource { int Next(); }
+    [ContractClassFor(typeof(ISource))] internal abstract class SourceContract : ISource { public int Next() { Spec.Ensures<int>(r => r >= 0); return 0; } }
+    public sealed class Zero : ISource { public int Next() { return 0; } }
+}";
+            var r = Harness.VerifyWithLibrary(library, "public static class C { static int F(Lib.ISource s) { var n = s.Next(); Spec.Assert(n >= 0); return n; } }", sources: true);
+            Assert.DoesNotContain(r.Diagnostics, d => d.IsError);
+        }
+
         [Theory]
         [InlineData(true)]
         [InlineData(false)]

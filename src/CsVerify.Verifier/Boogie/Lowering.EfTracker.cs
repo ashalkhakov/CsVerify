@@ -1385,7 +1385,7 @@ namespace CsVerify.Verifier.Boogie
             var entities = EntitiesWithInvariants().ToList();
             // (what a loop may keep of the contexts, to prove the second after it: that they hold nothing they
             // didn't where it began; or that what they came to hold in the method is valid, as the rows a query read are)
-            foreach (var (head, last) in answers ? _p.LoopBodies.OrderBy(x => x.Key) : Enumerable.Empty<KeyValuePair<int, int>>())
+            foreach (var head in answers ? _p.LoopBodies.Keys.OrderBy(x => x) : Enumerable.Empty<int>())
             {
                 var at = _p.LoopSyntax.TryGetValue(head, out var loop) ? loop : _decl;
                 if (!_p.Candidates.TryGetValue(head, out var kept))
@@ -1400,9 +1400,9 @@ namespace CsVerify.Verifier.Boogie
             }
             foreach (var (record, hold, of) in kinds)
             {
-                foreach (var (head, last) in _p.LoopBodies.OrderBy(x => x.Key))
+                foreach (var (head, body) in _p.LoopBodies.OrderBy(x => x.Key))
                 {
-                    if (!_p.Blocks.Any(b => head <= b.Ordinal && b.Ordinal <= last && b.Stmts.Any(x => x is KAssign a && (record != null ? a.Var == record : a.Var == _touched && !_ofTouched.Contains(a) || a.Var == _called && !_ofCalled.Contains(a)))))
+                    if (!_p.Blocks.Any(b => body.Contains(b.Ordinal) && b.Stmts.Any(x => x is KAssign a && (record != null ? a.Var == record : a.Var == _touched && !_ofTouched.Contains(a) || a.Var == _called && !_ofCalled.Contains(a)))))
                     {
                         continue;
                     }
@@ -1737,6 +1737,20 @@ namespace CsVerify.Verifier.Boogie
                 WriteColumn(column, RefOnce(by), RefOnce(of), set.e, value, target.Syntax);
                 return true;
             }
+            // (a shadow column that is only a value: none is kept of it, each read is one not known, and what tracks the
+            // entity is told as of any column's write)
+            if (pr.Property.Name == "CurrentValue" && value != null && StaticColumn(held) is { p: null, shadow: { } name } hidden && hidden.e.ShadowPlain.Contains(name) &&
+                SymbolEqualityComparer.Default.Equals(pr.Type, hidden.type))
+            {
+                var (_, of, _) = EntryParts(held, null, spec: false);
+                var row = RefOnce(of);
+                if (IsNullable(hidden.type) && hidden.e.ShadowNotNull.Contains(name))
+                {
+                    Emit(KCheck.Of(NotNull(value), "CSV1014", target.Syntax, $"'{target.Syntax}' is set to a value that might be null, and the column {name} isn't nullable"));
+                }
+                ColumnWritten(row, new[] { hidden.e });
+                return true;
+            }
             if (pr.Property.Name != "State" || IsPropertyEntry(held.Type))
             {
                 throw new NotTranslated("EF's " + pr.Property.Name + " of an entry, set");
@@ -1859,7 +1873,13 @@ namespace CsVerify.Verifier.Boogie
             {
                 typed = KernelTypes.Ef.EntityOf(b);
             }
-            Touched(o, typed != null ? new[] { typed } : entities);
+            ColumnWritten(o, typed != null ? new[] { typed } : entities);
+        }
+
+        /// <summary>A column of an entity was written: each context that tracks it has changes to save, and tracks it modified where it was unchanged.</summary>
+        private void ColumnWritten(KExpr o, IReadOnlyCollection<EfModel.Entity> entities)
+        {
+            Touched(o, entities);
             var c = new KVar("c$");
             Emit(KRow.Of(UnsavedMap, null, MapLambda("c$", "Ref", OrElse(Ne(Sel(StateMap, c, o), I(EfDetached)), Unsaved(c)))));
             Emit(KRow.Of(

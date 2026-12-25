@@ -3880,6 +3880,70 @@ public sealed class Store(Db db)
         }
 
         [Fact]
+        public void AShadowColumn_ThatIsOnlyAValue_MayBeSet()
+        {
+            var r = VerifyEf(@"public sealed class Parcel
+{
+    public long Id { get; set; }
+    public Guid ExternalId { get; set; }
+    public string Note { get; set; } = """";
+}
+public sealed class Slip { public long Id { get; set; } }
+public sealed class Db(DbContextOptions<Db> options) : DbContext(options)
+{
+    protected override void OnModelCreating(ModelBuilder b)
+    {
+        b.Entity<Parcel>().Property<DateTime?>(""Updated"").IsConcurrencyToken();
+        b.Entity<Parcel>().Property<string>(""Label"").IsRequired();
+        b.Entity<Parcel>().Property<string>(""Code"");
+        b.Entity<Parcel>().HasIndex(""Code"").IsUnique();
+        b.Entity<Slip>().Property<long>(""ParcelId"");
+        b.Entity<Slip>().HasOne<Parcel>().WithMany().HasForeignKey(""ParcelId"");
+    }
+}
+public static class Columns
+{
+    public static Microsoft.EntityFrameworkCore.ChangeTracking.PropertyEntry<T, DateTime?> Updated<T>(this Microsoft.EntityFrameworkCore.ChangeTracking.EntityEntry<T> row)
+        where T : class => row.Property<DateTime?>(""Updated"");
+}
+public sealed class Store(Db db)
+{
+    public void Stamp(Parcel p, DateTime now)
+    {
+        var note = p.Note;
+        db.Entry(p).Updated().CurrentValue = now;
+        Spec.Assert(p.Note == note);
+    }
+    public void Unstamp(Parcel p) { db.Entry(p).Property<DateTime?>(""Updated"").CurrentValue = null; }
+    public void StampedIs(Parcel p, DateTime now)
+    {
+        db.Entry(p).Updated().CurrentValue = now;
+        var read = db.Entry(p).Updated().CurrentValue;
+        Spec.Assert(read == null);
+    }
+    public void StaysUnchanged(Parcel p, DateTime now)
+    {
+        Spec.Requires(db.Entry(p).State == EntityState.Unchanged);
+        db.Entry(p).Updated().CurrentValue = now;
+        Spec.Assert(db.Entry(p).State == EntityState.Unchanged);
+    }
+    public void NoLabel(Parcel p, string? label) { db.Entry(p).Property<string>(""Label"").CurrentValue = label!; }
+    public void Indexed(Parcel p) { db.Entry(p).Property<string>(""Code"").CurrentValue = ""a""; }
+    public void Linked(Slip s) { db.Entry(s).Property<long>(""ParcelId"").CurrentValue = 1; }
+}");
+            foreach (var ok in new[] { "Store.Stamp", "Store.Unstamp" })
+            {
+                Assert.True(r.Errors(ok).Length == 0, r.Explain(ok));
+            }
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("Store.StampedIs"));
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("Store.StaysUnchanged"));
+            Assert.Equal(new[] { "CSV1014" }, r.Errors("Store.NoLabel"));
+            // (a column of a key, an index or a foreign key identifies or links rows: not only a value)
+            Assert.Equal(new[] { "CSV1902" }, r.Errors("Store.Indexed"));
+            Assert.Equal(new[] { "CSV1902" }, r.Errors("Store.Linked"));
+        }
+
+        [Fact]
         public void AnEntry_IsAValue()
         {
             // (PR #131: an entry in a local, a column by its name, a shadow one, and a method a Select calls that reads one)

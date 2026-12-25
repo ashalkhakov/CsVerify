@@ -916,9 +916,9 @@ namespace CsVerify.Verifier.Boogie
                 Emit(KAssign.Of(task.Result, result));
             }
             // (started in a loop: the one it started last time round must have been awaited, CSV1026; none was before the first)
-            if (!thread && _cfgBlock != null && _p.LoopBodies.Any(lb => lb.Key <= _cfgBlock.Ordinal && _cfgBlock.Ordinal <= lb.Value))
+            if (!thread && _cfgBlock != null)
             {
-                _awaitedAtEntry.Add((task.Awaited, _cfgBlock.Ordinal, at ?? call.Syntax, call?.TargetMethod.Name ?? "Run"));
+                _startedIn.Add((task.Awaited, _cfgBlock.Ordinal, at ?? call.Syntax, call?.TargetMethod.Name ?? "Run"));
             }
             Emit(KAssign.Of(task.Awaited, KLit.False));
             // (the locals its code writes, which it captured: changed by it, whenever, while it runs)
@@ -1302,7 +1302,7 @@ namespace CsVerify.Verifier.Boogie
         private int _keeps;
 
         /// <summary>The awaited flags of tasks started in loops: true at the method's entry.</summary>
-        private readonly List<(string flag, int block, SyntaxNode at, string name)> _awaitedAtEntry = new List<(string, int, SyntaxNode, string)>();
+        private readonly List<(string flag, int block, SyntaxNode at, string name)> _startedIn = new List<(string, int, SyntaxNode, string)>();
 
         /// <summary>Between two statements, while a task started here may still be running: other code may change what the method doesn't hold.</summary>
         private void Alongside()

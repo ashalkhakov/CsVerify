@@ -138,5 +138,24 @@ public static class Runs
             Assert.DoesNotContain(r.Methods, m => m.Name.Contains("Quiet") && m.Diagnostics.Any(d => d.IsError));
             Assert.Contains(r.Methods, m => m.Name.Contains("Runs") && m.Diagnostics.Any(d => d.Id == "CSV1040"));
         }
+
+        [Fact]
+        public void APartialClass_IsInitializedOnce()
+        {
+            // (its declarations are several, its static constructor and its implicit one each one procedure)
+            var r = Harness.Verify(@"
+public sealed record Price(int Pence) { [Pure, Invariant] private bool Positive() => Pence > 0; public static Price Of(int p) { Spec.Requires(p > 0); return new Price(p); } }
+public sealed partial class Shop { public static readonly Price Least = Price.Of(100); }
+public sealed partial class Shop { public static readonly int[] Sizes = new[] { 1, 2 }; }
+public sealed partial class Shop { private readonly Price _own = Price.Of(5); }
+public sealed partial class Broken { public static readonly Price Least = Price.Of(0); }
+public sealed partial class Broken { public static readonly int Other = 3; }");
+            foreach (var m in new[] { "Shop..cctor", "Shop..ctor" })
+            {
+                Assert.True(r.Errors(m).Length == 0, r.Explain(m));
+                Assert.Single(r.Methods, x => x.Name == m);
+            }
+            Assert.Equal(new[] { "CSV1001" }, r.Errors("Broken..cctor"));
+        }
     }
 }

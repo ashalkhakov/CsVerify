@@ -156,7 +156,7 @@ namespace CsVerify.Verifier
         {
             return !c.SyntaxTrees.SelectMany(t => t.GetRoot().DescendantNodes().OfType<PropertyDeclarationSyntax>())
                 .Any(d => d.Identifier.Text == p.Name && d.Modifiers.Any(m => m.Text == "override") &&
-                          c.GetSemanticModel(d.SyntaxTree).GetDeclaredSymbol(d) is IPropertySymbol o && SymbolEqualityComparer.Default.Equals(o.OverriddenProperty?.OriginalDefinition, p.OriginalDefinition));
+                          c.ModelOf(d.SyntaxTree).GetDeclaredSymbol(d) is IPropertySymbol o && SymbolEqualityComparer.Default.Equals(o.OverriddenProperty?.OriginalDefinition, p.OriginalDefinition));
         }
 
         /// <summary>
@@ -315,6 +315,15 @@ namespace CsVerify.Verifier
                 {
                     d.AddCallee(o);
                 }
+            }
+            // (a record's positional property: the compiler writes its accessors, which read its field and set it)
+            if (m.AssociatedSymbol is IPropertySymbol positional && DataTypes.IsPositional(positional))
+            {
+                if (m.MethodKind == MethodKind.PropertySet && IsHeapField(positional))
+                {
+                    d.AddWrite(Key(positional));
+                }
+                return d;
             }
             var c = _engine.ContractOf(m.OriginalDefinition);
             if (c.Header != null)
@@ -885,6 +894,9 @@ namespace CsVerify.Verifier
             }
         }
 
+        // (each member of a base or an interface, with the source methods that override or implement it, one level)
+        private ILookup<IMethodSymbol, IMethodSymbol> _overriding;
+
         /// <summary>The source methods that override or implement <paramref name="m"/>.</summary>
         internal IEnumerable<IMethodSymbol> Overrides(IMethodSymbol m)
         {
@@ -892,16 +904,15 @@ namespace CsVerify.Verifier
             var found = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
             var work = new Stack<IMethodSymbol>();
             work.Push(m.OriginalDefinition);
-            var all = _engine.SourceTypes.SelectMany(t => t.GetMembers().OfType<IMethodSymbol>()).ToList();
+            _overriding ??= _engine.SourceTypes.SelectMany(t => t.GetMembers().OfType<IMethodSymbol>())
+                .SelectMany(o => _engine.BaseMembers(o).Distinct<IMethodSymbol>(SymbolEqualityComparer.Default).Select(b => (b, o)))
+                .ToLookup(x => x.b, x => x.o, (IEqualityComparer<IMethodSymbol>)SymbolEqualityComparer.Default);
             while (work.Count > 0)
             {
                 var b = work.Pop();
-                foreach (var o in all)
+                foreach (var o in _overriding[b].Where(o => !SymbolEqualityComparer.Default.Equals(o, b) && found.Add(o.OriginalDefinition)))
                 {
-                    if (!SymbolEqualityComparer.Default.Equals(o, b) && _engine.BaseMembers(o).Contains(b, SymbolEqualityComparer.Default) && found.Add(o.OriginalDefinition))
-                    {
-                        work.Push(o.OriginalDefinition);
-                    }
+                    work.Push(o.OriginalDefinition);
                 }
             }
             return found;
@@ -1050,6 +1061,13 @@ namespace CsVerify.Verifier
                 list.Name is "IList" or "IReadOnlyList" or "ICollection" or "IReadOnlyCollection" or "IReadOnlySet" or "ISet")
             {
                 return HandsOver(list.TypeArguments[0], libraries) || Implemented(list);
+            }
+            // (a sequence handed on: enumerating it changes nothing, which is checked where it is handed on, CSV1037; but
+            // its elements' own code may run, or an enumerator of the program's)
+            if (Boogie.KernelTypes.IsSequence(t))
+            {
+                var sequence = (INamedTypeSymbol)t;
+                return HandsOver(sequence.TypeArguments[0], libraries) || Implemented(sequence);
             }
             // (a dictionary read through its interface: a library's, trusted likewise; or the program's own)
             if (Boogie.KernelTypes.IsReadOnlyDictionary(t))

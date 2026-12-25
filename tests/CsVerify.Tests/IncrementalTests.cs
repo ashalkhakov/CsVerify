@@ -206,7 +206,8 @@ public static class Use
         {
             // (a library member is judged by what each call hands it: it runs the lambdas and the methods it is handed,
             // so what they write, it writes; a query made where it is handed on, a list interface and a record that
-            // only compares its fields hand over nothing more. A sequence that came from elsewhere may run anything)
+            // only compares its fields hand over nothing more. A sequence that came from elsewhere writes nothing: one that
+            // would is reported where it is handed on, CSV1037, EnumerationTests.AWritingSequence_KeptAsAnElement_IsReported)
             const string routes = @"using System.Collections.Generic; using System.Linq;
 public sealed record Tag { public Tag(string v) { Value = v; } public string Value { get; } public override string ToString() => Value; }
 public sealed record Leg(Tag Carrier, int Miles);
@@ -229,12 +230,11 @@ public sealed class Route
     public int Trusted(IEnumerable<int> xs) { Spec.Ensures<int>(r => Seen == Spec.Old(Seen)); return Lazy(xs); }
 }";
             var r = Run(routes, only: new[] { "Route.Offer", "Route.Check", "Route.Tally", "Route.Overlooked", "Route.Trusted" });
-            foreach (var ok in new[] { "Offer", "Check", "Tally" })
+            foreach (var ok in new[] { "Offer", "Check", "Tally", "Trusted" })
             {
                 Assert.True(r.Errors(ok).Length == 0, r.Explain(ok));
             }
             Assert.Equal(new[] { "CSV1002" }, r.Errors("Overlooked"));
-            Assert.Equal(new[] { "CSV1002" }, r.Errors("Trusted"));
         }
 
         [Fact]

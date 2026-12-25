@@ -79,19 +79,13 @@ namespace CsVerify.Verifier.Boogie
                 Assert(MathTypes.NoNulls(new MVar(Local(param)), param.Type), At("CSV1014", ret.At, $"'{param.Name}' might be null on return, but its type '{param.Type}' is not nullable"));
             }
             // (of a constructor with no body, StaticChecks.ImplicitConstructorNulls says it, of the declarations)
-            if (_p.IsCtor && !(ret.At is Microsoft.CodeAnalysis.CSharp.Syntax.TypeDeclarationSyntax))
+            foreach (var field in InstanceFields(m.ContainingType).Where(f => NonNullField(f) && ProvedAtReturn(f)))
             {
-                foreach (var field in InstanceFields(m.ContainingType).Where(NonNullField))
-                {
-                    if (!IsRequired(field) || m.GetAttributes().Any(a => a.AttributeClass?.Name == "SetsRequiredMembersAttribute"))
-                    {
-                        AssumeBuilt(field);
-                        Assert(MathTypes.NoNulls(Sel(FieldMap(field), new MVar("this")), FieldType(field)),
-                            At("CSV1014", ret.At, FieldType(field).IsValueType
-                                ? $"field '{field.Name}' might still be its default when the constructor of {m.ContainingType.Name} returns, which holds null where '{FieldType(field).Name}' says there is none"
-                                : $"field '{field.Name}' is not nullable, but might be null when the constructor of {m.ContainingType.Name} returns"));
-                    }
-                }
+                AssumeBuilt(field);
+                Assert(MathTypes.NoNulls(Sel(FieldMap(field), new MVar("this")), FieldType(field)),
+                    At("CSV1014", ret.At, FieldType(field).IsValueType
+                        ? $"field '{field.Name}' might still be its default when the constructor of {m.ContainingType.Name} returns, which holds null where '{FieldType(field).Name}' says there is none"
+                        : $"field '{field.Name}' is not nullable, but might be null when the constructor of {m.ContainingType.Name} returns"));
             }
             // (a struct's constructor, or a method that writes this: the struct it leaves)
             if (StructBuilt(_p))
@@ -108,6 +102,17 @@ namespace CsVerify.Verifier.Boogie
                     NullReasons(ret.At is Microsoft.CodeAnalysis.CSharp.Syntax.ReturnStatementSyntax rs ? rs.Expression : ret.At is Microsoft.CodeAnalysis.CSharp.Syntax.ArrowExpressionClauseSyntax ar ? ar.Expression : ret.At)));
             }
         }
+
+        /// <summary>
+        /// Is a field of this proved to hold what its type says when this procedure returns? A constructor's own object's,
+        /// where the constructor is written (else StaticChecks.ImplicitConstructorNulls), but a required one, which its callers set.
+        /// </summary>
+        private bool ProvedAtReturn(ISymbol field) =>
+            _p.IsCtor && WrittenConstructor(_p.Method) && InstanceFields(_p.Method.ContainingType).Contains(field.OriginalDefinition, SymbolEqualityComparer.Default) &&
+            (!IsRequired(field) || _p.Method.GetAttributes().Any(a => a.AttributeClass?.Name == "SetsRequiredMembersAttribute"));
+
+        private static bool WrittenConstructor(IMethodSymbol m) =>
+            m.DeclaringSyntaxReferences.Any(r => r.GetSyntax() is Microsoft.CodeAnalysis.CSharp.Syntax.ConstructorDeclarationSyntax);
 
         /// <summary>
         /// Does a procedure leave a struct in this, with every field that isn't nullable set? A constructor does (but of a
@@ -483,9 +488,13 @@ namespace CsVerify.Verifier.Boogie
             {
                 Assert(OrElse(_p.UsesFields ? OrElse(Whole(o), FieldHeld(o, fs.Field)) : Whole(o), Lent(o)), At("CSV1016", fs.At, $"'{fs.At}' changes an [Owned] {fs.Field.ContainingType.Name} without holding its view (Own<{fs.Field.ContainingType.Name}>, with no read shares out) or a frame lent to it"));
             }
-            if (NonNullField(fs.Field))
+            // (of the object a constructor is making, not handed over yet: what its fields hold is proved when it is, Built,
+            // and when the constructor returns, NotNullAtReturn; a null until then, = null!, is as a field not set yet)
+            bool making = fs.OnThis && ProvedAtReturn(fs.Field);
+            if (NonNullField(fs.Field) && (!making || _p.ThisEscapes))
             {
-                Assert(MathTypes.NoNulls(value, FieldType(fs.Field)), At("CSV1014", fs.At, $"'{fs.At}' might store null, but field '{fs.Field.Name}' is not nullable"));
+                var held = MathTypes.NoNulls(value, FieldType(fs.Field));
+                Assert(making ? OrElse(Not(new MVar(BuiltFlag)), held) : held, At("CSV1014", fs.At, $"'{fs.At}' might store null, but field '{fs.Field.Name}' is not nullable"));
             }
             // (an immutable object's invariant is relied on once it is handed over: its fields are as they were then)
             if (_p.ThisEscapes && fs.OnThis && ReliedOnOnceBuilt(_p.Method.ContainingType))

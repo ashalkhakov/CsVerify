@@ -759,13 +759,13 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>Does the loop at this head exchange permissions (fold, unfold, or call what gives or takes them)?</summary>
         private bool Exchanges(int head)
         {
-            if (!_p.UsesPerm || !_p.LoopBodies.TryGetValue(head, out var last))
+            if (!_p.UsesPerm || !_p.LoopBodies.TryGetValue(head, out var body))
             {
                 return false;
             }
             if (!_exchanges.TryGetValue(head, out var known))
             {
-                _exchanges[head] = known = _bodies.Where(b => b.Ordinal >= head && b.Ordinal <= last).SelectMany(b => b.Stmts).Any(s =>
+                _exchanges[head] = known = _bodies.Where(b => body.Contains(b.Ordinal)).SelectMany(b => b.Stmts).Any(s =>
                     s is KFold || s is KOwn { Kind: "fromacc" } ||
                     s is KCall c && !_program.ContractOf(c.Callee).IsPure &&
                     _program.Signature(c.Callee) is KProcedure sig && sig.Requires.Concat(sig.Ensures).Any(x => HasAtoms(x.Expr)));

@@ -157,13 +157,13 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>At the end: what a loop without invariants assigns is charged to it.</summary>
         private void LoopCauses()
         {
-            foreach (var (h, last) in _p.LoopBodies)
+            foreach (var (h, body) in _p.LoopBodies)
             {
                 if (_writtenInvariants.Contains(h))
                 {
                     continue;
                 }
-                foreach (var b in _p.Blocks.Where(x => x.Ordinal >= h && x.Ordinal <= last))
+                foreach (var b in _p.Blocks.Where(x => body.Contains(x.Ordinal)))
                 {
                     foreach (var a in b.Stmts.OfType<KAssign>())
                     {

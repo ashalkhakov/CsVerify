@@ -479,6 +479,9 @@ namespace CsVerify.Verifier.Boogie
                     return Spec(conv.Operand, result);
                 case IConversionOperation conv when Upcast(conv):
                     return conv.Operand.ConstantValue.HasValue ? KLit.Null : Spec(conv.Operand, result);
+                // (one given its type by where it is, x.Id == default: of that type already, as in code)
+                case IConversionOperation tt when tt.IsImplicit && tt.OperatorMethod == null && SymbolEqualityComparer.Default.Equals(tt.Type, tt.Operand.Type):
+                    return Spec(tt.Operand, result);
                 // (an unchecked cast to an integer type that doesn't hold all of the operand's, (uint)n: modulo its size, from its least)
                 case IConversionOperation nc when !nc.IsChecked && nc.OperatorMethod == null && IsIntegral(nc.Type) && IsIntegral(nc.Operand.Type) && nc.Conversion.IsNumeric:
                     return SpecUncheckedNarrowing(nc, result);

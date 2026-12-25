@@ -1306,8 +1306,8 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>A loop without invariants: facts it may keep at its head (the ones that hold on entry and at every back edge).</summary>
         public Dictionary<int, List<KSpec>> Candidates = new Dictionary<int, List<KSpec>>();
         public Dictionary<int, List<KSpec>> Measures = new Dictionary<int, List<KSpec>>();
-        /// <summary>Each loop head's last block (by ordinal): the loop is the blocks from the head to it.</summary>
-        public Dictionary<int, int> LoopBodies = new Dictionary<int, int>();
+        /// <summary>Each loop head's natural loop: the blocks (by ordinal) on a way from the head back to it.</summary>
+        public Dictionary<int, HashSet<int>> LoopBodies = new Dictionary<int, HashSet<int>>();
         /// <summary>Each loop head's statement (where a loop that exchanges permissions reports).</summary>
         public Dictionary<int, SyntaxNode> LoopSyntax = new Dictionary<int, SyntaxNode>();
 

@@ -463,6 +463,13 @@ list of its own) runs over `Count` and the indexer, like a foreach over an array
 by itself, and its enumerator's `Dispose` is taken to do nothing. Library collections are trusted to enumerate as they
 index.
 
+**Comparers.** A `HashSet<T>`'s members and a `Dictionary<K, V>`'s keys, in the contracts, are the values it answers
+for: `k` is one where `Contains(k)` or `ContainsKey(k)` is true. `new HashSet<string>(StringComparer.Ordinal)` compares as
+one made without a comparer does. After `new HashSet<string>(StringComparer.OrdinalIgnoreCase)` a write says what the
+collection answers at the key written, and nothing of the others: `h.Add("x")` may change `h.Contains("X")`. A program
+that makes such a collection knows as little of a set or a dictionary of strings it is handed, which may be one; of
+those it makes without a comparer it knows all it did (`ComparerTests`).
+
 **Sets and dictionaries through their interfaces.** The queries of `IReadOnlySet<T>` and `ISet<T>` (`Contains`,
 `IsSubsetOf`, `IsSupersetOf`, `IsProperSubsetOf`, `IsProperSupersetOf`, `Overlaps`, `SetEquals`) and of
 `IReadOnlyDictionary<K, V>` (`ContainsKey`, the indexer, `TryGetValue`, `Count`) are `[Pure]` stubs of that kind:
@@ -604,7 +611,8 @@ are; `Average` is the sum over the count, but for the sign of a zero (.NET adds 
 by the source's kind, so an average of `-0.0`s is either zero). Over `decimal`, `Sum` adds in order from 0, each sum
 as decimal `+` gives it (rounded to what a decimal holds). Sums and bounds that need induction over an unknown
 length (a `double[]` of 2.0s averages to 2.0) are not proved. `Min` and `Max` of `DateTime`s, `DateOnly`s,
-`TimeOnly`s and `TimeSpan`s are the first and the last in time. `float`, `decimal`, nullable sums and comparers are
+`TimeOnly`s and `TimeSpan`s are the first and the last in time. Of nullable integers
+or times they pass nulls over, and are null where nothing else is left. `float`, `decimal`, nullable sums and comparers are
 library calls.
 
 **Lazy LINQ.** `Select`, `Where`, `Take` and `Skip` (with pure lambdas, over what the verifier reads or over each

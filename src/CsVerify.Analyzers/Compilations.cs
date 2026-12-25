@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.CompilerServices;
@@ -38,9 +39,14 @@ namespace CsVerify.Analyzers
         private static Dictionary<SyntaxTree, Compilation> Owners(Compilation c) =>
             _owners.GetValue(c, x => x.Referenced().SelectMany(r => r.SyntaxTrees.Select(t => (t, r))).GroupBy(p => p.t).ToDictionary(g => g.Key, g => g.First().r));
 
-        /// <summary>The semantic model of a tree of the program, from the compilation that holds it.</summary>
+        // (Compilation.GetSemanticModel makes a new model each time, which binds again every body it is asked of)
+        private static readonly ConditionalWeakTable<Compilation, ConcurrentDictionary<SyntaxTree, SemanticModel>> _models =
+            new ConditionalWeakTable<Compilation, ConcurrentDictionary<SyntaxTree, SemanticModel>>();
+
+        /// <summary>The semantic model of a tree of the program, from the compilation that holds it: one of each tree.</summary>
         public static SemanticModel ModelOf(this Compilation c, SyntaxTree tree) =>
-            (c.ContainsSyntaxTree(tree) ? c : Owners(c).TryGetValue(tree, out var owner) ? owner : c).GetSemanticModel(tree);
+            _models.GetValue(c, _ => new ConcurrentDictionary<SyntaxTree, SemanticModel>()).GetOrAdd(tree, t =>
+                (c.ContainsSyntaxTree(t) ? c : Owners(c).TryGetValue(t, out var owner) ? owner : c).GetSemanticModel(t));
 
         /// <summary>The trees of the program: this compilation's and its referenced compilations'.</summary>
         public static IEnumerable<SyntaxTree> ProgramTrees(this Compilation c) => Owners(c).Keys;

@@ -60,6 +60,8 @@ namespace CsVerify.Verifier
             public HashSet<IPropertySymbol> Columns = new HashSet<IPropertySymbol>(SymbolEqualityComparer.Default);
             /// <summary>The shadow columns that are NOT NULL, as EF's model has them.</summary>
             public HashSet<string> ShadowNotNull = new HashSet<string>();
+            /// <summary>The shadow columns a program may set through an entry with no effect on what identifies or links rows (EfRuntimeModel.Property.Plain), none a unique index's filter names.</summary>
+            public HashSet<string> ShadowPlain = new HashSet<string>();
             /// <summary>A reference navigation's foreign key, its columns' names (shadow ones too), as EF's model has it.</summary>
             public Dictionary<IPropertySymbol, List<string>> ReferenceColumns = new Dictionary<IPropertySymbol, List<string>>(SymbolEqualityComparer.Default);
             /// <summary>Whether each column is nullable, as EF's own model has it (EfRuntimeModel), where that was read.</summary>

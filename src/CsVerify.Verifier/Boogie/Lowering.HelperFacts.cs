@@ -301,6 +301,48 @@ namespace CsVerify.Verifier.Boogie
             });
         }
 
+        // ------------------------------------------------------------------ what a returned array holds
+
+        /// <summary>
+        /// A member that returns an array whose elements' type isn't nullable: new string[n] is one too, so a caller
+        /// knows nothing of its elements by their type. That none is null where it returns is a candidate postcondition.
+        /// The element type; null for any other member.
+        /// </summary>
+        private static ITypeSymbol FilledResult(IMethodSymbol m) =>
+            m.OriginalDefinition is { MethodKind: MethodKind.Ordinary or MethodKind.PropertyGet, IsAbstract: false, IsVirtual: false, IsOverride: false, IsExtern: false, IsAsync: false, ReturnType: IArrayTypeSymbol { Rank: 1 } array } def &&
+            (def.AssociatedSymbol ?? def).DeclaringSyntaxReferences.Length == 1 && IsArray(array) && MathTypes.SaysHeld(array.ElementType) && !HasTypeParameter(array.ElementType) ? array.ElementType : null;
+
+        private static bool HasTypeParameter(ITypeSymbol t) =>
+            t is ITypeParameterSymbol || t is IArrayTypeSymbol a && HasTypeParameter(a.ElementType) || t is INamedTypeSymbol n && n.TypeArguments.Any(HasTypeParameter);
+
+        private static Fact FilledKey(IMethodSymbol m) => new Fact(m, "filled");
+
+        private KExpr NoneIsNull(KExpr array, ITypeSymbol type, ITypeSymbol element)
+        {
+            var i = Atom();
+            return OrElse(IsNull(array), Over(KLit.Zero, Length(array), i, KernelTerms.Of(MathTypes.Held(MathTerms.Math(FromItem(Sel(Elements(type), array, i), element)), element))));
+        }
+
+        private void FilledCandidate(IOperation returned)
+        {
+            if (_m == null || FilledResult(_m) is not ITypeSymbol element || _p.Ghost || _contract.IsPure)
+            {
+                return;
+            }
+            var check = KCheck.Of(NoneIsNull(new KVar("result"), _m.OriginalDefinition.ReturnType, element), Checks.Candidate, returned.Syntax, "what a returned array holds");
+            check.Key = FilledKey(_m);
+            Emit(check);
+        }
+
+        private void FilledFact(IMethodSymbol callee, string result, SyntaxNode at)
+        {
+            if (result == null || _awaiting || FilledResult(callee) is not ITypeSymbol element || _contractOf?.Invoke(callee) is not Contract { IsPure: false })
+            {
+                return;
+            }
+            Emit(new KFactUse { Cond = NoneIsNull(new KVar(result), callee.OriginalDefinition.ReturnType, element), Key = FilledKey(callee), At = at });
+        }
+
         /// <summary>The query parameter of this method a query reads, through operators that keep, drop or map its rows one to one; else null.</summary>
         private IParameterSymbol GivenRows(IOperation op)
         {

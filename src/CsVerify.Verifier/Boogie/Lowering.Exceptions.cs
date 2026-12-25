@@ -76,10 +76,22 @@ namespace CsVerify.Verifier.Boogie
             {
                 if (q.Kind == ControlFlowRegionKind.Filter)
                 {
-                    return FilterFalse(q);
+                    return Thrown(FilterFalse(q));
                 }
             }
-            return Search(r, NoneToRun, unfinished && FilterBeyond(r));
+            return Thrown(Search(r, NoneToRun, unfinished && FilterBeyond(r)));
+        }
+
+        /// <summary>The ways exceptions go, from the graph's block each is thrown in: edges no block's jump shows (a call's is within its statement).</summary>
+        private readonly HashSet<(int from, string to)> _throws = new HashSet<(int, string)>();
+
+        private string Thrown(string target)
+        {
+            if (target != null && _cfgBlock != null)
+            {
+                _throws.Add((_cfgBlock.Ordinal, target));
+            }
+            return target;
         }
 
         /// <summary>

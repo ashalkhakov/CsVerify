@@ -45,22 +45,10 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>The locals a deconstruction declares or writes, in order (null for a discard); null if it is anything else.</summary>
         private static ITypeSymbol dc_Type(IDeconstructionAssignmentOperation d) => Unconverted(d.Value) is ITupleOperation t && t.Type == null ? d.Target.Type : d.Value.Type;
 
-        /// <summary>A deconstruction's target whose parts are variables or constants: a[i], o.f, x, _.</summary>
-        private static bool SimpleTarget(IOperation t) => t switch
-        {
-            IDiscardOperation or ILocalReferenceOperation or IParameterReferenceOperation => true,
-            IArrayElementReferenceOperation ae => ae.Indices.Length == 1 && Plain(ae.ArrayReference) && Plain(ae.Indices[0]),
-            IFieldReferenceOperation fr => fr.Instance == null || Plain(fr.Instance),
-            // (an auto-property's: its field; a property with a setter of its own: that is called where the value is assigned)
-            IPropertyReferenceOperation pr => (pr.Instance == null || Plain(pr.Instance)) &&
-                                              (IsField(pr.Property.OriginalDefinition) || IsComputed(pr.Property) && pr.Property.SetMethod != null && pr.Arguments.Length == 0),
-            _ => false,
-        };
-
-        private static bool Plain(IOperation o) => Unconverted(o) is ILocalReferenceOperation or IParameterReferenceOperation or IInstanceReferenceOperation || o.ConstantValue.HasValue ||
-            // (an index of them, i * 2 + 1: arithmetic, which reads nothing else)
-            Unconverted(o) is IBinaryOperation { OperatorMethod: null, OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or BinaryOperatorKind.Multiply } b &&
-            IsIntegral(b.Type) && Plain(b.LeftOperand) && Plain(b.RightOperand);
+        /// <summary>The places a tuple's deconstruction writes: its target's elements, a declared variable's as the variable.</summary>
+        private static List<IOperation> DeconstructedPlaces(IOperation target) =>
+            (target is IDeclarationExpressionOperation declared ? declared.Expression : target) is ITupleOperation tuple
+                ? tuple.Elements.Select(e => e is IDeclarationExpressionOperation d ? d.Expression : e).ToList() : null;
 
         private static List<ILocalSymbol> DeconstructedLocals(IOperation target)
         {
@@ -528,20 +516,14 @@ namespace CsVerify.Verifier.Boogie
         {
             switch (op)
             {
+                // (var (a, b) = t, (a[i], o.P) = (o.P, a[i]), of a tuple: what finds each target first, then each value, then
+                // each target written, as C# does)
+                case IDeconstructionAssignmentOperation tdc when IsTuple(dc_Type(tdc)) && DeconstructedPlaces(tdc.Target) is List<IOperation> places:
+                {
+                    TupleDeconstruction(tdc, places);
+                    return;
+                }
                 // (var (a, b) = p: a package taken apart, or a data value's fields; the views that come out are in hand)
-                // (var (a, b) = t, of a tuple: each element; of a tuple written here, (x, y), each value)
-                case IDeconstructionAssignmentOperation tdc when IsTuple(dc_Type(tdc)) && DeconstructedLocals(tdc.Target) is List<ILocalSymbol> tparts:
-                {
-                    TupleDeconstruction(tdc, tparts);
-                    return;
-                }
-                // ((a[i], a[j]) = (a[j], a[i]), of a tuple: each value read first, then each target written, as C# does where the
-                // targets' parts are variables that the values don't change)
-                case IDeconstructionAssignmentOperation gdc when IsTuple(dc_Type(gdc)) && gdc.Target is ITupleOperation gt && gt.Elements.All(SimpleTarget):
-                {
-                    TupleSwap(gdc, gt);
-                    return;
-                }
                 case IDeconstructionAssignmentOperation dc when IsData(dc.Value.Type) && DeconstructedLocals(dc.Target) is List<ILocalSymbol> parts:
                 {
                     DataDeconstruction(dc, parts);
@@ -1119,68 +1101,66 @@ namespace CsVerify.Verifier.Boogie
             return Unknown(FieldType(member));
         }
 
-        private void TupleDeconstruction(IDeconstructionAssignmentOperation tdc, List<ILocalSymbol> tparts)
+        private void TupleDeconstruction(IDeconstructionAssignmentOperation d, List<IOperation> places)
         {
-            var items = Unconverted(tdc.Value) is ITupleOperation lit && lit.Elements.Length == tparts.Count ? Operands(lit.Elements.ToArray()) : null;
-            KExpr whole = null;
-            if (items == null)
-            {
-                var w = Declare("t$" + _temps++, tdc.Value.Type);
-                Emit(KAssign.Of(w, Expr(tdc.Value)));
-                whole = new KVar(w);
-            }
-            // (all read before any is assigned: (a, b) = (b, a))
-            var temps = new List<string>();
-            for (int k = 0; k < tparts.Count; k++)
-            {
-                if (tparts[k] == null)
-                {
-                    temps.Add(null);
-                    continue;
-                }
-                var t = Declare("t$" + _temps++, tparts[k].Type);
-                Emit(KAssign.Of(t, items != null ? items[k] : TupleItem(whole, tdc.Value.Type, k)));
-                temps.Add(t);
-            }
-            for (int k = 0; k < tparts.Count; k++)
-            {
-                if (tparts[k] != null)
-                {
-                    Emit(KAssign.Of(Declare(tparts[k], tparts[k].Type), new KVar(temps[k])));
-                }
-            }
-            return;
-        }
-
-        private void TupleSwap(IDeconstructionAssignmentOperation gdc, ITupleOperation gt)
-        {
+            var target = d.Target is IDeclarationExpressionOperation declared ? declared.Expression : d.Target;
             var temps = new List<string>();
             AssignTo(
-                gt,
+                target,
                 () =>
                 {
-                    var items = Unconverted(gdc.Value) is ITupleOperation lit && lit.Elements.Length == gt.Elements.Length ? Operands(lit.Elements.ToArray()) : null;
-                    KExpr whole = items == null ? Once(Declare("t$" + _temps++, gdc.Value.Type), Expr(gdc.Value)) : null;
-                    for (int k = 0; k < gt.Elements.Length; k++)
+                    var items = Unconverted(d.Value) is ITupleOperation lit && lit.Elements.Length == places.Count ? Operands(lit.Elements.ToArray()) : null;
+                    KExpr whole = items == null ? Once(Declare("t$" + _temps++, d.Value.Type), Expr(d.Value)) : null;
+                    var types = items != null ? ((ITupleOperation)Unconverted(d.Value)).Elements.Select(e => e.Type).ToList()
+                        : ((INamedTypeSymbol)d.Value.Type).TupleElements.Select(f => f.Type).ToList();
+                    // (all read before any is assigned: (a, b) = (b, a))
+                    for (int k = 0; k < places.Count; k++)
                     {
-                        temps.Add(gt.Elements[k] is IDiscardOperation ? null : Declare("t$" + _temps++, gt.Elements[k].Type));
+                        temps.Add(places[k] is IDiscardOperation ? null : Declare("t$" + _temps++, places[k].Type));
                         if (temps[k] != null)
                         {
-                            Emit(KAssign.Of(temps[k], items != null ? items[k] : TupleItem(whole, gdc.Value.Type, k)));
+                            Emit(KAssign.Of(temps[k], AsPlace(items != null ? items[k] : TupleItem(whole, d.Value.Type, k), types[k], places[k].Type)));
                         }
                     }
                     return whole;
                 },
                 _ =>
                 {
-                    for (int k = 0; k < gt.Elements.Length; k++)
+                    for (int k = 0; k < places.Count; k++)
                     {
                         if (temps[k] != null)
                         {
-                            Assign(gt.Elements[k], new KVar(temps[k]));
+                            Assign(places[k], new KVar(temps[k]));
                         }
                     }
                 });
+        }
+
+        /// <summary>An element's value as the type of the place it is written to: the implicit conversion C# makes of it there.</summary>
+        private KExpr AsPlace(KExpr v, ITypeSymbol from, ITypeSymbol to)
+        {
+            if (from == null)
+            {
+                return KLit.Null;
+            }
+            var c = Microsoft.CodeAnalysis.CSharp.CSharpExtensions.ClassifyConversion(_model.Compilation, from, to);
+            if (c.IsIdentity || c.IsImplicit && !c.IsUserDefined && (IsIntegral(from) && IsIntegral(to) || c.IsReference && IsRef(from) && IsRef(to) && !IsCollectionInterface(to)))
+            {
+                return v;
+            }
+            if (c.IsImplicit && !c.IsUserDefined && IsNullableValue(to))
+            {
+                bool Fits(ITypeSymbol t) => SymbolEqualityComparer.Default.Equals(t, Underlying(to)) || IsIntegral(t) && IsIntegral(Underlying(to));
+                if (!IsNullableValue(from) && Fits(from))
+                {
+                    return NullableOf(v, to);
+                }
+                if (IsNullableValue(from) && Fits(Underlying(from)))
+                {
+                    return Ite(IsNull(v), KLit.Null, NullableOf(NullableValue(v, from), to));
+                }
+            }
+            throw new NotTranslated("a conversion of " + from + " to " + to + " in a deconstruction");
         }
 
         private void DataDeconstruction(IDeconstructionAssignmentOperation dc, List<ILocalSymbol> parts)
@@ -1580,6 +1560,16 @@ namespace CsVerify.Verifier.Boogie
                 case IFlowCaptureReferenceOperation cr when _lvalues.TryGetValue(cr.Id, out var lv):
                     Assign(lv, value);
                     return;
+                // (a part that is itself taken apart, (a, (b, c)) = t: each of its elements, of the value kept)
+                case ITupleOperation nested when IsTuple(nested.Type) && value is KVar:
+                    for (int k = 0; k < nested.Elements.Length; k++)
+                    {
+                        Assign(nested.Elements[k], TupleItem(value, nested.Type, k));
+                    }
+                    return;
+                case IDeclarationExpressionOperation declared:
+                    Assign(declared.Expression, value);
+                    return;
                 // (_ = e: e evaluated, and dropped)
                 case IDiscardOperation:
                     Emit(new KEval { Value = value });
@@ -1636,6 +1626,7 @@ namespace CsVerify.Verifier.Boogie
                 CountCandidates(b.BranchValue);
                 KindCandidate(b.BranchValue);
                 HeldCandidate(b.BranchValue);
+                FilledCandidate(b.BranchValue);
             }
             WayOut(b, fall, b.BranchValue);
         }
