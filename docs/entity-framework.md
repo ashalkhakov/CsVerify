@@ -144,7 +144,7 @@ A query's lambdas are SQL, not C#: a null navigation or column there is a null, 
 `m.Card!.Provider`, `m.StartedAt!.Value` and `m.Email!.Equals(email)` in them aren't checked for null: they aren't
 verified as C#, and CSV1032 checks what EF translates. That holds in query syntax (`from m in ctx.Members join c in
 ctx.Cards on ...`), and for a query started from a local that only its declaration sets, to a table's query or a
-`?:` of two of the same table (`var members = all ? ctx.Members.IgnoreQueryFilters() : ctx.Members`). A query from a
+`?:` of two of the same table (`var members = all ? ctx.Members.IgnoreQueryFilters() : ctx.Members`), or kept as below. A query from a
 parameter isn't: an `IQueryable<T>` passed in may be a list's `AsQueryable()`, where a null member throws. (In a final `Select` that EF runs on the client, a member of a
 null navigation's entity is a materialized null: a non-nullable column of it makes EF throw.) A value converter's
 lambdas (`HasConversion`) aren't given null, which EF doesn't convert. The rows a query gives aren't null, tracked or
@@ -155,6 +155,16 @@ context tracks, as the program left them; what the database matched is known of 
 none of the type before, or where the predicate reads only key or alternate key columns, which a tracked entity's are
 its row's.) A property the configuration names (`Property`, `HasKey`, `HasAlternateKey`)
 is a column, a get-only one too.
+
+**Queries built in steps.** A query may be kept in a local and extended on some paths only (`if (kind != null) q =
+q.Where(...)`), be one of two, or be returned by a method of the program that branches. Where it runs, it gives some
+rows of its table: what every path agrees on is known (the table, its keys, the context, whether rows are tracked,
+the query filters unless a path ignores them), and what is applied to it there (`q.Where(...)`, `Count`, a page) is
+read as usual. What only one path does, or an earlier filter, isn't known: state it again in the last query if a
+contract needs it. A query kept in a local that nothing reassigns is read in full, however often it runs. Its
+conditions are checked where they are written (CSV1032), and so is the order `Skip` and `Take` keep rows by
+(CSV1031). Rows that may be tracked on one path and not on another aren't read: put `AsNoTracking()` or
+`AsTracking()` last.
 
 **Joins, groups and sets.** `Join`, `LeftJoin`, `GroupJoin` and `GroupBy` on a key that the database and .NET compare
 alike (an integer, `bool`, an enum or a `Guid`, or one of those nullable; a string, where strings compare exactly; or a

@@ -900,11 +900,23 @@ namespace CsVerify.Verifier.Boogie
 
         private static IOperation Unconverted(IOperation op)
         {
-            while (op is IConversionOperation c && c.IsImplicit && !UserConversion(c.OperatorMethod))
+            while (true)
             {
-                op = c.Operand;
+                switch (op)
+                {
+                    case IConversionOperation c when c.IsImplicit && !UserConversion(c.OperatorMethod):
+                        op = c.Operand;
+                        continue;
+                    // (a query's AsQueryable: that query)
+                    case IInvocationOperation { TargetMethod: { Name: "AsQueryable", IsGenericMethod: var extension } } q when KernelTypes.Ef != null &&
+                                                                                                                        (extension && IsQueryableMethod(q.TargetMethod) || !extension && IsQueryHandle(q.Instance?.Type)) &&
+                                                                                                                        (q.Instance ?? q.Arguments[0].Value) is var of && IsQueryHandle(Unconverted(of).Type):
+                        op = of;
+                        continue;
+                    default:
+                        return op;
+                }
             }
-            return op;
         }
     }
 }

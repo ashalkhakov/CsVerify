@@ -911,6 +911,8 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                     return ReferenceEqualsCall(re);
                 case IInvocationOperation gl when SpecSymbols.GenericLaw(gl, out var lv) is string law:
                     return Law(law, Operands(lv), lv[0].Type);
+                case IInvocationOperation when QueryValue(e) is KExpr query:
+                    return query;
                 case IInvocationOperation call:
                     return Call(call);
                 default: return ExprOther(e);
@@ -1456,12 +1458,9 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                 return KLit.Null;
             }
             // (a query on a context's set, as a value: an object, not null; what it reads is read where it runs, #129)
-            if (KernelTypes.Ef != null && IsQueryHandle(e.Type) && InSubset(e.Type) && QueryChain(e))
+            if (QueryValue(e) is KExpr query)
             {
-                var q = Declare("t$" + _temps++, e.Type);
-                Emit(KHavoc.Of(q));
-                Emit(KAssume.Of(NotNull(new KVar(q)), Why.Library));
-                return new KVar(q);
+                return query;
             }
             // (a library's own operator of a value, which the kernel has no model of: -TimeSpan)
             if (e is IUnaryOperation { IsLifted: false, OperatorMethod: { } unary } lu && LibraryOperatorOfValues(unary, lu.Operand))

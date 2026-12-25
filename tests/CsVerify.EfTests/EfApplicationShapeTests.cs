@@ -30,8 +30,10 @@ public static class Q
             Assert.Empty(r.Errors("Q.Ok"));
             Assert.Empty(r.Errors("Q.Const"));
             Assert.Equal(new[] { "CSV1004" }, r.Errors("Q.False_"));
-            // (an argument written after the call, or another at a second call: not read)
-            foreach (var m in new[] { "Q.Twice", "Q.Written", "Q.Loops" })
+            // (an argument written after the call: some rows of the table, not which)
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("Q.Written"));
+            // (another at a second call: not read)
+            foreach (var m in new[] { "Q.Twice", "Q.Loops" })
                 Assert.Equal(new[] { "CSV1902" }, r.Errors(m));
         }
 

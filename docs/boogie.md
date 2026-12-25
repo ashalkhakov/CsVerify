@@ -2080,6 +2080,15 @@ is too). A switch expression over a tuple tests its parts in turn, a nullable va
 one. A function's definition is its expression converted to its type, as C# converts it (`int? F(bool b) => b ? 1 :
 default;` gives 0, an `int?`, where `b` is false).
 
+**Database queries as values.** A query on a context's set kept in a local written more than once, chosen by `?:` or a
+`switch` expression, or returned by a method of the program (Lowering.QueryValues) has an origin: a join, over every
+value it may have, of entity, context, tracking and whether filters are ignored, the least fixed point where a value is
+made of the local itself (`q = q.Where(...)`). Values of different entities, an operator that doesn't give rows of its
+source's table (`Select`, `Join`), a write that isn't an assignment (`ref`, `out`), an override and recursion have none
+(CSV1902). Where it is read, it is its table filtered by a predicate not known (a map havocked at the read), the value
+evaluated and not null (CSV1013). A context that isn't the same field on every path is some context, not null. What
+the database refuses is checked where the query is made: its operators aren't seen again where it is read.
+
 **Queries as values, and sources that branch.** A query of LINQ to Objects that isn't read where it is written
 (returned, handed to a method, kept in a local and passed on) is some sequence, not null, which reads its source and
 runs its lambdas when it is enumerated: its lambdas are pure and state no precondition, and what it gives isn't

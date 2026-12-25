@@ -114,9 +114,12 @@ namespace CsVerify.Verifier.Boogie
                         return Scan(e);
                     case IInvocationOperation set when set.TargetMethod.Name == "Set" && DbSetEntity(set.Type) is EfModel.Entity se:
                         return Scan(se);
-                    case ILocalReferenceOperation l when Initializer(l) is IOperation init:
+                    // (one of two: what they agree on, below)
+                    case ILocalReferenceOperation l when Initializer(l) is IOperation init && Unconverted(init) is not (IConditionalOperation or ISwitchExpressionOperation):
                         op = init;
                         continue;
+                    case ILocalReferenceOperation or IInvocationOperation when SourceHelper(op) == null && KeptQuery(op) is QueryOrigin kept:
+                        return new Rel { Table = kept.Entity, Keys = KeysOf(kept.Entity, ColumnPath.Row, 0, true, filtered: !kept.IgnoreFilters).ToList() };
                     case IFlowCaptureReferenceOperation c when _captured.TryGetValue(c.Id, out var cv):
                         op = cv;
                         continue;

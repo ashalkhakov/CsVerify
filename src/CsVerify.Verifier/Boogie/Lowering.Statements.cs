@@ -586,6 +586,13 @@ namespace CsVerify.Verifier.Boogie
                 }
                 // (a query kept in a local: read where it's enumerated)
                 case ISimpleAssignmentOperation lq when lq.Target is ILocalReferenceOperation { Local: var lql } && LazyQuery(lql, lq.Value):
+                    // (a database's: a value too, given on as it is)
+                    if (IsQueryHandle(lql.Type))
+                    {
+                        _lazyValue = Unconverted(lq.Value);
+                        Emit(KAssign.Of(Declare(lql, lql.Type), Expr(_lazyValue)));
+                        _lazyValue = null;
+                    }
                     return;
                 // (tasks started in a batch, ts = xs.Select(x => F(x)).ToArray(): they run alongside until Task.WhenAll(ts))
                 case ISimpleAssignmentOperation bt when bt.Target is ILocalReferenceOperation { Local: var btl } && TaskBatch(bt.Value) is (IInvocationOperation bsel, IOperation bsrc, AnonymousFunctionExpressionSyntax blam):
