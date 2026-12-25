@@ -922,7 +922,7 @@ namespace CsVerify.Verifier
         /// May a call of this library method run user code: is it handed (as an argument, its receiver, or a type
         /// argument) a value through which it can (a delegate's Invoke, a key's Equals)?
         /// </summary>
-        public bool RunsUserCode(IMethodSymbol m) => _engine.HasHeader(m) ? DirectOf(m).All : !Guards.BuiltIn(m) && !KeepsQueries(m) && (
+        public bool RunsUserCode(IMethodSymbol m) => _engine.HasHeader(m) ? DirectOf(m).All : !Guards.BuiltIn(m) && !KeepsQueries(m) && !MakesDoneTask(m) && (
             m.Parameters.Any(p => HandsOver(p.Type)) ||
             (!m.IsStatic && HandsOver(m.ContainingType) && !(m.MethodKind == MethodKind.Constructor && (m.ContainingType.SpecialType == SpecialType.System_Object || m.ContainingType.IsGenericType && m.ContainingType.DeclaringSyntaxReferences.Length == 0))) ||
             // (making an empty collection of records calls none of their methods; what it's given to fill it, above, may)
@@ -935,6 +935,9 @@ namespace CsVerify.Verifier
         private static bool KeepsQueries(IMethodSymbol m) =>
             m is { IsStatic: true, Parameters.Length: > 0 } && StaticChecks.IsEfMethod(m) &&
             m.Parameters.All(p => p.Type is INamedTypeSymbol { Name: "Expression", Arity: 1 } t && t.ContainingNamespace?.ToDisplayString() == "System.Linq.Expressions");
+
+        /// <summary>Task.FromResult, ValueTask.FromResult: a task that is done, of a value it only keeps.</summary>
+        private static bool MakesDoneTask(IMethodSymbol m) => m is { Name: "FromResult", IsStatic: true, Parameters.Length: 1 } && Boogie.KernelTypes.IsTaskLike(m.ReturnType);
 
         /// <summary>May a library member run code of its elements' or keys' types (their Equals, their CompareTo) that changes something?</summary>
         public bool ElementsRun(IMethodSymbol m) => m.ContainingType.TypeArguments.Concat(m.TypeArguments).Any(HandsOver);
@@ -953,6 +956,10 @@ namespace CsVerify.Verifier
             {
                 return header.WritesHidden || WritesOf(m) is not ({ Count: 0 }, false);
             }
+            if (MakesDoneTask(m))
+            {
+                return false;
+            }
             if ((m.MethodKind != MethodKind.Constructor || m.Parameters.Length > 0 && !m.Parameters.All(p => p.Type.SpecialType != SpecialType.None)) &&
                 m.ContainingType.TypeArguments.Concat(m.TypeArguments).Any(t => HandsOver(t) || ReachesModels(t)))
             {
@@ -962,8 +969,18 @@ namespace CsVerify.Verifier
             {
                 return true;
             }
-            return inv.Arguments.Any(a => a.Parameter != null && May(a.Parameter.Type, a.ArgumentKind == ArgumentKind.Explicit ? a.Value : null));
+            // (params: each value the call lists)
+            return inv.Arguments.Any(a => a.Parameter != null && (Listed(a) is { } listed ? listed.Any(e => May(e.Type, e))
+                : May(a.Parameter.Type, a.ArgumentKind == ArgumentKind.Explicit ? a.Value : null)));
         }
+
+        /// <summary>The values a call lists for its params parameter (an array, a span), where that is what the argument is; else null.</summary>
+        private static IEnumerable<IOperation> Listed(IArgumentOperation a) => a.ArgumentKind is not (ArgumentKind.ParamArray or ArgumentKind.ParamCollection) ? null : a.Value switch
+        {
+            IArrayCreationOperation { Initializer: { } i } => i.ElementValues,
+            ICollectionExpressionOperation c when !c.Elements.Any(e => e is ISpreadOperation) => c.Elements,
+            _ => null,
+        };
 
         private bool May(ITypeSymbol declared, IOperation value) =>
             (HandsOver(declared) || ReachesModels(declared)) && !(value?.ConstantValue.HasValue == true && value.ConstantValue.Value == null) &&
@@ -1015,7 +1032,8 @@ namespace CsVerify.Verifier
         /// <summary>The type of what is handed over: under implicit reference conversions (to object, to a base class).</summary>
         private static ITypeSymbol Handed(IOperation op)
         {
-            while (op is IConversionOperation c && c.IsImplicit && c.Conversion.IsReference && c.Operand.Type != null)
+            // (a value boxed: that value)
+            while (op is IConversionOperation c && c.IsImplicit && c.Operand.Type != null && (c.Conversion.IsReference || c.Operand.Type.IsValueType && !c.Conversion.IsUserDefined && !c.Type.IsValueType))
             {
                 op = c.Operand;
             }

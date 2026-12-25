@@ -127,5 +127,73 @@ public abstract class G
 }");
             Expect(r, "A.", "Each", "Copy", "Query");
         }
+
+        [Fact]
+        public void ADelegatesFrame_IsItsCodes()
+        {
+            var r = Harness.Verify(Box + @"public sealed record Row(int N, Box? Of);
+public abstract class G
+{
+    public virtual List<Row> Makes(List<int> xs) { return xs.Select(x => new Row(x, null)).ToList(); }
+    public virtual void Each(List<int> xs) { xs.ForEach(x => { var b = new Box(); b.V = x; }); }
+    public virtual void Group(List<int> xs) { xs.ForEach(New); }
+    public virtual void Local(List<int> xs) { void F(int x) { var b = new Box(); b.V = x; } xs.ForEach(F); }
+    public virtual void Helper(List<int> xs) { Inner(xs); }
+    private static void Inner(List<int> xs) { xs.ForEach(x => New(x)); }
+    private static void New(int x) { var b = new Box(); b.V = x; }
+}
+public abstract class A
+{
+    public virtual void Each(List<int> xs, Box b) { xs.ForEach(x => { b.V = x; }); }
+    public virtual void Stores(List<int> xs, Box b) { xs.ForEach(x => { var c = new Box(); b.Next = c; }); }
+    public virtual void Local(List<int> xs, Box b) { void F(int x) { b.V = x; } xs.ForEach(F); }
+    public virtual void Helper(List<int> xs, Box b) { Inner(xs, b); }
+    public virtual void Shared(Box b, List<Box> bs) { bs.ForEach(Put); }
+    private static void Inner(List<int> xs, Box b) { xs.ForEach(x => Set(b, x)); }
+    private static void Set(Box b, int x) { b.V = x; }
+    private static void Put(Box b) { b.V = 2; }
+}
+public static class T { public static void False(A a, List<int> xs, Box b) { b.V = 1; a.Each(xs, b); Spec.Assert(b.V == 1); } }");
+            Expect(r, "G.");
+            foreach (var m in new[] { "Each", "Stores", "Local", "Helper", "Shared" })
+            {
+                Assert.True(r.Errors("A." + m).Contains("CSV1017"), r.Explain("A." + m) + m);
+            }
+        }
+
+        /// <summary>What a params array lists is what a library's member is handed: strings and numbers run nothing.</summary>
+        [Fact]
+        public void AParamsArray_IsJudgedByWhatItLists()
+        {
+            var r = Harness.Verify(Box + @"public sealed class Loud { public readonly Box B; public Loud(Box b) { B = b; } public override string ToString() { B.V = 2; return """"; } }
+public abstract class A
+{
+    public virtual void Good(string s, int n, DayOfWeek d) { Console.WriteLine(""{0} {1} {2} {3}"", s, n, d, s); }
+    public virtual void Bad(string s, Loud l) { Console.WriteLine(""{0} {1} {2} {3}"", s, s, s, l); }
+}");
+            Expect(r, "A.", "Bad");
+        }
+
+        /// <summary>A fact is its method's: another of the same name, in another class or an overload, proves none of it.</summary>
+        [Fact]
+        public void AFact_IsOneMethods()
+        {
+            var r = Harness.Verify(Box + @"public abstract class A
+{
+    public virtual void Good(int n) { Do(n); }
+    public virtual void Bad(Box b) { Do(b); }
+    public virtual void Local(int n) { void F(int x) { var b = new Box(); b.V = x; } F(n); }
+    public virtual void LocalBad(Box b) { void F(int x) { b.V = x; } F(1); }
+    private static void Do(int n) { var b = new Box(); b.V = n; }
+    private static void Do(Box b) { b.V = 1; }
+}
+public abstract class B { public virtual void Good(Box b) { Do(b); } private static void Do(Box b) { var c = new Box(); c.V = b.V; } }");
+            foreach (var m in new[] { "A.Good", "A.Local", "B.Good" })
+            {
+                Assert.True(r.Errors(m).Length == 0, r.Explain(m) + m);
+            }
+            Assert.Equal(new[] { "CSV1017" }, r.Errors("A.Bad"));
+            Assert.Equal(new[] { "CSV1017" }, r.Errors("A.LocalBad"));
+        }
     }
 }

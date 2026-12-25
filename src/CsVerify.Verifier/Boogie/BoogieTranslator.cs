@@ -1648,6 +1648,14 @@ namespace CsVerify.Verifier.Boogie
             var candidates = _pending.ToDictionary(p => p, p => p.Blocks.SelectMany(b => b.Stmts).OfType<MAssert>().Where(a => a.Check is { Id: Checks.Candidate, Key.IsFrame: true }).ToList());
             var ofFact = candidates.Where(kv => kv.Value.Count > 0).GroupBy(kv => kv.Value[0].Check.Key).ToDictionary(g => g.Key, g => g.SelectMany(kv => kv.Value).ToList());
             var refuted = ofFact.Where(kv => kv.Value.Any(a => a.Cond is MLit && a.Cond.Equals(MLit.False))).Select(kv => kv.Key).ToHashSet();
+            // (a lambda checked only where it is applied: proved of those arguments, not of every one)
+            refuted.UnionWith(candidates.Where(kv => kv.Value.Count > 0 && _printer.CheckedWhereApplied(kv.Key.Source.Method)).Select(kv => kv.Value[0].Check.Key));
+            // (a delegate's frame, assumed where the delegate is made)
+            var made = _pending.ToDictionary(p => p, p =>
+            {
+                var called = p.Blocks.SelectMany(b => b.Stmts).OfType<MAssert>().Where(a => a.Check?.From != null).Select(a => a.Check.From).ToHashSet();
+                return p.Blocks.SelectMany(b => b.Stmts).OfType<MAssume>().Where(a => a.Check is { Id: Checks.FactUse, Key.IsFrame: true }).Select(a => a.Check.Key).Where(k => !called.Contains(k)).ToHashSet();
+            });
             for (bool more = true; more;)
             {
                 more = false;
@@ -1658,19 +1666,27 @@ namespace CsVerify.Verifier.Boogie
             }
             var asked = new HashSet<Fact>();
             var work = new Stack<Fact>(_pending.SelectMany(p => p.Blocks).SelectMany(b => b.Stmts).OfType<MAssert>()
-                .Where(a => a.Check?.From != null && a.Check.Id != Checks.Candidate).Select(a => a.Check.From));
+                .Where(a => a.Check?.From != null && a.Check.Id != Checks.Candidate).Select(a => a.Check.From).Concat(_pending.Where(p => p.Frame != null).SelectMany(p => made[p])));
+            var makes = candidates.Where(kv => kv.Value.Count > 0).ToLookup(kv => kv.Value[0].Check.Key, kv => made[kv.Key]);
             while (work.Count > 0)
             {
                 var fact = work.Pop();
                 if (!refuted.Contains(fact) && asked.Add(fact) && ofFact.TryGetValue(fact, out var checks))
                 {
-                    checks.Where(a => a.Check.From != null).ToList().ForEach(a => work.Push(a.Check.From));
+                    foreach (var other in checks.Where(a => a.Check.From != null).Select(a => a.Check.From).Concat(makes[fact].SelectMany(x => x)))
+                    {
+                        work.Push(other);
+                    }
                 }
             }
             foreach (var p in _pending)
             {
                 bool proves = candidates[p].Count > 0 && asked.Contains(candidates[p][0].Check.Key);
                 var by = p.Blocks.SelectMany(b => b.Stmts).OfType<MAssert>().Where(a => a.Check?.From != null && (proves || a.Check.Id != Checks.Candidate)).Select(a => a.Check.From).ToHashSet();
+                if (proves || p.Frame != null)
+                {
+                    by.UnionWith(made[p]);
+                }
                 foreach (var b in p.Blocks)
                 {
                     b.Stmts.RemoveAll(s => s is MAssert { Check: { Id: Checks.Candidate, Key.IsFrame: true } } && !proves ||

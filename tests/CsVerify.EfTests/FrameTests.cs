@@ -30,5 +30,30 @@ public sealed class Store(Db db)
             Assert.Equal(new[] { "CSV1004" }, r.Errors("Store.KeyKept"));
             Assert.Equal(new[] { "CSV1004" }, r.Errors("Store.KeyKeptByHelper"));
         }
+
+        /// <summary>A delegate's frame says no more: what it saves is given its key.</summary>
+        [Fact]
+        public void ADelegatesFrame_DoesNotKeepAGeneratedKey()
+        {
+            var r = VerifyEf(@"public sealed class Item { public int Id { get; set; } public int Size { get; set; } }
+public sealed class Db(DbContextOptions<Db> options) : DbContext(options) { public DbSet<Item> Items => Set<Item>(); }
+public sealed class Store(Db db)
+{
+    public static void KeyKept(Action<Item> a, Item i)
+    {
+        Spec.Requires(Spec.Pre(a, i) && Spec.Changes(a, x => ObjSet.Empty) && i.Id == 0);
+        a(i);
+        Spec.Assert(i.Id == 0);
+    }
+    public static void SizeKept(Action<Item> a, Item i)
+    {
+        Spec.Requires(Spec.Pre(a, i) && Spec.Changes(a, x => ObjSet.Empty) && i.Size == 0);
+        a(i);
+        Spec.Assert(i.Size == 0);
+    }
+}");
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("Store.KeyKept"));
+            Assert.True(r.Errors("Store.SizeKept").Length == 0, r.Explain("Store.SizeKept"));
+        }
     }
 }

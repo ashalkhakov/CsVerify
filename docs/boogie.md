@@ -1272,7 +1272,8 @@ candidates (Houdini's, `Fact.Frame`), proved with its body and never reported. A
 or inferred itself) has a variable `quiet$k` for each such callee, assumed while the callee's candidates hold and
 asserted at the call: one refuted leaves the assumption out, so the call is CSV1017 as before. So methods that call each
 other have their frames together or not at all (the greatest fixpoint), which is sound by induction on the depth of the
-calls. `BoogieTranslator.InferredFrames` keeps only the candidates some framed method needs, and leaves out at once those
+calls. A delegate made of a lambda or a method group has its code's inferred frame (`$frame.K(d, args)` empty, assumed
+where it is made), unless the lambda is checked only where it is applied. `BoogieTranslator.InferredFrames` keeps only the candidates some framed method needs, and leaves out at once those
 refuted whatever the state, and what holds only by them; the solver decides the rest. A spec assembly is written without
 a proof, so it gives no inferred frame: a library's helper needs its `Spec.Modifies`.
 

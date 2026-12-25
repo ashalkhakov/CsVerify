@@ -138,6 +138,8 @@ namespace CsVerify.Verifier.Boogie
                 Key = key,
                 ResultType = invoke.ReturnsVoid ? null : TypeOf(invoke.ReturnType),
                 NoChange = WritesNothing(af),
+                Code = fn,
+                At = dc.Syntax,
                 Steady = true,
             };
             foreach (var p in fn.Parameters)
@@ -332,6 +334,8 @@ namespace CsVerify.Verifier.Boogie
                 Key = key,
                 ResultType = invoke.ReturnsVoid ? null : TypeOf(invoke.ReturnType),
                 NoChange = c.IsPure,
+                Code = def,
+                At = dc.Syntax,
                 Steady = true,
             };
             if (receiver != null)

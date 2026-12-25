@@ -1879,8 +1879,18 @@ namespace CsVerify.Verifier.Boogie
                 // (only what's in its frame changes, of what was allocated: said of an object where the map is read
                 // of it after the call, not of every object known to be allocated, of every map)
                 // (a shared variable's cell is no object a frame can name)
-                foreach (var m in _stateMaps.Where(m => modifies.Contains(m.Name) && m.Kind != MapKind.Cell))
+                // (nor is one held to what EF's operations write, or to what a library keeps in its objects)
+                foreach (var m in _stateMaps.Where(m => modifies.Contains(m.Name) && m.Kind != MapKind.Cell && !Lowering.WrittenByEf(m.Name) && !IsLibraryState(m.Name)))
                 {
+                    // (of the heap: every field but those)
+                    if (m.Name == HeapVar && written.Any(x => InHeap(x) && Lowering.WrittenByEf(x)))
+                    {
+                        if (FieldsKept(written.Where(x => !Lowering.WrittenByEf(x)), $"old($Alloc[o]) && !$frame.{key}(d{use})[o]", "old($Heap)") is string others)
+                        {
+                            Line($"  free ensures {others};");
+                        }
+                        continue;
+                    }
                     Line($"  free ensures (forall o: Ref :: {{ {RowOf(m, m.Name, "o")} }} old($Alloc[o]) && !$frame.{key}(d{use})[o] ==> {RowOf(m, m.Name, "o")} == old({RowOf(m, m.Name, "o")}));");
                 }
                 if (res != null && KindNamed(res).Integer is SpecialType integer)

@@ -400,12 +400,11 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>
         /// Is a frame inferred for it, that it writes no object there was when it was called? One of the program's, whose
-        /// body its calls choose, that says nothing of what it writes. (An iterator's body runs later, piece by piece; a
-        /// lambda's frame is its delegate's.)
+        /// body its calls choose, that says nothing of what it writes. (An iterator's body runs later, piece by piece.)
         /// </summary>
         internal static bool InfersFrame(Contract contract, IMethodSymbol m) =>
             contract.Modifies == null && contract.Default == FrameDefault.Inferred && !contract.IsPure && !contract.IsLemma && !contract.IsTrusted && !contract.IsStub &&
-            m.OriginalDefinition.DeclaringSyntaxReferences.Length > 0 && !m.IsIterator && m.MethodKind != MethodKind.AnonymousFunction && !Engine.IsOverridable(m.OriginalDefinition) &&
+            m.OriginalDefinition.DeclaringSyntaxReferences.Length > 0 && !m.IsIterator && !Engine.IsOverridable(m.OriginalDefinition) &&
             !(m.ContainingType != null && SpecSymbols.IsOwned(m.ContainingType));
 
         /// <summary>

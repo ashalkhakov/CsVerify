@@ -665,6 +665,18 @@ namespace CsVerify.Verifier.Boogie
             var changes = lam.Changes == null ? null : SpecGiven(lam.Changes, r);
             var postsS = lam.PostsS.Select(x => SpecGiven(x, r)).ToList();
             Emit(MLambda.Of(lam, pre, posts, preS, reads, changes, postsS));
+            // (its frame, where it says none: no object there is when it's called, while that is proved of its body)
+            if (Framed && !lam.NoChange && changes == null && _program.ContractOf(lam.Code) is Contract code && Lowering.InfersFrame(code, lam.Code))
+            {
+                var use = At(FactUse, lam.At, "a delegate's inferred frame");
+                use.Key = Fact.Frame(lam.Code);
+                MExpr none = MQuant.ForAll("r$", "Ref", Not(Sel(new MOp(DelegateFunction(FunctionKind.DelegateFrame, lam.Key), new MExpr[] { new MVar(lam.Var) }.Concat(lam.Params.Select(p => (MExpr)new MVar(p.name))).ToArray()), new MVar("r$"))));
+                foreach (var (name, type) in Enumerable.Reverse(lam.Params))
+                {
+                    none = MQuant.ForAll(name, type, none);
+                }
+                Emit(new MAssume { Cond = none, Check = use, Why = Why.Proved });
+            }
             return;
         }
 

@@ -793,6 +793,9 @@ namespace CsVerify.Verifier.Boogie
     internal sealed class KLambda : KStmt
     {
         public string Var, Key;
+        /// <summary>The lambda, or the method a method group names: whose inferred frame is the delegate's.</summary>
+        public IMethodSymbol Code;
+        public SyntaxNode At;
         public List<(string name, string type)> Params = new List<(string, string)>();
         public string ResultType;
         /// <summary>Its precondition (of the parameters q$x); null: it accepts anything.</summary>
@@ -832,7 +835,7 @@ namespace CsVerify.Verifier.Boogie
 
     /// <summary>
     /// An inferred fact of a method's results, which the method proves and its callers assume: whose it is (by the
-    /// method's qualified name, the same in every project that sees it) and which of its facts.
+    /// method's documentation id, the same in every project that sees it) and which of its facts.
     /// </summary>
     internal sealed class Fact : System.IEquatable<Fact>
     {
@@ -844,7 +847,13 @@ namespace CsVerify.Verifier.Boogie
             Name = name;
         }
 
-        private static string NameOf(IMethodSymbol method) => method.OriginalDefinition.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+        /// <summary>(Its type and parameters too: methods of one name prove facts of their own. A lambda or a local function: where it is.)</summary>
+        private static string NameOf(IMethodSymbol method)
+        {
+            var m = method.OriginalDefinition;
+            return m.MethodKind is MethodKind.AnonymousFunction or MethodKind.LocalFunction && m.DeclaringSyntaxReferences.FirstOrDefault() is { } at
+                ? $"{at.SyntaxTree.FilePath}:{at.Span.Start}" : m.GetDocumentationCommentId() ?? m.ToDisplayString();
+        }
 
         /// <summary>Is it one this method would prove?</summary>
         public bool Of(IMethodSymbol method) => Owner == NameOf(method);
