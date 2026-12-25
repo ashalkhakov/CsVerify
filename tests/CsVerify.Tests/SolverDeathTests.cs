@@ -51,6 +51,9 @@ kill 9, $pid; exit;
             {
                 Assert.Equal(new[] { "CSV1902" }, r.Errors(m));
                 Assert.DoesNotContain("Boogie failed", r.Explain(m));
+                var unit = r.Methods.Single(x => x.Name == "Sums." + m);
+                Assert.True(unit.Obligations > 0);
+                Assert.Equal(0, unit.Proved);
             }
         }
 

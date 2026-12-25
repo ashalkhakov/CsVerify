@@ -2113,7 +2113,8 @@ namespace CsVerify.Verifier
                 }
                 x.result.AddDiagnostics(translator.Warnings(x.result));
                 x.result.Obligations = translator.Obligations.TryGetValue(x.result, out var n) ? n : 0;
-                x.result.Proved = Math.Max(0, x.result.Obligations - mine.Count(d => d.IsError));
+                // (undecided: which obligations are left isn't known, so none is counted as proved)
+                x.result.Proved = undecided != null ? 0 : Math.Max(0, x.result.Obligations - mine.Count(d => d.IsError));
                 x.result.Milliseconds = times.TryGetValue(x.result, out var ms) ? ms : 0;
                 // (past its time budget: not verified, never verified)
                 var budget = engine.Options.MethodBudgetMs * Boogie.BoogieRunner.TimeScale;
