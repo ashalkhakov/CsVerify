@@ -166,6 +166,18 @@ conditions are checked where they are written (CSV1032), and so is the order `Sk
 (CSV1031). Rows that may be tracked on one path and not on another aren't read: put `AsNoTracking()` or
 `AsTracking()` last.
 
+```csharp
+public async Task<List<Book>> InStock(int? below, CancellationToken ct)
+{
+    Spec.Ensures<List<Book>>(r => Spec.Forall(0, r.Count, i => r[i].Stock > 0 && !r[i].IsWithdrawn));
+    var q = db.Books.AsNoTracking();                     // the entity's filter, !IsWithdrawn, holds on every path
+    if (below != null) q = q.Where(b => b.Price < below); // on one path: nothing is known of Price
+    return await q.Where(b => b.Stock > 0).ToListAsync(ct); // on every path: known of each row
+}
+```
+
+`samples/EntityFramework/Good/Search.cs` has more of them, and `Buggy/SearchBugs.cs` the mistakes.
+
 **Joins, groups and sets.** `Join`, `LeftJoin`, `GroupJoin` and `GroupBy` on a key that the database and .NET compare
 alike (an integer, `bool`, an enum or a `Guid`, or one of those nullable; a string, where strings compare exactly; or a
 tuple or anonymous type of them), and `Distinct`, `Union`, `Intersect`, `Except` and `Contains` of such values, are read

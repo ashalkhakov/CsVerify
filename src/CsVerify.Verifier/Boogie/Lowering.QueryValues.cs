@@ -214,7 +214,7 @@ namespace CsVerify.Verifier.Boogie
             var values = new List<IOperation>();
             if (declarator.Initializer is { } initializer)
             {
-                values.Add(model.GetOperation(initializer.Value));
+                values.Add(Written(initializer.Value));
             }
             foreach (var id in owner.DescendantNodes().OfType<IdentifierNameSyntax>())
             {
@@ -226,9 +226,19 @@ namespace CsVerify.Verifier.Boogie
                 {
                     return null;
                 }
-                values.Add(model.GetOperation(assigned.Right));
+                values.Add(Written(assigned.Right));
             }
             return values.Contains(null) ? null : values;
+
+            // (x! and (x) have no operation of their own: x's)
+            IOperation Written(ExpressionSyntax value)
+            {
+                while (value is PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.SuppressNullableWarningExpression } or ParenthesizedExpressionSyntax)
+                {
+                    value = value is PostfixUnaryExpressionSyntax sure ? sure.Operand : ((ParenthesizedExpressionSyntax)value).Expression;
+                }
+                return model.GetOperation(value);
+            }
         }
 
         /// <summary>What a body returns, its lambdas' and local functions' aside.</summary>
