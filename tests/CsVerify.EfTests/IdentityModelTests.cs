@@ -47,6 +47,22 @@ public sealed class Users : IdentityDbContext<AppUser, AppRole, long, AppUserCla
     public Users(DbContextOptions<Users> options) : base(options) { }
 }";
 
+        /// <summary>A library base's auto-property implements an interface of the program's: it reads and writes its own field, and no more.</summary>
+        [Fact]
+        public void ALibraryBasesProperty_ImplementsTheProgramsInterface()
+        {
+            const string more = @"
+public interface IRow { long Id { get; set; } }
+public interface INamed { [Pure] string? Email { get; } }
+[ContractClassFor(typeof(INamed))] internal abstract class NamedContract : INamed { public string? Email { get { Spec.Ensures<string?>(r => r != null); return null; } } }
+public sealed class Member : IdentityUser<long>, IRow, INamed { public int Age { get; set; } }
+public static class Rows { public static void Keep(Member m, IRow r) { Spec.Requires(m.Age == 3); r.Id = 4; Spec.Assert(m.Age == 3); } }";
+            string[] Unkept(string members) => Engine.VerifySources(new[] { ("Identity.cs", Program.Replace("using System;", "using System; using CsVerify;").Replace("AppUser", "Member").Replace("public sealed class Member : IdentityUser<long> { }", "") + members) }, EfHarness.Options())
+                .AnalyzerErrors.Where(d => d.Id == "CSV1018").Select(d => d.Message).ToArray();
+            Assert.Empty(Unkept(more.Replace(", INamed {", " {")));
+            Assert.Contains("INamed.Email", Assert.Single(Unkept(more)));
+        }
+
         private static string Names(IEnumerable<string> names) => string.Join(",", names.OrderBy(n => n, StringComparer.Ordinal));
 
         private static string Sets(IEnumerable<IEnumerable<string>> sets) => string.Join(" ", sets.Select(Names).OrderBy(n => n, StringComparer.Ordinal));

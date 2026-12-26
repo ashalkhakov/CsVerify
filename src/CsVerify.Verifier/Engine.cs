@@ -927,6 +927,11 @@ namespace CsVerify.Verifier
         private bool Promises(IMethodSymbol member, IMethodSymbol code)
         {
             var c = ContractOf(member.OriginalDefinition);
+            // (an auto-property's accessor reads or writes its own field, and no more)
+            if (code.AssociatedSymbol is IPropertySymbol property && MetadataEntities.Current?.Fields.Contains(property.OriginalDefinition) == true && c.Ensures.Count == 0 && c.ThrowEnsures.Count == 0)
+            {
+                return false;
+            }
             return (c.HasSource || c.Header != null || member.OriginalDefinition.DeclaringSyntaxReferences.Length > 0) &&
                 (c.Ensures.Count > 0 || c.ThrowEnsures.Count > 0 || c.IsPure && !ContractOf(code.OriginalDefinition).IsPure || ContractOf(code.OriginalDefinition).Requires.Count > 0 ||
                  MayWriteHeap(code.OriginalDefinition) || Fields.WritesOf(code.OriginalDefinition) is not ({ Count: 0 }, false));
