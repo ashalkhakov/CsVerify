@@ -10,6 +10,7 @@ namespace CsVerify.Tests
 public class Order { public int Total; public Order? Next; }
 public sealed class Urgent : Order { public int Level; }
 public sealed class Client { public int Orders; public Order? Last; }
+public sealed record Line(Order Of, int Count);
 public interface IPriced { int Price { get; set; } }
 public sealed class Ware : IPriced { public int Price { get; set; } }
 ";
@@ -32,6 +33,12 @@ public static class P
         if (a[0] != null) a[0].Total = 1;
         foreach (var v in d.Values) v.Total = 1;
     }
+    public static void Projected(Order o, Client c) { Spec.Modifies(ObjSet.Any<Order>()); var x = new { Order = o, Client = c }; x.Order.Total = 1; }
+    public static void Tupled((Order First, Client Second) x) { Spec.Modifies(ObjSet.Any<Order>()); x.First.Total = 1; }
+    public static void Deconstructed((Order First, Client Second) x) { Spec.Modifies(ObjSet.Any<Order>()); var (o, c) = x; o.Total = 1; }
+    public static void Paired(Dictionary<int, Order> d) { Spec.Modifies(ObjSet.Any<Order>()); foreach (var p in d) p.Value.Total = 1; }
+    public static void Recorded(Line l) { Spec.Modifies(ObjSet.Any<Order>()); l.Of.Total = 1; }
+    public static void AnotherProjected(Order o, Client c) { Spec.Modifies(ObjSet.Any<Order>()); var x = new { Order = o, Client = c }; x.Client.Orders = 1; }
     public static void Chain(Order? o) { Spec.Modifies(ObjSet.Any<Order>()); while (o != null) { o.Total = 1; o = o.Next; } }
     public static void Derived(Urgent u) { Spec.Modifies(ObjSet.Any<Order>()); u.Level = 1; u.Total = 2; }
     public static void Priced(Ware w) { Spec.Modifies(ObjSet.Any<IPriced>()); w.Price = 1; }
@@ -45,11 +52,11 @@ public static class P
     public static void CallsWider(Order o, Client c) { Spec.Modifies(ObjSet.Of(o)); Last(c); }
     public static void AnArray(int[] a) { Spec.Requires(a.Length > 0); Spec.Modifies(ObjSet.Any<Order>()); a[0] = 1; }
 }");
-            foreach (var m in new[] { "Last", "Each", "EachOfList", "Indexed", "Chain", "Derived", "Priced", "Both", "Calls", "CallsNarrow", "Zero" })
+            foreach (var m in new[] { "Last", "Each", "EachOfList", "Indexed", "Projected", "Tupled", "Deconstructed", "Paired", "Recorded", "Chain", "Derived", "Priced", "Both", "Calls", "CallsNarrow", "Zero" })
             {
                 Assert.True(r.Errors("P." + m).Length == 0, m + r.Explain("P." + m));
             }
-            foreach (var m in new[] { "AnotherType", "Base", "CallsWider", "AnArray" })
+            foreach (var m in new[] { "AnotherType", "AnotherProjected", "Base", "CallsWider", "AnArray" })
             {
                 Assert.True(r.Errors("P." + m).SequenceEqual(new[] { "CSV1017" }), m + r.Explain("P." + m));
             }

@@ -634,8 +634,7 @@ namespace CsVerify.Verifier.Boogie
                 // (a list's Count and indexer: its stub's getters)
                 case IPropertyReferenceOperation kp when IsPair(kp.Instance?.Type) && kp.Property.Name is "Key" or "Value":
                 {
-                    var member = Pair(Expr(kp.Instance), kp.Instance.Type, kp.Property.Name);
-                    return member;
+                    return Read(Pair(Expr(kp.Instance), kp.Instance.Type, kp.Property.Name), kp.Type);
                 }
                 // (a given task's Result: a value not known)
                 case IPropertyReferenceOperation { Property.Name: "Result" } tr when tr.Instance != null && IsGivenTask(tr.Instance.Type) && InSubset(tr.Type):
@@ -744,8 +743,9 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
         }
 
         /// <summary>
-        /// What code reads from a field or an array's element of a class's type is an instance of it, or null (Dafny's
-        /// $Is of a field and of an element): said of the value read, where it is read.
+        /// What code reads from a field, an array's element or a part of a value (a tuple's, a record's, a pair's) of a
+        /// class's type is an instance of it, or null (Dafny's $Is of a field and of an element): said of the value read,
+        /// where it is read.
         /// </summary>
         private KExpr Read(KExpr value, ITypeSymbol type)
         {

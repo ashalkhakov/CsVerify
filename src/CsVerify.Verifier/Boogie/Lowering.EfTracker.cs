@@ -787,6 +787,14 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         private (bool handled, KExpr value) TrackerCall(IInvocationOperation inv, bool awaited = false)
         {
+            var (handled, value) = TrackerOperation(inv, awaited);
+            // (an entity it gives: an instance of its class, as one read from a field is)
+            var given = inv.Type is INamedTypeSymbol { Arity: 1, Name: "Task" or "ValueTask" } task ? task.TypeArguments[0] : inv.Type;
+            return (handled, value != null && (awaited || ReferenceEquals(given, inv.Type)) && KernelTypes.Ef?.EntityOf(given) != null ? Read(value, given) : value);
+        }
+
+        private (bool handled, KExpr value) TrackerOperation(IInvocationOperation inv, bool awaited)
+        {
             if (_failed == null || KernelTypes.Ef == null)
             {
                 return (false, null);

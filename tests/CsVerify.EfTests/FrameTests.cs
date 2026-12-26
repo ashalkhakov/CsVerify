@@ -190,6 +190,27 @@ public sealed class Parcels(Db db) : IParcels
         var p = await db.Parcels.FirstOrDefaultAsync(x => x.Id == id);
         if (p != null) p.Depot = await db.Depots.FirstOrDefaultAsync(d => d.Id == id);
     }
+    public async Task<Parcel?> Projected(int id)
+    {
+        Spec.Modifies(ObjSet.Any<Parcel>());
+        var found = await db.Parcels.Where(x => x.Id == id).Select(x => new { Parcel = x, Load = db.Depots.Where(d => d.Id == x.DepotId).Select(d => d.Load).SingleOrDefault() }).SingleOrDefaultAsync();
+        if (found is null) return null;
+        found.Parcel.Weight = found.Load;
+        return found.Parcel;
+    }
+    public async Task EachProjected(int id)
+    {
+        Spec.Modifies(ObjSet.Any<Parcel>());
+        var rows = await db.Parcels.Select(x => new { Parcel = x, Load = db.Depots.Where(d => d.Id == x.DepotId).Select(d => d.Load).SingleOrDefault() }).ToListAsync();
+        foreach (var row in rows) row.Parcel.Weight = row.Load;
+    }
+    public async Task Found(int id) { Spec.Modifies(ObjSet.Any<Parcel>()); var p = await db.Set<Parcel>().FindAsync(id) ?? throw new InvalidOperationException(); p.Weight = 1; }
+    public async Task Copied(Parcel from)
+    {
+        Spec.Modifies(ObjSet.Any<Parcel>());
+        var p = await db.Set<Parcel>().FindAsync(from.Id) ?? throw new InvalidOperationException();
+        db.Entry(p).CurrentValues.SetValues(from);
+    }
     public async Task OtherRows(int id) { Spec.Modifies(ObjSet.Any<Parcel>()); var d = await db.Depots.FirstOrDefaultAsync(x => x.Id == id); if (d != null) d.Load = 1; }
 }
 public static class Uses
@@ -197,7 +218,7 @@ public static class Uses
     public static async Task DepotKept(IParcels ps) { var d = new Depot { Load = 3 }; await ps.GetAsync(1); await ps.EmptyAsync(1); Spec.Assert(d.Load == 3); }
     public static async Task ParcelForgotten(IParcels ps, Parcel p) { Spec.Requires(p.Weight == 3); await ps.GetAsync(1); Spec.Assert(p.Weight == 3); }
 }");
-            foreach (var m in new[] { "Parcels.GetAsync", "Parcels.EmptyAsync", "Parcels.Filled", "Uses.DepotKept" })
+            foreach (var m in new[] { "Parcels.GetAsync", "Parcels.EmptyAsync", "Parcels.Filled", "Parcels.Projected", "Parcels.EachProjected", "Parcels.Found", "Parcels.Copied", "Uses.DepotKept" })
             {
                 Assert.True(r.Errors(m).Length == 0, r.Explain(m) + m);
             }

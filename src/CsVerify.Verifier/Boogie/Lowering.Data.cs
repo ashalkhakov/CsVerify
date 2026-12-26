@@ -321,7 +321,7 @@ namespace CsVerify.Verifier.Boogie
                     return NullableValue(v, np.Instance.Type);
                 }
                 case IPropertyReferenceOperation dp when dp.Instance != null && IsData(dp.Instance.Type) && DataTypes.IsDataField(dp.Property.OriginalDefinition):
-                    return PositionalProperty(dp, mode);
+                    return Read(PositionalProperty(dp, mode), dp.Type);
                 case IPropertyReferenceOperation tk when tk.Property.Name == "Ticks" && tk.Instance != null && IsOpaqueTicks(tk.Instance.Type):
                     return Lower(tk.Instance, mode);
                 case IPropertyReferenceOperation vp when ValueProperty(vp) is string function:
@@ -346,7 +346,7 @@ namespace CsVerify.Verifier.Boogie
                     return key;
                 }
                 case IPropertyReferenceOperation ap when ap.Instance != null && ap.Instance.Type?.IsAnonymousType == true && IsTuple(ap.Instance.Type) && PartIndex(ap.Instance.Type, ap.Property.Name) is int pi && pi >= 0:
-                    return TupleItem(Lower(ap.Instance, mode), ap.Instance.Type, pi);
+                    return Read(TupleItem(Lower(ap.Instance, mode), ap.Instance.Type, pi), ap.Type);
                 // (a pointer's or a memory view's ghost property: a function of it)
                 case IPropertyReferenceOperation mp when mp.Instance != null && IsMemValue(mp.Instance.Type) && mp.Property.Name is "Addr" or "Length" or "Index" or "Value" or "Elems":
                     _p.MemViews |= IsMemView(mp.Instance.Type);
@@ -397,7 +397,7 @@ namespace CsVerify.Verifier.Boogie
                     return KLit.Zero;
                 case IFieldReferenceOperation tf when tf.Instance != null && IsTuple(tf.Instance.Type) && tf.Field.ContainingType is INamedTypeSymbol { IsTupleType: true } tt &&
                                                       tt.TupleElements.Select(x => x.CorrespondingTupleField ?? x).ToList().FindIndex(x => x.Name == (tf.Field.CorrespondingTupleField ?? tf.Field).Name) is int ti && ti >= 0:
-                    return TupleItem(Lower(tf.Instance, mode), tf.Instance.Type, ti);
+                    return Read(TupleItem(Lower(tf.Instance, mode), tf.Instance.Type, ti), tf.Type);
                 default: return DataExprCoreOther(e, mode);
             }
         }
