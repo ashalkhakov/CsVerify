@@ -420,6 +420,10 @@ heaps where the object is as it was; `$cells(h)[o, f] == $at($fields(h, o), f)`,
 frame axiom of a function asks it of an anchor and a later heap only, and of every three of a hundred heaps written
 one after another the axiom was a million instances.
 
+Fields given a value at every object one after another (the foreign keys an `Add` may change, one for each relationship
+of the model) are one step of the heap where no value reads a field given one before it: a fact of any other field is
+carried over one heap, not ninety (`BoogiePrinter.Together`).
+
 So a program's declarations grow with its fields, and a procedure's text doesn't: it modifies `$Heap`, however many
 fields it or what it calls may write. (With a map for each field, each procedure named every map it might write and
 framed each: a program of 1,500 fields and 2,000 procedures was 450 MB of text.) The arrays' cells, the collections'

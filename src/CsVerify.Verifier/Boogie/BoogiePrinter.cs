@@ -3571,6 +3571,17 @@ namespace CsVerify.Verifier.Boogie
                 for (int k = 0; k < b.Stmts.Count; k++)
                 {
                     _leading = k < lead;
+                    if (!_leading && Together(b.Stmts, k) is { Count: > 1 } together)
+                    {
+                        var last = b.Stmts.IndexOf(together[^1], k);
+                        foreach (var between in b.Stmts.Skip(k).Take(last - k + 1).Where(x => !together.Contains(x)))
+                        {
+                            Statement(between, cx);
+                        }
+                        AssignFields(together, cx);
+                        k = last;
+                        continue;
+                    }
                     Statement(b.Stmts[k], cx);
                 }
                 _leading = false;
@@ -3989,20 +4000,60 @@ namespace CsVerify.Verifier.Boogie
             }
         }
 
+        /// <summary>
+        /// The assignments of fields at every object, from this one on, that are one simultaneous assignment: of distinct
+        /// fields, none of whose values reads a field given a value before it. Between them only what doesn't read the
+        /// heap (a variable forgotten, a fact of it), and which none of the values before it reads: it can go first. One
+        /// step of the heap for all, where a fact of any other field would have to be carried over each (an Add's foreign
+        /// keys: one for each relationship of the model).
+        /// </summary>
+        private List<MAssign> Together(List<IHeapStmt> stmts, int from)
+        {
+            var together = new List<MAssign>();
+            var given = new HashSet<string>(StringComparer.Ordinal);
+            bool ReadsHeap(MExpr e) => e.Subterms().Any(x => x is MFnApp || x is MVar v && (v.Name == HeapVar || InHeap(v.Name)));
+            for (int k = from; k < stmts.Count; k++)
+            {
+                switch (stmts[k])
+                {
+                    case MAssign a when InHeap(a.Var) && !given.Contains(a.Var) && !a.Value.Mentions(given) && !a.Value.Subterms().Any(x => x is MFnApp):
+                        together.Add(a);
+                        given.Add(a.Var);
+                        continue;
+                    case MHavoc h when together.Count > 0 && !InHeap(h.Var) && h.Var != HeapVar && !together.Any(a => a.Value.Mentions(new HashSet<string> { h.Var })):
+                    case MAssume u when together.Count > 0 && !ReadsHeap(u.Cond):
+                        continue;
+                }
+                break;
+            }
+            return together;
+        }
+
+        /// <summary>Fields given a value at every object: Dafny's forall statement. A heap that follows this one and differs in
+        /// those fields alone, where each is its value, read in the heap before.</summary>
+        private void AssignFields(IReadOnlyList<MAssign> assigns, Context cx)
+        {
+            foreach (var a in assigns)
+            {
+                Names(a.Var);
+                Writes(a.Var);
+            }
+            Line("    $hv := $Heap;");
+            Line("    havoc $Heap;");
+            Line($"    assume $HeapSucc($hv, $Heap) && {FieldsKept(assigns.Select(a => a.Var).ToList(), null, "$hv", complement: true)};");
+            foreach (var a in assigns)
+            {
+                Line($"    assume (forall o$w: Ref :: {{ {Boxed("$Heap", "o$w", a.Var)} }} {Unboxed("$Heap", "o$w", a.Var)} == {E(a.Value, cx.In("$hv"))}[o$w]);");
+            }
+        }
+
         private void Statement(IHeapStmt s, Context cx)
         {
             switch (s)
             {
                 // (a field assigned at every object: the heap with that field of each object replaced)
                 case MAssign a when InHeap(a.Var):
-                    Names(a.Var);
-                    Writes(a.Var);
-                    // (a field given a value at every object: Dafny's forall statement. A heap that follows this one
-                    // and differs in that field alone, where it is the value, read in the heap before)
-                    Line("    $hv := $Heap;");
-                    Line("    havoc $Heap;");
-                    Line($"    assume $HeapSucc($hv, $Heap) && {FieldsKept(new[] { a.Var }, null, "$hv", complement: true)};");
-                    Line($"    assume (forall o$w: Ref :: {{ {Boxed("$Heap", "o$w", a.Var)} }} {Unboxed("$Heap", "o$w", a.Var)} == {E(a.Value, cx.In("$hv"))}[o$w]);");
+                    AssignFields(new[] { a }, cx);
                     return;
                 // (a field written at an object: Dafny's update of the heap, which is a good heap after it)
                 case MMapUpdate u when InHeap(u.Map):
