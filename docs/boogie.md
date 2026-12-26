@@ -1271,6 +1271,8 @@ was; but not the maps EF's operations write (`Lowering.WrittenByEf`), where it m
 `[Owned]` classes are framed by their views instead. `ObjSet.Any<T>()` is `r != null && $Alloc[r] && sub(dtype(r), T)`,
 every object allocated in the state it is read in (so a set stored in a field holds none made later). No array and no
 modeled collection is an instance of a class with no such base (`KernelTypes.IsNoCollection`), which an axiom of `T` says.
+`ObjSet.Any<object>()` is every object allocated. Code of which nothing is known is within a frame that holds every
+object there was at entry (`Checks.AnythingInFrame`).
 
 **Inferred frames.** A method that isn't overridable and gives no `Spec.Modifies` (`Lowering.InfersFrame`) may have a
 frame of no object: that each of its writes is at an object allocated since entry, and each call within that, are

@@ -496,5 +496,37 @@ public sealed class Store : DbContext
             Assert.Equal(new[] { "CSV1015" }, r.Errors("M"));
             Assert.True(r.Errors("N").Length == 0, r.Explain("N"));
         }
+
+        /// <summary>What a query projects of a row is what its invariant says: a column by itself, in an object, as nullable, through a navigation.</summary>
+        [Fact]
+        public void AProjectionOfARow_IsWhatItsInvariantSays()
+        {
+            var r = VerifyEf(@"
+public sealed class Person { public int Id { get; set; } public Guid Code { get; set; } public Guid Open { get; set; } [Invariant, Pure] public bool HasCode() => Code != Guid.Empty; }
+public sealed class Run { public int Id { get; set; } public int PersonId { get; set; } public Person Person { get; set; } = null!; public DateTime At { get; set; } public Guid? Release { get; set; } [Invariant, Pure] public bool Released() => Release != Guid.Empty; }
+public sealed class Db(DbContextOptions<Db> options) : DbContext(options) { public DbSet<Person> People => Set<Person>(); public DbSet<Run> Runs => Set<Run>(); }
+public sealed class Store(Db db)
+{
+    private static void Need(Guid g) { Spec.Requires(g != Guid.Empty); }
+    public async Task Row(int id) { var p = await db.People.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id); if (p != null) Need(p.Code); }
+    public async Task Column(int id) { var g = await db.People.AsNoTracking().Where(x => x.Id == id).Select(x => (Guid?)x.Code).SingleOrDefaultAsync(); if (g is { } v) Need(v); }
+    public async Task InAnObject(int id) { var p = await db.People.AsNoTracking().Where(x => x.Id == id).Select(x => new { x.Code, x.Id }).SingleOrDefaultAsync(); if (p != null) Need(p.Code); }
+    public async Task Through(int id) { var p = await db.Runs.AsNoTracking().Where(x => x.Id == id).Select(x => new { x.At, Of = x.Person.Code }).SingleOrDefaultAsync(); if (p != null) Need(p.Of); }
+    public async Task Each() { var ids = await db.People.AsNoTracking().Select(x => x.Code).ToListAsync(); foreach (var g in ids) Need(g); }
+    public async Task EachThrough() { var ids = await db.Runs.AsNoTracking().Where(x => x.Id > 3).Select(x => x.Person.Code).Distinct().ToListAsync(); foreach (var g in ids) Need(g); }
+    public async Task EachPresent() { var ids = await db.Runs.AsNoTracking().Where(x => x.Release != null).Select(x => x.Release!.Value).ToListAsync(); foreach (var g in ids) Need(g); }
+    public async Task<List<Guid>> InALambda() { var ids = await db.People.AsNoTracking().Select(x => x.Code).ToListAsync(); return ids.Select(g => { Need(g); return g; }).ToList(); }
+    public async Task OneTheProgramLeft(int id) { var p = await db.People.SingleAsync(x => x.Id == id); p.Code = Guid.Empty; var q = await db.People.Where(x => x.Id == id).Select(x => new { Is = x }).SingleOrDefaultAsync(); if (q != null) Need(q.Is.Code); }
+    public async Task ThroughAnObject(int id) { var q = await db.Runs.Select(x => new { Is = x.Person, x.Person.Code }).FirstAsync(x => x.Is.Id == id); Need(q.Is.Code); }
+    public async Task Another(int id) { var g = await db.People.AsNoTracking().Where(x => x.Id == id).Select(x => (Guid?)x.Open).SingleOrDefaultAsync(); if (g is { } v) Need(v); }
+}");
+            foreach (var m in new[] { "Row", "Column", "InAnObject", "Through", "Each", "EachThrough", "EachPresent" })
+            {
+                Assert.True(r.Errors("Store." + m).Length == 0, m + r.Explain("Store." + m));
+            }
+            Assert.Equal(new[] { "CSV1001" }, r.Errors("Store.Another"));
+            Assert.Contains("CSV1001", r.Errors("Store.OneTheProgramLeft"));
+            Assert.Contains("CSV1001", r.Errors("Store.ThroughAnObject"));
+        }
     }
 }

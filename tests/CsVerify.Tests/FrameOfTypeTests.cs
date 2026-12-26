@@ -99,6 +99,101 @@ public static class Q
             }
         }
 
+        /// <summary>ObjSet.Any&lt;object&gt;(): a method that runs code it is given may change anything, and its callers keep nothing.</summary>
+        [Fact]
+        public void AFrameOfEveryObject_AllowsAnyCode_AndItsCallersForgetAll()
+        {
+            var r = Harness.Verify(Common + @"
+public interface IRunner { void Run(Action<Client> act, Client c); }
+[ContractClassFor(typeof(IRunner))]
+internal abstract class RunnerContract : IRunner
+{
+    public void Run(Action<Client> act, Client c) { Spec.Requires(Spec.Total(act)); Spec.Modifies(ObjSet.Any<object>()); }
+}
+public sealed class Runner : IRunner
+{
+    public static int Ran;
+    private readonly IServiceProvider services;
+    public Runner(IServiceProvider services) { this.services = services; }
+    public void Run(Action<Client> act, Client c) { services.GetService(typeof(int)); Unframed(c); act(c); c.Orders = 1; Ran = 1; }
+    private void Unframed(Client c) { services.GetService(typeof(int)); c.Orders = 2; }
+}
+public static class S
+{
+    public static void Everything(int[] a, List<int> l, Order o) { Spec.Requires(a.Length > 0); Spec.Modifies(ObjSet.Any<object>()); a[0] = 1; l.Add(1); o.Total = 1; }
+    public static void Within(IRunner r, Client c) { Spec.Modifies(ObjSet.Any<object>()); r.Run(x => { }, c); }
+    public static void Made(IRunner r, Client c) { r.Run(x => { }, c); var n = new Order { Total = 3 }; Spec.Assert(n.Total == 3); }
+
+    public static void Narrow(IRunner r, Client c) { Spec.Modifies(ObjSet.Any<Order>().Union(ObjSet.Any<Client>())); r.Run(x => { }, c); }
+    public static void NarrowDelegate(Action<Client> act, Client c) { Spec.Requires(Spec.Total(act)); Spec.Modifies(ObjSet.Any<Client>()); act(c); }
+    public static void NarrowLibrary(IServiceProvider s) { Spec.Modifies(ObjSet.Any<Client>()); s.GetService(typeof(int)); }
+
+    public static void AField(IRunner r, Client c, Order o) { Spec.Requires(o.Total == 3); r.Run(x => { }, c); Spec.Assert(o.Total == 3); }
+    public static void AnArray(IRunner r, Client c, int[] a) { Spec.Requires(a.Length > 0 && a[0] == 3); r.Run(x => { }, c); Spec.Assert(a[0] == 3); }
+    public static void AList(IRunner r, Client c, List<int> l) { Spec.Requires(l.Count == 3); r.Run(x => { }, c); Spec.Assert(l.Count == 3); }
+    public static void AStatic(IRunner r, Client c) { Runner.Ran = 3; r.Run(x => { }, c); Spec.Assert(Runner.Ran == 3); }
+    public static void NothingFalse(IRunner r, Client c) { r.Run(x => { }, c); r.Run(x => { }, c); Spec.Assert(false); }
+}");
+            foreach (var m in new[] { "Runner.Run", "S.Everything", "S.Within", "S.Made" })
+            {
+                Assert.True(r.Errors(m).Length == 0, m + r.Explain(m));
+            }
+            foreach (var m in new[] { "Narrow", "NarrowDelegate", "NarrowLibrary" })
+            {
+                Assert.True(r.Errors("S." + m).SequenceEqual(new[] { "CSV1017" }), m + r.Explain("S." + m));
+            }
+            foreach (var m in new[] { "AField", "AnArray", "AList", "AStatic", "NothingFalse" })
+            {
+                Assert.True(r.Errors("S." + m).SequenceEqual(new[] { "CSV1004" }), m + r.Explain("S." + m));
+            }
+        }
+
+        /// <summary>A lambda knows of the delegates it captures what its method's contract says, an interface's too; a null one asks nothing.</summary>
+        [Fact]
+        public void ALambda_KnowsWhatItsMethodInheritsOfItsDelegates()
+        {
+            var r = Harness.Verify(Common + @"
+public interface IRetry { void Retry(Action attempt, Action? onConflict = null); void Weak(Action attempt); }
+[ContractClassFor(typeof(IRetry))]
+internal abstract class RetryContract : IRetry
+{
+    public void Retry(Action attempt, Action? onConflict = null) { Spec.Requires(Spec.Total(attempt)); Spec.Requires(onConflict == null || Spec.Total(onConflict)); Spec.Modifies(ObjSet.Any<object>()); }
+    public void Weak(Action attempt) { Spec.Requires(attempt != null); Spec.Modifies(ObjSet.Any<object>()); }
+}
+public interface ICommands { void Run(Client c, Action<Client> command, Action<Client>? before = null); }
+[ContractClassFor(typeof(ICommands))]
+internal abstract class CommandsContract : ICommands
+{
+    public void Run(Client given, Action<Client> of, Action<Client>? first = null) { Spec.Requires(Spec.Total(of)); Spec.Requires(first == null || Spec.Total(first)); Spec.Modifies(ObjSet.Any<object>()); }
+}
+public sealed class Commands : ICommands
+{
+    private readonly IRetry retry;
+    public Commands(IRetry retry) { this.retry = retry; }
+    public void Run(Client c, Action<Client> command, Action<Client>? before = null) { retry.Retry(() => { if (before != null) before(c); command(c); }); }
+}
+public sealed class Careless : ICommands
+{
+    private readonly IRetry retry;
+    public Careless(IRetry retry) { this.retry = retry; }
+    public void Run(Client c, Action<Client> command, Action<Client>? before = null) { retry.Retry(() => { before(c); }); }
+}
+public sealed class Replaced : ICommands
+{
+    private readonly IRetry retry;
+    private readonly Action<Client> other;
+    public Replaced(IRetry retry, Action<Client> other) { this.retry = retry; this.other = other; }
+    public void Run(Client c, Action<Client> command, Action<Client>? before = null) { command = other; retry.Weak(() => { command(c); }); }
+}
+public static class S { public static void NotTotal(IRetry r, Action a) { Spec.Requires(a != null); r.Retry(a); } }");
+            // (a lambda's errors are its own unit's)
+            string[] In(string name) => r.Methods.Where(m => m.Name.Contains(name)).SelectMany(m => m.Diagnostics).Where(d => d.IsError).Select(d => d.Id + " " + d.Message).ToArray();
+            Assert.Empty(In("Commands.Run"));
+            Assert.NotEmpty(In("Careless.Run"));
+            Assert.NotEmpty(In("Replaced.Run"));
+            Assert.NotEmpty(In("S.NotTotal"));
+        }
+
         /// <summary>A set kept in an object's field is of objects there were: one made later isn't in it.</summary>
         [Fact]
         public void ASetKept_IsOfTheObjectsThereWere()
@@ -173,10 +268,9 @@ public static class S
 public static class T
 {
     public static void Lists(List<int> l) { Spec.Modifies(ObjSet.Any<List<int>>()); l.Clear(); }
-    public static void Anything(Order o) { Spec.Modifies(ObjSet.Any<object>()); o.Total = 1; }
     public static void Given<X>(Order o) where X : class { Spec.Modifies(ObjSet.Any<X>()); o.Total = 1; }
 }");
-            foreach (var m in new[] { "Lists", "Anything", "Given" })
+            foreach (var m in new[] { "Lists", "Given" })
             {
                 Assert.True(r.Errors("T." + m).Length == 1, m + r.Explain("T." + m));
             }

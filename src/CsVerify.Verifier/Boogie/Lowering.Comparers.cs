@@ -65,6 +65,10 @@ namespace CsVerify.Verifier.Boogie
                 throw new NotTranslated($"a constructor of {type.Name}, which has no stub contract");
             }
             var t = Invoke(without, null, rest, made.Syntax, null);
+            if (other && t != null && ((IPropertyReferenceOperation)Unconverted(comparer)).Property.Name == "OrdinalIgnoreCase")
+            {
+                Emit(KAssume.Of(ByOrdinal(t), Why.Made));
+            }
             return other ? t : ComparesByDefault(t);
         }
 
@@ -84,6 +88,13 @@ namespace CsVerify.Verifier.Boogie
             return new KOp("$default", collection);
         }
 
+        /// <summary>It compares strings character by character (StringComparer.OrdinalIgnoreCase): equal ones are of one length.</summary>
+        private KExpr ByOrdinal(KExpr collection)
+        {
+            _p.AddFunction("function $ordinal(o: Ref): bool;");
+            return new KOp("$ordinal", collection);
+        }
+
         /// <summary>After a write to one key of a collection that may compare keys otherwise: what it says of the others isn't known.</summary>
         private void KeysWritten(IMethodSymbol callee, KExpr receiver, KExpr[] args)
         {
@@ -99,6 +110,12 @@ namespace CsVerify.Verifier.Boogie
                 var row = new KVar(LinqMap(model.Row));
                 Emit(KAssume.Of(Implies(ByDefault(receiver), Eq(row, Sel(model.Name, receiver))), Why.Made));
                 Emit(KAssume.Of(Eq(Sel(row, key), Sel(model.Name, receiver, key)), Why.Made));
+                if (IsString(type.TypeArguments[0]))
+                {
+                    var other = Atom();
+                    var same = Nameless.Close(Implies(Ne(new KOp("slen", other), new KOp("slen", key)), Eq(Sel(row, other), Sel(model.Name, receiver, other))), other);
+                    LinqFact(Implies(ByOrdinal(receiver), new KQuant(true, "Ref", null, same, new[] { Nameless.Close(Sel(row, other), other) })), _decl);
+                }
                 Emit(KRow.Of(model.Name, receiver, row));
             }
         }

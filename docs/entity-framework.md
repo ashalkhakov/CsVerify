@@ -600,6 +600,10 @@ doesn't, `Spec.Requires(!db.Tracks<Parcel>(x => true))`, or, where nothing is aw
 tracks none that is broken, `Spec.Requires(!db.Tracks<Parcel>(x => !x.Valid()))`. (Across an await other code may
 have changed an instance the context tracked.)
 
+**A projection of its columns is as it says.** `db.Parcels.Select(x => x.Code)`, or `x => new { x.Code }`, gives the
+database's values, so what the invariant says of `Code` holds of each; and so does `db.Runs.Select(x => x.Parcel.Code)`
+of a navigation the query goes by.
+
 **A save proves it** (CSV1015), of every entity the context has added or modified that this method changed: one it
 wrote a column of, added, attached, or set the state of, and one a call it made changed. That is the
 method's own record, as its other records of a context are ([Across calls](#across-calls)): an entity its caller

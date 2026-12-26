@@ -1712,10 +1712,10 @@ namespace CsVerify.Verifier.Boogie
             // (what is known of a tracked query's rows is known only where its context tracked none before: _known, kept
             // from here on, for the query's facts that its consumer assumes; the statement's lowering ends it)
             bool database = KernelTypes.Ef != null && DatabaseRoot(q, out _) != null;
-            var result = _dbResult;
+            var (result, named) = (_dbResult, _dbNamed);
             if (database && _inDatabase == 0)
             {
-                _dbResult = q.Type;
+                (_dbResult, _dbNamed) = (q.Type, NamedIn(q));
             }
             bool untranslatable = database && TranslationChecks(q);
             if (database)
@@ -1741,7 +1741,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     _inDatabase--;
                 }
-                _dbResult = result;
+                (_dbResult, _dbNamed) = (result, named);
             }
         }
 
@@ -2812,11 +2812,11 @@ namespace CsVerify.Verifier.Boogie
                 return Named(Elementwise(call));
             }
             var known = _known;
-            var result = _dbResult;
+            var (result, named) = (_dbResult, _dbNamed);
             // (the query's last operator: what it gives, entities or not)
             if (database && _inDatabase == 0)
             {
-                _dbResult = resultType ?? call.Type;
+                (_dbResult, _dbNamed) = (resultType ?? call.Type, NamedIn(call));
             }
             bool untranslatable = database && TranslationChecks(call);
             if (database)
@@ -2846,7 +2846,7 @@ namespace CsVerify.Verifier.Boogie
                     _inDatabase--;
                 }
                 _known = known;
-                _dbResult = result;
+                (_dbResult, _dbNamed) = (result, named);
             }
         }
 

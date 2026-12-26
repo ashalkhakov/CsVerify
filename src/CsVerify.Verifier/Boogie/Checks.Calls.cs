@@ -293,8 +293,9 @@ namespace CsVerify.Verifier.Boogie
                     use.Key = from;
                     Emit(new MAssume { Cond = quiet, Check = use, Why = Why.Proved });
                 }
-                Unless("arrays", quiet, from, $"'{callee.Name}' may write arrays but has no Spec.Modifies frame, so this method's Spec.Modifies cannot be checked");
-                Unless("fields", quiet, from, $"'{callee.Name}' may write fields but has no Spec.Modifies frame, so this method's Spec.Modifies cannot be checked");
+                var within = OrElse(quiet, AnythingInFrame());
+                Unless("arrays", within, from, $"'{callee.Name}' may write arrays but has no Spec.Modifies frame, so this method's Spec.Modifies cannot be checked");
+                Unless("fields", within, from, $"'{callee.Name}' may write fields but has no Spec.Modifies frame, so this method's Spec.Modifies cannot be checked");
                 return;
             }
             var theirs = Spec(call.Sig.Frame, out _).Substitute(call.Given);

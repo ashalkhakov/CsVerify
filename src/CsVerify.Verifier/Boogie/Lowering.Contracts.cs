@@ -649,9 +649,21 @@ namespace CsVerify.Verifier.Boogie
             {
                 return;
             }
-            foreach (var sp in SteadyParams(outer).Where(x => IsFunc(x.Type) && NeverWritten(x)))
+            // (its own parameters, or, of an inherited contract, the base's: by position)
+            foreach (var cp in _capturedParams.Where(c => SymbolEqualityComparer.Default.Equals(c.ContainingSymbol.OriginalDefinition, outer.OriginalDefinition)))
             {
-                if (_capturedParams.FirstOrDefault(c => SymbolEqualityComparer.Default.Equals(c.OriginalDefinition, sp)) is IParameterSymbol cp)
+                foreach (var alias in _contractOf?.Invoke(outer)?.Aliases ?? Enumerable.Empty<IMethodSymbol>())
+                {
+                    if (cp.Ordinal < alias.Parameters.Length && alias.Parameters.Length == outer.Parameters.Length)
+                    {
+                        _ofEnclosing[alias.Parameters[cp.Ordinal].OriginalDefinition] = cp;
+                    }
+                }
+                _ofEnclosing[cp.OriginalDefinition] = cp;
+            }
+            foreach (var sp in SteadyParams(outer).Where(x => IsFunc(x.Type)))
+            {
+                if (_ofEnclosing.TryGetValue(sp, out var cp) && NeverWritten(cp))
                 {
                     _p.AddDelegateKey(FuncKey(cp.Type));
                     Emit(KAssume.Of(new KOp("$steady", new KVar(_capturedIn[cp])), Why.Contract));
@@ -663,7 +675,7 @@ namespace CsVerify.Verifier.Boogie
                     req.DescendantsAndSelf().All(o => o.ConstantValue.HasValue || o switch
                     {
                         IInvocationOperation i => SpecSymbols.IsSpecClass(i.TargetMethod.ContainingType) && i.TargetMethod.Name is "Pre" or "Total",
-                        IParameterReferenceOperation x => _capturedParams.Contains(x.Parameter) && NeverWritten(x.Parameter),
+                        IParameterReferenceOperation x => _ofEnclosing.TryGetValue(x.Parameter.OriginalDefinition, out var cp) && NeverWritten(cp),
                         IArgumentOperation or IBinaryOperation or IUnaryOperation or IParenthesizedOperation or IConversionOperation => true,
                         _ => false,
                     }))
@@ -673,13 +685,16 @@ namespace CsVerify.Verifier.Boogie
             }
         }
 
-        /// <summary>At a call: what the callee takes to be steady must be (CSV1001).</summary>
+        /// <summary>In a lambda or a local function: the captured parameter each parameter named in its method's contract is.</summary>
+        private readonly Dictionary<ISymbol, IParameterSymbol> _ofEnclosing = new Dictionary<ISymbol, IParameterSymbol>(SymbolEqualityComparer.Default);
+
+        /// <summary>At a call: what the callee takes to be steady must be (CSV1001); a null one, which nothing calls, is.</summary>
         private void SteadyArguments(IMethodSymbol callee, KExpr[] args, SyntaxNode at)
         {
             foreach (var p in SteadyParams(callee).Where(p => p.Ordinal < args.Length && args[p.Ordinal] != null))
             {
                 Emit(KCheck.Of(
-                    new KOp("$steady", args[p.Ordinal]),
+                    OrElse(Eq(args[p.Ordinal], KLit.Null), new KOp("$steady", args[p.Ordinal])),
                     "CSV1001",
                     at,
                     $"'{callee.Name}' takes what '{p.Name}' accepts and gives to be the same in every state, but this might depend on state: " +

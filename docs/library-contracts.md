@@ -466,7 +466,8 @@ index.
 **Comparers.** A `HashSet<T>`'s members and a `Dictionary<K, V>`'s keys, in the contracts, are the values it answers
 for: `k` is one where `Contains(k)` or `ContainsKey(k)` is true. `new HashSet<string>(StringComparer.Ordinal)` compares as
 one made without a comparer does. After `new HashSet<string>(StringComparer.OrdinalIgnoreCase)` a write says what the
-collection answers at the key written, and nothing of the others: `h.Add("x")` may change `h.Contains("X")`. A program
+collection answers at the key written, and of the others only those of another length, which that comparer never takes
+for equal: `h.Add("x")` may change `h.Contains("X")`, not `h.Contains("xy")`. A program
 that makes such a collection knows as little of a set or a dictionary of strings it is handed, which may be one; of
 those it makes without a comparer it knows all it did (`ComparerTests`).
 
