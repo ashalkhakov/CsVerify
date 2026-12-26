@@ -65,6 +65,12 @@ namespace CsVerify.Tests
             Assert.Equal(new[] { "CSV1015" }, r.Errors("AddedWrong"));
             Assert.Equal(new[] { "CSV1001" }, r.Errors("UsedOfAny"));
             Assert.Equal(new[] { "CSV1015" }, r.Errors("Expire"));
+            // (queries built in steps: SearchBugs.cs)
+            Assert.Equal(new[] { "CSV1002" }, r.Errors("InStock"));
+            Assert.Equal(new[] { "CSV1002" }, r.Errors("Listed"));
+            Assert.Equal(new[] { "CSV1031" }, r.Errors("Cheapest"));
+            Assert.Equal(new[] { "CSV1032" }, r.Errors("Bargains"));
+            Assert.Equal(new[] { "CSV1013" }, r.Errors("Chosen"));
         }
     }
 }

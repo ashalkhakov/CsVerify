@@ -1505,6 +1505,7 @@ namespace CsVerify.Verifier.Boogie
                         case "seq.const": return $"(lambda j$: int :: {a[0]})";
                         case "set.of": return $"(lambda r$: Ref :: r$ == {a[0]})";
                         case "set.ofbox": return $"(lambda r$: Ref :: r$ != null && r$ == $unbox.Ref({a[0]}))";
+                        case "set.any": return $"(lambda r$: Ref :: r$ != null && {a[0]}[r$] && sub(dtype(r$), {a[1]}))";
                         case "set.add": return $"{a[0]}[{a[1]} := true]";
                         case "set.freshc": return $"(forall r$: Ref :: {a[0]}[r$] ==> r$ == {a[2]} || !{a[1]}[r$])";
                         case "set.fresh": return $"(forall r$: Ref :: {a[0]}[r$] ==> !{a[1]}[r$])";
@@ -1879,8 +1880,18 @@ namespace CsVerify.Verifier.Boogie
                 // (only what's in its frame changes, of what was allocated: said of an object where the map is read
                 // of it after the call, not of every object known to be allocated, of every map)
                 // (a shared variable's cell is no object a frame can name)
-                foreach (var m in _stateMaps.Where(m => modifies.Contains(m.Name) && m.Kind != MapKind.Cell))
+                // (nor is one held to what EF's operations write, or to what a library keeps in its objects)
+                foreach (var m in _stateMaps.Where(m => modifies.Contains(m.Name) && m.Kind != MapKind.Cell && !Lowering.WrittenByEf(m.Name) && !IsLibraryState(m.Name)))
                 {
+                    // (of the heap: every field but those)
+                    if (m.Name == HeapVar && written.Any(x => InHeap(x) && Lowering.WrittenByEf(x)))
+                    {
+                        if (FieldsKept(written.Where(x => !Lowering.WrittenByEf(x)), $"old($Alloc[o]) && !$frame.{key}(d{use})[o]", "old($Heap)") is string others)
+                        {
+                            Line($"  free ensures {others};");
+                        }
+                        continue;
+                    }
                     Line($"  free ensures (forall o: Ref :: {{ {RowOf(m, m.Name, "o")} }} old($Alloc[o]) && !$frame.{key}(d{use})[o] ==> {RowOf(m, m.Name, "o")} == old({RowOf(m, m.Name, "o")}));");
                 }
                 if (res != null && KindNamed(res).Integer is SpecialType integer)
@@ -2955,13 +2966,20 @@ namespace CsVerify.Verifier.Boogie
             {
                 return (false, null, false);
             }
-            // (a default frame says nothing of what an operation of EF's writes)
-            if (p.Source.FrameIsDefault && Lowering.WrittenByEf(map))
+            if (UnaskedOf(p, map))
             {
                 return (false, null, false);
             }
             return p.Frame != null && IsObjectState(map) ? (true, p.Frame, false) : (false, null, false);
         }
+
+        /// <summary>
+        /// A map a frame says nothing of: what an operation of EF's writes (the tracker, the columns the database gives),
+        /// which is held to no frame, of a method that may run one: its body does, or isn't seen, as where an override may
+        /// answer the call.
+        /// </summary>
+        private static bool UnaskedOf(HProcedure p, string map) =>
+            Lowering.WrittenByEf(map) && (p.Source.FrameIsDefault || !Lowering.OnlyWritesColumns(p.Source.Method));
 
         /// <summary>
         /// A method that writes only arrays it makes, as CsVerify's effects analysis finds: every other is as it was. One
@@ -3288,9 +3306,8 @@ namespace CsVerify.Verifier.Boogie
                     {
                         continue;
                     }
-                    // (a default frame says nothing of what an operation of EF's writes: a body that may answer the call may run any)
-                    // (nor any frame of what a library keeps in its objects)
-                    if (Closures.IsCell(map) || IsLibraryState(map) || p.Source.FrameIsDefault && Lowering.WrittenByEf(map))
+                    // (no frame is of what a library keeps in its objects)
+                    if (Closures.IsCell(map) || IsLibraryState(map) || UnaskedOf(p, map))
                     {
                         continue;
                     }
@@ -3555,6 +3572,17 @@ namespace CsVerify.Verifier.Boogie
                 for (int k = 0; k < b.Stmts.Count; k++)
                 {
                     _leading = k < lead;
+                    if (!_leading && Together(b.Stmts, k) is { Count: > 1 } together)
+                    {
+                        var last = b.Stmts.IndexOf(together[^1], k);
+                        foreach (var between in b.Stmts.Skip(k).Take(last - k + 1).Where(x => !together.Contains(x)))
+                        {
+                            Statement(between, cx);
+                        }
+                        AssignFields(together, cx);
+                        k = last;
+                        continue;
+                    }
                     Statement(b.Stmts[k], cx);
                 }
                 _leading = false;
@@ -3973,20 +4001,60 @@ namespace CsVerify.Verifier.Boogie
             }
         }
 
+        /// <summary>
+        /// The assignments of fields at every object, from this one on, that are one simultaneous assignment: of distinct
+        /// fields, none of whose values reads a field given a value before it. Between them only what doesn't read the
+        /// heap (a variable forgotten, a fact of it), and which none of the values before it reads: it can go first. One
+        /// step of the heap for all, where a fact of any other field would have to be carried over each (an Add's foreign
+        /// keys: one for each relationship of the model).
+        /// </summary>
+        private List<MAssign> Together(List<IHeapStmt> stmts, int from)
+        {
+            var together = new List<MAssign>();
+            var given = new HashSet<string>(StringComparer.Ordinal);
+            bool ReadsHeap(MExpr e) => e.Subterms().Any(x => x is MFnApp || x is MVar v && (v.Name == HeapVar || InHeap(v.Name)));
+            for (int k = from; k < stmts.Count; k++)
+            {
+                switch (stmts[k])
+                {
+                    case MAssign a when InHeap(a.Var) && !given.Contains(a.Var) && !a.Value.Mentions(given) && !a.Value.Subterms().Any(x => x is MFnApp):
+                        together.Add(a);
+                        given.Add(a.Var);
+                        continue;
+                    case MHavoc h when together.Count > 0 && !InHeap(h.Var) && h.Var != HeapVar && !together.Any(a => a.Value.Mentions(new HashSet<string> { h.Var })):
+                    case MAssume u when together.Count > 0 && !ReadsHeap(u.Cond):
+                        continue;
+                }
+                break;
+            }
+            return together;
+        }
+
+        /// <summary>Fields given a value at every object: Dafny's forall statement. A heap that follows this one and differs in
+        /// those fields alone, where each is its value, read in the heap before.</summary>
+        private void AssignFields(IReadOnlyList<MAssign> assigns, Context cx)
+        {
+            foreach (var a in assigns)
+            {
+                Names(a.Var);
+                Writes(a.Var);
+            }
+            Line("    $hv := $Heap;");
+            Line("    havoc $Heap;");
+            Line($"    assume $HeapSucc($hv, $Heap) && {FieldsKept(assigns.Select(a => a.Var).ToList(), null, "$hv", complement: true)};");
+            foreach (var a in assigns)
+            {
+                Line($"    assume (forall o$w: Ref :: {{ {Boxed("$Heap", "o$w", a.Var)} }} {Unboxed("$Heap", "o$w", a.Var)} == {E(a.Value, cx.In("$hv"))}[o$w]);");
+            }
+        }
+
         private void Statement(IHeapStmt s, Context cx)
         {
             switch (s)
             {
                 // (a field assigned at every object: the heap with that field of each object replaced)
                 case MAssign a when InHeap(a.Var):
-                    Names(a.Var);
-                    Writes(a.Var);
-                    // (a field given a value at every object: Dafny's forall statement. A heap that follows this one
-                    // and differs in that field alone, where it is the value, read in the heap before)
-                    Line("    $hv := $Heap;");
-                    Line("    havoc $Heap;");
-                    Line($"    assume $HeapSucc($hv, $Heap) && {FieldsKept(new[] { a.Var }, null, "$hv", complement: true)};");
-                    Line($"    assume (forall o$w: Ref :: {{ {Boxed("$Heap", "o$w", a.Var)} }} {Unboxed("$Heap", "o$w", a.Var)} == {E(a.Value, cx.In("$hv"))}[o$w]);");
+                    AssignFields(new[] { a }, cx);
                     return;
                 // (a field written at an object: Dafny's update of the heap, which is a good heap after it)
                 case MMapUpdate u when InHeap(u.Map):

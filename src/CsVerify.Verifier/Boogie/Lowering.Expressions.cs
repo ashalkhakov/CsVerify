@@ -634,8 +634,7 @@ namespace CsVerify.Verifier.Boogie
                 // (a list's Count and indexer: its stub's getters)
                 case IPropertyReferenceOperation kp when IsPair(kp.Instance?.Type) && kp.Property.Name is "Key" or "Value":
                 {
-                    var member = Pair(Expr(kp.Instance), kp.Instance.Type, kp.Property.Name);
-                    return member;
+                    return Read(Pair(Expr(kp.Instance), kp.Instance.Type, kp.Property.Name), kp.Type);
                 }
                 // (a given task's Result: a value not known)
                 case IPropertyReferenceOperation { Property.Name: "Result" } tr when tr.Instance != null && IsGivenTask(tr.Instance.Type) && InSubset(tr.Type):
@@ -744,8 +743,9 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
         }
 
         /// <summary>
-        /// What code reads from a field or an array's element of a class's type is an instance of it, or null (Dafny's
-        /// $Is of a field and of an element): said of the value read, where it is read.
+        /// What code reads from a field, an array's element or a part of a value (a tuple's, a record's, a pair's) of a
+        /// class's type is an instance of it, or null (Dafny's $Is of a field and of an element): said of the value read,
+        /// where it is read.
         /// </summary>
         private KExpr Read(KExpr value, ITypeSymbol type)
         {
@@ -783,7 +783,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             }
             _p.HavocsAll = true;
             _p.CallsDelegates = true;
-            Emit(new KHavocAll());
+            Emit(new KHavocAll { At = made.Syntax });
             var t = Unknown(null, made.Type, notNull: false);
             if (IsRefParameter(made.Type))
             {
@@ -838,7 +838,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                         {
                             _p.HavocsAll = true;
                             _p.CallsDelegates = true;
-                            Emit(new KHavocAll());
+                            Emit(new KHavocAll { At = from.Syntax, Enumerates = true });
                         }
                     }
                     var size = Unknown(_model.Compilation.GetSpecialType(SpecialType.System_Int32));
@@ -911,6 +911,8 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                     return ReferenceEqualsCall(re);
                 case IInvocationOperation gl when SpecSymbols.GenericLaw(gl, out var lv) is string law:
                     return Law(law, Operands(lv), lv[0].Type);
+                case IInvocationOperation when QueryValue(e) is KExpr query:
+                    return query;
                 case IInvocationOperation call:
                     return Call(call);
                 default: return ExprOther(e);
@@ -1456,12 +1458,9 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                 return KLit.Null;
             }
             // (a query on a context's set, as a value: an object, not null; what it reads is read where it runs, #129)
-            if (KernelTypes.Ef != null && IsQueryHandle(e.Type) && InSubset(e.Type) && QueryChain(e))
+            if (QueryValue(e) is KExpr query)
             {
-                var q = Declare("t$" + _temps++, e.Type);
-                Emit(KHavoc.Of(q));
-                Emit(KAssume.Of(NotNull(new KVar(q)), Why.Library));
-                return new KVar(q);
+                return query;
             }
             // (a library's own operator of a value, which the kernel has no model of: -TimeSpan)
             if (e is IUnaryOperation { IsLifted: false, OperatorMethod: { } unary } lu && LibraryOperatorOfValues(unary, lu.Operand))
@@ -1767,7 +1766,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             {
                 _p.HavocsAll = true;
                 _p.CallsDelegates = true;
-                Emit(new KHavocAll());
+                Emit(new KHavocAll { At = value.Syntax });
             }
         }
 
@@ -2025,7 +2024,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                 {
                     _p.HavocsAll = true;
                     _p.CallsDelegates = true;
-                    Emit(new KHavocAll());
+                    Emit(new KHavocAll { At = source.Syntax, Enumerates = true });
                 }
                 MayThrow();
             }
@@ -2313,7 +2312,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
 
         private KExpr MoveNextOfAnyEnumerable(IInvocationOperation om)
         {
-            CodeOfAnyEnumerable();
+            CodeOfAnyEnumerable(om.Syntax);
             var more = Declare("t$" + _temps++, _model.Compilation.GetSpecialType(SpecialType.System_Boolean));
             Emit(KHavoc.Of(more));
             return new KVar(more);
@@ -2330,11 +2329,11 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
         }
 
         /// <summary>The sequence's code runs, called from here: it may change anything code called may.</summary>
-        private void CodeOfAnyEnumerable()
+        private void CodeOfAnyEnumerable(SyntaxNode at)
         {
             _p.HavocsAll = true;
             _p.CallsDelegates = true;
-            Emit(new KHavocAll());
+            Emit(new KHavocAll { At = at, Enumerates = true });
         }
 
         private KExpr IntegerMathCall(IInvocationOperation im)

@@ -255,38 +255,56 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>Under a frame of ours: the callee's within it, or it changes nothing a frame would tell (decided once the program's writes are).</summary>
         private void WithinOurFrame(CallAt call)
         {
-            if (_p.Frame == null || call.Pure)
+            if (!Framed || call.Pure)
             {
                 return;
             }
             var (c, callee) = (call.C, call.Callee);
+            // (what stands only where the callee may write: arrays, fields, either)
+            void Unless(string kind, MExpr within, Fact from, string message)
+            {
+                var a = _p.Frame != null ? MAssert.Of(within, At("CSV1017", c.At, message)) : InferredFrame(within, c.At);
+                if (_p.Frame != null)
+                {
+                    Emit(a);
+                }
+                (a.UnlessWritesArrays, a.UnlessKind, a.Check.From) = (callee, kind, from);
+            }
             if (call.Sig.Frame == null)
             {
-                Emit(MAssert.Of(
-                    MLit.False,
-                    unlessWritesArrays: callee,
-                    unlessKind: "arrays",
-                    check: At("CSV1017", c.At, $"'{callee.Name}' may write arrays but has no Spec.Modifies frame, so this method's Spec.Modifies cannot be checked")));
-                Emit(MAssert.Of(
-                    MLit.False,
-                    unlessWritesArrays: callee,
-                    unlessKind: "fields",
-                    check: At("CSV1017", c.At, $"'{callee.Name}' may write fields but has no Spec.Modifies frame, so this method's Spec.Modifies cannot be checked")));
+                // (its inferred frame, while that holds of it: a variable nothing else is said of)
+                MExpr quiet = MLit.False;
+                Fact from = null;
+                if (_program.ContractOf(callee) is Contract theirsIs && Lowering.InfersFrame(theirsIs, callee))
+                {
+                    from = Fact.Frame(callee);
+                    var name = "quiet$" + _quiet.Count;
+                    if (_quiet.TryGetValue(from, out var before))
+                    {
+                        name = before;
+                    }
+                    else
+                    {
+                        _quiet[from] = name;
+                        _p.AddLocal(KLocal.Of(name, "bool"));
+                    }
+                    quiet = new MVar(name);
+                    var use = At(FactUse, c.At, "a callee's inferred frame");
+                    use.Key = from;
+                    Emit(new MAssume { Cond = quiet, Check = use, Why = Why.Proved });
+                }
+                Unless("arrays", quiet, from, $"'{callee.Name}' may write arrays but has no Spec.Modifies frame, so this method's Spec.Modifies cannot be checked");
+                Unless("fields", quiet, from, $"'{callee.Name}' may write fields but has no Spec.Modifies frame, so this method's Spec.Modifies cannot be checked");
                 return;
             }
             var theirs = Spec(call.Sig.Frame, out _).Substitute(call.Given);
             _facts.Clear();
             var r = new MVar("r$");
-            Emit(MAssert.Of(
-                MQuant.ForAll(
-             "r$",
-             "Ref",
-             Implies(Sel(theirs, r),
-             OrElse(Sel("w$entry", r), Not(Sel("alloc$entry", r))))),
-                unlessWritesArrays: callee,
-                unlessKind: "any",
-                check: At("CSV1017", c.At, $"Spec.Modifies of '{callee.Name}' might not be within this method's")));
+            Unless("any", MQuant.ForAll("r$", "Ref", Implies(Sel(theirs, r), InFrame(r))), null, $"Spec.Modifies of '{callee.Name}' might not be within this method's");
         }
+
+        /// <summary>The variable that says a callee's inferred frame holds, by the frame.</summary>
+        private readonly Dictionary<Fact, string> _quiet = new Dictionary<Fact, string>();
 
         /// <summary>
         /// The permissions its preconditions ask for, given up (each must be in hand); whether it takes cells; in array mode,

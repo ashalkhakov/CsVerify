@@ -344,7 +344,7 @@ namespace CsVerify.Verifier.Boogie
                     DelegatesHere("a call of DisposeAsync");
                     Evaluate(Unconverted(da.Instance));
                     _p.HavocsAll = true;
-                    Emit(new KHavocAll());
+                    Emit(new KHavocAll { At = da.Syntax });
                     return Nothing;
                 // (a task a delegate gives: its call, then as a task one is given)
                 case IInvocationOperation dt when dt.TargetMethod.MethodKind == MethodKind.DelegateInvoke && IsGivenTask(dt.Type):

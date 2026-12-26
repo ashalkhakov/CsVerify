@@ -201,7 +201,7 @@ namespace CsVerify.Verifier.Boogie
             // (another collection's setter: code the kernel doesn't know, which may change anything)
             _p.HavocsAll = true;
             _p.CallsDelegates = true;
-            Emit(new KHavocAll());
+            Emit(new KHavocAll { At = pr.Syntax });
             EndIf(isList);
             EndIf(isArray);
             return true;

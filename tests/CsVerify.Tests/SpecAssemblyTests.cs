@@ -51,6 +51,35 @@ namespace CsVerify.Tests
             Assert.True(wrong.Count == 0, string.Join("\n", wrong) + "\n" + r.spec.Source + "\n" + string.Join("\n", r.spec.LeftOut));
         }
 
+        /// <summary>A frame by type (ObjSet.Any) goes with the library; one of a type its users can't name isn't taken for none.</summary>
+        [Fact]
+        public void AFrameOfAType_IsInTheSpecAssembly()
+        {
+            var r = Use(@"using System.Collections.Generic;
+using CsVerify;
+namespace Acme
+{
+    public class Order { public int Total { get; set; } }
+    public sealed class Client { public int Orders { get; set; } public Order? Last { get; set; } }
+    internal sealed class Hidden : Order { }
+    public static class Desk
+    {
+        private static readonly List<Hidden> all = new();
+        public static void Settle(Client c) { Spec.Modifies(ObjSet.Any<Order>()); if (c.Last != null) c.Last.Total = 0; }
+        public static void Count() { Spec.Modifies(ObjSet.Any<Hidden>()); foreach (var h in all) h.Total = 1; }
+    }
+}", @"
+public static class P
+{
+    public static void ClientKept(Acme.Client c) { Spec.Requires(c.Orders == 3); Acme.Desk.Settle(c); Spec.Assert(c.Orders == 3); }
+    public static void OrderForgotten(Acme.Client c, Acme.Order o) { Spec.Requires(o.Total == 3); Acme.Desk.Settle(c); Spec.Assert(o.Total == 3); }
+    public static void Within(Acme.Client c) { Spec.Modifies(ObjSet.Any<Acme.Order>()); Acme.Desk.Settle(c); }
+    public static void NotWithin(Acme.Client c) { Spec.Modifies(ObjSet.Of(c)); Acme.Desk.Settle(c); }
+    public static void HiddenNotWithin(Acme.Client c) { Spec.Modifies(ObjSet.Of(c)); Acme.Desk.Count(); }
+}");
+            Check(r, ("P.ClientKept", ""), ("P.OrderForgotten", "CSV1004"), ("P.Within", ""), ("P.NotWithin", "CSV1017"), ("P.HiddenNotWithin", "CSV1017"));
+        }
+
         [Fact]
         public void Guards_AreInTheSpecAssembly()
         {

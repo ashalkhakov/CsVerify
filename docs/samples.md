@@ -84,8 +84,14 @@ Example*, the INT2PROGINATS code, the ATS-CodeBook), and the rest are the author
   one at none), assumed of the rows the queries read and proved of what each save writes: a new voucher added, a row
   loaded and changed, a context handed in that tracks no voucher, rows changed in a loop under its invariants, and a
   bulk update of a column the invariant doesn't read.
+- `Good/Search.cs`, which verifies: queries built in steps. A search whose filters are applied only where asked for, a
+  contract met by the last step of every path, one of two queries, a query run twice (a count and a page), and one a
+  method that branches returns.
 - `Buggy/CouponBugs.cs`, the same invariant broken: half an update saved, a new entity built wrong and added, a row
   of a context that may hold it as other code left it, and a bulk update of a column the invariant reads.
+- `Buggy/SearchBugs.cs`, the same kind of queries with one bug in each method: a filter applied on one path and promised
+  of all, query filters ignored on one, the first rows in no fixed order, a program method in a step's condition, and a query
+  no path may have made.
 - `Buggy/StoreBugs.cs`, one bug in each method: the first row in no order, a lookup by a column that isn't unique, a
   program method and a computed property in a query, `Update` of a loaded graph, one row attached twice, a save after a
   failed one, a stale copy saved over a bulk update, a row version written, two saves without a transaction, a

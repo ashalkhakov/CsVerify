@@ -420,6 +420,10 @@ heaps where the object is as it was; `$cells(h)[o, f] == $at($fields(h, o), f)`,
 frame axiom of a function asks it of an anchor and a later heap only, and of every three of a hundred heaps written
 one after another the axiom was a million instances.
 
+Fields given a value at every object one after another (the foreign keys an `Add` may change, one for each relationship
+of the model) are one step of the heap where no value reads a field given one before it: a fact of any other field is
+carried over one heap, not ninety (`BoogiePrinter.Together`).
+
 So a program's declarations grow with its fields, and a procedure's text doesn't: it modifies `$Heap`, however many
 fields it or what it calls may write. (With a map for each field, each procedure named every map it might write and
 framed each: a program of 1,500 fields and 2,000 procedures was 450 MB of text.) The arrays' cells, the collections'
@@ -1259,8 +1263,25 @@ value type (a `decimal`, a struct) is not modeled: a pattern that unboxes one is
 `.Union(s)`, `.Contains(x)`), a `[Ref]bool`. Its procedure writes a field or an array's cell only of an object in `W`
 as it was on entry (`w$entry`), or allocated since (CSV1017; a constructor's own object counts as new); it calls only
 what writes within that: a callee's frame inside ours, or none needed (a callee that may write fields or arrays without
-one is CSV1017). It ensures every field and cell of an object allocated before the call, and not in `old(W)`, is as it
-was. `[Owned]` classes are framed by their views instead.
+one is CSV1017, but for an inferred one, next). Code not seen is held to it the same way (`Checks.UnknownWithinFrame`):
+a delegate's own frame (`$frame.K(d, args)`; for every argument, where a library calls it) is within ours or it changes
+nothing, the arrays a library's member may write are ours, and code of which nothing is known (`KHavocAll`) breaks it.
+A sequence that is enumerated is no such code: one handed on writes nothing then (CSV1037). It ensures every field and cell of an object allocated before the call, and not in `old(W)`, is as it
+was; but not the maps EF's operations write (`Lowering.WrittenByEf`), where it may run one: those are held to no frame.
+`[Owned]` classes are framed by their views instead. `ObjSet.Any<T>()` is `r != null && $Alloc[r] && sub(dtype(r), T)`,
+every object allocated in the state it is read in (so a set stored in a field holds none made later). No array and no
+modeled collection is an instance of a class with no such base (`KernelTypes.IsNoCollection`), which an axiom of `T` says.
+
+**Inferred frames.** A method that isn't overridable and gives no `Spec.Modifies` (`Lowering.InfersFrame`) may have a
+frame of no object: that each of its writes is at an object allocated since entry, and each call within that, are
+candidates (Houdini's, `Fact.Frame`), proved with its body and never reported. A caller under a frame (written, default
+or inferred itself) has a variable `quiet$k` for each such callee, assumed while the callee's candidates hold and
+asserted at the call: one refuted leaves the assumption out, so the call is CSV1017 as before. So methods that call each
+other have their frames together or not at all (the greatest fixpoint), which is sound by induction on the depth of the
+calls. A delegate made of a lambda or a method group has its code's inferred frame (`$frame.K(d, args)` empty, assumed
+where it is made), unless the lambda is checked only where it is applied. `BoogieTranslator.InferredFrames` keeps only the candidates some framed method needs, and leaves out at once those
+refuted whatever the state, and what holds only by them; the solver decides the rest. A spec assembly is written without
+a proof, so it gives no inferred frame: a library's helper needs its `Spec.Modifies`.
 
 A ghost `ObjSet` field (`Ghost<ObjSet> Repr`, the Dafny tutorial's representation set) is a field map of `[Ref]bool`
 values, empty by default; `ObjSet`'s members and `==` are mathematics in ghost code too, and `Spec.Fresh(s)` says every
@@ -1751,7 +1772,8 @@ A method group of a static generic method (`Twice<int>`) is its definition's con
 result boxed where the definition's type is a `T`, as a call of it has them.
 
 Under a method's `Spec.Modifies`, a lambda or method group is made as anywhere; a call of a delegate that may change
-anything breaks the frame (CSV1017), one known to change nothing (`$nochange`, `Spec.ChangesNothing`) doesn't.
+anything breaks the frame (CSV1017), one known to change nothing (`$nochange`, `Spec.ChangesNothing`), or only what
+is in it (`Spec.Changes`), doesn't. A default frame is one.
 
 In a method that holds permissions (views, `Spec.Acc`), a delegate without a contract is given none, so a call of one,
 by the method or by a library member it's handed to, must be of one that changes nothing (`Spec.ChangesNothing`, a
@@ -2079,6 +2101,15 @@ the expression sets (not where the class has a copy constructor of its own). A v
 is too). A switch expression over a tuple tests its parts in turn, a nullable value's as its value's where it has
 one. A function's definition is its expression converted to its type, as C# converts it (`int? F(bool b) => b ? 1 :
 default;` gives 0, an `int?`, where `b` is false).
+
+**Database queries as values.** A query on a context's set kept in a local written more than once, chosen by `?:` or a
+`switch` expression, or returned by a method of the program (Lowering.QueryValues) has an origin: a join, over every
+value it may have, of entity, context, tracking and whether filters are ignored, the least fixed point where a value is
+made of the local itself (`q = q.Where(...)`). Values of different entities, an operator that doesn't give rows of its
+source's table (`Select`, `Join`), a write that isn't an assignment (`ref`, `out`), an override and recursion have none
+(CSV1902). Where it is read, it is its table filtered by a predicate not known (a map havocked at the read), the value
+evaluated and not null (CSV1013). A context that isn't the same field on every path is some context, not null. What
+the database refuses is checked where the query is made: its operators aren't seen again where it is read.
 
 **Queries as values, and sources that branch.** A query of LINQ to Objects that isn't read where it is written
 (returned, handed to a method, kept in a local and passed on) is some sequence, not null, which reads its source and

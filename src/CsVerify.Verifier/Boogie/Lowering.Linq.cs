@@ -1395,7 +1395,7 @@ namespace CsVerify.Verifier.Boogie
                         table = ModifiedTable(_deferred[k].mod, table) ?? throw new NotTranslated("'" + _deferred[k].mod.TargetMethod.Name + "' past a query's operators");
                     }
                 }
-                return ReadTable(table);
+                return table.Kept != null ? ReadKept(table) : ReadTable(table);
             }
             // (a context's local view: what it tracks of a type)
             if (KernelTypes.Ef != null && IsLocalView(src))
@@ -1653,7 +1653,8 @@ namespace CsVerify.Verifier.Boogie
         private bool LazyQuery(ILocalSymbol local, IOperation value)
         {
             var q = Unconverted(value);
-            if (!(q is IInvocationOperation call && (IsEnumerableCall(call.TargetMethod) || DefinitionOf(call.TargetMethod) != null)) || !(IsSequence(local.Type) || local.Type is INamedTypeSymbol { Name: "IOrderedEnumerable" }))
+            if (!(q is IInvocationOperation call && (IsEnumerableCall(call.TargetMethod) || DefinitionOf(call.TargetMethod) != null) && (IsSequence(local.Type) || local.Type is INamedTypeSymbol { Name: "IOrderedEnumerable" }) ||
+                  KernelTypes.Ef != null && IsQueryHandle(local.Type) && q is IInvocationOperation && QueryChain(q)))
             {
                 return false;
             }
@@ -1802,7 +1803,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     _p.HavocsAll = true;
                     _p.CallsDelegates = true;
-                    Emit(new KHavocAll { Unless = new KOp("$nochange", d) });
+                    Emit(new KHavocAll { At = args[1].Syntax, Delegate = d, Key = key });
                 }
                 ThrownBy(lambda, quiet);
                 var some = SomeOf(resultElem, q.Syntax);

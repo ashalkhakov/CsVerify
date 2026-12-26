@@ -277,8 +277,9 @@ public sealed class Mine : Counter, ISource { BODY }
 public static class C { static void F(ISource s) { Spec.Requires(s != null); var n = s.Next(); Spec.Assert(n >= 0); } }";
             Assert.Contains(Harness.VerifyWithLibrary(library, program.Replace("BODY", ""), sources: sources).Diagnostics, d => d.Id == "CSV1018");
             var own = Harness.VerifyWithLibrary(library, program.Replace("BODY", "int ISource.Next() { var n = Next(); return n < 0 ? 0 : n; }"), sources: sources);
-            // (a class below one known by its assembly alone is outside the subset, whatever it writes)
-            Assert.DoesNotContain(own.Diagnostics, d => d.IsError && (sources || d.Id != "CSV1902"));
+            // (a class below one known by its assembly alone is outside the subset, whatever it writes; and what that one's
+            // code writes isn't known to be within the interface's default frame)
+            Assert.DoesNotContain(own.Diagnostics, d => d.IsError && (sources || d.Id is not ("CSV1902" or "CSV1017")));
         }
     }
 }

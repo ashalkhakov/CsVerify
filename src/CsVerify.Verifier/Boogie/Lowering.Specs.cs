@@ -695,6 +695,22 @@ namespace CsVerify.Verifier.Boogie
                 case IInvocationOperation of when IsObjSet(of.TargetMethod.ContainingType) && of.TargetMethod.Name == "Of" && of.Arguments.Length == 1 &&
                                                   IsTypeParameter(Unconverted(of.Arguments[0].Value).Type):
                     return new KOp("set.ofbox", Spec(Unconverted(of.Arguments[0].Value), result));
+                // (every object there is of a type: allocated, as a set an object's field holds is known to be)
+                case IInvocationOperation any when IsObjSet(any.TargetMethod.ContainingType) && any.TargetMethod.Name == "Any":
+                {
+                    var type = any.TargetMethod.TypeArguments[0].WithNullableAnnotation(NullableAnnotation.None);
+                    if (!HasInstances(type))
+                    {
+                        throw new NotTranslated($"ObjSet.Any of {type}, which is no class or interface of its own (a generic type, an array, a string, object or a type parameter)");
+                    }
+                    _p.AddClassType(type.OriginalDefinition);
+                    // (so an array and a list aren't in it, where the class says so)
+                    if (IsNoCollection(type))
+                    {
+                        _p.AddFunction($"axiom (forall r: Ref :: {{ sub(dtype(r), {TypeConst(type)}) }} r != null && sub(dtype(r), {TypeConst(type)}) ==> !$arr(r) && !$coll(r));", "$arr", "$coll");
+                    }
+                    return new KOp("set.any", new KVar("$Alloc"), new KLit(TypeConst(type)));
+                }
                 case IInvocationOperation add when IsObjSet(add.TargetMethod.ContainingType) && add.TargetMethod.Name == "Add" && add.Instance != null && IsRef(Unconverted(add.Arguments[0].Value).Type):
                     return new KOp("set.add", Spec(add.Instance, result), Spec(Unconverted(add.Arguments[0].Value), result));
                 case IInvocationOperation has when IsObjSet(has.TargetMethod.ContainingType) && has.TargetMethod.Name == "Contains" && has.Instance != null && IsRef(Unconverted(has.Arguments[0].Value).Type):

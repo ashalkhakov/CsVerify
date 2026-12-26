@@ -1523,6 +1523,21 @@ namespace CsVerify.Verifier.Boogie
             // (a builder, its length its model; a writer, of no model: their members' stubs as a list's are)
             t is INamedTypeSymbol { IsGenericType: false } b && b.ToDisplayString() is "System.Text.StringBuilder" or "System.IO.TextWriter" ? b.Name : null;
 
+        /// <summary>A class no array and no modeled collection is an instance of: it derives from none of them, and none of them from it.</summary>
+        public static bool IsNoCollection(ITypeSymbol t)
+        {
+            static IEnumerable<ITypeSymbol> Bases(ITypeSymbol of)
+            {
+                for (var b = of; b != null; b = b.BaseType)
+                {
+                    yield return b.OriginalDefinition;
+                }
+            }
+            var modeled = ModeledCollections().Concat(new[] { "System.Text.StringBuilder", "System.IO.TextWriter", "System.Array" }.Select(n => Compilation?.GetTypeByMetadataName(n)).Where(c => c != null));
+            return t.TypeKind == TypeKind.Class && !Bases(t).Any(b => CollectionKind(b) != null) &&
+                !modeled.SelectMany(Bases).Contains(t.OriginalDefinition, SymbolEqualityComparer.Default);
+        }
+
         /// <summary>
         /// A collection of any values: an object, its contents its models. A dictionary's keys and a set's members are
         /// compared as their type's Equals does (Keyed).

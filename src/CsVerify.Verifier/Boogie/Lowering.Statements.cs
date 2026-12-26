@@ -432,7 +432,7 @@ namespace CsVerify.Verifier.Boogie
                 // (a function's value, dropped: what it requires is checked where a statement holds its term)
                 // (a loop's enumerator the kernel doesn't look into, disposed of on every way out: an iterator's finally blocks run)
                 case IInvocationOperation { TargetMethod.Name: "Dispose" } od when EnumeratorOf(od.Instance) is IFlowCaptureReferenceOperation eo && _forEach.TryGetValue(eo.Id, out var fo) && fo.Opaque:
-                    CodeOfAnyEnumerable();
+                    CodeOfAnyEnumerable(od.Syntax);
                     return;
                 case IInvocationOperation call:
                     if (Call(call) is KFnCall dropped)
@@ -586,6 +586,13 @@ namespace CsVerify.Verifier.Boogie
                 }
                 // (a query kept in a local: read where it's enumerated)
                 case ISimpleAssignmentOperation lq when lq.Target is ILocalReferenceOperation { Local: var lql } && LazyQuery(lql, lq.Value):
+                    // (a database's: a value too, given on as it is)
+                    if (IsQueryHandle(lql.Type))
+                    {
+                        _lazyValue = Unconverted(lq.Value);
+                        Emit(KAssign.Of(Declare(lql, lql.Type), Expr(_lazyValue)));
+                        _lazyValue = null;
+                    }
                     return;
                 // (tasks started in a batch, ts = xs.Select(x => F(x)).ToArray(): they run alongside until Task.WhenAll(ts))
                 case ISimpleAssignmentOperation bt when bt.Target is ILocalReferenceOperation { Local: var btl } && TaskBatch(bt.Value) is (IInvocationOperation bsel, IOperation bsrc, AnonymousFunctionExpressionSyntax blam):
@@ -1119,7 +1126,7 @@ namespace CsVerify.Verifier.Boogie
                         temps.Add(places[k] is IDiscardOperation ? null : Declare("t$" + _temps++, places[k].Type));
                         if (temps[k] != null)
                         {
-                            Emit(KAssign.Of(temps[k], AsPlace(items != null ? items[k] : TupleItem(whole, d.Value.Type, k), types[k], places[k].Type)));
+                            Emit(KAssign.Of(temps[k], AsPlace(items != null ? items[k] : Read(TupleItem(whole, d.Value.Type, k), types[k]), types[k], places[k].Type)));
                         }
                     }
                     return whole;
@@ -1564,7 +1571,7 @@ namespace CsVerify.Verifier.Boogie
                 case ITupleOperation nested when IsTuple(nested.Type) && value is KVar:
                     for (int k = 0; k < nested.Elements.Length; k++)
                     {
-                        Assign(nested.Elements[k], TupleItem(value, nested.Type, k));
+                        Assign(nested.Elements[k], Read(TupleItem(value, nested.Type, k), PartsOf(nested.Type)[k]));
                     }
                     return;
                 case IDeclarationExpressionOperation declared:

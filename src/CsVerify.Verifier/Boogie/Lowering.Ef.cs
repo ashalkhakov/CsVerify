@@ -26,6 +26,10 @@ namespace CsVerify.Verifier.Boogie
             public EfModel.Entity Entity;
             public bool NoTracking, IdentityResolution, IgnoreFilters, UnknownInclude;
             public SyntaxNode At;
+            /// <summary>The query kept as a value that this is some rows of the table of (Lowering.QueryValues); else null.</summary>
+            public IOperation Kept;
+            /// <summary>Tracked on some paths and not on others.</summary>
+            public bool TracksMaybe;
             /// <summary>What Include and ThenInclude load: each path's navigations, in order; the first ones, Include's.</summary>
             public List<List<IPropertySymbol>> IncludePaths = new List<List<IPropertySymbol>>();
             public HashSet<IPropertySymbol> Includes = new HashSet<IPropertySymbol>(SymbolEqualityComparer.Default);
@@ -40,7 +44,7 @@ namespace CsVerify.Verifier.Boogie
             public void AddToIncludePath(ITypeSymbol toIncludePath) => IncludePath.Add(toIncludePath);
 
             public void ClearIncludePath() => IncludePath.Clear();
-            public string Key => $"{(Context as KVar)?.Name}/{Entity.Type.ToDisplayString()}/{NoTracking}/{IdentityResolution}/{IgnoreFilters}/{UnknownInclude}/" +
+            public string Key => $"{(Context as KVar)?.Name}/{Entity.Type.ToDisplayString()}/{NoTracking}/{IdentityResolution}/{IgnoreFilters}/{UnknownInclude}/{Kept?.Syntax.SpanStart}/" +
                                  string.Join(";", IncludePaths.Select(p => string.Join(".", p.Select(n => n.Name))));
         }
 
@@ -101,7 +105,7 @@ namespace CsVerify.Verifier.Boogie
                     }
                     return ModifiedTable(ef, src);
                 }
-                default: return null;
+                default: return KeptTable(op);
             }
         }
 
@@ -152,6 +156,7 @@ namespace CsVerify.Verifier.Boogie
                 Context = root.Context,
                 Entity = held,
                 NoTracking = root.NoTracking,
+                TracksMaybe = root.TracksMaybe,
                 IdentityResolution = root.IdentityResolution,
                 IgnoreFilters = root.IgnoreFilters,
                 At = q.Syntax,
@@ -168,13 +173,16 @@ namespace CsVerify.Verifier.Boogie
             {
                 case "AsNoTracking":
                     src.NoTracking = true;
+                    src.TracksMaybe = false;
                     return src;
                 case "AsNoTrackingWithIdentityResolution":
                     src.NoTracking = true;
+                    src.TracksMaybe = false;
                     src.IdentityResolution = true;
                     return src;
                 case "AsTracking" when ef.Arguments.Length == 1:
                     src.NoTracking = false;
+                    src.TracksMaybe = false;
                     return src;
                 case "IgnoreQueryFilters":
                     src.IgnoreFilters = true;
@@ -253,6 +261,19 @@ namespace CsVerify.Verifier.Boogie
             if (_tableReads.TryGetValue(read, out var known))
             {
                 return known;
+            }
+            if (t.TracksMaybe && (_dbResult == null || Mentions(_dbResult, t.Entity.Type)))
+            {
+                throw new NotTranslated("a query tracked on some paths and not on others: " + (t.Kept ?? (object)t.At));
+            }
+            // (of a query kept as a value, maybe not known which: some context, any there is)
+            if (t.Context == null)
+            {
+                var some = "t$" + _temps++;
+                _p.AddLocal(KLocal.Of(some, "Ref"));
+                Emit(KHavoc.Of(some));
+                Emit(KAssume.Of(NotNull(new KVar(some)), Why.Library));
+                t.Context = new KVar(some);
             }
             // (the context is read here, once: held in a field, it is code, which no map of what the query tracks may hold)
             t.Context = RefOnce(t.Context);
@@ -1015,6 +1036,7 @@ namespace CsVerify.Verifier.Boogie
             }
             if (lists.Count > 0)
             {
+                _p.Models[SizeMap] = MapOf(SizeMap);
                 maps.Add((SizeMap, "[Ref]int"));
             }
             foreach (var (map, type) in maps.Distinct().Where(m => !kept.Any(k => k.Item1 == m.Item1)))
@@ -1716,7 +1738,7 @@ namespace CsVerify.Verifier.Boogie
             return op.Parent is IArgumentOperation { Parent: IInvocationOperation { TargetMethod.Name: "HasConversion" } inv } && IsEfMethod(inv.TargetMethod);
         }
 
-        private EfModel.Entity DatabaseRoot(IOperation op, out bool noTracking) => DatabaseRootIn(op, out noTracking, null);
+        private EfModel.Entity DatabaseRoot(IOperation op, out bool noTracking) => DatabaseRootIn(op, out noTracking, _helperArguments);
 
         /// <summary>The parameters of source helpers read here (HelperSource): the arguments their calls give, which nothing writes.</summary>
         private readonly Dictionary<IParameterSymbol, IOperation> _helperArguments = new Dictionary<IParameterSymbol, IOperation>(SymbolEqualityComparer.Default);
@@ -1814,12 +1836,24 @@ namespace CsVerify.Verifier.Boogie
                     case IInvocationOperation set when set.TargetMethod.Name == "Set" && DbSetEntity(set.Type) is EfModel.Entity se:
                         return se;
                     // (an inlined helper's query parameter: the caller's argument)
-                    case IParameterReferenceOperation qp when queryArgs != null && queryArgs.TryGetValue(qp.Parameter, out var qa):
+                    case IParameterReferenceOperation qp when queryArgs != null && queryArgs.TryGetValue(qp.Parameter.OriginalDefinition, out var qa):
                         op = qa;
                         continue;
                     case IInvocationOperation sh when SourceHelper(sh) is IOperation shv:
+                        // (its parameters: what this call gives)
+                        if (sh.Arguments.Length > 0)
+                        {
+                            queryArgs = queryArgs == null ? new Dictionary<IParameterSymbol, IOperation>(SymbolEqualityComparer.Default) : new Dictionary<IParameterSymbol, IOperation>(queryArgs, SymbolEqualityComparer.Default);
+                            foreach (var a in sh.Arguments)
+                            {
+                                queryArgs[a.Parameter.OriginalDefinition] = a.Value;
+                            }
+                        }
                         op = shv;
                         continue;
+                    case IInvocationOperation kc when KeptQuery(kc) is QueryOrigin ko:
+                        noTracking |= !ko.Tracks;
+                        return ko.Entity;
                     case IInvocationOperation c:
                         if (c.TargetMethod.Name is "AsNoTracking" or "AsNoTrackingWithIdentityResolution")
                         {
@@ -1839,6 +1873,9 @@ namespace CsVerify.Verifier.Boogie
                     case ILocalReferenceOperation l when Initializer(l) is IOperation init:
                         op = init;
                         continue;
+                    case ILocalReferenceOperation kl when KeptQuery(kl) is QueryOrigin kept:
+                        noTracking |= !kept.Tracks;
+                        return kept.Entity;
                     default:
                         return null;
                 }
@@ -1934,7 +1971,7 @@ namespace CsVerify.Verifier.Boogie
                     var args = c.Arguments.OrderBy(a => a.Parameter.Ordinal).ToList();
                     return args.Count > 0 && QueryChain(args[0].Value) &&
                            args.Skip(1).All(a => Unconverted(a.Value) is IAnonymousFunctionOperation or IFlowAnonymousFunctionOperation or IDelegateCreationOperation || a.Value.ConstantValue.HasValue ||
-                                                 Unconverted(a.Value) is IParameterReferenceOperation or ILocalReferenceOperation);
+                                                 Unconverted(a.Value) is IParameterReferenceOperation or ILocalReferenceOperation || QueryChain(a.Value));
                 default:
                     return false;
             }
@@ -2101,6 +2138,8 @@ namespace CsVerify.Verifier.Boogie
                              receiver is INamedTypeSymbol { Name: "DbSet" } && TableOf(r) is DbTable t && !t.NoTracking && !t.IgnoreFilters && (r is IPropertyReferenceOperation || r is IInvocationOperation { TargetMethod.Name: "Set" });
             switch (name)
             {
+                // (the set itself, as a query)
+                case "AsQueryable" when receiver is INamedTypeSymbol { Name: "DbSet" } && given == 0:
                 case "Add" or "Attach" or "Update" or "Remove" when onContext && given == 1 && Discarded(inv):
                 case "AddRange" when onContext && given == 1 && Discarded(inv):
                 case "SaveChanges" when onContext && (given == 0 || given == 1 && m.Parameters[0].Type.SpecialType == SpecialType.System_Boolean):

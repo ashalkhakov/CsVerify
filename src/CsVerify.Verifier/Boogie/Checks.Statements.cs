@@ -214,14 +214,6 @@ namespace CsVerify.Verifier.Boogie
                     Invoke(iv);
                     return;
                 }
-                case KHavocAll ha when ha.Unless != null:
-                    Emit(new MHavocAll
-                    {
-                        Unless = Code(ha.Unless),
-                        ProgramState = ha.ProgramState,
-                        Callers = ha.Callers,
-                    });
-                    return;
                 case KInRange r:
                 {
                     foreach (var within in MathTypes.InTypesRange(Spec(r.Value, out _), r.Type))
@@ -435,8 +427,25 @@ namespace CsVerify.Verifier.Boogie
                     Emit(MHavoc.Of(h.Var));
                     return;
                 case KHavocAll ha:
-                    Emit(new MHavocAll { ProgramState = ha.ProgramState, Callers = ha.Callers });
+                {
+                    var d = ha.Delegate == null ? null : Code(ha.Delegate);
+                    // (what this method's caller does is no write of it)
+                    if (!ha.Callers && !ha.Enumerates)
+                    {
+                        UnknownWithinFrame(d, ha.Key, null, ha.At);
+                        if (ha.Also != null)
+                        {
+                            WithinFrame(Code(ha.Also), ha.At);
+                        }
+                    }
+                    Emit(new MHavocAll
+                    {
+                        Unless = d == null || ha.Also != null ? null : new MOp("$nochange", d),
+                        ProgramState = ha.ProgramState,
+                        Callers = ha.Callers,
+                    });
                     return;
+                }
                 case KKeep k:
                     Emit(MKeep.Of(k));
                     return;
@@ -636,6 +645,7 @@ namespace CsVerify.Verifier.Boogie
             Assert(NotNull(d), NullAt(iv.At, iv.DelegateAt, $"'{iv.DelegateAt}' might be null in '{iv.At}'"));
             Assert(new MOp(DelegateFunction(FunctionKind.DelegatePreIn, iv.Key), new[] { d, new MOp("$state") }.Concat(args).ToArray()),
                 At("CSV1001", iv.At, $"'{iv.DelegateAt}' might not accept these arguments: say what it accepts with Spec.Requires(Spec.Pre({iv.DelegateAt}, ...))"));
+            UnknownWithinFrame(d, iv.Key, args, iv.At);
             Emit(MInvoke.Of(iv, d, args));
             return;
         }
@@ -655,6 +665,18 @@ namespace CsVerify.Verifier.Boogie
             var changes = lam.Changes == null ? null : SpecGiven(lam.Changes, r);
             var postsS = lam.PostsS.Select(x => SpecGiven(x, r)).ToList();
             Emit(MLambda.Of(lam, pre, posts, preS, reads, changes, postsS));
+            // (its frame, where it says none: no object there is when it's called, while that is proved of its body)
+            if (Framed && !lam.NoChange && changes == null && _program.ContractOf(lam.Code) is Contract code && Lowering.InfersFrame(code, lam.Code))
+            {
+                var use = At(FactUse, lam.At, "a delegate's inferred frame");
+                use.Key = Fact.Frame(lam.Code);
+                MExpr none = MQuant.ForAll("r$", "Ref", Not(Sel(new MOp(DelegateFunction(FunctionKind.DelegateFrame, lam.Key), new MExpr[] { new MVar(lam.Var) }.Concat(lam.Params.Select(p => (MExpr)new MVar(p.name))).ToArray()), new MVar("r$"))));
+                foreach (var (name, type) in Enumerable.Reverse(lam.Params))
+                {
+                    none = MQuant.ForAll(name, type, none);
+                }
+                Emit(new MAssume { Cond = none, Check = use, Why = Why.Proved });
+            }
             return;
         }
 
@@ -778,6 +800,19 @@ namespace CsVerify.Verifier.Boogie
 
         private void LibraryArrays(KLibraryArrays la)
         {
+            // (under a frame: a library's member writes the arrays it is handed, no others: Engine.WritesArrays)
+            if (la.Write && Framed)
+            {
+                foreach (var (array, _, _) in la.Arrays)
+                {
+                    var a = Code(array);
+                    WithinOurs(OrElse(IsNull(a), InFrame(a)), la.At, $"'{la.At}' may write an array it's handed, which is not in this method's frame and was not allocated here");
+                }
+                if (la.Spans)
+                {
+                    WithinOurs(MLit.False, la.At, $"'{la.At}' may write the array its span is of, which isn't known to be in this method's frame", notAssumedAfter: true);
+                }
+            }
             if (!_p.UsesCells)
             {
                 if (la.Write)

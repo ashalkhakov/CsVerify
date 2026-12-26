@@ -542,6 +542,10 @@ namespace CsVerify.Verifier.Boogie
         private KExpr NoOtherWithAKey(KExpr c, KExpr o, EfModel.Entity e, bool generated) =>
             AndAll(e.Keys.Select(key => generated || key != e.Key ? OrElse(KeyUnset(e, key, o), NoOtherWithKey(c, o, e, key)) : NoOtherWithKey(c, o, e, key)));
 
+        /// <summary>"The same key", in a message: of an entity with alternate keys, which its keys are, as a clash of any throws.</summary>
+        private static string SameKey(EfModel.Entity e) =>
+            e.Alternate.Count == 0 ? "the same key" : $"the same key ({string.Join(" or ", e.Keys.Select(k => string.Join(", ", k.Select(p => p.Name))).Distinct())})";
+
         /// <summary>The entity types an entity's graph may hold: its own, and those its navigations lead to, at any depth.</summary>
         private static List<EfModel.Entity> Graph(EfModel.Entity e)
         {
@@ -782,6 +786,14 @@ namespace CsVerify.Verifier.Boogie
         /// that isn't one. An ...Async one is read where it's awaited (<paramref name="awaited"/>), after other code ran.
         /// </summary>
         private (bool handled, KExpr value) TrackerCall(IInvocationOperation inv, bool awaited = false)
+        {
+            var (handled, value) = TrackerOperation(inv, awaited);
+            // (an entity it gives: an instance of its class, as one read from a field is)
+            var given = inv.Type is INamedTypeSymbol { Arity: 1, Name: "Task" or "ValueTask" } task ? task.TypeArguments[0] : inv.Type;
+            return (handled, value != null && (awaited || ReferenceEquals(given, inv.Type)) && KernelTypes.Ef?.EntityOf(given) != null ? Read(value, given) : value);
+        }
+
+        private (bool handled, KExpr value) TrackerOperation(IInvocationOperation inv, bool awaited)
         {
             if (_failed == null || KernelTypes.Ef == null)
             {
@@ -1114,7 +1126,7 @@ namespace CsVerify.Verifier.Boogie
             if (how != "Add" || e.Key.Count > 0)
             {
                 TrackerCheck(OrElse(Ne(state, I(EfDetached)), NoOtherWithAKey(c, o, e, generated: true)), "CSV1033", at,
-                    $"'{at}' may meet another {e.Type.Name} with the same key that the context already tracks, and EF throws: use the tracked one, or a context that tracks none");
+                    $"'{at}' may meet another {e.Type.Name} with {SameKey(e)} that the context already tracks, and EF throws: use the tracked one, or a context that tracks none");
             }
             // Remove attaches what isn't tracked as unchanged, then deletes it: a key the database is to generate has
             // only a temporary value then, and EF throws (a Guid's is generated here, a value of its own)
@@ -1201,7 +1213,7 @@ namespace CsVerify.Verifier.Boogie
                 var alone = AndAlso(Alone(e.Key), Over(KLit.Zero, n, k, NavigationsEmpty(xs.Elem.At(k), e)));
                 var others = AndAll(e.Alternate.Select(key => OrElse(KeyUnset(e, key, x), Alone(key))));
                 TrackerCheck(Named(Over(KLit.Zero, n, i, OrElse(Ne(State(c, x), I(EfDetached)), AndAlso(OrElse(KeyUnset(e, x), alone), others)))), "CSV1033", at,
-                    $"'{at}' may meet another {e.Type.Name} with the same key, one the context already tracks or another it is given, and EF throws: " +
+                    $"'{at}' may meet another {e.Type.Name} with {SameKey(e)}, one the context already tracks or another it is given, and EF throws: " +
                     "add ones whose keys are still to be generated, or to a context that tracks none");
             }
             var plain = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Boolean));
@@ -1801,7 +1813,7 @@ namespace CsVerify.Verifier.Boogie
             UsableContext(c, at);
             Emit(KAssume.Of(OfType(o, e), Why.Typed));
             TrackerCheck(OrElse(Ne(State(c, o), I(EfDetached)), NoOtherWithAKey(c, o, e, generated: false)), "CSV1033", at,
-                $"'{at}' may meet another {e.Type.Name} with the same key that the context already tracks, and EF throws: use the tracked one, or a context that tracks none");
+                $"'{at}' may meet another {e.Type.Name} with {SameKey(e)} that the context already tracks, and EF throws: use the tracked one, or a context that tracks none");
             if (state == Modified)
             {
                 TokensAsRead(c, o, e, at, "Mark it modified first, then change it");

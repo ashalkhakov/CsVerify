@@ -889,6 +889,8 @@ public static class C
             {
                 Assert.Equal(new[] { "CSV1033" }, r.Errors(clash));
             }
+            // (which keys may clash: the key, unset here, isn't the one)
+            Assert.Contains("the same key (Id or Tag)", r.Explain("AddToAny"));
             // (what a context passed in tracks is its caller's to say, Tracks: the second call's precondition fails)
             Assert.Equal(new[] { "CSV1001" }, r.Errors("AddTwiceWhereNoneHasIt"));
         }
@@ -1974,7 +1976,9 @@ public sealed class Store(Db db)
 }");
             // (an IQueryable parameter may be a list's AsQueryable(), where a null member throws: its lambdas are C#)
             Assert.Equal(new[] { "CSV1013", "CSV1013" }, r.Methods.Where(m => m.Name == "Store.From.<lambda:28>").SelectMany(m => m.Diagnostics).Where(d => d.IsError).Select(d => d.Id));
-            foreach (var ok in new[] { "Held", "From", "CardsOf", "ById", "WithCards" })
+            // (one of two queries is read: First of a filter no index makes unique, in no order)
+            Assert.Equal(new[] { "CSV1031" }, r.Errors("Held"));
+            foreach (var ok in new[] { "From", "CardsOf", "ById", "WithCards" })
             {
                 Assert.True(r.Errors(ok).All(id => id == "CSV1902"), r.Explain(ok));
             }
