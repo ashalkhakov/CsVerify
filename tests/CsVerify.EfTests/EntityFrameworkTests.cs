@@ -889,6 +889,8 @@ public static class C
             {
                 Assert.Equal(new[] { "CSV1033" }, r.Errors(clash));
             }
+            // (which keys may clash: the key, unset here, isn't the one)
+            Assert.Contains("the same key (Id or Tag)", r.Explain("AddToAny"));
             // (what a context passed in tracks is its caller's to say, Tracks: the second call's precondition fails)
             Assert.Equal(new[] { "CSV1001" }, r.Errors("AddTwiceWhereNoneHasIt"));
         }
