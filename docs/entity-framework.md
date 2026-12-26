@@ -549,6 +549,24 @@ project's sources, as [the build passes them](running.md).
     EF would check the row against the new value. Mark it first, then change it.
   - a write of a row version, which the database sets (and does, at each `SaveChanges` that writes the entity).
 
+## Frames of rows a method loads
+
+A method that loads a row and changes it can't name the row to its callers, who may hold it already: a context has one
+object for each key. It says so by type:
+
+```csharp
+public async Task<Parcel?> GetAsync(int id)
+{
+    Spec.Modifies(ObjSet.Any<Parcel>());    // some parcel, and nothing that isn't one
+    var p = await db.Parcels.FirstOrDefaultAsync(x => x.Id == id);
+    if (p != null) p.Weight = 0;
+    return p;
+}
+```
+
+A caller forgets what it knew of parcels, and keeps the rest; one that awaits it keeps, of that, what no other code
+reaches ([State across `await`](limitations.md)). Where the row is one it was given, `ObjSet.Of(p)` says more.
+
 ## An entity's invariant
 
 An entity is a mutable class, so its `[Invariant]` is [the contract of trusted code](objects.md) about it, and the

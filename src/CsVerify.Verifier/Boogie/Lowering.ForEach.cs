@@ -367,13 +367,13 @@ namespace CsVerify.Verifier.Boogie
             }
             if (fe.Version == null)
             {
-                return CurrentOf(fe);
+                return Read(CurrentOf(fe), fe.Element);
             }
             // (a list's, through its enumerator: MoveNext, which has just returned true, took the element at its index
             // from the list as it is now)
             if (fe.View == null && IsList(fe.Collection))
             {
-                return CurrentOf(fe);
+                return Read(CurrentOf(fe), fe.Element);
             }
             // (through the enumerator: what it gives isn't known; a dictionary's, a pair it has)
             if (_currentUnknownAt.Add(fe.At))

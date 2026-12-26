@@ -1505,6 +1505,7 @@ namespace CsVerify.Verifier.Boogie
                         case "seq.const": return $"(lambda j$: int :: {a[0]})";
                         case "set.of": return $"(lambda r$: Ref :: r$ == {a[0]})";
                         case "set.ofbox": return $"(lambda r$: Ref :: r$ != null && r$ == $unbox.Ref({a[0]}))";
+                        case "set.any": return $"(lambda r$: Ref :: r$ != null && {a[0]}[r$] && sub(dtype(r$), {a[1]}))";
                         case "set.add": return $"{a[0]}[{a[1]} := true]";
                         case "set.freshc": return $"(forall r$: Ref :: {a[0]}[r$] ==> r$ == {a[2]} || !{a[1]}[r$])";
                         case "set.fresh": return $"(forall r$: Ref :: {a[0]}[r$] ==> !{a[1]}[r$])";

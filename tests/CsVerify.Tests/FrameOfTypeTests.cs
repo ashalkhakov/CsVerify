@@ -1,0 +1,178 @@
+using System.Linq;
+using Xunit;
+
+namespace CsVerify.Tests
+{
+    /// <summary>ObjSet.Any&lt;T&gt;(): every object there is of a type, in a frame of a method that doesn't say which it changes.</summary>
+    public class FrameOfTypeTests
+    {
+        private const string Common = @"using System; using System.Collections.Generic; using CsVerify;
+public class Order { public int Total; public Order? Next; }
+public sealed class Urgent : Order { public int Level; }
+public sealed class Client { public int Orders; public Order? Last; }
+public interface IPriced { int Price { get; set; } }
+public sealed class Ware : IPriced { public int Price { get; set; } }
+";
+
+        [Fact]
+        public void AFrameOfAType_AllowsItsObjects_AndNoOthers()
+        {
+            var r = Harness.Verify(Common + @"
+public static class P
+{
+    public static void Last(Client c) { Spec.Modifies(ObjSet.Any<Order>()); if (c.Last != null) c.Last.Total = 0; }
+    public static void Each(Order[] os) { Spec.Modifies(ObjSet.Any<Order>()); foreach (var o in os) if (o != null) o.Total = 1; }
+    public static void EachOfList(List<Order> os) { Spec.Modifies(ObjSet.Any<Order>()); foreach (var o in os) o.Total = 1; }
+    public static void Indexed(List<Order> os, Dictionary<int, Order> d, Order[] a)
+    {
+        Spec.Requires(os.Count > 0 && d.ContainsKey(1) && a.Length > 0);
+        Spec.Modifies(ObjSet.Any<Order>());
+        os[0].Total = 1;
+        d[1].Total = 1;
+        if (a[0] != null) a[0].Total = 1;
+        foreach (var v in d.Values) v.Total = 1;
+    }
+    public static void Chain(Order? o) { Spec.Modifies(ObjSet.Any<Order>()); while (o != null) { o.Total = 1; o = o.Next; } }
+    public static void Derived(Urgent u) { Spec.Modifies(ObjSet.Any<Order>()); u.Level = 1; u.Total = 2; }
+    public static void Priced(Ware w) { Spec.Modifies(ObjSet.Any<IPriced>()); w.Price = 1; }
+    public static void Both(Client c) { Spec.Modifies(ObjSet.Of(c).Union(ObjSet.Any<Order>())); c.Orders = 1; if (c.Last != null) c.Last.Total = 0; }
+    public static void Calls(Client c) { Spec.Modifies(ObjSet.Any<Order>()); Last(c); }
+    public static void CallsNarrow(Order o) { Spec.Modifies(ObjSet.Any<Order>()); Zero(o); }
+    public static void Zero(Order o) { Spec.Modifies(ObjSet.Of(o)); o.Total = 0; }
+
+    public static void AnotherType(Client c) { Spec.Modifies(ObjSet.Any<Order>()); c.Orders = 1; }
+    public static void Base(Order o) { Spec.Modifies(ObjSet.Any<Urgent>()); o.Total = 1; }
+    public static void CallsWider(Order o, Client c) { Spec.Modifies(ObjSet.Of(o)); Last(c); }
+    public static void AnArray(int[] a) { Spec.Requires(a.Length > 0); Spec.Modifies(ObjSet.Any<Order>()); a[0] = 1; }
+}");
+            foreach (var m in new[] { "Last", "Each", "EachOfList", "Indexed", "Chain", "Derived", "Priced", "Both", "Calls", "CallsNarrow", "Zero" })
+            {
+                Assert.True(r.Errors("P." + m).Length == 0, m + r.Explain("P." + m));
+            }
+            foreach (var m in new[] { "AnotherType", "Base", "CallsWider", "AnArray" })
+            {
+                Assert.True(r.Errors("P." + m).SequenceEqual(new[] { "CSV1017" }), m + r.Explain("P." + m));
+            }
+        }
+
+        [Fact]
+        public void ACallersFacts_OfOtherTypesStay_AndOfThatTypeAreForgotten()
+        {
+            var r = Harness.Verify(Common + @"
+public interface IOrders { void Settle(int id); }
+public sealed class Orders : IOrders
+{
+    private readonly Client c = new();
+    public void Settle(int id) { Spec.Modifies(ObjSet.Any<Order>()); if (c.Last != null) c.Last.Total = id; }
+}
+[ContractClassFor(typeof(IOrders))]
+internal abstract class OrdersContract : IOrders { public void Settle(int id) { Spec.Modifies(ObjSet.Any<Order>()); } }
+public interface IWriters { void Close(int id); }
+[ContractClassFor(typeof(IWriters))]
+internal abstract class WritersContract : IWriters { public void Close(int id) { Spec.Modifies(ObjSet.Any<MarshalByRefObject>()); } }
+public static class Q
+{
+    public static void OtherType(IOrders s, Client c) { Spec.Requires(c.Orders == 3); s.Settle(1); Spec.Assert(c.Orders == 3); }
+    public static void AnArray(IOrders s, int[] a) { Spec.Requires(a.Length > 0 && a[0] == 3); s.Settle(1); Spec.Assert(a[0] == 3); }
+    public static void AList(IOrders s, List<int> l) { Spec.Requires(l.Count == 3); s.Settle(1); Spec.Assert(l.Count == 3); }
+    public static void NoneFalse(IWriters s, System.IO.TextWriter w) { s.Close(1); Spec.Assert(false); }
+    public static void SameType(IOrders s, Order o) { Spec.Requires(o.Total == 3); s.Settle(1); Spec.Assert(o.Total == 3); }
+    public static void Below(IOrders s, Urgent o) { Spec.Requires(o.Level == 3); s.Settle(1); Spec.Assert(o.Level == 3); }
+    public static void MadeHere(IOrders s) { var o = new Order { Total = 3 }; s.Settle(1); Spec.Assert(o.Total == 3); }
+    public static void NothingFalse(IOrders s, Order o) { s.Settle(1); var n = new Order(); s.Settle(2); Spec.Assert(false); }
+}");
+            foreach (var m in new[] { "OtherType", "AnArray", "AList" })
+            {
+                Assert.True(r.Errors("Q." + m).Length == 0, m + r.Explain("Q." + m));
+            }
+            Assert.True(r.Errors("Orders.Settle").Length == 0, r.Explain("Orders.Settle"));
+            foreach (var m in new[] { "SameType", "Below", "MadeHere", "NothingFalse", "NoneFalse" })
+            {
+                Assert.True(r.Errors("Q." + m).SequenceEqual(new[] { "CSV1004" }), m + r.Explain("Q." + m));
+            }
+        }
+
+        /// <summary>A set kept in an object's field is of objects there were: one made later isn't in it.</summary>
+        [Fact]
+        public void ASetKept_IsOfTheObjectsThereWere()
+        {
+            var r = Harness.Verify(Common + @"
+public sealed class Book
+{
+    public Ghost<ObjSet> All;
+    public Book() { Spec.Ensures(All.Value == ObjSet.Any<Order>()); All = Ghost.Of(ObjSet.Any<Order>()); }
+}
+public static class R
+{
+    public static void Had(Order o) { var b = new Book(); Spec.Assert(b.All.Value.Contains(o)); }
+    public static void Later() { var b = new Book(); var o = new Order(); Spec.Assert(!b.All.Value.Contains(o)); }
+    public static void NothingFalse() { var b = new Book(); var o = new Order(); var c = new Book(); Spec.Assert(false); }
+}");
+            foreach (var m in new[] { "R.Had", "R.Later" })
+            {
+                Assert.True(r.Errors(m).Length == 0, m + r.Explain(m));
+            }
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("R.NothingFalse"));
+        }
+
+        [Fact]
+        public void AnOverrideKeepsWithinIt_AndADelegateMay()
+        {
+            var r = Harness.Verify(Common + @"
+public abstract class Desk { public virtual void Tidy(Order o, Client c) { Spec.Modifies(ObjSet.Any<Order>()); o.Total = 0; } }
+public sealed class Narrow : Desk { public override void Tidy(Order o, Client c) { Spec.Modifies(ObjSet.Of(o)); o.Total = 1; } }
+public sealed class Wide : Desk { public override void Tidy(Order o, Client c) { Spec.Modifies(ObjSet.Of(c)); c.Orders = 1; } }
+public static class D
+{
+    public static void Run(Action<Order> a, Order o, Client c)
+    {
+        Spec.Requires(Spec.Pre(a, o) && Spec.Changes(a, x => ObjSet.Any<Order>()) && c.Orders == 3);
+        Spec.Modifies(ObjSet.Any<Order>());
+        a(o);
+        Spec.Assert(c.Orders == 3);
+    }
+}");
+            foreach (var m in new[] { "Desk.Tidy", "Narrow.Tidy", "D.Run" })
+            {
+                Assert.True(r.Errors(m).Length == 0, m + r.Explain(m));
+            }
+            Assert.Contains("CSV1018", r.Errors("Wide.Tidy"));
+        }
+
+        /// <summary>A library's stub that may change any object of a type changes what is known of it, whatever it is handed.</summary>
+        [Fact]
+        public void AStubsFrameOfAType_ChangesItsModel()
+        {
+            var r = Harness.Verify(@"using System; using CsVerify; using System.Text;
+public sealed class Gauge { public int Level; }
+[ContractsFor(typeof(Random))]
+public static class RandomContracts
+{
+    public static int Next(Random @this) { Spec.Modifies(ObjSet.Any<StringBuilder>()); return default; }
+}
+public static class S
+{
+    public static void Kept(Random x, Gauge g) { Spec.Requires(g.Level == 2); x.Next(); Spec.Assert(g.Level == 2); }
+    public static void Text(Random x, StringBuilder b) { Spec.Requires(b.Length == 2); x.Next(); Spec.Assert(b.Length == 2); }
+}");
+            Assert.True(r.Errors("S.Kept").Length == 0, r.Explain("S.Kept"));
+            Assert.True(r.Errors("S.Text").SequenceEqual(new[] { "CSV1004" }), r.Explain("S.Text"));
+        }
+
+        [Fact]
+        public void ATypeWithoutObjectsOfItsOwn_IsRefused()
+        {
+            var r = Harness.Verify(Common + @"
+public static class T
+{
+    public static void Lists(List<int> l) { Spec.Modifies(ObjSet.Any<List<int>>()); l.Clear(); }
+    public static void Anything(Order o) { Spec.Modifies(ObjSet.Any<object>()); o.Total = 1; }
+    public static void Given<X>(Order o) where X : class { Spec.Modifies(ObjSet.Any<X>()); o.Total = 1; }
+}");
+            foreach (var m in new[] { "Lists", "Anything", "Given" })
+            {
+                Assert.True(r.Errors("T." + m).Length == 1, m + r.Explain("T." + m));
+            }
+        }
+    }
+}

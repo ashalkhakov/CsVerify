@@ -1268,7 +1268,9 @@ a delegate's own frame (`$frame.K(d, args)`; for every argument, where a library
 nothing, the arrays a library's member may write are ours, and code of which nothing is known (`KHavocAll`) breaks it.
 A sequence that is enumerated is no such code: one handed on writes nothing then (CSV1037). It ensures every field and cell of an object allocated before the call, and not in `old(W)`, is as it
 was; but not the maps EF's operations write (`Lowering.WrittenByEf`), where it may run one: those are held to no frame.
-`[Owned]` classes are framed by their views instead.
+`[Owned]` classes are framed by their views instead. `ObjSet.Any<T>()` is `r != null && $Alloc[r] && sub(dtype(r), T)`,
+every object allocated in the state it is read in (so a set stored in a field holds none made later). No array and no
+modeled collection is an instance of a class with no such base (`KernelTypes.IsNoCollection`), which an axiom of `T` says.
 
 **Inferred frames.** A method that isn't overridable and gives no `Spec.Modifies` (`Lowering.InfersFrame`) may have a
 frame of no object: that each of its writes is at an object allocated since entry, and each call within that, are

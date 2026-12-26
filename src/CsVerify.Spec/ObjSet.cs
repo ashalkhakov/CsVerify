@@ -10,6 +10,13 @@ namespace CsVerify
         public static ObjSet Empty => throw GhostException.Instance;
         public static ObjSet Of(object item) => throw GhostException.Instance;
 
+        /// <summary>
+        /// Every object there is now of a class or an interface, those of the types below it too. As a frame,
+        /// <c>Spec.Modifies(ObjSet.Any&lt;Order&gt;())</c>: the method may change some orders, it doesn't say which, and
+        /// changes nothing else. For one that finds the objects it changes itself, as rows it loads.
+        /// </summary>
+        public static ObjSet Any<T>() where T : class => throw GhostException.Instance;
+
         public bool Contains(object item) => throw GhostException.Instance;
         public ObjSet Add(object item) => throw GhostException.Instance;
         public ObjSet Union(ObjSet other) => throw GhostException.Instance;

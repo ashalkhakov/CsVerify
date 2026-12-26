@@ -155,5 +155,54 @@ public sealed class Store(Db db)
                 Assert.Contains("CSV1004", r.Errors(m));
             }
         }
+
+        /// <summary>Rows a method loads and changes, which it can't name to its callers: any object of their type.</summary>
+        [Fact]
+        public void AFrameOfAType_IsOfTheRowsAMethodLoads()
+        {
+            var r = VerifyEf(@"public sealed class Parcel { public int Id { get; set; } public int DepotId { get; set; } public int Weight { get; set; } public Depot? Depot { get; set; } }
+public sealed class Depot { public int Id { get; set; } public int Load { get; set; } }
+public sealed class Db(DbContextOptions<Db> options) : DbContext(options) { public DbSet<Parcel> Parcels => Set<Parcel>(); public DbSet<Depot> Depots => Set<Depot>(); }
+public interface IParcels { Task<Parcel?> GetAsync(int id); Task EmptyAsync(int depot); }
+[ContractClassFor(typeof(IParcels))]
+internal abstract class ParcelsContract : IParcels
+{
+    public Task<Parcel?> GetAsync(int id) { Spec.Modifies(ObjSet.Any<Parcel>()); return default!; }
+    public Task EmptyAsync(int depot) { Spec.Modifies(ObjSet.Any<Parcel>()); return default!; }
+}
+public sealed class Parcels(Db db) : IParcels
+{
+    public async Task<Parcel?> GetAsync(int id)
+    {
+        var p = await db.Parcels.FirstOrDefaultAsync(x => x.Id == id);
+        if (p != null) p.Weight = 1;
+        return p;
+    }
+    public async Task EmptyAsync(int depot)
+    {
+        var all = await db.Parcels.Where(x => x.DepotId == depot).ToListAsync();
+        foreach (var p in all) p.Weight = 0;
+        await db.SaveChangesAsync();
+    }
+    public async Task Filled(int id)
+    {
+        Spec.Modifies(ObjSet.Any<Parcel>());
+        var p = await db.Parcels.FirstOrDefaultAsync(x => x.Id == id);
+        if (p != null) p.Depot = await db.Depots.FirstOrDefaultAsync(d => d.Id == id);
+    }
+    public async Task OtherRows(int id) { Spec.Modifies(ObjSet.Any<Parcel>()); var d = await db.Depots.FirstOrDefaultAsync(x => x.Id == id); if (d != null) d.Load = 1; }
+}
+public static class Uses
+{
+    public static async Task DepotKept(IParcels ps) { var d = new Depot { Load = 3 }; await ps.GetAsync(1); await ps.EmptyAsync(1); Spec.Assert(d.Load == 3); }
+    public static async Task ParcelForgotten(IParcels ps, Parcel p) { Spec.Requires(p.Weight == 3); await ps.GetAsync(1); Spec.Assert(p.Weight == 3); }
+}");
+            foreach (var m in new[] { "Parcels.GetAsync", "Parcels.EmptyAsync", "Parcels.Filled", "Uses.DepotKept" })
+            {
+                Assert.True(r.Errors(m).Length == 0, r.Explain(m) + m);
+            }
+            Assert.Equal(new[] { "CSV1017" }, r.Errors("Parcels.OtherRows"));
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("Uses.ParcelForgotten"));
+        }
     }
 }

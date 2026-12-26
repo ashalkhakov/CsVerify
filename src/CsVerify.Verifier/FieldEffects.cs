@@ -837,6 +837,7 @@ namespace CsVerify.Verifier
             var named = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
             foreach (var o in frame == null ? Enumerable.Empty<IOperation>() : frame.DescendantsAndSelf().Where(o => !(o is IConversionOperation { IsImplicit: true })))
             {
+                var ofType = o.Type;
                 // (a set of objects a function gives, @this.Parts(): of any type; one ObjSet's own members make is of the
                 // objects given them, which are here too)
                 if (SpecSymbols.IsObjSet(o.Type))
@@ -846,14 +847,19 @@ namespace CsVerify.Verifier
                     {
                         return MutableModels();
                     }
-                    continue;
+                    // (every object of a type, ObjSet.Any<T>(): the type names them)
+                    if (!(member is IMethodSymbol { Name: "Any", TypeArguments: [var every] }))
+                    {
+                        continue;
+                    }
+                    ofType = every;
                 }
                 // (a value names no object; an array's cells are MayWriteHeap's)
-                if (o.Type == null || o.Type.IsValueType || o.Type.SpecialType == SpecialType.System_String || o.Type is IArrayTypeSymbol)
+                if (ofType == null || ofType.IsValueType || ofType.SpecialType == SpecialType.System_String || ofType is IArrayTypeSymbol)
                 {
                     continue;
                 }
-                if (o.Type.SpecialType == SpecialType.System_Object || o.Type.TypeKind == TypeKind.Interface || !(o.Type is INamedTypeSymbol type))
+                if (ofType.SpecialType == SpecialType.System_Object || ofType.TypeKind == TypeKind.Interface || !(ofType is INamedTypeSymbol type))
                 {
                     return MutableModels();
                 }
