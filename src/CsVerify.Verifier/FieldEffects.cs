@@ -1274,8 +1274,9 @@ namespace CsVerify.Verifier
             Walk(d, lambda.Symbol, new List<SyntaxNode> { lambda.Syntax });
             var model = _engine.ModelOf(lambda.Syntax.SyntaxTree);
             return !d.All && d.Writes.Count == 0 && !Verifier.Writes.Outside(lambda.Syntax, model).Any() &&
-                   // (a library's member may write an array it is handed)
-                   !lambda.Syntax.DescendantNodes().OfType<ExpressionSyntax>().Any(e => model.GetSymbolInfo(e).Symbol is IMethodSymbol called && _engine.MayWriteHeap(called)) &&
+                   // (a library's member may write an array it is handed; the program's own are the callees below)
+                   !lambda.Syntax.DescendantNodes().OfType<ExpressionSyntax>().Any(e => model.GetSymbolInfo(e).Symbol is IMethodSymbol { MethodKind: not MethodKind.BuiltinOperator } called &&
+                       called.ContainingType?.DeclaringSyntaxReferences.Length == 0 && _engine.MayWriteHeap(called)) &&
                    !lambda.Syntax.DescendantNodes().OfType<ExpressionSyntax>().Any(e => e is ElementAccessExpressionSyntax or ElementBindingExpressionSyntax && Verifier.Writes.At(e, model)) &&
                    d.Callees.Concat(d.Starts.Where(_engine.Statics.ReachesOthers)).All(c => WritesOf(c) is ({ Count: 0 }, false) && !_engine.MayWriteHeap(c));
         }
