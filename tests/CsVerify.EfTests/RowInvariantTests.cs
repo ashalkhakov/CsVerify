@@ -85,6 +85,82 @@ public static class C
         }
 
         [Fact]
+        public void ACallThatChangesNothing_LeavesNoEntityToAnswerFor()
+        {
+            var r = VerifyEf(Model + @"
+public interface IFinder { Parcel? Find(int id); void Seen(); }
+public static class C
+{
+    public static Func<IServiceProvider, Parcel?> Made(int id) => s => { var f = (IFinder)s.GetService(typeof(IFinder))!; var p = f.Find(id); f.Seen(); return p; };
+    public static void Saved(Depot db, IFinder f) { f.Find(1); f.Seen(); db.SaveChanges(); }
+}");
+            Assert.True(r.Methods.Where(m => m.Name.StartsWith("C.")).SelectMany(m => m.Diagnostics).All(d => d.Id != "CSV1015"), r.Explain("C.Made") + r.Explain("C.Saved"));
+            Assert.True(r.Errors("C.Saved").Length == 0, r.Explain("C.Saved"));
+        }
+
+        /// <summary>EF gives a generated key a value only where it isn't set: one that is set, of an object outside a method's frame, stays.</summary>
+        [Fact]
+        public void AGeneratedKeyThatIsSet_IsAsItWasAfterACall()
+        {
+            var r = VerifyEf(@"
+public sealed class Ticket
+{
+    public int Id { get; set; }
+    public Guid Code { get; set; }
+    public int Seats { get; set; }
+    [Invariant, Pure] public bool HasCode() => Code != Guid.Empty;
+}
+public sealed class Hall : DbContext
+{
+    public DbSet<Ticket> Tickets => Set<Ticket>();
+    protected override void OnModelCreating(ModelBuilder b) { b.Entity<Ticket>().HasAlternateKey(x => x.Code); b.Entity<Ticket>().Property(x => x.Code).ValueGeneratedOnAdd(); }
+}
+public interface IFinder { Ticket? Find(int id); }
+public sealed class Clearing : IFinder { private readonly Hall _db; public Clearing(Hall db) { _db = db; } public Ticket? Find(int id) { var t = _db.Tickets.Find(id); if (t != null) { t.Code = Guid.Empty; } return t; } }
+public sealed class Saving : IFinder { private readonly Hall _db; public Saving(Hall db) { _db = db; } public Ticket? Find(int id) { _db.SaveChanges(); return null; } }
+public static class C
+{
+    public static void Kept(IFinder f, Ticket t) { Spec.Requires(t.Code != Guid.Empty); f.Find(1); Spec.Assert(t.Code != Guid.Empty); }
+    public static void Unset(IFinder f, Ticket t) { Spec.Requires(t.Code == Guid.Empty); f.Find(1); Spec.Assert(t.Code == Guid.Empty); }
+    public static void Clear(Ticket t) { Spec.Modifies(ObjSet.Of(t)); t.Code = Guid.Empty; }
+    public static void Cleared(Hall db, Ticket t) { Spec.Requires(t.Code != Guid.Empty); Clear(t); Spec.Assert(t.Code != Guid.Empty); }
+    public static Func<IServiceProvider, Ticket?> Made(int id) => s => { var f = (IFinder)s.GetService(typeof(IFinder))!; var t = f.Find(id); f.Find(2); return t; };
+}");
+            Assert.True(r.Errors("C.Kept").Length == 0, r.Explain("C.Kept"));
+            Assert.NotEmpty(r.Errors("C.Unset"));
+            Assert.NotEmpty(r.Errors("C.Cleared"));
+            Assert.NotEmpty(r.Errors("Clearing.Find"));
+            Assert.True(r.Methods.Where(m => m.Name.StartsWith("C.Made")).SelectMany(m => m.Diagnostics).All(d => d.Id != "CSV1015"), string.Join("; ", r.Methods.Where(m => m.Name.StartsWith("C.Made")).Select(m => r.Explain(m.Name))));
+        }
+
+        [Fact]
+        public void AMethodThatMayChangeAny_AnswersForWhatItChanges()
+        {
+            var r = VerifyEf(Model + @"
+public interface IStore { void Stage(Parcel p); }
+[ContractClassFor(typeof(IStore))]
+internal abstract class StoreContract : IStore { public void Stage(Parcel p) { Spec.Modifies(ObjSet.Any<object>()); } }
+public sealed class Tearing : IStore { public void Stage(Parcel p) { p.Tear(); } }
+public sealed class Narrow : IStore { public void Stage(Parcel p) { Spec.Modifies(ObjSet.Of(p)); p.Tear(); } }
+public sealed class Sending : IStore { public void Stage(Parcel p) { p.Send(""a"", 1); } }
+public static class C
+{
+    public static void Sent(Depot db, IStore s, Parcel p, Parcel q) { Spec.Modifies(ObjSet.Any<object>()); p.Send(""a"", 1); s.Stage(q); db.SaveChanges(); }
+    public static void Torn(Depot db, IStore s, Parcel p, Parcel q) { Spec.Modifies(ObjSet.Any<object>()); p.Tear(); s.Stage(q); db.SaveChanges(); }
+    private static void TearAny(Parcel p) { Spec.Modifies(ObjSet.Any<Parcel>()); p.Tear(); }
+    public static void Loaded(Depot db) { foreach (var p in db.Parcels.ToList()) { TearAny(p); } db.SaveChanges(); }
+}");
+            foreach (var m in new[] { "Sending.Stage", "C.Sent", "C.Loaded" })
+            {
+                Assert.True(r.Errors(m).Length == 0, m + r.Explain(m));
+            }
+            foreach (var m in new[] { "Tearing.Stage", "Narrow.Stage", "C.Torn", "C.TearAny" })
+            {
+                Assert.Contains("CSV1015", r.Errors(m));
+            }
+        }
+
+        [Fact]
         public void AnOverrideOfALibrarysMember_AnswersForWhatItChanges() => Assert.Contains("CSV1015", VerifyEf(Model + @"
 public sealed class Tearing { private readonly Parcel _p; public Tearing(Parcel p) { _p = p; } public override string ToString() { _p.Tear(); return """"; } }").Errors("ToString"));
 

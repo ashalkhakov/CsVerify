@@ -122,7 +122,7 @@ public static class S
 {
     public static void Everything(int[] a, List<int> l, Order o) { Spec.Requires(a.Length > 0); Spec.Modifies(ObjSet.Any<object>()); a[0] = 1; l.Add(1); o.Total = 1; }
     public static void Within(IRunner r, Client c) { Spec.Modifies(ObjSet.Any<object>()); r.Run(x => { }, c); }
-    public sealed class Refused : Exception { public static int Told; public override string Message { get { Told++; return ""; } } }
+    public sealed class Refused : Exception { public static int Told; public override string Message { get { Told++; return """"; } } }
     public static string TypeOf(Exception e) { Spec.Modifies(ObjSet.Empty); return e.GetType().Name; }
     public static void Made(IRunner r, Client c) { r.Run(x => { }, c); var n = new Order { Total = 3 }; Spec.Assert(n.Total == 3); }
 

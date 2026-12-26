@@ -1304,6 +1304,11 @@ namespace CsVerify.Verifier.Boogie
         public bool FrameIsDefault;
         /// <summary>It gives no frame and has no default: that it writes no object there was when it was called is proved of its body, if it holds (Fact.Frame).</summary>
         public bool InfersFrame;
+        /// <summary>
+        /// The generated columns an entity's invariant reads: the field, and of the object o$, that its value isn't
+        /// set yet. EF gives one a value only then: set, it is as it was at every object outside the frame.
+        /// </summary>
+        public List<(string field, KExpr unset)> GeneratedColumns = new List<(string, KExpr)>();
         /// <summary>A base's Spec.Modifies, which its own must lie within (CSV1018).</summary>
         public List<(IMethodSymbol method, KExpr frame)> BaseFrames = new List<(IMethodSymbol, KExpr)>();
         /// <summary>The roots of the trees it borrows through Spec.Modifies(Own.Tree(x)), over its parameters as on entry.</summary>

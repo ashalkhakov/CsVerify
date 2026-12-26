@@ -396,6 +396,10 @@ namespace CsVerify.Verifier.Boogie
             {
                 _p.Frame = new KOp("set.union", _p.Frame, new KOp("set.of", new KVar("this")));
             }
+            if (_p.Frame != null && KernelTypes.Ef != null)
+            {
+                _p.GeneratedColumns.AddRange(GeneratedColumns(new KVar("o$")));
+            }
         }
 
         /// <summary>

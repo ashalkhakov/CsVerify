@@ -692,7 +692,13 @@ public void Hold(int id)
 method made a delegate, an override of its own base class's member or an implementation of its own interface's
 (`ToString`). No caller is known to save after it, so such a method answers, where it returns, for every entity it
 changed that a context would write, one held when it began too (CSV1015 there). So a call that runs code not seen
-(`Console.WriteLine(o)`, `after()` of an `Action`) keeps the entities that were valid before it.
+(`Console.WriteLine(o)`, `after()` of an `Action`) keeps the entities that were valid before it. The same holds of a
+method whose frame has any object of a type (`Spec.Modifies(ObjSet.Any<Parcel>())`), an interface's too: it doesn't say
+which it changes, so it answers for each, and its caller keeps those that were valid.
+
+**A call changes only what its frame allows.** A caller answers for an entity after a call only where the callee's frame
+may have it, by its types too. What the call's own operations have EF generate is no change of the callee's: EF gives a
+generated key a value only where it isn't set, so one that is set, outside the frame, is as it was.
 
 **It is the row's.** The invariant is assumed of a row and proved of a row, so it may read only the entity's own
 columns (CSV1015 on the invariant otherwise): not another entity's through a navigation, which may not be loaded and

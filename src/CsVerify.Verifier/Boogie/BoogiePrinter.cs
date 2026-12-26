@@ -3298,6 +3298,10 @@ namespace CsVerify.Verifier.Boogie
                 {
                     Framing($"  free ensures (forall c: Ref, o: Ref :: {{ {TrackerState}[c][o] }} {TrackerState}[c][o] == old({TrackerState}[c][o]) || ({w}[o] && old({TrackerState}[c][o]) == 1 && {TrackerState}[c][o] == 3));");
                 }
+                foreach (var (field, unset) in p.Source.GeneratedColumns.Where(x => modifies.Contains(x.field) && UnaskedOf(p, x.field)))
+                {
+                    Framing($"  free ensures (forall o$: Ref :: {{ {(InHeap(field) ? $"read($Heap, o$, {field})" : field + "[o$]")} }} old($Alloc[o$]) && !{w}[o$] && !{E(Old(MathTerms.Math(unset)), cx)} ==> {RowAt(field, "o$")} == old({RowAt(field, "o$")}));");
+                }
                 var framed = new List<string>();
                 foreach (var map in modifies.Where(x => IsObjectMap(x) && !OwnedMaps.Contains(x)).OrderBy(x => x, System.StringComparer.Ordinal))
                 {
