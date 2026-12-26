@@ -647,6 +647,16 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>In the frame as of entry, or allocated since. (An inferred frame has no object.)</summary>
         private MExpr InFrame(MExpr o) => _p.Frame == null ? Not(Sel("alloc$entry", o)) : OrElse(Sel("w$entry", o), Not(Sel("alloc$entry", o)));
 
+        /// <summary>
+        /// Whatever there is may be written: every object there was at entry is in the frame (ObjSet.Any&lt;object&gt;()). No
+        /// inferred frame says so.
+        /// </summary>
+        private MExpr AnythingInFrame()
+        {
+            var r = new MVar("r$");
+            return _p.Frame == null ? MLit.False : MQuant.ForAll("r$", "Ref", Implies(Conj(Not(Eq(r, MLit.Null)), Sel("alloc$entry", r)), Sel("w$entry", r)));
+        }
+
         /// <summary>A write is within our frame: an obligation of a written or a default frame, a candidate of an inferred one.</summary>
         private void WithinOurs(MExpr within, SyntaxNode at, string message, bool notAssumedAfter = false)
         {
@@ -682,7 +692,7 @@ namespace CsVerify.Verifier.Boogie
             }
             if (d == null)
             {
-                WithinOurs(MLit.False, at, $"'{at}' runs code that may write anything, which this method's frame (Spec.Modifies, or its default) doesn't allow", notAssumedAfter: true);
+                WithinOurs(AnythingInFrame(), at, $"'{at}' runs code that may write anything, which this method's frame (Spec.Modifies, or its default) doesn't allow", notAssumedAfter: true);
                 return;
             }
             var ps = args != null ? new List<(string name, string type)>() : KernelTypes.SignatureOf(key).Params.Select((t, k) => (name: "x$" + k, type: KernelTypes.BoogieOf(t))).ToList();
@@ -693,7 +703,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 within = MQuant.ForAll(name, type, within);
             }
-            WithinOurs(OrElse(new MOp("$nochange", d), within), at,
+            WithinOurs(OrAny(new[] { new MOp("$nochange", d), AnythingInFrame(), within }), at,
                 $"'{at}' calls a delegate that may write what this method's frame (Spec.Modifies, or its default) doesn't allow: say what it may change with Spec.ChangesNothing or Spec.Changes");
         }
 

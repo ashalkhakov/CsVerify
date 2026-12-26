@@ -292,6 +292,31 @@ public static class P
             Assert.Equal(new[] { "CSV1012" }, r.Errors("OutOf"));
         }
 
+        // (a list's count and elements, and a list interface's, read as an array's are)
+        [Fact]
+        public void Patterns_ListPatternOfAList()
+        {
+            var r = Harness.Verify(@"
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+#nullable enable
+public sealed class Box { public int V; }
+public static class P
+{
+    public static bool Ends(List<int> a) { Spec.Ensures<bool>(r => r == (a.Count >= 2 && a[0] == 1 && a[a.Count - 1] == 9)); return a is [1, .., 9]; }
+    public static int One(IReadOnlyList<int> a) { Spec.Ensures<int>(r => a.Count != 1 || r == a[0]); return a is [int x] ? x : 0; }
+    public static bool None(List<Box>? a) { Spec.Ensures<bool>(r => r == (a != null && a.Count == 0)); return a is []; }
+    public static int First(List<Box> a) => a is [{ V: > 0 } b, ..] ? 10 / b.V : 0;
+    public static int Wrong(List<int> a) { Spec.Ensures<int>(r => a.Count == 0 || r == a[0]); return a is [int x] ? x : 0; }
+}");
+            Assert.Empty(r.Errors("Ends"));
+            Assert.Empty(r.Errors("One"));
+            Assert.Empty(r.Errors("None"));
+            Assert.Empty(r.Errors("First"));
+            Assert.Equal(new[] { "CSV1002" }, r.Errors("Wrong"));
+        }
+
         // (a is [1, ..] b: b is the array matched)
         [Fact]
         public void Patterns_ListThatDeclaresItsValue()

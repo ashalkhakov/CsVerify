@@ -31,6 +31,8 @@ namespace CsVerify.Verifier
             public INamedTypeSymbol Of;
             /// <summary>May write any heap field (a virtual call, a library call handed a callback or an object).</summary>
             public bool All;
+            /// <summary>And not only because a library runs code it is handed: a virtual call of the program's, a constructor not known.</summary>
+            public bool AllItself;
 
             public bool AddCallee(IMethodSymbol callee) => Callees.Add(callee);
 
@@ -284,7 +286,7 @@ namespace CsVerify.Verifier
             // which body a virtual or interface call runs is not known statically: anything may be written
             if (Engine.IsOverridable(m))
             {
-                d.All = true;
+                d.All = d.AllItself = true;
             }
             // a data value's constructor builds a value: it changes no state (its header's computed base arguments are pure)
             // (but one that chains to another computes what it hands on: its arguments are read as any code is)
@@ -329,6 +331,7 @@ namespace CsVerify.Verifier
             if (c.Header != null)
             {
                 ByHeader(d, m, c);
+                d.AllItself = d.All;
                 return d;
             }
             if (!c.HasSource || c.IsStub)
@@ -345,6 +348,14 @@ namespace CsVerify.Verifier
                 bodies.AddRange(Construction(d, m, c.Declaration as ConstructorDeclarationSyntax));
             }
             Walk(d, m, bodies);
+            // (a trusted method that says it changes nothing: its contract is taken for its body, its frame too)
+            if (c.IsTrusted && c.ModifiesNothing)
+            {
+                var trusted = new Direct { Of = d.Of };
+                trusted.Reads.UnionWith(d.Reads);
+                trusted.Starts.UnionWith(d.Starts);
+                return _direct[m] = trusted;
+            }
             return d;
         }
 
@@ -490,10 +501,17 @@ namespace CsVerify.Verifier
             // (its body, and the lambdas and methods it hands a library member: the member runs them, so what they
             // do, it does; the member itself is judged by what each call hands it)
             var handed = new Dictionary<InvocationExpressionSyntax, IInvocationOperation>();
+            // (nameof(x.P): a constant, which reads and runs nothing)
+            var named = new List<SyntaxNode>();
             for (int k = 0; k < bodies.Count; k++)
             {
                 foreach (var inv in Within(bodies[k]).Prepend(bodies[k]).OfType<InvocationExpressionSyntax>())
                 {
+                    if (inv.Expression is IdentifierNameSyntax { Identifier.Text: "nameof" } && Model(inv).GetOperation(inv) is INameOfOperation)
+                    {
+                        named.Add(inv);
+                        continue;
+                    }
                     if (Model(inv).GetOperation(inv) is IInvocationOperation op && DelegatesHanded(op) is List<IOperation> delegates)
                     {
                         handed[inv] = op;
@@ -511,7 +529,7 @@ namespace CsVerify.Verifier
                     }
                 }
             }
-            foreach (var node in bodies.SelectMany(b => Within(b).Prepend(b)))
+            foreach (var node in bodies.SelectMany(b => Within(b).Prepend(b)).Where(n => !named.Any(x => x.SyntaxTree == n.SyntaxTree && x.Span.Contains(n.Span))))
             {
                 var model = Model(node);
                 if (node is SimpleNameSyntax used)
@@ -595,7 +613,7 @@ namespace CsVerify.Verifier
                         break;
                     // (new T(): a constructor not known)
                     case BaseObjectCreationExpressionSyntax any when model.GetTypeInfo(any).Type is ITypeParameterSymbol:
-                        d.All = true;
+                        d.All = d.AllItself = true;
                         break;
                     // (the calls nobody wrote as calls)
                     case CommonForEachStatementSyntax fe:
@@ -962,7 +980,8 @@ namespace CsVerify.Verifier
             {
                 return header.WritesHidden || WritesOf(m) is not ({ Count: 0 }, false);
             }
-            if (MakesDoneTask(m))
+            // (GetType runs nothing of the object's)
+            if (MakesDoneTask(m) || m is { Name: "GetType", IsStatic: false, IsVirtual: false, IsOverride: false, Parameters.Length: 0 } && m.ReturnType is { Name: "Type", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } && m.DeclaringSyntaxReferences.Length == 0)
             {
                 return false;
             }
@@ -1223,7 +1242,8 @@ namespace CsVerify.Verifier
         /// <summary>The methods a call to <paramref name="m"/> may run (itself included).</summary>
         /// <param name="m">The method called.</param>
         /// <param name="starts">And the static constructors that may run on the way.</param>
-        private List<IMethodSymbol> Reachable(IMethodSymbol m, bool starts = false)
+        /// <param name="stop">And nothing that these run.</param>
+        private List<IMethodSymbol> Reachable(IMethodSymbol m, bool starts = false, System.Func<IMethodSymbol, bool> stop = null)
         {
             var seen = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
             var work = new Stack<IMethodSymbol>();
@@ -1232,6 +1252,10 @@ namespace CsVerify.Verifier
             {
                 var next = work.Pop();
                 if (!seen.Add(next))
+                {
+                    continue;
+                }
+                if (stop?.Invoke(next) == true)
                 {
                     continue;
                 }
@@ -1250,6 +1274,9 @@ namespace CsVerify.Verifier
             Walk(d, lambda.Symbol, new List<SyntaxNode> { lambda.Syntax });
             var model = _engine.ModelOf(lambda.Syntax.SyntaxTree);
             return !d.All && d.Writes.Count == 0 && !Verifier.Writes.Outside(lambda.Syntax, model).Any() &&
+                   // (a library's member may write an array it is handed; the program's own are the callees below)
+                   !lambda.Syntax.DescendantNodes().OfType<ExpressionSyntax>().Any(e => model.GetSymbolInfo(e).Symbol is IMethodSymbol { MethodKind: not MethodKind.BuiltinOperator } called &&
+                       called.ContainingType?.DeclaringSyntaxReferences.Length == 0 && _engine.MayWriteHeap(called)) &&
                    !lambda.Syntax.DescendantNodes().OfType<ExpressionSyntax>().Any(e => e is ElementAccessExpressionSyntax or ElementBindingExpressionSyntax && Verifier.Writes.At(e, model)) &&
                    d.Callees.Concat(d.Starts.Where(_engine.Statics.ReachesOthers)).All(c => WritesOf(c) is ({ Count: 0 }, false) && !_engine.MayWriteHeap(c));
         }
@@ -1289,13 +1316,14 @@ namespace CsVerify.Verifier
         /// <summary>
         /// The heap fields a call may change, other than the fields of the object a constructor call builds:
         /// everything reachable writes (a reachable constructor's own self-writes are to an object built then).
-        /// Without the members the kernel has a model of, where it asks so: what those write, their models say.
+        /// Without the members the kernel has a model of, where it asks so: what those write, their models say
+        /// (<paramref name="through"/>: but with what they may run).
         /// </summary>
-        public (HashSet<ISymbol> fields, bool all) WritesOf(IMethodSymbol m, System.Func<IMethodSymbol, bool> modelled = null)
+        public (HashSet<ISymbol> fields, bool all) WritesOf(IMethodSymbol m, System.Func<IMethodSymbol, bool> modelled = null, bool through = true)
         {
             var fields = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
             bool all = false;
-            foreach (var r in Reachable(m, starts: true))
+            foreach (var r in Reachable(m, starts: true, through ? null : modelled))
             {
                 if (modelled != null && modelled(r))
                 {
@@ -1303,7 +1331,7 @@ namespace CsVerify.Verifier
                 }
                 var d = DirectOf(r);
                 fields.UnionWith(d.Writes);
-                all |= d.All;
+                all |= through ? d.All : d.AllItself;
             }
             return (fields, all);
         }

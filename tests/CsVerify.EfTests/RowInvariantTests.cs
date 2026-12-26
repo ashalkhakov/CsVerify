@@ -33,6 +33,28 @@ public sealed class Depot : DbContext
 
         private static string[] Errors(string method, string body) => VerifyEf(Model + "public static class C { " + body + " }").Errors(method);
 
+        // (a trusted method's frame is what its contract says, whatever its body calls: a filter may ask it)
+        [Fact]
+        public void ATrustedMethodThatChangesNothing_IsAskedByAFilter()
+        {
+            var r = VerifyEf(@"
+public sealed class Row { public int Id { get; set; } public int N { get; set; } }
+public sealed class Db : DbContext { public DbSet<Row> Rows => Set<Row>(); }
+public interface ICards { Task<Row?> HeldAsync(int id); }
+public static class P
+{
+    [Trusted] private static object? Number(Exception e) { Spec.Modifies(ObjSet.Empty); return e.GetType().GetProperty(""Number"")?.GetValue(e); }
+    [Trusted] private static object? Unsaid(Exception e) { return e.GetType().GetProperty(""Number"")?.GetValue(e); }
+    private static bool Is(Exception e) => Number(e) is 1 or 2;
+    private static bool Is2(Exception e) => Unsaid(e) is 1 or 2;
+    public static async Task Said(Func<Task> f) { try { await f(); } catch (DbUpdateException e) when (Is(e)) { throw new InvalidOperationException(""twice"", e); } }
+    public static async Task Not(Func<Task> f) { try { await f(); } catch (DbUpdateException e) when (Is2(e)) { throw new InvalidOperationException(""twice"", e); } }
+}");
+            string[] Of(string m) => r.Methods.Single(x => x.Name == "P." + m).Diagnostics.Select(d => d.Id).ToArray();
+            Assert.DoesNotContain("CSV1041", Of("Said"));
+            Assert.Contains("CSV1041", Of("Not"));
+        }
+
         [Fact]
         public void ARowAQueryReads_HoldsItsInvariant()
         {
@@ -44,6 +66,125 @@ public sealed class Depot : DbContext
             // tracked by a context that may have tracked it: the instance as the program left it
             Assert.Equal(new[] { "CSV1001" }, Errors("M", "public static void M(Depot db, int id) { var p = db.Parcels.FirstOrDefault(x => x.Id == id); if (p == null) return; p.Recall(); }"));
         }
+
+        /// <summary>
+        /// Code that isn't seen calls a lambda, a method made a delegate, an override of a library's member: each
+        /// answers at its own return for the entities it changed, so a call that runs such code keeps the valid ones.
+        /// </summary>
+        [Fact]
+        public void WhatALibraryRuns_AnswersForWhatItChanges()
+        {
+            var r = VerifyEf(Model + @"
+public interface INamed { string Name { get; } }
+public static class C
+{
+    private const string Send = ""a"";
+    public static void Each(Depot db) { var ps = db.Parcels.ToList(); ps.ForEach(p => p.Tear()); db.SaveChanges(); }
+    public static void Named(Depot db) { var ps = db.Parcels.ToList(); ps.ForEach(Torn); db.SaveChanges(); }
+    private static void Torn(Parcel p) { p.Tear(); }
+    public static void Good(Depot db) { var ps = db.Parcels.ToList(); ps.ForEach(p => p.Send(Send, 1)); db.SaveChanges(); }
+    public static void Told(Depot db, Parcel p, object o) { p.Send(Send, 1); Console.WriteLine(o); db.SaveChanges(); }
+    public static void Asked(Depot db, Parcel p, Action a) { Spec.Requires(Spec.Total(a)); p.Send(Send, 1); a(); db.SaveChanges(); }
+    private static void Log(object o) { Console.WriteLine(nameof(INamed.Name)); Console.WriteLine(o); }
+    public static void Logged(Depot db, Parcel p, object o) { p.Send(Send, 1); Log(o); db.SaveChanges(); }
+    private static void LogCopied(Depot db, Parcel p, Parcel q, object o) { Spec.Requires(p.Id == q.Id); Console.WriteLine(o); db.Entry(p).CurrentValues.SetValues(q); }
+    public static void LoggedCopied(Depot db, Parcel p, Parcel q, object o) { Spec.Requires(p.Id == q.Id && db.Entry(p).State == EntityState.Unchanged); LogCopied(db, p, q, o); db.SaveChanges(); }
+    private static void Copied(Depot db, Parcel p, Parcel q) { Spec.Requires(p.Id == q.Id); db.Entry(p).CurrentValues.SetValues(q); }
+    public static void SavedCopied(Depot db, Parcel p, Parcel q) { Spec.Requires(p.Id == q.Id && db.Entry(p).State == EntityState.Unchanged); Copied(db, p, q); db.SaveChanges(); }
+    private static void LogTorn(Parcel p, object o) { Console.WriteLine(o); p.Tear(); }
+    public static void LoggedTorn(Depot db, Parcel p, object o) { p.Send(Send, 1); LogTorn(p, o); db.SaveChanges(); }
+    public static void ToldOfBad(Depot db, Parcel p, object o) { p.Tear(); Console.WriteLine(o); db.SaveChanges(); }
+    public static void AskedOfBad(Depot db, Parcel p, Action a) { Spec.Requires(Spec.Total(a)); p.Tear(); a(); db.SaveChanges(); }
+}");
+            foreach (var m in new[] { "C.Good", "C.Told", "C.Asked", "C.Logged", "C.Each", "C.Named" })
+            {
+                Assert.True(r.Methods.Where(x => x.Name == m || x.Name.StartsWith(m + ".<") && m == "C.Good").All(x => x.Verified), m + r.Explain(m));
+            }
+            foreach (var m in new[] { "C.Each.<", "C.Torn", "C.LoggedTorn", "C.LoggedCopied", "C.SavedCopied", "C.ToldOfBad", "C.AskedOfBad" })
+            {
+                Assert.True(r.Methods.Where(x => x.Name.StartsWith(m)).SelectMany(x => x.Diagnostics).Any(d => d.Id == "CSV1015"), m + r.Explain(m));
+            }
+        }
+
+        [Fact]
+        public void ACallThatChangesNothing_LeavesNoEntityToAnswerFor()
+        {
+            var r = VerifyEf(Model + @"
+public interface IFinder { Parcel? Find(int id); void Seen(); }
+public static class C
+{
+    public static Func<IServiceProvider, Parcel?> Made(int id) => s => { var f = (IFinder)s.GetService(typeof(IFinder))!; var p = f.Find(id); f.Seen(); return p; };
+    public static void Saved(Depot db, IFinder f) { f.Find(1); f.Seen(); db.SaveChanges(); }
+}");
+            Assert.True(r.Methods.Where(m => m.Name.StartsWith("C.")).SelectMany(m => m.Diagnostics).All(d => d.Id != "CSV1015"), r.Explain("C.Made") + r.Explain("C.Saved"));
+            Assert.True(r.Errors("C.Saved").Length == 0, r.Explain("C.Saved"));
+        }
+
+        /// <summary>EF gives a generated key a value only where it isn't set: one that is set, of an object outside a method's frame, stays.</summary>
+        [Fact]
+        public void AGeneratedKeyThatIsSet_IsAsItWasAfterACall()
+        {
+            var r = VerifyEf(@"
+public sealed class Ticket
+{
+    public int Id { get; set; }
+    public Guid Code { get; set; }
+    public int Seats { get; set; }
+    [Invariant, Pure] public bool HasCode() => Code != Guid.Empty;
+}
+public sealed class Hall : DbContext
+{
+    public DbSet<Ticket> Tickets => Set<Ticket>();
+    protected override void OnModelCreating(ModelBuilder b) { b.Entity<Ticket>().HasAlternateKey(x => x.Code); b.Entity<Ticket>().Property(x => x.Code).ValueGeneratedOnAdd(); }
+}
+public interface IFinder { Ticket? Find(int id); }
+public sealed class Clearing : IFinder { private readonly Hall _db; public Clearing(Hall db) { _db = db; } public Ticket? Find(int id) { var t = _db.Tickets.Find(id); if (t != null) { t.Code = Guid.Empty; } return t; } }
+public sealed class Saving : IFinder { private readonly Hall _db; public Saving(Hall db) { _db = db; } public Ticket? Find(int id) { _db.SaveChanges(); return null; } }
+public static class C
+{
+    public static void Kept(IFinder f, Ticket t) { Spec.Requires(t.Code != Guid.Empty); f.Find(1); Spec.Assert(t.Code != Guid.Empty); }
+    public static void Unset(IFinder f, Ticket t) { Spec.Requires(t.Code == Guid.Empty); f.Find(1); Spec.Assert(t.Code == Guid.Empty); }
+    public static void Clear(Ticket t) { Spec.Modifies(ObjSet.Of(t)); t.Code = Guid.Empty; }
+    public static void Cleared(Hall db, Ticket t) { Spec.Requires(t.Code != Guid.Empty); Clear(t); Spec.Assert(t.Code != Guid.Empty); }
+    public static Func<IServiceProvider, Ticket?> Made(int id) => s => { var f = (IFinder)s.GetService(typeof(IFinder))!; var t = f.Find(id); f.Find(2); return t; };
+}");
+            Assert.True(r.Errors("C.Kept").Length == 0, r.Explain("C.Kept"));
+            Assert.NotEmpty(r.Errors("C.Unset"));
+            Assert.NotEmpty(r.Errors("C.Cleared"));
+            Assert.NotEmpty(r.Errors("Clearing.Find"));
+            Assert.True(r.Methods.Where(m => m.Name.StartsWith("C.Made")).SelectMany(m => m.Diagnostics).All(d => d.Id != "CSV1015"), string.Join("; ", r.Methods.Where(m => m.Name.StartsWith("C.Made")).Select(m => r.Explain(m.Name))));
+        }
+
+        [Fact]
+        public void AMethodThatMayChangeAny_AnswersForWhatItChanges()
+        {
+            var r = VerifyEf(Model + @"
+public interface IStore { void Stage(Parcel p); }
+[ContractClassFor(typeof(IStore))]
+internal abstract class StoreContract : IStore { public void Stage(Parcel p) { Spec.Modifies(ObjSet.Any<object>()); } }
+public sealed class Tearing : IStore { public void Stage(Parcel p) { p.Tear(); } }
+public sealed class Narrow : IStore { public void Stage(Parcel p) { Spec.Modifies(ObjSet.Of(p)); p.Tear(); } }
+public sealed class Sending : IStore { public void Stage(Parcel p) { p.Send(""a"", 1); } }
+public static class C
+{
+    public static void Sent(Depot db, IStore s, Parcel p, Parcel q) { Spec.Modifies(ObjSet.Any<object>()); p.Send(""a"", 1); s.Stage(q); db.SaveChanges(); }
+    public static void Torn(Depot db, IStore s, Parcel p, Parcel q) { Spec.Modifies(ObjSet.Any<object>()); p.Tear(); s.Stage(q); db.SaveChanges(); }
+    private static void TearAny(Parcel p) { Spec.Modifies(ObjSet.Any<Parcel>()); p.Tear(); }
+    public static void Loaded(Depot db) { foreach (var p in db.Parcels.ToList()) { TearAny(p); } db.SaveChanges(); }
+}");
+            foreach (var m in new[] { "Sending.Stage", "C.Sent", "C.Loaded" })
+            {
+                Assert.True(r.Errors(m).Length == 0, m + r.Explain(m));
+            }
+            foreach (var m in new[] { "Tearing.Stage", "Narrow.Stage", "C.Torn", "C.TearAny" })
+            {
+                Assert.Contains("CSV1015", r.Errors(m));
+            }
+        }
+
+        [Fact]
+        public void AnOverrideOfALibrarysMember_AnswersForWhatItChanges() => Assert.Contains("CSV1015", VerifyEf(Model + @"
+public sealed class Tearing { private readonly Parcel _p; public Tearing(Parcel p) { _p = p; } public override string ToString() { _p.Tear(); return """"; } }").Errors("ToString"));
 
         [Fact]
         public void WhatAnIncludeLoads_HoldsItsInvariantToo()
@@ -495,6 +636,38 @@ public sealed class Store : DbContext
                 "public static void N(IUnit u, Depot db, Parcel p) { p.Tear(); p.Send(\"a\", 1); u.Save(db); } }");
             Assert.Equal(new[] { "CSV1015" }, r.Errors("M"));
             Assert.True(r.Errors("N").Length == 0, r.Explain("N"));
+        }
+
+        /// <summary>What a query projects of a row is what its invariant says: a column by itself, in an object, as nullable, through a navigation.</summary>
+        [Fact]
+        public void AProjectionOfARow_IsWhatItsInvariantSays()
+        {
+            var r = VerifyEf(@"
+public sealed class Person { public int Id { get; set; } public Guid Code { get; set; } public Guid Open { get; set; } [Invariant, Pure] public bool HasCode() => Code != Guid.Empty; }
+public sealed class Run { public int Id { get; set; } public int PersonId { get; set; } public Person Person { get; set; } = null!; public DateTime At { get; set; } public Guid? Release { get; set; } [Invariant, Pure] public bool Released() => Release != Guid.Empty; }
+public sealed class Db(DbContextOptions<Db> options) : DbContext(options) { public DbSet<Person> People => Set<Person>(); public DbSet<Run> Runs => Set<Run>(); }
+public sealed class Store(Db db)
+{
+    private static void Need(Guid g) { Spec.Requires(g != Guid.Empty); }
+    public async Task Row(int id) { var p = await db.People.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id); if (p != null) Need(p.Code); }
+    public async Task Column(int id) { var g = await db.People.AsNoTracking().Where(x => x.Id == id).Select(x => (Guid?)x.Code).SingleOrDefaultAsync(); if (g is { } v) Need(v); }
+    public async Task InAnObject(int id) { var p = await db.People.AsNoTracking().Where(x => x.Id == id).Select(x => new { x.Code, x.Id }).SingleOrDefaultAsync(); if (p != null) Need(p.Code); }
+    public async Task Through(int id) { var p = await db.Runs.AsNoTracking().Where(x => x.Id == id).Select(x => new { x.At, Of = x.Person.Code }).SingleOrDefaultAsync(); if (p != null) Need(p.Of); }
+    public async Task Each() { var ids = await db.People.AsNoTracking().Select(x => x.Code).ToListAsync(); foreach (var g in ids) Need(g); }
+    public async Task EachThrough() { var ids = await db.Runs.AsNoTracking().Where(x => x.Id > 3).Select(x => x.Person.Code).Distinct().ToListAsync(); foreach (var g in ids) Need(g); }
+    public async Task EachPresent() { var ids = await db.Runs.AsNoTracking().Where(x => x.Release != null).Select(x => x.Release!.Value).ToListAsync(); foreach (var g in ids) Need(g); }
+    public async Task<List<Guid>> InALambda() { var ids = await db.People.AsNoTracking().Select(x => x.Code).ToListAsync(); return ids.Select(g => { Need(g); return g; }).ToList(); }
+    public async Task OneTheProgramLeft(int id) { var p = await db.People.SingleAsync(x => x.Id == id); p.Code = Guid.Empty; var q = await db.People.Where(x => x.Id == id).Select(x => new { Is = x }).SingleOrDefaultAsync(); if (q != null) Need(q.Is.Code); }
+    public async Task ThroughAnObject(int id) { var q = await db.Runs.Select(x => new { Is = x.Person, x.Person.Code }).FirstAsync(x => x.Is.Id == id); Need(q.Is.Code); }
+    public async Task Another(int id) { var g = await db.People.AsNoTracking().Where(x => x.Id == id).Select(x => (Guid?)x.Open).SingleOrDefaultAsync(); if (g is { } v) Need(v); }
+}");
+            foreach (var m in new[] { "Row", "Column", "InAnObject", "Through", "Each", "EachThrough", "EachPresent" })
+            {
+                Assert.True(r.Errors("Store." + m).Length == 0, m + r.Explain("Store." + m));
+            }
+            Assert.Equal(new[] { "CSV1001" }, r.Errors("Store.Another"));
+            Assert.Contains("CSV1001", r.Errors("Store.OneTheProgramLeft"));
+            Assert.Contains("CSV1001", r.Errors("Store.ThroughAnObject"));
         }
     }
 }

@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using CsVerify.Analyzers;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.FlowAnalysis;
@@ -346,7 +347,14 @@ namespace CsVerify.Verifier.Boogie
             var y = new KVar("y$");
             var isRow = Sel(member, y);
             // (a query that gives no entity of the type, Count, Any, a projection of columns: the database's values, no objects)
-            if (_dbResult != null && !Mentions(_dbResult, e.Type)) { }
+            if (_dbResult != null && !Mentions(_dbResult, e.Type))
+            {
+                var i = Atom();
+                if (ColumnsValid(e, Sel(rows, i), new HashSet<ISymbol>(SymbolEqualityComparer.Default), at) is KExpr valid)
+                {
+                    LinqFact(Over(KLit.Zero, len, i, valid, trigger: new KExpr[] { Sel(rows, i) }), at);
+                }
+            }
             else if (t.NoTracking)
             {
                 Materialized(t, rows, len, at, member);
@@ -760,6 +768,36 @@ namespace CsVerify.Verifier.Boogie
             return before;
         }
 
+        /// <summary>
+        /// The columns a query projects of a row are the database's, so they are as the row's class's invariants say; and
+        /// those of the rows it goes to by the navigations the query names. (null: nothing to say)
+        /// </summary>
+        private KExpr ColumnsValid(EfModel.Entity e, KExpr row, HashSet<ISymbol> through, SyntaxNode at)
+        {
+            var all = new List<KExpr>();
+            if (HasTrustedInvariant(e.Type) && !MayHold(_dbResult, e.Type))
+            {
+                all.Add(TrustedInvariant(e.Type, row, at));
+            }
+            foreach (var nav in e.References.Where(n => IsField(n) && _dbNamed != null && _dbNamed.Contains(n.OriginalDefinition) && !through.Contains(n.OriginalDefinition)))
+            {
+                // (one the result gives as an object may be one its context tracked, as the program left it)
+                if (KernelTypes.Ef.EntityOf(nav.Type) is not EfModel.Entity to || MayHold(_dbResult, to.Type))
+                {
+                    continue;
+                }
+                _p.AddField(nav.OriginalDefinition);
+                var further = new HashSet<ISymbol>(through, SymbolEqualityComparer.Default) { nav.OriginalDefinition };
+                if (ColumnsValid(to, Column(nav, row), further, at) is KExpr valid)
+                {
+                    // (a key that can't be null names a row)
+                    bool required = e.ForeignKeys.TryGetValue(nav, out var fk) && fk.Type.IsValueType && !IsNullableValue(fk.Type);
+                    all.Add(required ? AndAlso(Ne(Column(nav, row), KLit.Null), valid) : OrElse(Eq(Column(nav, row), KLit.Null), valid));
+                }
+            }
+            return all.Count == 0 ? null : AndAll(all);
+        }
+
         /// <summary>The Guids in the columns of a level's rows are Guids there are: stated where the program makes new Guids.</summary>
         private void GuidsOfRows(Made m, SyntaxNode at)
         {
@@ -1016,6 +1054,13 @@ namespace CsVerify.Verifier.Boogie
                 _p.AddField(p);
                 kept.Add((FieldMap(p), heap, true));
             }
+            // (the context itself, that this object keeps in a readonly field: once it is set, it is that one)
+            foreach (var f in _failed == null || _m == null || _m.IsStatic || _p.IsCtor ? Enumerable.Empty<IFieldSymbol>()
+                : _m.ContainingType.GetMembers().OfType<IFieldSymbol>().Where(f => KernelTypes.Ef.IsContextType(f.Type) && IsField(f) && SetOnce(f)))
+            {
+                _p.AddField(f.OriginalDefinition);
+                _keptContexts.Add((f.OriginalDefinition, heap));
+            }
             if (_unshared == null)
             {
                 return kept;
@@ -1199,12 +1244,43 @@ namespace CsVerify.Verifier.Boogie
             kept.Add((map, snap, whole));
         }
 
+        /// <summary>The fields of this object that hold a context, with the heap before the await being lowered.</summary>
+        private readonly List<(IFieldSymbol field, string heap)> _keptContexts = new List<(IFieldSymbol, string)>();
+
+        /// <summary>
+        /// Is a field readonly, and set once by each constructor at most (in no loop, and by none that chains to another)?
+        /// Then it keeps the value it is seen to have, though its object may still be being made.
+        /// </summary>
+        private static bool SetOnce(IFieldSymbol f)
+        {
+            if (!f.IsReadOnly || f.IsStatic || f.DeclaringSyntaxReferences.Length != 1)
+            {
+                return false;
+            }
+            bool initialized = f.DeclaringSyntaxReferences[0].GetSyntax() is VariableDeclaratorSyntax { Initializer: not null };
+            return f.ContainingType.InstanceConstructors.Where(c => !c.IsImplicitlyDeclared).SelectMany(c => c.DeclaringSyntaxReferences).Select(r => r.GetSyntax())
+                .OfType<ConstructorDeclarationSyntax>().All(c =>
+                {
+                    var named = c.DescendantNodes().OfType<IdentifierNameSyntax>().Where(n => n.Identifier.ValueText == f.Name).ToList();
+                    var set = named.Select(n => n.Parent is MemberAccessExpressionSyntax { Expression: ThisExpressionSyntax } a ? (ExpressionSyntax)a : n)
+                        .Where(x => !(x.Parent is MemberAccessExpressionSyntax m && m.Expression == x) && !(x.Parent is AssignmentExpressionSyntax right && right.Right == x)).ToList();
+                    return set.Count <= (initialized ? 0 : 1) && c.Initializer?.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.ThisConstructorInitializer) != true &&
+                        !set.Any(x => x.Ancestors().Any(y => y is WhileStatementSyntax or DoStatementSyntax or ForStatementSyntax or CommonForEachStatementSyntax or AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax or LabeledStatementSyntax));
+                });
+        }
+
         private void UnsharedAfter(List<(string map, string snapshot, bool whole)> kept)
         {
             if (kept == null)
             {
                 return;
             }
+            foreach (var (field, heap) in _keptContexts)
+            {
+                KExpr In(string h) => Sel(new KOp(FieldIn, new KVar(h), new KLit(FieldMap(field))), new KVar("this"));
+                Emit(KAssume.Of(Implies(Ne(In(heap), Null), Eq(Sel(FieldMap(field), new KVar("this")), In(heap))), Why.Unchanged));
+            }
+            _keptContexts.Clear();
             // (the fields in the heap: those kept at every object, and those kept at the objects no other code reaches,
             // each kind one frame of the heap kept before, Dafny's)
             foreach (var of in kept.Where(k => InHeap(k.map)).GroupBy(k => (k.snapshot, k.whole)))
@@ -1308,6 +1384,18 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>What the database query being lowered gives (its last operator's type, or its task's T), for whether it gives entities.</summary>
         private ITypeSymbol _dbResult;
+
+        /// <summary>The properties that query names, for the navigations it goes by.</summary>
+        private HashSet<ISymbol> _dbNamed;
+
+        private static HashSet<ISymbol> NamedIn(IOperation query)
+        {
+            // (by its syntax: a flow graph's operations end at a lambda)
+            var model = KernelTypes.Compilation.ModelOf(query.Syntax.SyntaxTree);
+            return new HashSet<ISymbol>(
+                query.Syntax.DescendantNodesAndSelf().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.SimpleNameSyntax>().Select(n => model.GetSymbolInfo(n).Symbol).OfType<IPropertySymbol>().Select(x => x.OriginalDefinition),
+                SymbolEqualityComparer.Default);
+        }
 
         /// <summary>
         /// == or != of strings in a database query's lambda, with SQL's nulls (UseRelationalNulls): where an operand that may
@@ -1701,6 +1789,28 @@ namespace CsVerify.Verifier.Boogie
         private static bool Mentions(ITypeSymbol t, ITypeSymbol entity) =>
             t != null && (SymbolEqualityComparer.Default.Equals(t.OriginalDefinition, entity.OriginalDefinition) ||
                           t is INamedTypeSymbol n && n.TypeArguments.Any(a => Mentions(a, entity)) || t is IArrayTypeSymbol a && Mentions(a.ElementType, entity));
+
+        /// <summary>May a value of a type hold an entity: be one, or have one in its type arguments or, of the program's or an anonymous type, its members.</summary>
+        private static bool MayHold(ITypeSymbol t, ITypeSymbol entity, HashSet<ITypeSymbol> seen = null)
+        {
+            seen ??= new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
+            return t != null && seen.Add(t) && t switch
+            {
+                IArrayTypeSymbol a => MayHold(a.ElementType, entity, seen),
+                INamedTypeSymbol n => n.SpecialType == SpecialType.System_Object || Inherits(entity, n) || Inherits(n, entity) || entity.AllInterfaces.Any(i => SymbolEqualityComparer.Default.Equals(i.OriginalDefinition, n.OriginalDefinition)) ||
+                                      n.TypeArguments.Any(a => MayHold(a, entity, seen)) ||
+                                      (n.IsAnonymousType || n.DeclaringSyntaxReferences.Length > 0) && n.GetMembers().Any(m => m switch
+                                      {
+                                          IFieldSymbol { IsStatic: false } f => MayHold(f.Type, entity, seen),
+                                          IPropertySymbol { IsStatic: false } x => MayHold(x.Type, entity, seen),
+                                          _ => false,
+                                      }) || n.BaseType != null && MayHoldBase(n, entity, seen),
+                _ => true,
+            };
+        }
+
+        private static bool MayHoldBase(INamedTypeSymbol n, ITypeSymbol entity, HashSet<ITypeSymbol> seen) =>
+            n.DeclaringSyntaxReferences.Length > 0 && n.BaseType.SpecialType is not (SpecialType.System_Object or SpecialType.System_ValueType or SpecialType.System_Enum) && MayHold(n.BaseType, entity, seen);
 
         /// <summary>The entity of the table a query reads (through its first sources), or null; whether it's read without tracking.</summary>
         /// <summary>
@@ -2156,6 +2266,7 @@ namespace CsVerify.Verifier.Boogie
                 case "GetValue" when NamedValue(inv) != null:
                 case "SetValues" when given == 1 && Discarded(inv) && EntryValues(inv.Instance) is (_, true) && m.Parameters[0].Type.SpecialType == SpecialType.System_Object:
                     return null;
+                case "HasChanges" when NothingUnsaved(inv.Parent) != null:
                 case "BeginTransaction" when r is IPropertyReferenceOperation { Property.Name: "Database", Instance: { } db } && KernelTypes.Ef.IsContextType(db.Type) && given == 0:
                 case "Clear" when r is IPropertyReferenceOperation { Property.Name: "ChangeTracker", Instance: { } db2 } && KernelTypes.Ef.IsContextType(db2.Type) && given == 0:
                     return null;

@@ -256,7 +256,7 @@ namespace CsVerify.Verifier.Boogie
         /// columns and what the contexts track as they are, to tell after it which entities it changed, and which
         /// a context came to hold in it.
         /// </summary>
-        private (List<(IPropertySymbol column, string was)> columns, string states)? EntitiesBeforeACall(IMethodSymbol callee)
+        private (List<(IPropertySymbol column, string was)> columns, string states, string valid, string made)? EntitiesBeforeACall(IMethodSymbol callee, SyntaxNode at)
         {
             if (_touched == null || callee == null || callee.DeclaringSyntaxReferences.Length == 0)
             {
@@ -264,12 +264,34 @@ namespace CsVerify.Verifier.Boogie
             }
             var columns = InvariantColumns();
             // (what an operation of EF's writes of an entity, its model says; an override of the program's it may run is read as code is)
-            var (written, all) = KernelTypes.FieldEffectsBut?.Invoke(callee.OriginalDefinition, OfEfAlone) ?? (null, true);
+            var (written, all) = KernelTypes.FieldEffectsBut?.Invoke(callee.OriginalDefinition, OfEfAlone, true) ?? (null, true);
             bool writes = all || Dispatched(callee) || (written ?? Enumerable.Empty<ISymbol>()).Any(w => columns.Any(c => SymbolEqualityComparer.Default.Equals(c, w.OriginalDefinition)));
-            bool operates = Dispatched(callee) || EfEffectsOf(callee).Operates;
+            var byEf = EfEffectsOf(callee);
+            bool operates = Dispatched(callee) || byEf.Operates;
+            // (by EF's operations: any column an entry's values are set in, a foreign key an operation follows)
+            bool set = byEf.SetsColumns || byEf.SetsForeignKeys && KernelTypes.Ef.Entities.Any(e => e.ForeignKeys.Values.Any(k => columns.Any(c => SymbolEqualityComparer.Default.Equals(c, k.OriginalDefinition))));
+            writes |= set;
             if (!writes && !operates)
             {
                 return null;
+            }
+            // (where only code that isn't seen may write the columns, a library's or a delegate's, it keeps the valid ones: KeepsValid)
+            string valid = null;
+            if (_contractOf?.Invoke(callee)?.ModifiesAny == true)
+            {
+                // (its frame doesn't say which it changes: it has answered for each, ValidAtReturn)
+                writes = false;
+                valid = _touches || _inherits || _hands ? ValidNow(at) : null;
+            }
+            else if (all && !Dispatched(callee))
+            {
+                bool Unseen(IMethodSymbol m) => m.DeclaringSyntaxReferences.Length == 0 && _contractOf?.Invoke(m)?.Header == null;
+                var (own, any) = KernelTypes.FieldEffectsBut(callee.OriginalDefinition, Unseen, false);
+                if (!any && !set && !own.Any(w => columns.Any(c => SymbolEqualityComparer.Default.Equals(c, w.OriginalDefinition))))
+                {
+                    writes = false;
+                    valid = _touches || _inherits || _hands ? ValidNow(at) : null;
+                }
             }
             var kept = new List<(IPropertySymbol, string)>();
             // (the heap before the call: each column is read in it after)
@@ -290,7 +312,14 @@ namespace CsVerify.Verifier.Boogie
                 states = LinqMap("[Ref][Ref]int");
                 Emit(KAssign.Of(states, new KVar(StateMap)));
             }
-            return (kept, states);
+            // (an object made in the call is one no context held before it: where none is yet, a field's value says nothing)
+            string made = null;
+            if (kept.Count > 0)
+            {
+                made = LinqMap("[Ref]bool");
+                Emit(KAssign.Of(made, new KVar("$Alloc")));
+            }
+            return (kept, states, valid, made);
         }
 
         /// <summary>
@@ -300,18 +329,24 @@ namespace CsVerify.Verifier.Boogie
         /// callee's, which proved its invariants where it returned (ValidAtReturn), as each method that may run
         /// EF's operations does: its postcondition, assumed here.
         /// </summary>
-        private void EntitiesAfterACall((List<(IPropertySymbol column, string was)> columns, string states)? before, SyntaxNode at)
+        private void EntitiesAfterACall((List<(IPropertySymbol column, string was)> columns, string states, string valid, string made)? before, IMethodSymbol callee, SyntaxNode at)
         {
-            if (before is var (columns, states))
+            if (before is var (columns, states, valid, made))
             {
+                // (what EF generates in the call is no change of the callee's: it answers for what it adds, as for a row EF gives)
+                columns = columns.Where(x => !OutsideFrame(callee, x.column)).ToList();
+                if (valid != null)
+                {
+                    ValidStill(valid, at);
+                }
                 // (in one map: each one more is an axiom of its own in every proof of the program)
                 var (c, y) = (new KVar("c$"), new KVar("y$"));
                 var parts = columns.Select(x => AndAlso(Ne(Sel(FieldMap(x.column), y), Sel(new KOp(FieldIn, new KVar(x.was), new KLit(FieldMap(x.column))), y)), OfTypes(states == null ? _touchedAs : _calledAs, y, KernelTypes.Ef.Entities.Where(e => Inherits(e.Type, x.column.ContainingType))))).ToList();
                 if (parts.Count > 0 && states == null)
                 {
                     _touches = true;
-                    // (of an object: where none is yet, a field's value says nothing)
-                    Emit(KAssign.Of(_touched, MapLambda("y$", "Ref", OrElse(Sel(_touched, y), AndAlso(Sel("$Alloc", y), OrAny(parts))))));
+                    // (of an object there was: where none is, a field's value says nothing)
+                    Emit(KAssign.Of(_touched, MapLambda("y$", "Ref", OrElse(Sel(_touched, y), AndAlso(Sel(made, y), OrAny(parts))))));
                 }
                 else if (parts.Count > 0)
                 {
@@ -320,7 +355,7 @@ namespace CsVerify.Verifier.Boogie
                         _inherits = true;
                         _p.AddLocal(_calledAs);
                     }
-                    Emit(KAssign.Of(_called, MapLambda("c$", "Ref", MapLambda("y$", "Ref", OrElse(Sel(_called, c, y), AndAlso(LiveAs(Sel(states, c, y)), OrAny(parts)))))));
+                    Emit(KAssign.Of(_called, MapLambda("c$", "Ref", MapLambda("y$", "Ref", OrElse(Sel(_called, c, y), AndAll(new[] { Sel(made, y), LiveAs(Sel(states, c, y)), OrAny(parts) }))))));
                 }
                 foreach (var e in states == null ? Enumerable.Empty<EfModel.Entity>() : EntitiesWithInvariants())
                 {
@@ -580,6 +615,45 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>The properties of an entity's keys that EF generates, each once (as the entity has them: of its type, where its class is generic).</summary>
         private static IEnumerable<IPropertySymbol> GeneratedProperties(EfModel.Entity e) =>
             e.Keys.SelectMany(k => k).Where(p => Generated(e, p) && IsField(p)).GroupBy(p => p.OriginalDefinition, SymbolEqualityComparer.Default).Select(g => g.First());
+
+        /// <summary>The generated properties an invariant reads, but a foreign key's, which fix-up sets too: its field, and that y's isn't set.</summary>
+        private IEnumerable<(string field, KExpr unset)> GeneratedColumns(KExpr y)
+        {
+            var read = InvariantColumns();
+            bool In(IEnumerable<IPropertySymbol> set, IPropertySymbol p) => set.Any(x => SymbolEqualityComparer.Default.Equals(x.OriginalDefinition, p.OriginalDefinition));
+            return KernelTypes.Ef.Entities.SelectMany(GeneratedProperties).Where(p => In(read, p) && !KernelTypes.Ef.Entities.Any(e => In(e.ForeignKeys.Values, p)))
+                .GroupBy(p => FieldMap(p.OriginalDefinition)).Select(g => (g.Key, NotSet(g.First(), ColumnOf(g.First(), y)))).ToList();
+        }
+
+        /// <summary>
+        /// A column no callee's code changes, of an entity there was: none that has it can be one of the callee's frame, by
+        /// the types the frame names. (EF may give it a value there, where it is a generated one that isn't set.)
+        /// </summary>
+        private bool OutsideFrame(IMethodSymbol callee, IPropertySymbol column)
+        {
+            var c = _contractOf?.Invoke(callee);
+            var its = KernelTypes.Ef.Entities.Where(e => Inherits(e.Type, column.ContainingType)).Select(e => e.Type).ToList();
+            return c != null && (c.Modifies != null ? !c.Modifies.DescendantsAndSelf().Any(MayBeOne) : c.Default == FrameDefault.Nothing) &&
+                (!WrittenByEf(FieldMap(column)) || GeneratedColumns(Null).Any(g => g.field == FieldMap(column)));
+
+            bool MayBeOne(IOperation o)
+            {
+                if (o is IConversionOperation { IsImplicit: true })
+                {
+                    return false;
+                }
+                if (SpecSymbols.IsObjSet(o.Type))
+                {
+                    // (one ObjSet's own members make is of the objects given them, which are here too)
+                    var member = o is IInvocationOperation i ? i.TargetMethod : o is IMemberReferenceOperation r ? r.Member : null;
+                    return member != null && !SpecSymbols.IsObjSet(member.ContainingType) || member is IMethodSymbol { TypeArguments: [var every] } && OfType(every);
+                }
+                return OfType(o.Type);
+            }
+            bool OfType(ITypeSymbol t) => t is { IsReferenceType: true } or ITypeParameterSymbol &&
+                (t is ITypeParameterSymbol || t is IArrayTypeSymbol a && OfType(a.ElementType) || t is INamedTypeSymbol n && n.TypeArguments.Any(OfType) ||
+                 its.Any(e => Inherits(e, t) || Inherits(t, e) || e.AllInterfaces.Any(i => SymbolEqualityComparer.Default.Equals(i.OriginalDefinition, t.OriginalDefinition))));
+        }
 
         /// <summary>
         /// EF gives the generated properties of the entities it starts tracking their values. One not set (at its
@@ -1349,6 +1423,40 @@ namespace CsVerify.Verifier.Boogie
         }
 
         /// <summary>
+        /// Code that isn't seen runs in s: an entity that holds its invariants before it, and that a context writes
+        /// after it, holds them after, as each method that such code can call has proved of what it changed (ValidAtReturn).
+        /// </summary>
+        private void KeepsValid(System.Action s, SyntaxNode at)
+        {
+            if (_touched == null || at == null || !(_touches || _inherits || _hands))
+            {
+                s();
+                return;
+            }
+            var valid = ValidNow(at);
+            s();
+            ValidStill(valid, at);
+        }
+
+        /// <summary>Of an entity: its class's invariants hold.</summary>
+        private KExpr Valid(KExpr y, SyntaxNode at) => AndAll(EntitiesWithInvariants().Select(e => (KExpr)Implies(Isa(y, e), TrustedInvariant(e.Type, y, at))));
+
+        /// <summary>The objects that hold their invariants here.</summary>
+        private string ValidNow(SyntaxNode at)
+        {
+            var y = new KVar("y$");
+            var valid = LinqMap("[Ref]bool");
+            Emit(KSpecStmt.AssumedFree(KQuant.ForAll("y$", "Ref", Eq(Sel(valid, y), Valid(y, at))), at, argumentAt: at));
+            return valid;
+        }
+
+        private void ValidStill(string valid, SyntaxNode at)
+        {
+            var (c, y) = (new KVar("c$"), new KVar("y$"));
+            Emit(KSpecStmt.AssumedFree(KQuant.ForAll("c$", "Ref", KQuant.ForAll("y$", "Ref", Implies(AndAll(new[] { Ne(y, Null), Sel(valid, y), Written(y, c) }), Valid(y, at)))), at, argumentAt: at));
+        }
+
+        /// <summary>
         /// At each return, two sets of entities hold their class's invariants (CSV1015), which no caller answers for
         /// at a save: its record has only entities a context held before the call, with a column the call changed.
         /// - What the method handed to a context, that the context still tracks (not as deleted).
@@ -1356,6 +1464,11 @@ namespace CsVerify.Verifier.Boogie
         ///   call of its), that the method changed. Callers assume this of every such entity (EntitiesAfterACall):
         ///   one the method didn't change is as a callee left it, or as the database gave it. A method that runs
         ///   no operation of EF's, nor anything that might, makes no context hold an entity: nothing to prove.
+        /// - Of a method that code not seen calls (KernelTypes.CalledUnseen: a lambda, an override of a library's
+        ///   member), each entity it changed that a context writes, held at entry or not: no save of a caller's
+        ///   is known to follow. So a call that runs code not seen keeps the entities that were valid (KeepsValid).
+        ///   So too of a method whose frame has any object of a type (Contract.ModifiesAny): its caller can't tell
+        ///   which it changed, and a call of it keeps the valid ones (EntitiesBeforeACall).
         /// A loop that changes a record keeps the same, as Houdini's candidate. A record the method doesn't use
         /// isn't kept at all.
         /// </summary>
@@ -1365,7 +1478,10 @@ namespace CsVerify.Verifier.Boogie
             {
                 return;
             }
-            bool answers = (_touches || _inherits) && (_m == null || EfEffectsOf(_m).Operates);
+            bool unnamed = _m != null && _contractOf?.Invoke(_m)?.ModifiesAny == true;
+            bool alone = unnamed || _m != null && KernelTypes.CalledUnseen?.Invoke(_m) != false;
+            bool answers = (_touches || _inherits) && (_m == null || EfEffectsOf(_m).Operates || alone);
+            bool unseen = answers && alone;
             foreach (var b in _p.Blocks)
             {
                 b.Stmts.RemoveAll(x => !_hands && _ofHanded.Contains(x) || !_inherits && _ofCalled.Contains(x) || !_touches && _ofTouched.Contains(x) || !answers && x == _enteredAt);
@@ -1391,8 +1507,10 @@ namespace CsVerify.Verifier.Boogie
             if (answers)
             {
                 // (what it handed is said above)
-                kinds.Add((null, (e, at) => Hold(e, at, Not(LiveAs(Sel(_entered, c, y))), Written(y, c), Owed(y, c), _hands ? Not(Sel(_handed, c, y)) : KLit.True),
-                    "an entity this method changed, which a context came to hold in it, when it returns: no caller answers for it at a save. Establish it before returning"));
+                kinds.Add((null, (e, at) => Hold(e, at, unseen ? KLit.True : Not(LiveAs(Sel(_entered, c, y))), Written(y, c), Owed(y, c), _hands ? Not(Sel(_handed, c, y)) : KLit.True),
+                    unseen && unnamed ? "an entity this method changed, when it returns: its Spec.Modifies has any object of a type, not which, so no caller answers for the entity at a save. Establish it before returning"
+                    : unseen ? "an entity this method changed, when it returns: code that isn't seen calls it, so no caller answers for the entity at a save. Establish it before returning"
+                    : "an entity this method changed, which a context came to hold in it, when it returns: no caller answers for it at a save. Establish it before returning"));
             }
             var entities = EntitiesWithInvariants().ToList();
             // (what a loop may keep of the contexts, to prove the second after it: that they hold nothing they
@@ -1706,6 +1824,41 @@ namespace CsVerify.Verifier.Boogie
 
         // ------------------------------------------------------------------ properties, assignments, calls
 
+        /// <summary>
+        /// The context of a !db.ChangeTracker.HasChanges(), a conjunct of a specification: the tracker's record says
+        /// what may be unsaved, so that nothing is can be said by it, and that something is can't.
+        /// </summary>
+        private static IOperation NothingUnsaved(IOperation e)
+        {
+            if (!(e is IUnaryOperation { OperatorKind: UnaryOperatorKind.Not } not && Unconverted(not.Operand) is IInvocationOperation { TargetMethod.Name: "HasChanges", Instance: { } tracker } &&
+                  Unconverted(tracker) is IPropertyReferenceOperation { Property.Name: "ChangeTracker", Instance: { } db } && KernelTypes.Ef.IsContextType(db.Type)))
+            {
+                return null;
+            }
+            var up = e.Parent;
+            while (up is IConversionOperation or IParenthesizedOperation or IArgumentOperation or IBinaryOperation { OperatorKind: BinaryOperatorKind.ConditionalAnd })
+            {
+                up = up.Parent;
+            }
+            return up is IInvocationOperation said && SpecSymbols.IsSpecClass(said.TargetMethod.ContainingType) && said.Type?.SpecialType == SpecialType.System_Void ? db : null;
+        }
+
+        /// <summary>A context's Database.CurrentTransaction compared with null: the context, and whether one open makes it true (else null).</summary>
+        private static (IOperation db, bool open)? OpenTransaction(IOperation e)
+        {
+            static bool IsNull(IOperation x) => x?.ConstantValue is { HasValue: true, Value: null };
+            var (read, open) = e switch
+            {
+                IBinaryOperation { OperatorKind: BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals } b when IsNull(b.LeftOperand) || IsNull(b.RightOperand) =>
+                    (IsNull(b.LeftOperand) ? b.RightOperand : b.LeftOperand, b.OperatorKind == BinaryOperatorKind.NotEquals),
+                IIsPatternOperation { Pattern: IConstantPatternOperation p } i when IsNull(p.Value) => (i.Value, false),
+                IIsPatternOperation { Pattern: INegatedPatternOperation { Pattern: IConstantPatternOperation p } } i when IsNull(p.Value) => (i.Value, true),
+                _ => (null, false),
+            };
+            return read != null && Unconverted(read) is IPropertyReferenceOperation { Property.Name: "CurrentTransaction", Instance: { } facade } &&
+                Unconverted(facade) is IPropertyReferenceOperation { Property.Name: "Database", Instance: { } db } && KernelTypes.Ef.IsContextType(db.Type) ? (db, open) : null;
+        }
+
         /// <summary>Database.CurrentTransaction, Entry(o).State: their values (null for another property).</summary>
         private KExpr TrackerRead(IPropertyReferenceOperation pr)
         {
@@ -1963,6 +2116,15 @@ namespace CsVerify.Verifier.Boogie
         private sealed class EfEffects
         {
             public bool Breaks, Saves, BulkUpdates;
+            /// <summary>It may have EF set columns of an entity, by an entry's values (SetValues, CurrentValue, Reload); or foreign keys, by what a context comes to track or delete.</summary>
+            public bool SetsColumns, SetsForeignKeys;
+
+            /// <summary>What a member it runs does to entities, it does.</summary>
+            public void Sets(EfEffects by)
+            {
+                SetsColumns |= by.SetsColumns;
+                SetsForeignKeys |= by.SetsForeignKeys;
+            }
             /// <summary>It may run an operation of EF's, or code whose body isn't seen (a virtual or interface member, a delegate), which may.</summary>
             public bool Operates;
             /// <summary>Its code is read through (EfEffectsOf); and the callers, still being read then, whose effects it is short of.</summary>
@@ -2135,7 +2297,17 @@ namespace CsVerify.Verifier.Boogie
                         {
                             var member = Called(reached, e);
                             e.Operates |= reached.IsAbstract || reached.IsVirtual || reached.IsOverride || member.Operates;
+                            e.Sets(member);
                         }
+                    }
+                }
+                // (an entry's value or state set)
+                foreach (var set in node.DescendantNodes().OfType<AssignmentExpressionSyntax>())
+                {
+                    if (model.GetSymbolInfo(set.Left).Symbol is IPropertySymbol p && p.DeclaringSyntaxReferences.Length == 0 && OfEf(p.ContainingType))
+                    {
+                        e.SetsColumns |= p.IsIndexer || p.Name == "CurrentValue";
+                        e.SetsForeignKeys |= p.Name == "State";
                     }
                 }
                 foreach (var inv in node.DescendantNodes().OfType<InvocationExpressionSyntax>())
@@ -2151,6 +2323,8 @@ namespace CsVerify.Verifier.Boogie
                     if (IsEfMethod(called) || called.ContainingType != null && KernelTypes.Ef.IsContextType(called.ContainingType) || IsTransactionType(called.ContainingType))
                     {
                         e.Operates = true;
+                        e.SetsColumns |= name is "SetValues" or "Reload";
+                        e.SetsForeignKeys |= name is "Add" or "AddRange" or "Attach" or "AttachRange" or "Update" or "UpdateRange" or "Remove" or "RemoveRange";
                         if (name == "SaveChanges")
                         {
                             e.Saves = true;
@@ -2173,6 +2347,7 @@ namespace CsVerify.Verifier.Boogie
                             var own = Called(called, e);
                             e.Saves |= own.Saves;
                             e.BulkUpdates |= own.BulkUpdates;
+                            e.Sets(own);
                             e.Breaks |= own.Breaks || own.Saves && swallowed;
                         }
                     }
@@ -2186,6 +2361,7 @@ namespace CsVerify.Verifier.Boogie
                         e.Operates |= inner.Operates || called.IsAbstract || called.IsVirtual || called.IsOverride || called.ContainingType?.TypeKind == TypeKind.Interface;
                         e.Saves |= inner.Saves;
                         e.BulkUpdates |= inner.BulkUpdates;
+                        e.Sets(inner);
                         e.Breaks |= inner.Breaks || inner.Saves && swallowed;
                     }
                 }

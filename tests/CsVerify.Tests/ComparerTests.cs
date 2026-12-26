@@ -22,6 +22,10 @@ public static class Codes
     public static void BadGiven(HashSet<string> h) { Spec.Requires(!h.Contains(""X"")); h.Add(""x""); Spec.Assert(!h.Contains(""X"")); }
     public static void BadDict() { var d = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase); d[""X""] = 1; d[""x""] = 2; Spec.Assert(d[""X""] == 1); }
     public static void DictKnows() { var d = new Dictionary<string, int>(StringComparer.Ordinal); d[""X""] = 1; d[""x""] = 2; Spec.Assert(d[""X""] == 1 && d.Count == 2); }
+    private static readonly Dictionary<string, string> Fields = new(StringComparer.OrdinalIgnoreCase) { { ""Name"", ""a"" }, { ""LastName"", ""b"" }, { ""MiddleName"", ""c"" } };
+    public static void OfAnotherLength() { var h = new HashSet<string>(StringComparer.OrdinalIgnoreCase); h.Add(""x""); h.Add(""xy""); Spec.Assert(h.Contains(""x"") && !h.Contains(""xyz"") && h.Count == 2); }
+    public static void BadOfAnotherLength() { var h = new HashSet<string>(StringComparer.InvariantCultureIgnoreCase); h.Add(""x""); Spec.Assert(!h.Contains(""xy"")); }
+    public static void BadTwice() { var d = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) { { ""Name"", 1 }, { ""name"", 2 } }; }
     public static void Ints() { var d = new HashSet<int>(); d.Add(1); Spec.Assert(!d.Contains(2)); }
     public static void BadCopy(HashSet<string> h) { Spec.Requires(h.Contains(""X"")); var c = new HashSet<string>(h); Spec.Assert(c.Contains(""X"")); }
     public static void Copy() { var h = new HashSet<string>(); h.Add(""X""); var c = new HashSet<string>(h); Spec.Assert(c.Contains(""X"") && !c.Contains(""x"")); }
@@ -38,6 +42,7 @@ public static class Codes
         [InlineData("Codes.OtherKnowsItsOwn")]
         [InlineData("Codes.DictKnows")]
         [InlineData("Codes.Ints")]
+        [InlineData("Codes.OfAnotherLength")]
         [InlineData("Codes.Copy")]
         [InlineData("Codes.Many")]
         [InlineData("Codes..cctor")]
@@ -48,6 +53,7 @@ public static class Codes
 
         [Theory]
         [InlineData("Codes.BadOther")]
+        [InlineData("Codes.BadOfAnotherLength")]
         [InlineData("Codes.BadGiven")]
         [InlineData("Codes.BadDict")]
         [InlineData("Codes.BadCopy")]
@@ -57,6 +63,9 @@ public static class Codes
         {
             Assert.Contains("CSV1004", Run.Value.Errors(method));
         }
+
+        [Fact]
+        public void AKeyThatMayBeThere_IsNotAddedAgain() => Assert.Equal(new[] { "CSV1001" }, Run.Value.Errors("Codes.BadTwice"));
 
         [Fact]
         public void AComparerOfTheProgram_IsNotVerified()

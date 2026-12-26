@@ -1248,7 +1248,7 @@ called on another object is its function, which each `[Pure]` override defines f
 it has one, `v` is it); a list's, an array's or a string's count (`xs is { Count: > 0 }`, `s is { Length: 3 }`: not
 null, and its count as the pattern says); a class's property pattern (`p is { Age: >= 18 }`: not null, each field
 read unchecked; a computed property's getter, in code, called only where what is before it matched, and in a contract
-a `[Pure]` one's function); an array's list pattern (`a is [1, .., 9]`, `[_, 0]`, `[>= 9, ..]`: not null, of the length,
+a `[Pure]` one's function); an array's, a list's or a list interface's list pattern (`a is [1, .., 9]`, `[_, 0]`, `[>= 9, ..]`: not null, of the length,
 each element as its pattern says, those after a slice counted from the end; in code, a slice with a pattern of its own
 (`.. var rest`) matches a new array of the elements between, as C#'s `GetSubArray` makes; in a specification, which
 makes nothing, `rest` is the slice itself: its `Length` the count between, `rest[i]` `a[start + i]`, defined where
@@ -1271,6 +1271,8 @@ was; but not the maps EF's operations write (`Lowering.WrittenByEf`), where it m
 `[Owned]` classes are framed by their views instead. `ObjSet.Any<T>()` is `r != null && $Alloc[r] && sub(dtype(r), T)`,
 every object allocated in the state it is read in (so a set stored in a field holds none made later). No array and no
 modeled collection is an instance of a class with no such base (`KernelTypes.IsNoCollection`), which an axiom of `T` says.
+`ObjSet.Any<object>()` is every object allocated. Code of which nothing is known is within a frame that holds every
+object there was at entry (`Checks.AnythingInFrame`).
 
 **Inferred frames.** A method that isn't overridable and gives no `Spec.Modifies` (`Lowering.InfersFrame`) may have a
 frame of no object: that each of its writes is at an object allocated since entry, and each call within that, are
@@ -2117,7 +2119,10 @@ runs its lambdas when it is enumerated: its lambdas are pure and state no precon
 known here. A source that is one of two (`a ?? b`, `c ? a : b`) is whichever it is: the flow graph keeps it in a
 capture written on each path, which is a variable, and no name for what one path gave it. `Order()` and
 `OrderDescending()` are a stable sort by the elements themselves; `MinBy` and `MaxBy` take a date's or a time's key
-too; a typed id (a record struct) is compared by its value in `Distinct` and the like. A collection made of another
+too; a typed id (a record struct) is compared by its value in `Distinct` and the like. A `Select`, `Where` or `OrderBy` of LINQ to Objects whose lambda isn't an expression a definition reads (it
+calls, or makes an object) gives elements not known; where the effects analysis finds that the lambda changes nothing
+that was there (`FieldEffects.ChangesNothing`), nothing is forgotten, and the lambda is checked of an arbitrary element
+of its source (`Lowering.AppliedToAny`) but in a `foreach`'s query, whose loop's body runs between its calls. A collection made of another
 (`new Dictionary<K, V>(other)`), where no stub says more, is a new one: of a collection of its own type, what that
 one holds; of anything else, what isn't said, and it may throw. `x is var y` names any value. Objects a `Select` makes
 (`xs.Select(x => new T { A = x.A })`, of a class whose constructors run nothing) have each member the initializer

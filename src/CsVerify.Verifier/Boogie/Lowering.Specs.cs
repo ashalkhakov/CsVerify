@@ -29,6 +29,18 @@ namespace CsVerify.Verifier.Boogie
                 }
                 return typed.Type != null && InSubset(typed.Type) ? Thrown(typed.Type, e.Syntax) : throw new NotTranslated("in a specification: a throw where a " + typed.Type + " is expected");
             }
+            // (db.Database.CurrentTransaction compared with null: is a transaction open?)
+            if (KernelTypes.Ef != null && OpenTransaction(e) is var (ofContext, open))
+            {
+                var c = Spec(ofContext, result);
+                return AndAlso(Ne(c, Null), open ? InTx(c) : Not(InTx(c)));
+            }
+            // (!db.ChangeTracker.HasChanges(): nothing it holds is unsaved)
+            if (KernelTypes.Ef != null && NothingUnsaved(e) is IOperation saved)
+            {
+                var c = Spec(saved, result);
+                return AndAlso(Ne(c, Null), Not(Unsaved(c)));
+            }
             // (EF's entries: Lowering.EfEntries'; a method of the program a lambda calls: its body, InlinedBody's)
             if (e is IPropertyReferenceOperation er && EntryRead(er, result, spec: true) is KExpr entryValue)
             {
@@ -243,6 +255,7 @@ namespace CsVerify.Verifier.Boogie
                 case IParameterReferenceOperation bp when _boundParams.TryGetValue(bp.Parameter.OriginalDefinition, out var bv): return bv;
                 case IParameterReferenceOperation p when result != null && SymbolEqualityComparer.Default.Equals(p.Parameter, result): return new KVar("result");
                 case IParameterReferenceOperation cp when _capturedIn.ContainsKey(cp.Parameter): return CapturedInSpec(cp.Parameter);
+                case IParameterReferenceOperation bp when _ofEnclosing.TryGetValue(bp.Parameter.OriginalDefinition, out var given) && _capturedIn.ContainsKey(given): return CapturedInSpec(given);
                 case IParameterReferenceOperation pc when IsPrimaryParameter(pc.Parameter) && !_p.IsCtor: return PrimaryRead(pc.Parameter);
                 case IParameterReferenceOperation p when p.Parameter.ContainingSymbol is IMethodSymbol { MethodKind: MethodKind.AnonymousFunction } qm &&
                                                          !SymbolEqualityComparer.Default.Equals(qm, _m) &&
@@ -699,9 +712,14 @@ namespace CsVerify.Verifier.Boogie
                 case IInvocationOperation any when IsObjSet(any.TargetMethod.ContainingType) && any.TargetMethod.Name == "Any":
                 {
                     var type = any.TargetMethod.TypeArguments[0].WithNullableAnnotation(NullableAnnotation.None);
+                    // (of object: everything there is, the arrays and the library's objects too)
+                    if (type.SpecialType == SpecialType.System_Object)
+                    {
+                        return new KOp("set.all", new KVar("$Alloc"));
+                    }
                     if (!HasInstances(type))
                     {
-                        throw new NotTranslated($"ObjSet.Any of {type}, which is no class or interface of its own (a generic type, an array, a string, object or a type parameter)");
+                        throw new NotTranslated($"ObjSet.Any of {type}, which is no class or interface of its own (a generic type, an array, a string or a type parameter)");
                     }
                     _p.AddClassType(type.OriginalDefinition);
                     // (so an array and a list aren't in it, where the class says so)
@@ -783,7 +801,8 @@ namespace CsVerify.Verifier.Boogie
                     // (a parameter this method takes to be steady: in every state; any other, in this one)
                     // (one a lambda captures, of the method it's in: steady too, where nothing writes it)
                     bool steady = f is IParameterReferenceOperation sp && (SteadyParams(_m).Contains(sp.Parameter.OriginalDefinition) ||
-                                  _capturedParams.Contains(sp.Parameter) && sp.Parameter.ContainingSymbol is IMethodSymbol om && SteadyParams(om).Contains(sp.Parameter.OriginalDefinition) && NeverWritten(sp.Parameter));
+                                  _ofEnclosing.TryGetValue(sp.Parameter.OriginalDefinition, out var cap) && Enclosing(_m) is IMethodSymbol om && NeverWritten(cap) &&
+                                  SteadyParams(om).Any(x => _ofEnclosing.TryGetValue(x, out var y) && SymbolEqualityComparer.Default.Equals(y, cap)));
                     var stated = new[] { args[0], new KOp("$state") }.Concat(args.Skip(1)).ToArray();
                     switch (inv.TargetMethod.Name)
                     {

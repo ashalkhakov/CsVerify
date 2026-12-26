@@ -56,6 +56,14 @@ namespace CsVerify.Verifier.Boogie
             return IfcRead(x, null, ElementOf(t));
         }
 
+        /// <summary>A list's element, or a list interface's (CountOf's of the same).</summary>
+        private KExpr ElementAt(KExpr x, KExpr index, ITypeSymbol t)
+        {
+            CountOf(x, t);
+            var e = ElementOf(t);
+            return IsList(t) ? FromItem(Sel(ModelOf("Items", (INamedTypeSymbol)t).Name, x, index), e) : IfcRead(x, index, e);
+        }
+
         /// <summary>
         /// At a return of a method that takes queries: of each, the candidate that, where it has one row at most, so has
         /// the result; none holds of a result that isn't new here (a list other code may reach can change at an await).

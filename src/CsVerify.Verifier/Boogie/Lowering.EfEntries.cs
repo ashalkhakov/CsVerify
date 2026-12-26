@@ -417,7 +417,7 @@ namespace CsVerify.Verifier.Boogie
                 if (e.IsKeyProperty(column))
                 {
                     _p.AddField(column.OriginalDefinition);
-                    TrackerCheck(IsString(column.Type) ? new KOp("streq", Column(column, o), value) : Eq(Column(column, o), value), "CSV1033", at,
+                    TrackerCheck(ValuesEqual(Column(column, o), value, column.Type, at, 0) ?? Eq(Column(column, o), value), "CSV1033", at,
                         $"'{at}' may change {column.Name}, part of a key of {e.Type.Name}, and EF throws: copy from an object with the same key");
                     continue;
                 }

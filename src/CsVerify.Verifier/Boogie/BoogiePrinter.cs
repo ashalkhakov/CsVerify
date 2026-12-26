@@ -1505,6 +1505,7 @@ namespace CsVerify.Verifier.Boogie
                         case "seq.const": return $"(lambda j$: int :: {a[0]})";
                         case "set.of": return $"(lambda r$: Ref :: r$ == {a[0]})";
                         case "set.ofbox": return $"(lambda r$: Ref :: r$ != null && r$ == $unbox.Ref({a[0]}))";
+                        case "set.all": return $"(lambda r$: Ref :: r$ != null && {a[0]}[r$])";
                         case "set.any": return $"(lambda r$: Ref :: r$ != null && {a[0]}[r$] && sub(dtype(r$), {a[1]}))";
                         case "set.add": return $"{a[0]}[{a[1]} := true]";
                         case "set.freshc": return $"(forall r$: Ref :: {a[0]}[r$] ==> r$ == {a[2]} || !{a[1]}[r$])";
@@ -3296,6 +3297,10 @@ namespace CsVerify.Verifier.Boogie
                 if (onlyColumns)
                 {
                     Framing($"  free ensures (forall c: Ref, o: Ref :: {{ {TrackerState}[c][o] }} {TrackerState}[c][o] == old({TrackerState}[c][o]) || ({w}[o] && old({TrackerState}[c][o]) == 1 && {TrackerState}[c][o] == 3));");
+                }
+                foreach (var (field, unset) in p.Source.GeneratedColumns.Where(x => modifies.Contains(x.field) && UnaskedOf(p, x.field)))
+                {
+                    Framing($"  free ensures (forall o$: Ref :: {{ {(InHeap(field) ? $"read($Heap, o$, {field})" : field + "[o$]")} }} old($Alloc[o$]) && !{w}[o$] && !{E(Old(MathTerms.Math(unset)), cx)} ==> {RowAt(field, "o$")} == old({RowAt(field, "o$")}));");
                 }
                 var framed = new List<string>();
                 foreach (var map in modifies.Where(x => IsObjectMap(x) && !OwnedMaps.Contains(x)).OrderBy(x => x, System.StringComparer.Ordinal))

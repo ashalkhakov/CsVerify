@@ -67,6 +67,16 @@ namespace CsVerify.Verifier
         public readonly HashSet<IOperation> Evaluated = new HashSet<IOperation>();
         /// <summary>The termination measure's components, compared lexicographically; null without Spec.Decreases.</summary>
         public IReadOnlyList<IOperation> Decreases;
+        /// <summary>
+        /// Does the frame have every object of a type (ObjSet.Any&lt;T&gt;()), or does one it lies within? It doesn't say
+        /// which of them the method changes, so its caller can't answer for them.
+        /// </summary>
+        public bool ModifiesAny => BaseModifies.Select(b => b.Frame).Append(Modifies).Any(f => f != null && f.DescendantsAndSelf().Any(o =>
+            o is IInvocationOperation { TargetMethod: { Name: "Any", TypeArguments.Length: 1 } any } && SpecSymbols.IsObjSet(any.ContainingType)));
+
+        /// <summary>Is its frame said to be none, Spec.Modifies(ObjSet.Empty)?</summary>
+        public bool ModifiesNothing => Modifies is IPropertyReferenceOperation { Property: { Name: "Empty", IsStatic: true } none } && SpecSymbols.IsObjSet(none.ContainingType);
+
         /// <summary>Spec.Modifies: the objects whose fields the method may write (besides those it allocates); null if none given.</summary>
         public IOperation Modifies;
         /// <summary>Spec.Reads: the objects whose fields a [Pure] function may read; null if none given.</summary>

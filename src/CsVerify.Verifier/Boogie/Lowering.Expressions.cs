@@ -500,6 +500,13 @@ namespace CsVerify.Verifier.Boogie
             Starts(e);
             _lastStarted = e;
             // (a data value's, a span's: Lowering.Data's and Lowering.Spans')
+            // (is a transaction open?)
+            if (e is IIsPatternOperation && _failed != null && OpenTransaction(e) is var (ofContext, open))
+            {
+                var c = Once(ofContext);
+                NotNullHere(c, ofContext, e.Syntax);
+                return open ? InTx(c) : Not(InTx(c));
+            }
             if (DataExpr(e, LowerMode.Code) is KExpr data)
             {
                 return data;

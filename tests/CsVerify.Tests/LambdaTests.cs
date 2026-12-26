@@ -30,6 +30,44 @@ public static class P
             Assert.DoesNotContain(r.Methods, m => m.Name.StartsWith("P.Ghost."));
         }
 
+        // (a lambda that makes an object or calls a method is checked of the elements it is applied to; not of what they
+        // were before it ran, or before another did)
+        [Fact]
+        public void ASelectorThatCalls_IsCheckedOfTheElementsItIsGiven()
+        {
+            var r = Harness.Verify(@"
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+public readonly record struct Id { public Id(int value) { if (value == 0) { throw new ArgumentException(); } Value = value; } public int Value { get; } }
+public sealed class Box { public int N; public Box(int n) { N = n; } }
+public static class P
+{
+    public static int NotZero(int x) { Spec.Requires(x != 0); return 10 / x; }
+    public static List<Id> Made(List<int> g) { Spec.Requires(Spec.Forall(0, g.Count, i => g[i] != 0)); return g.Select(x => new Id(x)).ToList(); }
+    public static List<int> Called(List<int> g) { Spec.Requires(Spec.Forall(0, g.Count, i => g[i] != 0)); return g.Select(x => NotZero(x)).ToList(); }
+    public static List<Id> Filtered(int[] a) => a.Where(x => x != 0).Select(x => new Id(x)).ToList();
+    public static List<Id> OneOnly(int[] a) { Spec.Requires(a.Length > 0 && a[0] != 0); return a.Select(x => new Id(x)).ToList(); }
+    public static List<Id> Later(int[] a) { Spec.Requires(a.Length > 0 && Spec.Forall(0, a.Length, i => a[i] != 0)); var q = a.Select(x => new Id(x)); a[0] = 0; return q.ToList(); }
+    public static List<Id> Writes(int[] a) { Spec.Requires(a.Length > 0 && Spec.Forall(0, a.Length, i => a[i] != 0)); return a.Select(x => { if (a.Length > 0) { a[a.Length - 1] = 0; } return new Id(x); }).ToList(); }
+    public static void Keeps(int[] a, Box b) { Spec.Modifies(ObjSet.Empty); int n = b.N; var q = a.Select(x => new Box(x)).ToList(); Spec.Assert(b.N == n); }
+    public static void Sorts(int[] a, int[] b) { Spec.Requires(b.Length > 0); Spec.Modifies(ObjSet.Any<object>()); int n = b[0]; var q = a.Select(x => { Array.Sort(b); return new Box(x); }).ToList(); Spec.Assert(b[0] == n); }
+    public static void Adds(int[] a, List<int> l) { Spec.Modifies(ObjSet.Any<object>()); int n = l.Count; var q = a.Select(x => { l.Add(x); return new Box(x); }).ToList(); Spec.Assert(l.Count == n); }
+    public static void Between(int[] a) { Spec.Requires(Spec.Forall(0, a.Length, i => a[i] != 0)); foreach (var t in a.Select(x => new Id(x))) { for (int k = 0; k < a.Length; k++) { a[k] = 0; } } }
+}");
+            string[] Of(string m) => r.Methods.Where(x => x.Name.StartsWith("P." + m + ".")).SelectMany(x => x.Diagnostics).Where(d => d.IsError).Select(d => d.Id).ToArray();
+            Assert.Empty(Of("Made"));
+            Assert.Empty(Of("Called"));
+            Assert.Empty(Of("Filtered"));
+            Assert.Empty(r.Errors("P.Keeps"));
+            Assert.Contains("CSV1004", r.Errors("P.Sorts"));
+            Assert.Contains("CSV1004", r.Errors("P.Adds"));
+            foreach (var refused in new[] { "OneOnly", "Later", "Writes", "Between" })
+            {
+                Assert.Contains("CSV1001", Of(refused));
+            }
+        }
+
         [Fact]
         public void LocalFunctions_HaveContracts_ThatNameWhatTheyCapture()
         {
