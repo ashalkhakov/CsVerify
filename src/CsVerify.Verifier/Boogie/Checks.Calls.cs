@@ -255,7 +255,8 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>Under a frame of ours: the callee's within it, or it changes nothing a frame would tell (decided once the program's writes are).</summary>
         private void WithinOurFrame(CallAt call)
         {
-            if (!Framed || call.Pure)
+            // (a lambda a query applies here changes nothing that was there: only such a one is applied, Lowering.Applied)
+            if (!Framed || call.Pure || call.C.Applies)
             {
                 return;
             }

@@ -431,6 +431,27 @@ namespace CsVerify.Verifier.Boogie
                     }
                     return cond;
                 }
+                // (a list's, or a list interface's: as an array's, its count and elements read as a query over it reads them.
+                // A slice's own pattern would be of a new list, which isn't modeled)
+                case IListPatternOperation lp when !IsArray(type) && Listed(type) && !lp.Patterns.Any(x => x is ISlicePatternOperation { Pattern: not null }):
+                {
+                    if (lp.DeclaredSymbol is ILocalSymbol whole)
+                    {
+                        Bind(whole, v, mode);
+                    }
+                    int slice = lp.Patterns.IndexOf(lp.Patterns.FirstOrDefault(x => x is ISlicePatternOperation));
+                    var count = CountOf(v, type);
+                    var cond = AndAlso(NotNull(v), new KOp(slice >= 0 ? ">=" : "==", count, KLit.Of(lp.Patterns.Length - (slice >= 0 ? 1 : 0))));
+                    for (int k = 0; k < lp.Patterns.Length; k++)
+                    {
+                        if (k != slice)
+                        {
+                            var element = ElementAt(v, slice < 0 || k < slice ? KLit.Of(k) : Minus(count, KLit.Of(lp.Patterns.Length - k)), type);
+                            cond = AndAlso(cond, Pattern(lp.Patterns[k], element, ElementOf(type), mode));
+                        }
+                    }
+                    return cond;
+                }
                 default: throw new NotTranslated("the pattern " + p.Kind);
             }
         }

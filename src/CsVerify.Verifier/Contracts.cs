@@ -74,6 +74,9 @@ namespace CsVerify.Verifier
         public bool ModifiesAny => BaseModifies.Select(b => b.Frame).Append(Modifies).Any(f => f != null && f.DescendantsAndSelf().Any(o =>
             o is IInvocationOperation { TargetMethod: { Name: "Any", TypeArguments.Length: 1 } any } && SpecSymbols.IsObjSet(any.ContainingType)));
 
+        /// <summary>Is its frame said to be none, Spec.Modifies(ObjSet.Empty)?</summary>
+        public bool ModifiesNothing => Modifies is IPropertyReferenceOperation { Property: { Name: "Empty", IsStatic: true } none } && SpecSymbols.IsObjSet(none.ContainingType);
+
         /// <summary>Spec.Modifies: the objects whose fields the method may write (besides those it allocates); null if none given.</summary>
         public IOperation Modifies;
         /// <summary>Spec.Reads: the objects whose fields a [Pure] function may read; null if none given.</summary>

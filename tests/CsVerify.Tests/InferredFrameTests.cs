@@ -23,6 +23,30 @@ namespace CsVerify.Tests
             Assert.All(refused, name => Assert.Contains(r.Methods, m => m.Name == only + name));
         }
 
+        // (a new object is none of those there on entry, after a loop that awaits too)
+        [Fact]
+        public void AnObjectMadeAfterALoopThatAwaits_IsNew()
+        {
+            var r = Harness.Verify(@"
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+public sealed class Row { public int A { get; set; } }
+public interface ICards { Task<int> HeldAsync(int id); }
+public sealed class Adder
+{
+    private readonly ICards cards;
+    public Adder(ICards cards) { this.cards = cards; }
+    public async Task AddAsync(int[] ids)
+    {
+        Spec.Modifies(ObjSet.Empty);
+        foreach (var a in ids) { await cards.HeldAsync(a); }
+        foreach (var b in ids) { var n = await cards.HeldAsync(b); var row = new Row { A = n }; }
+    }
+}");
+            Assert.DoesNotContain("CSV1017", r.Errors("AddAsync"));
+        }
+
         [Fact]
         public void AHelperThatWritesNothingThereWas_IsWithinAnyFrame()
         {

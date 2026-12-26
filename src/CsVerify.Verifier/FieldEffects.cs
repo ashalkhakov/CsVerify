@@ -348,6 +348,14 @@ namespace CsVerify.Verifier
                 bodies.AddRange(Construction(d, m, c.Declaration as ConstructorDeclarationSyntax));
             }
             Walk(d, m, bodies);
+            // (a trusted method that says it changes nothing: its contract is taken for its body, its frame too)
+            if (c.IsTrusted && c.ModifiesNothing)
+            {
+                var trusted = new Direct { Of = d.Of };
+                trusted.Reads.UnionWith(d.Reads);
+                trusted.Starts.UnionWith(d.Starts);
+                return _direct[m] = trusted;
+            }
             return d;
         }
 
@@ -1266,6 +1274,8 @@ namespace CsVerify.Verifier
             Walk(d, lambda.Symbol, new List<SyntaxNode> { lambda.Syntax });
             var model = _engine.ModelOf(lambda.Syntax.SyntaxTree);
             return !d.All && d.Writes.Count == 0 && !Verifier.Writes.Outside(lambda.Syntax, model).Any() &&
+                   // (a library's member may write an array it is handed)
+                   !lambda.Syntax.DescendantNodes().OfType<ExpressionSyntax>().Any(e => model.GetSymbolInfo(e).Symbol is IMethodSymbol called && _engine.MayWriteHeap(called)) &&
                    !lambda.Syntax.DescendantNodes().OfType<ExpressionSyntax>().Any(e => e is ElementAccessExpressionSyntax or ElementBindingExpressionSyntax && Verifier.Writes.At(e, model)) &&
                    d.Callees.Concat(d.Starts.Where(_engine.Statics.ReachesOthers)).All(c => WritesOf(c) is ({ Count: 0 }, false) && !_engine.MayWriteHeap(c));
         }

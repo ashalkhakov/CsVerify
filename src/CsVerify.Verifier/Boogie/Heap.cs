@@ -19,12 +19,19 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>The globals, in the order a modifies clause lists them (the field maps after these, by name).</summary>
         public static string[] Globals => new[] { "$Alloc" }.Concat(ElementTypes.Select(ElementMap)).Append("$root").ToArray();
 
-        /// <summary>Allocates t: not null, not allocated before (so no reference in hand), now allocated.</summary>
-        private static void Allocate(List<IHeapStmt> stmts, string var, MExpr extra = null)
+        /// <summary>
+        /// Allocates t: not null, not allocated before (so no reference in hand), nor when the method was entered
+        /// (what is allocated stays so: said here, as a loop's head keeps it only of the objects its variables hold), now allocated.
+        /// </summary>
+        private static void Allocate(MProcedure p, List<IHeapStmt> stmts, string var, MExpr extra = null)
         {
             var t = new MVar(var);
             stmts.Add(MHavoc.Of(var));
             MExpr fresh = AndAlso(NotNull(t), Not(Sel("$Alloc", t)));
+            if (p.Source.Locals.Any(l => l.Name == "alloc$entry"))
+            {
+                fresh = AndAlso(fresh, Not(Sel("alloc$entry", t)));
+            }
             stmts.Add(MAssume.Of(extra == null ? fresh : AndAlso(fresh, extra), Why.Made));
             stmts.Add(MMapUpdate.Of("$Alloc", t, MLit.True));
         }
@@ -164,7 +171,7 @@ namespace CsVerify.Verifier.Boogie
                             p.Source.AddModifies("$Alloc");
                             p.Source.AddAnyWrite("$Alloc");
                             stmts.Add(new HAllocation(done: false));
-                            Allocate(stmts, n.Var);
+                            Allocate(p, stmts, n.Var);
                             foreach (var field in InstanceFields(n.Type))
                             {
                                 var map = FieldMap(field);
@@ -258,7 +265,7 @@ namespace CsVerify.Verifier.Boogie
                             p.Source.AddAnyWrite("$Alloc");
                             // (a negative size throws: the path ends)
                             stmts.Add(MAssume.Of(Ge(n.Size, MLit.Zero), Why.Library));
-                            Allocate(stmts, n.Var, AndAlso(Eq(Length(t), n.Size), AndAlso(new MOp("$arr", t), MathTypes.OfElementKind(t, n.ArrayType) ?? MLit.True)));
+                            Allocate(p, stmts, n.Var, AndAlso(Eq(Length(t), n.Size), AndAlso(new MOp("$arr", t), MathTypes.OfElementKind(t, n.ArrayType) ?? MLit.True)));
                             // (of a type parameter's values: each cell the default of a T generic code doesn't know, a box
                             // nothing is known of; the cells an initializer gives are those)
                             if (IsBoxArray(n.ArrayType))
@@ -298,7 +305,7 @@ namespace CsVerify.Verifier.Boogie
                         case MNewCollection n:
                             p.Source.AddModifies("$Alloc");
                             p.Source.AddAnyWrite("$Alloc");
-                            Allocate(stmts, n.Var);
+                            Allocate(p, stmts, n.Var);
                             foreach (var (map, value) in n.Rows)
                             {
                                 stmts.Add(MAssume.Of(RowIs(map, new MVar(n.Var), value), Why.Made));
@@ -309,7 +316,7 @@ namespace CsVerify.Verifier.Boogie
                             // of a lambda that captures nothing, or nothing new)
                             p.Source.AddModifies("$Alloc");
                             p.Source.AddAnyWrite("$Alloc");
-                            Allocate(stmts, lam.Var);
+                            Allocate(p, stmts, lam.Var);
                             stmts.Add(MHavoc.Of(lam.Var));
                             stmts.Add(MAssume.Of(AndAlso(NotNull(new MVar(lam.Var)), Sel("$Alloc", new MVar(lam.Var))), Why.Made));
                             stmts.Add(lam);

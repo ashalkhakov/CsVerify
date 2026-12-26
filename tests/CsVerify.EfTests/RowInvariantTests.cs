@@ -33,6 +33,28 @@ public sealed class Depot : DbContext
 
         private static string[] Errors(string method, string body) => VerifyEf(Model + "public static class C { " + body + " }").Errors(method);
 
+        // (a trusted method's frame is what its contract says, whatever its body calls: a filter may ask it)
+        [Fact]
+        public void ATrustedMethodThatChangesNothing_IsAskedByAFilter()
+        {
+            var r = VerifyEf(@"
+public sealed class Row { public int Id { get; set; } public int N { get; set; } }
+public sealed class Db : DbContext { public DbSet<Row> Rows => Set<Row>(); }
+public interface ICards { Task<Row?> HeldAsync(int id); }
+public static class P
+{
+    [Trusted] private static object? Number(Exception e) { Spec.Modifies(ObjSet.Empty); return e.GetType().GetProperty(""Number"")?.GetValue(e); }
+    [Trusted] private static object? Unsaid(Exception e) { return e.GetType().GetProperty(""Number"")?.GetValue(e); }
+    private static bool Is(Exception e) => Number(e) is 1 or 2;
+    private static bool Is2(Exception e) => Unsaid(e) is 1 or 2;
+    public static async Task Said(Func<Task> f) { try { await f(); } catch (DbUpdateException e) when (Is(e)) { throw new InvalidOperationException(""twice"", e); } }
+    public static async Task Not(Func<Task> f) { try { await f(); } catch (DbUpdateException e) when (Is2(e)) { throw new InvalidOperationException(""twice"", e); } }
+}");
+            string[] Of(string m) => r.Methods.Single(x => x.Name == "P." + m).Diagnostics.Select(d => d.Id).ToArray();
+            Assert.DoesNotContain("CSV1041", Of("Said"));
+            Assert.Contains("CSV1041", Of("Not"));
+        }
+
         [Fact]
         public void ARowAQueryReads_HoldsItsInvariant()
         {

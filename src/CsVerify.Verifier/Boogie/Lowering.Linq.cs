@@ -1706,6 +1706,25 @@ namespace CsVerify.Verifier.Boogie
             throw new NotTranslated("a LINQ lambda that isn't pure: " + (written.Length > 80 ? written.Substring(0, 80) + "..." : written));
         }
 
+        /// <summary>A lambda checked of an arbitrary element of the sequence it is applied to (Applied), on a path of its own.</summary>
+        private void AppliedToAny(IAnonymousFunctionOperation lambda, LSeq source, SyntaxNode at)
+        {
+            SideBegins();
+            _checking++;
+            try
+            {
+                var any = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Int32));
+                Emit(KHavoc.Of(any));
+                Emit(KSpecStmt.AssumedFree(Between(KLit.Zero, new KVar(any), source.Length), at));
+                Applied((lambda.Body, lambda.Symbol.Parameters[0], null), new List<KExpr> { source.Elem.At(new KVar(any)) });
+            }
+            finally
+            {
+                _checking--;
+                SideEnds();
+            }
+        }
+
         /// <summary>A query: a member of Enumerable that gives a sequence.</summary>
         private LSeq Query(IInvocationOperation q)
         {
@@ -1799,13 +1818,21 @@ namespace CsVerify.Verifier.Boogie
                         args[1].Syntax,
                         $"'{m.Name}' may call this with anything (its query runs later), but its precondition might not hold for them all"));
                 }
-                if (!quiet)
+                // (one that changes nothing that was there is checked where it is applied: of any element of the source,
+                // which its earlier calls left as it was; not where a loop enumerates it, whose body runs between the calls)
+                bool keeps = lambda != null && KernelTypes.ChangesNothing?.Invoke(lambda) == true;
+                if (!_enumeratedByLoop && keeps && free && lambda.Symbol.Parameters.Length == 1)
+                {
+                    AppliedToAny(lambda, src, args[1].Syntax);
+                }
+                // (it may make objects: what was there is as it was)
+                if (!quiet && !keeps)
                 {
                     _p.HavocsAll = true;
                     _p.CallsDelegates = true;
                     Emit(new KHavocAll { At = args[1].Syntax, Delegate = d, Key = key });
                 }
-                ThrownBy(lambda, quiet);
+                ThrownBy(lambda, quiet || keeps);
                 var some = SomeOf(resultElem, q.Syntax);
                 if (m.Name is "Where" or "TakeWhile" or "SkipWhile")
                 {
@@ -2357,6 +2384,9 @@ namespace CsVerify.Verifier.Boogie
             return true;
         }
 
+        /// <summary>A loop's query is being read: its body runs between the calls of the query's lambdas.</summary>
+        private bool _enumeratedByLoop;
+
         /// <summary>A foreach over a query starts: what it gives read now, into the loop's map (a GroupBy's: each group's first index).</summary>
         private void StartQueryLoop(ForEach fe)
         {
@@ -2410,7 +2440,15 @@ namespace CsVerify.Verifier.Boogie
             }
             else
             {
-                seq = Sequence(fe.Query);
+                _enumeratedByLoop = true;
+                try
+                {
+                    seq = Sequence(fe.Query);
+                }
+                finally
+                {
+                    _enumeratedByLoop = false;
+                }
             }
             Emit(KAssign.Of(fe.Count, seq.Length));
             Emit(KHavoc.Of(fe.Mat));
