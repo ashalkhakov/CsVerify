@@ -75,6 +75,30 @@ public sealed class Shop : IdentityDbContext<User, IdentityRole<long>, long>
             Assert.True(r.Errors("Ids").Length == 0, r.Explain("Ids"));
         }
 
+        /// <summary>A save proves the invariants of its context's entities, of those too that the saving code doesn't name.</summary>
+        [Fact]
+        public void AnInvariantOfAReferencedProjectsEntity_IsProvedAtASaveThatDoesntNameIt()
+        {
+            var r = VerifyEfWithProjects(@"public sealed class Tags
+{
+    private readonly Shop _shop;
+    public Tags(Shop shop) { _shop = shop; }
+    public void Add(string name) { _shop.Set<Tag>().Add(new Tag { Name = name }); _shop.SaveChanges(); }
+    public void Break() { _shop.Set<Row>().Add(new Row { Size = -1 }); _shop.SaveChanges(); }
+}",
+                new Project("Domain", @"using CsVerify;
+public class Tag { public int Id { get; set; } public string Name { get; set; } = """"; }
+public class Row { public int Id { get; set; } public int Size { get; set; } [Invariant, Pure] public bool Sized() => Size >= 0; }", new string[0], Spec: true),
+                new Project("Data", @"public sealed class Shop : DbContext
+{
+    public Shop(DbContextOptions<Shop> o) : base(o) { }
+    public DbSet<Tag> Tags { get; set; } = null!;
+    public DbSet<Row> Rows { get; set; } = null!;
+}", new[] { "Domain" }));
+            Assert.DoesNotContain(r.Methods.SelectMany(m => m.Diagnostics), d => d.Message.Contains("invariant that isn't a function"));
+            Assert.Contains("CSV1015", r.Errors("Break"));
+        }
+
         [Fact]
         public void AContractClassOfAReferencedProject_SaysWhatAnyContextTracks()
         {

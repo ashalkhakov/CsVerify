@@ -150,8 +150,9 @@ namespace CsVerify.Analyzers
             return o;
         }
 
-        /// <summary>EF's DbContext.Entry and an entry's Property: an entry read, as the verifier models them (Lowering.EfEntries).</summary>
+        /// <summary>EF's DbContext.Entry and an entry's Property, and a tracker's HasChanges: an entry, or what is tracked, read, as the verifier models them (Lowering.EfEntries).</summary>
         private static bool EntryRead(IMethodSymbol m) =>
+            m.Name == "HasChanges" && m.ContainingType?.ToDisplayString() == "Microsoft.EntityFrameworkCore.ChangeTracking.ChangeTracker" ||
             m.Name == "Entry" && m.ContainingType?.ToDisplayString() == "Microsoft.EntityFrameworkCore.DbContext" ||
             (m.Name == "Property" && m.ContainingType is { Name: "EntityEntry" } || m.Name == "GetValue" && m.ContainingType is { Name: "PropertyValues" }) && m.ContainingType is { } t && t.ContainingNamespace?.ToDisplayString() == "Microsoft.EntityFrameworkCore.ChangeTracking";
 

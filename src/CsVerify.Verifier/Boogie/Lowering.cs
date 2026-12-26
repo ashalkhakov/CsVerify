@@ -704,7 +704,14 @@ namespace CsVerify.Verifier.Boogie
                 throw new NotTranslated("LINQ: a statement of each element of a comprehension");
             }
             var known = _p.Cells.Count > 0 && RunsOtherCode(s) ? StillKnown().Select(c => (c.variable, c.same, was: Kept(c.variable, c.type))).ToList() : null;
-            _block.AddStmt(s);
+            if (s is KHavocAll { Callers: false } or KInvoke)
+            {
+                KeepsValid(() => _block.AddStmt(s), s is KHavocAll h ? h.At : ((KInvoke)s).At);
+            }
+            else
+            {
+                _block.AddStmt(s);
+            }
             Track(s);
             foreach (var (variable, same, was) in known ?? Enumerable.Empty<(string, bool, KVar)>().ToList())
             {

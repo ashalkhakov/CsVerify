@@ -688,6 +688,12 @@ public void Hold(int id)
   behind an interface leaves what was proved before the call as it was. What it does to the context isn't known:
   it may save, and it may track.
 
+**Code that isn't seen may call a method**: a library runs the lambda it is given (`rows.ForEach(p => p.Tear())`), a
+method made a delegate, an override of its own base class's member or an implementation of its own interface's
+(`ToString`). No caller is known to save after it, so such a method answers, where it returns, for every entity it
+changed that a context would write, one held when it began too (CSV1015 there). So a call that runs code not seen
+(`Console.WriteLine(o)`, `after()` of an `Action`) keeps the entities that were valid before it.
+
 **It is the row's.** The invariant is assumed of a row and proved of a row, so it may read only the entity's own
 columns (CSV1015 on the invariant otherwise): not another entity's through a navigation, which may not be loaded and
 is saved on its own, nor a member EF doesn't map. And `ExecuteUpdate`, which writes rows no save proves, may set no
@@ -702,7 +708,9 @@ database's own check constraint would have them.
 - **CSV1035:**
   - `BeginTransaction` where one may be open: EF throws. Code that joins the caller's transaction or begins its own
     (`db.Database.CurrentTransaction == null ? await db.Database.BeginTransactionAsync() : null`) verifies.
-  - `Commit` with changes not saved: they aren't in the transaction.
+    A method that begins its own says so: `Spec.Requires(db.Database.CurrentTransaction == null)`, proved of its callers.
+  - `Commit` with changes not saved: they aren't in the transaction. A helper that leaves none says so:
+    `Spec.Ensures(!db.ChangeTracker.HasChanges())` (a conjunct of a contract; that there are some can't be said).
   - a second `SaveChanges` on a context outside a transaction: if it fails, what the first saved stays.
 
 ## One operation at a time

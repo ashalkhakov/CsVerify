@@ -122,6 +122,8 @@ public static class S
 {
     public static void Everything(int[] a, List<int> l, Order o) { Spec.Requires(a.Length > 0); Spec.Modifies(ObjSet.Any<object>()); a[0] = 1; l.Add(1); o.Total = 1; }
     public static void Within(IRunner r, Client c) { Spec.Modifies(ObjSet.Any<object>()); r.Run(x => { }, c); }
+    public sealed class Refused : Exception { public static int Told; public override string Message { get { Told++; return ""; } } }
+    public static string TypeOf(Exception e) { Spec.Modifies(ObjSet.Empty); return e.GetType().Name; }
     public static void Made(IRunner r, Client c) { r.Run(x => { }, c); var n = new Order { Total = 3 }; Spec.Assert(n.Total == 3); }
 
     public static void Narrow(IRunner r, Client c) { Spec.Modifies(ObjSet.Any<Order>().Union(ObjSet.Any<Client>())); r.Run(x => { }, c); }
@@ -134,7 +136,7 @@ public static class S
     public static void AStatic(IRunner r, Client c) { Runner.Ran = 3; r.Run(x => { }, c); Spec.Assert(Runner.Ran == 3); }
     public static void NothingFalse(IRunner r, Client c) { r.Run(x => { }, c); r.Run(x => { }, c); Spec.Assert(false); }
 }");
-            foreach (var m in new[] { "Runner.Run", "S.Everything", "S.Within", "S.Made" })
+            foreach (var m in new[] { "Runner.Run", "S.Everything", "S.Within", "S.Made", "S.TypeOf" })
             {
                 Assert.True(r.Errors(m).Length == 0, m + r.Explain(m));
             }

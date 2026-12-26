@@ -122,6 +122,27 @@ public static class F
             Assert.Equal(new[] { "CSV1902" }, r.Errors("F.CopyOpen"));
         }
 
+        /// <summary>SetValues keeps a key of a record struct: compared by its value, as EF does, and not by the object that holds it.</summary>
+        [Fact]
+        public void SetValues_ComparesAKeyOfARecordStruct_ByValue()
+        {
+            var r = EfHarness.VerifyEf(@"
+public readonly record struct WeekId(long Value) { public override string ToString() => Value.ToString(); }
+public sealed class Week { public WeekId Id { get; private set; } public int Start { get; private set; } }
+public sealed class Db : DbContext
+{
+    public DbSet<Week> Weeks => Set<Week>();
+    protected override void OnModelCreating(ModelBuilder b) { b.Entity<Week>().Property(x => x.Id).HasConversion(i => i.Value, v => new WeekId(v)); }
+}
+public static class F
+{
+    public static void Copy(Db db, Week a, Week b) { Spec.Requires(a.Id == b.Id); db.Entry(a).CurrentValues.SetValues(b); Spec.Assert(a.Start == b.Start); }
+    public static void CopyKey(Db db, Week a, Week b) { db.Entry(a).CurrentValues.SetValues(b); }
+}");
+            Assert.True(r.Errors("F.Copy").Length == 0, r.Explain("F.Copy"));
+            Assert.Equal(new[] { "CSV1033" }, r.Errors("F.CopyKey"));
+        }
+
         /// <summary>#145: a reference loaded explicitly: the row the foreign key names, which EF links to what else it tracks.</summary>
         [Fact]
         public void AReferenceLoaded_IsTheRowItsKeyNames()

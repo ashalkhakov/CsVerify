@@ -937,6 +937,38 @@ namespace CsVerify.Verifier
                  MayWriteHeap(code.OriginalDefinition) || Fields.WritesOf(code.OriginalDefinition) is not ({ Count: 0 }, false));
         }
 
+        /// <summary>
+        /// May code that isn't seen call a method of the program's: a lambda; a method made a delegate somewhere; an
+        /// override of a library's member, or an implementation of its interface's?
+        /// </summary>
+        internal bool CalledUnseen(IMethodSymbol m)
+        {
+            m = m.OriginalDefinition;
+            bool OfLibrary(IMethodSymbol of) => of.DeclaringSyntaxReferences.Length == 0;
+            for (var b = m.OverriddenMethod; b != null; b = b.OverriddenMethod)
+            {
+                if (OfLibrary(b.OriginalDefinition))
+                {
+                    return true;
+                }
+            }
+            return m.MethodKind == MethodKind.AnonymousFunction || Implementations.MembersOf(m, Compilation).Any(i => OfLibrary(i.OriginalDefinition)) || MadeDelegate(m);
+        }
+
+        private Dictionary<string, List<SimpleNameSyntax>> _namedAlone;
+
+        /// <summary>Is a method made a delegate by its name (rows.ForEach(Close)) in the program?</summary>
+        private bool MadeDelegate(IMethodSymbol m)
+        {
+            // (each name that isn't what a call names)
+            _namedAlone ??= UserTrees.SelectMany(t => t.GetRoot().DescendantNodes().OfType<SimpleNameSyntax>())
+                .Where(n => (n.Parent is MemberAccessExpressionSyntax a && a.Name == n ? a : (SyntaxNode)n).Parent is not (InvocationExpressionSyntax or NameSyntax or TypeSyntax))
+                .GroupBy(n => n.Identifier.ValueText).ToDictionary(g => g.Key, g => g.ToList());
+            return m.MethodKind is MethodKind.Ordinary or MethodKind.LocalFunction && _namedAlone.TryGetValue(m.Name, out var names) && names.Any(n =>
+                _compilation.ModelOf(n.SyntaxTree).GetSymbolInfo(n) is var info && info.CandidateSymbols.Append(info.Symbol).OfType<IMethodSymbol>()
+                    .Any(x => SymbolEqualityComparer.Default.Equals((x.ReducedFrom ?? x).OriginalDefinition, m)));
+        }
+
         /// <summary>Does the spec assembly of its library give a member's header?</summary>
         internal bool HasHeader(IMethodSymbol m) => m != null && Stubs.HeaderOf(m) != null;
 
@@ -1181,6 +1213,7 @@ namespace CsVerify.Verifier
             Boogie.KernelTypes.AsyncStub = m => m.DeclaringSyntaxReferences.Length == 0 && engine.ContractOf(m) is Contract sc && sc.IsStub && sc.Stub?.IsAsync == true;
             Boogie.KernelTypes.NestedGraphs = new Dictionary<IMethodSymbol, ControlFlowGraph>(SymbolEqualityComparer.Default);
             Boogie.KernelTypes.WritesFieldsAt = engine.Fields.WritesFieldsAt;
+            Boogie.KernelTypes.CalledUnseen = engine.CalledUnseen;
             Boogie.KernelTypes.WritesAsEnumerated = (c, sequence) => StaticChecks.WritesAsEnumerated(engine, c, sequence);
             Boogie.KernelTypes.RunsUserCode = engine.Fields.RunsUserCode;
             var equalsBelow = new Dictionary<ITypeSymbol, bool>(SymbolEqualityComparer.Default);
@@ -1205,9 +1238,9 @@ namespace CsVerify.Verifier
                 var (f, all) = engine.Fields.WritesOf(m);
                 return (f, all);
             };
-            Boogie.KernelTypes.FieldEffectsBut = (m, modelled) =>
+            Boogie.KernelTypes.FieldEffectsBut = (m, modelled, through) =>
             {
-                var (f, all) = engine.Fields.WritesOf(m, modelled);
+                var (f, all) = engine.Fields.WritesOf(m, modelled, through);
                 return (f, all);
             };
             Boogie.KernelTypes.MayTouchArrays = engine.MayTouchArrays;
@@ -2308,6 +2341,11 @@ namespace CsVerify.Verifier
                         work.Push(x);
                     }
                 }
+            }
+            // (a save proves the invariants of any entity of its context's, which no code need name)
+            foreach (var inv in engine.Ef?.Entities.Where(e => Boogie.KernelTypes.HasTrustedInvariant(e.Type)).SelectMany(e => DataTypes.Invariants(e.Type)) ?? Enumerable.Empty<IMethodSymbol>())
+            {
+                Method(inv);
             }
             while (work.Count > 0 || code.Count > 0)
             {

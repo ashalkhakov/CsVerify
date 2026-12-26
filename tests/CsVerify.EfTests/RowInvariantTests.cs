@@ -45,6 +45,49 @@ public sealed class Depot : DbContext
             Assert.Equal(new[] { "CSV1001" }, Errors("M", "public static void M(Depot db, int id) { var p = db.Parcels.FirstOrDefault(x => x.Id == id); if (p == null) return; p.Recall(); }"));
         }
 
+        /// <summary>
+        /// Code that isn't seen calls a lambda, a method made a delegate, an override of a library's member: each
+        /// answers at its own return for the entities it changed, so a call that runs such code keeps the valid ones.
+        /// </summary>
+        [Fact]
+        public void WhatALibraryRuns_AnswersForWhatItChanges()
+        {
+            var r = VerifyEf(Model + @"
+public interface INamed { string Name { get; } }
+public static class C
+{
+    private const string Send = ""a"";
+    public static void Each(Depot db) { var ps = db.Parcels.ToList(); ps.ForEach(p => p.Tear()); db.SaveChanges(); }
+    public static void Named(Depot db) { var ps = db.Parcels.ToList(); ps.ForEach(Torn); db.SaveChanges(); }
+    private static void Torn(Parcel p) { p.Tear(); }
+    public static void Good(Depot db) { var ps = db.Parcels.ToList(); ps.ForEach(p => p.Send(Send, 1)); db.SaveChanges(); }
+    public static void Told(Depot db, Parcel p, object o) { p.Send(Send, 1); Console.WriteLine(o); db.SaveChanges(); }
+    public static void Asked(Depot db, Parcel p, Action a) { Spec.Requires(Spec.Total(a)); p.Send(Send, 1); a(); db.SaveChanges(); }
+    private static void Log(object o) { Console.WriteLine(nameof(INamed.Name)); Console.WriteLine(o); }
+    public static void Logged(Depot db, Parcel p, object o) { p.Send(Send, 1); Log(o); db.SaveChanges(); }
+    private static void LogCopied(Depot db, Parcel p, Parcel q, object o) { Spec.Requires(p.Id == q.Id); Console.WriteLine(o); db.Entry(p).CurrentValues.SetValues(q); }
+    public static void LoggedCopied(Depot db, Parcel p, Parcel q, object o) { Spec.Requires(p.Id == q.Id && db.Entry(p).State == EntityState.Unchanged); LogCopied(db, p, q, o); db.SaveChanges(); }
+    private static void Copied(Depot db, Parcel p, Parcel q) { Spec.Requires(p.Id == q.Id); db.Entry(p).CurrentValues.SetValues(q); }
+    public static void SavedCopied(Depot db, Parcel p, Parcel q) { Spec.Requires(p.Id == q.Id && db.Entry(p).State == EntityState.Unchanged); Copied(db, p, q); db.SaveChanges(); }
+    private static void LogTorn(Parcel p, object o) { Console.WriteLine(o); p.Tear(); }
+    public static void LoggedTorn(Depot db, Parcel p, object o) { p.Send(Send, 1); LogTorn(p, o); db.SaveChanges(); }
+    public static void ToldOfBad(Depot db, Parcel p, object o) { p.Tear(); Console.WriteLine(o); db.SaveChanges(); }
+    public static void AskedOfBad(Depot db, Parcel p, Action a) { Spec.Requires(Spec.Total(a)); p.Tear(); a(); db.SaveChanges(); }
+}");
+            foreach (var m in new[] { "C.Good", "C.Told", "C.Asked", "C.Logged", "C.Each", "C.Named" })
+            {
+                Assert.True(r.Methods.Where(x => x.Name == m || x.Name.StartsWith(m + ".<") && m == "C.Good").All(x => x.Verified), m + r.Explain(m));
+            }
+            foreach (var m in new[] { "C.Each.<", "C.Torn", "C.LoggedTorn", "C.LoggedCopied", "C.SavedCopied", "C.ToldOfBad", "C.AskedOfBad" })
+            {
+                Assert.True(r.Methods.Where(x => x.Name.StartsWith(m)).SelectMany(x => x.Diagnostics).Any(d => d.Id == "CSV1015"), m + r.Explain(m));
+            }
+        }
+
+        [Fact]
+        public void AnOverrideOfALibrarysMember_AnswersForWhatItChanges() => Assert.Contains("CSV1015", VerifyEf(Model + @"
+public sealed class Tearing { private readonly Parcel _p; public Tearing(Parcel p) { _p = p; } public override string ToString() { _p.Tear(); return """"; } }").Errors("ToString"));
+
         [Fact]
         public void WhatAnIncludeLoads_HoldsItsInvariantToo()
         {

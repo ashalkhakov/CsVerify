@@ -1553,6 +1553,54 @@ public static class C
             "await db.SaveChangesAsync(); if (own != null) { await own.CommitAsync(); await own.DisposeAsync(); } } }"));
 
         [Fact]
+        public void WhetherATransactionIsOpen_IsRequiredAndAsked()
+        {
+            var r = VerifyEf(Model + @"public static class C
+{
+    public static async Task Begin(Shop db) { Spec.Requires(db.Database.CurrentTransaction == null); await using var tx = await db.Database.BeginTransactionAsync(); await db.SaveChangesAsync(); await tx.CommitAsync(); }
+    public static void Guarded(Shop db) { if (db.Database.CurrentTransaction is not null) return; using var tx = db.Database.BeginTransaction(); db.SaveChanges(); tx.Commit(); }
+    public static void Wrong(Shop db) { if (db.Database.CurrentTransaction is null) return; using var tx = db.Database.BeginTransaction(); db.SaveChanges(); tx.Commit(); }
+    public static async Task Calls(Shop db) { using var tx = db.Database.BeginTransaction(); await Begin(db); }
+    public static async Task Good() { using var db = new Shop(); await Begin(db); }
+}
+public sealed class Unit
+{
+    private readonly Shop _db;
+    public Unit(Shop db) => _db = db;
+    public async Task<object> BeginAsync() { if (_db.Database.CurrentTransaction is not null) { throw new InvalidOperationException(""open""); } return new Held(await _db.Database.BeginTransactionAsync()); }
+    private sealed class Held { private readonly Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction _inner; public Held(Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction inner) => _inner = inner; }
+}");
+            foreach (var m in new[] { "C.Begin", "C.Guarded", "C.Good", "Unit.BeginAsync" })
+            {
+                Assert.True(r.Errors(m).Length == 0, r.Explain(m));
+            }
+            Assert.Equal(new[] { "CSV1035" }, r.Errors("C.Wrong"));
+            Assert.Contains("CSV1001", r.Errors("C.Calls"));
+        }
+
+        [Fact]
+        public void ThatNothingIsUnsaved_IsSaidInAContract()
+        {
+            var r = VerifyEf(Model + @"public static class C
+{
+    public static void Add(Shop db) { Spec.Requires(!db.ChangeTracker.HasChanges()); Spec.Ensures(!db.ChangeTracker.HasChanges()); db.Orders.Add(new Order()); try { db.SaveChanges(); } catch (DbUpdateException) { db.ChangeTracker.Clear(); } }
+    public static void Left(Shop db) { Spec.Ensures(!db.ChangeTracker.HasChanges()); db.Orders.Add(new Order()); }
+    public static void Good() { using var db = new Shop(); using var tx = db.Database.BeginTransaction(); db.Orders.Add(new Order()); db.SaveChanges(); Add(db); tx.Commit(); }
+    public static void Unsaved(Shop db) { Spec.Requires(db.Database.CurrentTransaction == null); db.Orders.Add(new Order()); Add(db); }
+    public static void Claims(Shop db) { Spec.Ensures(db.ChangeTracker.HasChanges()); db.Orders.Add(new Order()); }
+    public static void ClaimsSo(Shop db) { Spec.Ensures(!(!db.ChangeTracker.HasChanges())); db.Orders.Add(new Order()); }
+}");
+            foreach (var m in new[] { "C.Add", "C.Good" })
+            {
+                Assert.True(r.Errors(m).Length == 0, r.Explain(m));
+            }
+            Assert.Equal(new[] { "CSV1002" }, r.Errors("C.Left"));
+            Assert.Contains("CSV1001", r.Errors("C.Unsaved"));
+            Assert.NotEmpty(r.Errors("C.Claims"));
+            Assert.NotEmpty(r.Errors("C.ClaimsSo"));
+        }
+
+        [Fact]
         public void Commit_WithChangesNotSaved_IsReported() => Assert.Equal(new[] { "CSV1035" }, Errors("M",
             "public static class C { public static async Task M() { using var db = new Shop(); await using var tx = await db.Database.BeginTransactionAsync(); " +
             "db.Orders.Add(new Order()); await tx.CommitAsync(); } }"));

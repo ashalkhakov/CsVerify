@@ -29,6 +29,18 @@ namespace CsVerify.Verifier.Boogie
                 }
                 return typed.Type != null && InSubset(typed.Type) ? Thrown(typed.Type, e.Syntax) : throw new NotTranslated("in a specification: a throw where a " + typed.Type + " is expected");
             }
+            // (db.Database.CurrentTransaction compared with null: is a transaction open?)
+            if (KernelTypes.Ef != null && OpenTransaction(e) is var (ofContext, open))
+            {
+                var c = Spec(ofContext, result);
+                return AndAlso(Ne(c, Null), open ? InTx(c) : Not(InTx(c)));
+            }
+            // (!db.ChangeTracker.HasChanges(): nothing it holds is unsaved)
+            if (KernelTypes.Ef != null && NothingUnsaved(e) is IOperation saved)
+            {
+                var c = Spec(saved, result);
+                return AndAlso(Ne(c, Null), Not(Unsaved(c)));
+            }
             // (EF's entries: Lowering.EfEntries'; a method of the program a lambda calls: its body, InlinedBody's)
             if (e is IPropertyReferenceOperation er && EntryRead(er, result, spec: true) is KExpr entryValue)
             {

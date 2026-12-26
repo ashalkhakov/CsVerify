@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using CsVerify.Analyzers;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.FlowAnalysis;
@@ -1053,6 +1054,13 @@ namespace CsVerify.Verifier.Boogie
                 _p.AddField(p);
                 kept.Add((FieldMap(p), heap, true));
             }
+            // (the context itself, that this object keeps in a readonly field: once it is set, it is that one)
+            foreach (var f in _failed == null || _m == null || _m.IsStatic || _p.IsCtor ? Enumerable.Empty<IFieldSymbol>()
+                : _m.ContainingType.GetMembers().OfType<IFieldSymbol>().Where(f => KernelTypes.Ef.IsContextType(f.Type) && IsField(f) && SetOnce(f)))
+            {
+                _p.AddField(f.OriginalDefinition);
+                _keptContexts.Add((f.OriginalDefinition, heap));
+            }
             if (_unshared == null)
             {
                 return kept;
@@ -1236,12 +1244,43 @@ namespace CsVerify.Verifier.Boogie
             kept.Add((map, snap, whole));
         }
 
+        /// <summary>The fields of this object that hold a context, with the heap before the await being lowered.</summary>
+        private readonly List<(IFieldSymbol field, string heap)> _keptContexts = new List<(IFieldSymbol, string)>();
+
+        /// <summary>
+        /// Is a field readonly, and set once by each constructor at most (in no loop, and by none that chains to another)?
+        /// Then it keeps the value it is seen to have, though its object may still be being made.
+        /// </summary>
+        private static bool SetOnce(IFieldSymbol f)
+        {
+            if (!f.IsReadOnly || f.IsStatic || f.DeclaringSyntaxReferences.Length != 1)
+            {
+                return false;
+            }
+            bool initialized = f.DeclaringSyntaxReferences[0].GetSyntax() is VariableDeclaratorSyntax { Initializer: not null };
+            return f.ContainingType.InstanceConstructors.Where(c => !c.IsImplicitlyDeclared).SelectMany(c => c.DeclaringSyntaxReferences).Select(r => r.GetSyntax())
+                .OfType<ConstructorDeclarationSyntax>().All(c =>
+                {
+                    var named = c.DescendantNodes().OfType<IdentifierNameSyntax>().Where(n => n.Identifier.ValueText == f.Name).ToList();
+                    var set = named.Select(n => n.Parent is MemberAccessExpressionSyntax { Expression: ThisExpressionSyntax } a ? (ExpressionSyntax)a : n)
+                        .Where(x => !(x.Parent is MemberAccessExpressionSyntax m && m.Expression == x) && !(x.Parent is AssignmentExpressionSyntax right && right.Right == x)).ToList();
+                    return set.Count <= (initialized ? 0 : 1) && c.Initializer?.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.ThisConstructorInitializer) != true &&
+                        !set.Any(x => x.Ancestors().Any(y => y is WhileStatementSyntax or DoStatementSyntax or ForStatementSyntax or CommonForEachStatementSyntax or AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax or LabeledStatementSyntax));
+                });
+        }
+
         private void UnsharedAfter(List<(string map, string snapshot, bool whole)> kept)
         {
             if (kept == null)
             {
                 return;
             }
+            foreach (var (field, heap) in _keptContexts)
+            {
+                KExpr In(string h) => Sel(new KOp(FieldIn, new KVar(h), new KLit(FieldMap(field))), new KVar("this"));
+                Emit(KAssume.Of(Implies(Ne(In(heap), Null), Eq(Sel(FieldMap(field), new KVar("this")), In(heap))), Why.Unchanged));
+            }
+            _keptContexts.Clear();
             // (the fields in the heap: those kept at every object, and those kept at the objects no other code reaches,
             // each kind one frame of the heap kept before, Dafny's)
             foreach (var of in kept.Where(k => InHeap(k.map)).GroupBy(k => (k.snapshot, k.whole)))
@@ -2227,6 +2266,7 @@ namespace CsVerify.Verifier.Boogie
                 case "GetValue" when NamedValue(inv) != null:
                 case "SetValues" when given == 1 && Discarded(inv) && EntryValues(inv.Instance) is (_, true) && m.Parameters[0].Type.SpecialType == SpecialType.System_Object:
                     return null;
+                case "HasChanges" when NothingUnsaved(inv.Parent) != null:
                 case "BeginTransaction" when r is IPropertyReferenceOperation { Property.Name: "Database", Instance: { } db } && KernelTypes.Ef.IsContextType(db.Type) && given == 0:
                 case "Clear" when r is IPropertyReferenceOperation { Property.Name: "ChangeTracker", Instance: { } db2 } && KernelTypes.Ef.IsContextType(db2.Type) && given == 0:
                     return null;

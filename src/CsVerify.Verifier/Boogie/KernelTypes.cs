@@ -986,6 +986,9 @@ namespace CsVerify.Verifier.Boogie
         [System.ThreadStatic] public static System.Func<IMethodSymbol, bool> LambdaOfRun;
         [System.ThreadStatic] public static System.Func<Microsoft.CodeAnalysis.Operations.IInvocationOperation, bool> WritesFieldsAt;
 
+        /// <summary>May code that isn't seen call a method: a library, through a delegate or an interface or base class of its own (Engine.CalledUnseen)?</summary>
+        [System.ThreadStatic] public static System.Func<IMethodSymbol, bool> CalledUnseen;
+
         /// <summary>May enumerating this sequence, in the method of this contract, write (StaticChecks.WritesAsEnumerated)?</summary>
         [System.ThreadStatic] public static System.Func<Contract, IOperation, bool> WritesAsEnumerated;
 
@@ -1087,7 +1090,7 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>CsVerify's effects analysis of a method: the fields it (or what it calls) writes, and whether it may write any.</summary>
         [System.ThreadStatic] public static System.Func<IMethodSymbol, (IEnumerable<ISymbol> fields, bool all)> FieldEffectsOf;
         /// <summary>The same, less what the members the kernel has a model of (those the predicate holds of) write.</summary>
-        [System.ThreadStatic] public static System.Func<IMethodSymbol, System.Func<IMethodSymbol, bool>, (IEnumerable<ISymbol> fields, bool all)> FieldEffectsBut;
+        [System.ThreadStatic] public static System.Func<IMethodSymbol, System.Func<IMethodSymbol, bool>, bool, (IEnumerable<ISymbol> fields, bool all)> FieldEffectsBut;
         /// <summary>May a value of this type's ToString change something of the program's (the Engine's effects analysis)?</summary>
         /// <summary>The members a body runs, those it doesn't name among them (FieldEffects.Calls).</summary>
         [System.ThreadStatic] public static System.Func<IMethodSymbol, IEnumerable<IMethodSymbol>> CallsOf;
