@@ -209,6 +209,44 @@ public sealed class Book
             }
         }
 
+        /// <summary>
+        /// A call without a frame can't change a collection only the method reaches: a new one the loop enumerates, or a
+        /// confined local's; one it made and handed on, or an element of a list of lists, it can.
+        /// </summary>
+        [Fact]
+        public void ACopyNothingElseHolds_IsNotChangedByACall()
+        {
+            var r = Harness.Verify(@"using System.Collections.Generic; using System.Linq; using System.Threading.Tasks;
+public sealed class Q {
+  private readonly List<int> kept = new(); private List<List<int>> lists = new(); private List<int>? last; private int n;
+  public IReadOnlyList<int> Kept => kept; public List<List<int>> Lists => lists;
+  private void Any(int e) { kept.Add(e); lists.Add(new List<int>()); n = e; }
+  private void ToFirst() { if (lists.Count > 0 && lists[0] != null) { lists[0].Add(1); } }
+  private void Keep(List<int> l) { last = l; }
+  private void ToLast() { if (last != null) { last.Add(1); } }
+  public void OkCopy(IReadOnlyList<int> a) { foreach (var e in a.ToList()) { Any(e); kept.Add(e); } }
+  public void OkNamed(IReadOnlyList<int> a) { var es = a.ToList(); foreach (var e in es) { Any(e); kept.Add(e); } }
+  public void OkNew(IReadOnlyList<int> a) { foreach (var e in new List<int>(a)) { Any(e); kept.Add(e); } }
+  public void OkSet(IReadOnlyList<int> a) { foreach (var e in a.ToHashSet()) { Any(e); kept.Add(e); } }
+  public async Task OkAwait(IReadOnlyList<int> a) { foreach (var e in a.ToList()) { await Task.Yield(); } }
+  public void OkNested(IReadOnlyList<int> a) { foreach (var e in a.ToList()) { foreach (var g in a.ToList()) { Any(g); } Any(e); } }
+  public void BadFirst() { Spec.Requires(lists.Count > 0 && lists[0] != null); foreach (var e in lists.First()) { ToFirst(); } }
+  public void BadOwn(IReadOnlyList<int> a) { var es = a.ToList(); foreach (var e in es) { es.Add(e); } }
+  public void BadOwnIf(IReadOnlyList<int> a) { var es = a.ToList(); foreach (var e in es) { if (e > 0) { es.Remove(e); } } }
+  public void BadKept(IReadOnlyList<int> a) { var es = a.ToList(); Keep(es); foreach (var e in es) { ToLast(); } }
+  public void BadAlias(IReadOnlyList<int> a) { var es = a.ToList(); var o = es; foreach (var e in es) { o.Add(e); } }
+  public void BadLambda(IReadOnlyList<int> a) { var es = a.ToList(); Action f = () => es.Add(1); foreach (var e in es) { f(); } }
+  public void BadLive() { foreach (var e in kept) { Any(e); } }
+  public void BadNested(IReadOnlyList<int> a) { var es = a.ToList(); foreach (var e in es) { foreach (var g in a.ToList()) { es.Clear(); } } }
+}");
+            var loops = r.Methods.Where(m => m.Name.StartsWith("Q.Bad") || m.Name.StartsWith("Q.Ok")).Where(m => !m.Name.Contains("<lambda")).ToList();
+            Assert.Equal(14, loops.Count);
+            foreach (var m in loops)
+            {
+                Assert.True(string.Join(" ", r.Errors(m.Name).Distinct()) == (m.Name.StartsWith("Q.Bad") ? "CSV1001" : ""), r.Explain(m.Name) + m.Name);
+            }
+        }
+
         /// <summary>A list is kept in its class only if nothing gives it away: each of these does, so a sequence from elsewhere may be it.</summary>
         [Theory]
         [InlineData("public IEnumerable<int> Out() => kept;")]

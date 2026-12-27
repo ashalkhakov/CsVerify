@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using CsVerify.Analyzers;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
 using static CsVerify.Verifier.Boogie.KernelTypes;
 using static CsVerify.Verifier.Boogie.KOp;
@@ -259,6 +260,16 @@ namespace CsVerify.Verifier.Boogie
         private bool ChangesNone(IMethodSymbol callee, ForEach fe) =>
             fe.Collections.Count > 0 && callee.DeclaringSyntaxReferences.Length > 0 && fe.Collections.All(c => !IsCollection(c.Type)) &&
             !KernelTypes.Enumerated.ChangesOthers(callee, t => fe.Collections.Any(c => c.Of == null || c.Of.Any(o => MayBeOne(t, o))));
+
+        /// <summary>
+        /// Does the loop enumerate a collection the code called here can't reach: a new one, which only its enumerator
+        /// holds, or a confined local's, where the statement (at, where known) doesn't name the local?
+        /// </summary>
+        private bool OutOfReach(ForEach fe, SyntaxNode at) =>
+            fe.Version != null && fe.View == null && !_opaque &&
+            (EnumeratedCollections.IsNew(fe.Source) ||
+             at != null && Unconverted(fe.Source) is ILocalReferenceOperation { Local: var own } && Confined().Contains(own, SymbolEqualityComparer.Default) &&
+             !(at.FirstAncestorOrSelf<StatementSyntax>() ?? at).DescendantNodesAndSelf().OfType<IdentifierNameSyntax>().Any(i => i.Identifier.ValueText == own.Name));
 
         /// <summary>
         /// In a loop that enumerates collections, a call given one: another object than those its type can't be (a

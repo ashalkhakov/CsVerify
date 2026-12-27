@@ -1594,7 +1594,9 @@ its type allows. The arbitrary collection is none that is confined, nor a kept f
 private field whose collection is made in its class, and which nothing in the class hands on, itself or in a lazy sequence).
 Those versions stay across a `MoveNext` of an inner loop's sequence, which writes nothing, across an iterator's `yield` (what
 its caller does to them then, the caller's own loop is checked for), and across a call of a method without a frame that
-changes only kept fields' collections, or those of other types (`EnumeratedCollections.ChangesOthers`). A call that is handed a collection of a type the enumerated one can't have is told that they are
+changes only kept fields' collections, or those of other types (`EnumeratedCollections.ChangesOthers`). So does the
+version of a collection only the method reaches, across any call: a new one the loop enumerates (`foreach (var x in
+xs.ToList())`), or a confined local's, in a statement that doesn't name the local (`Lowering.OutOfReach`). A call that is handed a collection of a type the enumerated one can't have is told that they are
 two objects. A `MoveNext` that may run a throwing lambda has an exceptional edge.
 
 **Collections.** A `List<T>`, `Dictionary<K, V>`, `HashSet<T>`, `Stack<T>` or `Queue<T>` of the subset's values is an object whose contents

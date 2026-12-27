@@ -186,12 +186,12 @@ namespace CsVerify.Verifier
         /// <summary>May an object of this type read the collection it was made of: anything enumerable but a new collection (ToList), an array, a string?</summary>
         private static bool Reads(ITypeSymbol t) => t != null && !KernelTypes.IsCollection(t) && !KernelTypes.IsArray(t) && !KernelTypes.IsString(t) && (IsEnumerable(t) || t.AllInterfaces.Any(i => i.SpecialType == SpecialType.System_Collections_IEnumerator || i.Name == "IEnumerator"));
 
-        /// <summary>A collection made here: new, a collection expression, what ToList gives; or null.</summary>
-        private static bool IsNew(IOperation value)
+        /// <summary>A collection made here: new, a collection expression, what ToList gives (not First, of lists: an element); or null.</summary>
+        internal static bool IsNew(IOperation value)
         {
             value = Unwrapped(value);
             return value is IObjectCreationOperation or ICollectionExpressionOperation or IDefaultValueOperation or ILiteralOperation ||
-                   value is IInvocationOperation call && IsLinq(call.TargetMethod) && KernelTypes.IsCollection(call.Type);
+                   value is IInvocationOperation call && IsLinq(call.TargetMethod) && KernelTypes.IsCollection(call.TargetMethod.OriginalDefinition.ReturnType);
         }
 
         // ------------------------------------------------------------------ what a call changes
