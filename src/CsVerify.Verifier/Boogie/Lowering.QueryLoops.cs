@@ -116,8 +116,8 @@ namespace CsVerify.Verifier.Boogie
                 return;
             }
             fe ??= _forEachAt.Values.First(f => f.Collections == _enumerating);
-            // (a sequence the program's own code makes, lazily: the collections it reads, not itself)
-            if (IsSequence(type) && Unconverted(of) is IInvocationOperation or IPropertyReferenceOperation && KernelTypes.Enumerated.ReadBy(of) is { } read)
+            // (a sequence the program's own code makes: the collections it reads or may be, followed to where it is made)
+            if ((IsSequence(type) || IsCollectionInterface(type)) && Unconverted(of) is IInvocationOperation or IPropertyReferenceOperation or ILocalReferenceOperation && KernelTypes.Enumerated.ReadBy(of) is { } read)
             {
                 fe.InnerOf.AddRange(read);
                 if (read.Count > 0)

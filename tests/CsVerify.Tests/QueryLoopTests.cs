@@ -247,6 +247,62 @@ public sealed class Q {
             }
         }
 
+        /// <summary>
+        /// A sequence is followed to where it was made, through locals, patterns, calls and init-only properties of records
+        /// made in view: arrays all, no list is being enumerated. What may be a list the class gives out, or isn't known, is any.
+        /// </summary>
+        [Fact]
+        public void ASequence_IsFollowedToWhereItIsMade()
+        {
+            var r = Harness.Verify(@"using System.Collections.Generic; using System.Linq;
+public abstract record Ev; public sealed record Moved(int N) : Ev; public sealed record Asked(int N);
+public abstract record Answer<T>
+{
+    public sealed record Yes(IReadOnlyList<T> Events) : Answer<T>;
+    public sealed record No(int Why) : Answer<T> { public IReadOnlyList<T> Events { get; init; } = System.Array.Empty<T>(); }
+    public static Answer<T> Accept(params T[] events) => new Yes(events);
+    public static Answer<T> Refuse(int why) => new No(why);
+    public static Answer<T> Refuse(int why, IReadOnlyList<T> kept) => new No(why) { Events = kept };
+    public static Answer<T> Of(IReadOnlyList<T> events) => new Yes(events);
+    public IReadOnlyList<T> Recorded => this is Yes yes ? yes.Events : ((No)this).Events;
+    public IReadOnlyList<T> Known() => this switch { Yes yes => yes.Events, No no => no.Events, _ => throw new System.InvalidOperationException() };
+}
+public sealed record Settable(IReadOnlyList<Ev> Events) { public IReadOnlyList<Ev> Later { get; set; } = System.Array.Empty<Ev>(); }
+public record Open(IReadOnlyList<Ev> Events) { public virtual IReadOnlyList<Ev> Given => Events; }
+public sealed class Doc
+{
+    private readonly List<Ev> unsaved = new(); private List<Ev> log = new(); private int n;
+    public IReadOnlyList<Ev> Unsaved => unsaved; public IReadOnlyList<Ev> Log => log;
+    private void Apply(Ev e) { log.Add(e); n = 1; }
+    private Answer<Ev> Decide(Asked a) => a switch { { N: > 5 } => Answer<Ev>.Refuse(1), { N: > 3 } => Answer<Ev>.Refuse(2, new Ev[] { new Moved(1) }), _ => Move(a.N) };
+    private static Answer<Ev> Move(int k) { var made = new Moved(k); return k > 0 ? Answer<Ev>.Accept(made) : Answer<Ev>.Accept(); }
+    private Answer<Ev> Leaks(Asked a) => a.N > 5 ? Answer<Ev>.Refuse(1) : Answer<Ev>.Of(unsaved);
+    private Answer<Ev> LeaksKept(Asked a) => a.N > 5 ? Answer<Ev>.Refuse(1, Unsaved) : Answer<Ev>.Accept();
+    private Answer<Ev> LeaksView(Asked a) => Answer<Ev>.Of(unsaved.AsReadOnly());
+    private static IReadOnlyList<Ev> Or(IReadOnlyList<Ev> given, IReadOnlyList<Ev> other) { if (given.Count == 0) { given = other; } return given; }
+    public Answer<Ev> OkHandle(Asked a) { var d = Decide(a); foreach (var e in d.Known()) { Apply(e); unsaved.Add(e); } return d; }
+    public void OkLocal(Asked a) { var es = Decide(a).Known(); foreach (var e in es) { Apply(e); unsaved.Add(e); } }
+    public void OkGetter(Asked a) { var d = Decide(a); foreach (var e in d.Recorded) { Apply(e); unsaved.Add(e); } }
+    public void OkExpression(int k) { IReadOnlyList<Ev> es = [new Moved(k)]; foreach (var e in es) { Apply(e); unsaved.Add(e); } }
+    public void BadLeaks(Asked a) { var d = Leaks(a); foreach (var e in d.Known()) { unsaved.Add(e); } }
+    public void BadKept(Asked a) { var d = LeaksKept(a); foreach (var e in d.Known()) { unsaved.Add(e); } }
+    public void BadView(Asked a) { var d = LeaksView(a); foreach (var e in d.Known()) { unsaved.Add(e); } }
+    public void BadGiven(Answer<Ev> d) { foreach (var e in d.Known()) { unsaved.Add(e); } }
+    public void BadAssigned(Asked a) { var d = Decide(a); if (a.N > 9) { d = Leaks(a); } foreach (var e in d.Known()) { unsaved.Add(e); } }
+    public void BadWith() { var d = new Answer<Ev>.No(1) with { Events = unsaved }; foreach (var e in d.Events) { unsaved.Add(e); } }
+    public void BadSet() { var d = new Settable(new Ev[] { new Moved(1) }); d.Later = unsaved; foreach (var e in d.Later) { unsaved.Add(e); } }
+    public void BadInitializer() { var d = new Answer<Ev>.No(1) { Events = unsaved }; foreach (var e in d.Events) { unsaved.Add(e); } }
+    public void BadVirtual(Open o) { foreach (var e in o.Given) { unsaved.Add(e); } }
+    public void BadParameter(Asked a) { foreach (var e in Or(new Ev[] { new Moved(1) }, unsaved)) { unsaved.Add(e); } }
+    public void BadOut() { IReadOnlyList<Ev> es = new Ev[] { new Moved(1) }; Give(out es); foreach (var e in es) { unsaved.Add(e); } }
+    private void Give(out IReadOnlyList<Ev> es) { es = unsaved; }
+}");
+            var loops = r.Methods.Where(m => m.Name.StartsWith("Doc.Bad") || m.Name.StartsWith("Doc.Ok")).ToList();
+            Assert.Equal(15, loops.Count);
+            var wrong = loops.Where(m => r.Errors(m.Name).Contains("CSV1001") != m.Name.StartsWith("Doc.Bad") || m.Name.StartsWith("Doc.Ok") && r.Errors(m.Name).Length > 0).Select(m => m.Name + ": " + r.Explain(m.Name)).ToList();
+            Assert.True(wrong.Count == 0, string.Join("\n", wrong));
+        }
+
         /// <summary>A list is kept in its class only if nothing gives it away: each of these does, so a sequence from elsewhere may be it.</summary>
         [Theory]
         [InlineData("public IEnumerable<int> Out() => kept;")]
