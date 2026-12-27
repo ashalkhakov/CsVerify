@@ -2094,6 +2094,87 @@ public static class C
         }
 
         [Fact]
+        public void ATrackedQueryByATypedKey_GivesTheRowAskedFor()
+        {
+            // (a key of a record struct a converter stores is compared by its parts: as a Guid is where it holds one, not
+            // as a string is, which the database's collation compares, nor where the struct has an Equals of its own)
+            var r = VerifyEf(@"public readonly record struct ParcelId(Guid Value);
+public readonly record struct Label(string Value);
+public readonly record struct Slot(int Value)
+{
+    [Pure] public bool Equals(Slot other) => Value % 10 == other.Value % 10;
+    public override int GetHashCode() => Value % 10;
+}
+public sealed class Parcel
+{
+    public long RowId { get; private set; }
+    public ParcelId Id { get; private set; }
+    public ParcelId Former { get; set; }
+    public Label Label { get; private set; }
+    public Slot Slot { get; private set; }
+}
+public sealed class Db(DbContextOptions<Db> options) : DbContext(options)
+{
+    protected override void OnModelCreating(ModelBuilder b)
+    {
+        b.Entity<Parcel>().HasKey(x => x.RowId);
+        b.Entity<Parcel>().Property(x => x.Id).HasConversion(i => i.Value, v => new ParcelId(v));
+        b.Entity<Parcel>().Property(x => x.Former).HasConversion(i => i.Value, v => new ParcelId(v));
+        b.Entity<Parcel>().Property(x => x.Label).HasConversion(i => i.Value, v => new Label(v));
+        b.Entity<Parcel>().Property(x => x.Slot).HasConversion(i => i.Value, v => new Slot(v));
+        b.Entity<Parcel>().HasAlternateKey(x => x.Id);
+        b.Entity<Parcel>().HasAlternateKey(x => x.Label);
+        b.Entity<Parcel>().HasAlternateKey(x => x.Slot);
+        b.Entity<Parcel>().HasIndex(x => x.Former).IsUnique();
+    }
+}
+public sealed class Store(Db db)
+{
+    public async Task<Parcel?> ById(ParcelId id)
+    {
+        Spec.Ensures<Parcel?>(r => r == null || r.Id == id);
+        return await db.Set<Parcel>().SingleOrDefaultAsync(x => x.Id == id);
+    }
+    public async Task<List<Parcel>> Among(List<ParcelId> ids)
+    {
+        Spec.Ensures<List<Parcel>>(r => Spec.Forall(0, r.Count, i => ids.Contains(r[i].Id)));
+        return await db.Set<Parcel>().Where(x => ids.Contains(x.Id)).ToListAsync();
+    }
+    public async Task<Parcel?> WrongId(ParcelId id, ParcelId other)
+    {
+        Spec.Ensures<Parcel?>(r => r == null || r.Id == other);
+        return await db.Set<Parcel>().SingleOrDefaultAsync(x => x.Id == id);
+    }
+    public async Task<Parcel?> ByFormer(ParcelId id)
+    {
+        Spec.Ensures<Parcel?>(r => r == null || r.Former == id);
+        return await db.Set<Parcel>().SingleOrDefaultAsync(x => x.Former == id);
+    }
+    public async Task<Parcel?> ByLabel(Label label)
+    {
+        Spec.Ensures<Parcel?>(r => r == null || r.Label == label);
+        return await db.Set<Parcel>().SingleOrDefaultAsync(x => x.Label == label);
+    }
+    public async Task<Parcel?> BySlot(Slot slot)
+    {
+        Spec.Ensures<Parcel?>(r => r == null || r.Slot.Value == slot.Value);
+        return await db.Set<Parcel>().FirstOrDefaultAsync(x => x.Slot == slot);
+    }
+}");
+            foreach (var ok in new[] { "ById", "Among" })
+            {
+                Assert.True(r.Errors("Store." + ok).Length == 0, r.Explain("Store." + ok));
+            }
+            // (another id; a unique index's column, which the program may have changed in memory)
+            foreach (var bad in new[] { "WrongId", "ByFormer", "ByLabel" })
+            {
+                Assert.True(r.Errors("Store." + bad).Contains("CSV1002"), bad + ": " + r.Explain("Store." + bad));
+            }
+            // (an Equals of its own isn't read in a query)
+            Assert.Equal(new[] { "CSV1902" }, r.Errors("Store.BySlot"));
+        }
+
+        [Fact]
         public void ATrackedQueryOnAUniqueIndex_MatchesOneRowAtMost()
         {
             // (#125: the database's rows are distinct by key and by each unique index; tracking changes which instance a
