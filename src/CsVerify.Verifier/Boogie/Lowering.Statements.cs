@@ -432,7 +432,7 @@ namespace CsVerify.Verifier.Boogie
                 // (a function's value, dropped: what it requires is checked where a statement holds its term)
                 // (a loop's enumerator the kernel doesn't look into, disposed of on every way out: an iterator's finally blocks run)
                 case IInvocationOperation { TargetMethod.Name: "Dispose" } od when EnumeratorOf(od.Instance) is IFlowCaptureReferenceOperation eo && _forEach.TryGetValue(eo.Id, out var fo) && fo.Opaque:
-                    CodeOfAnyEnumerable(od.Syntax);
+                    CodeOfAnyEnumerable(od.Syntax, fo);
                     return;
                 case IInvocationOperation call:
                     if (Call(call) is KFnCall dropped)
@@ -776,6 +776,9 @@ namespace CsVerify.Verifier.Boogie
             }
             if (fe.Opaque)
             {
+                _enumerating = fe.Collections;
+                Enumerates(new KVar(fe.Array), fe.Type, fe.Sequence, fe);
+                _enumerating = null;
                 return;
             }
             if (fe.Version != null)
@@ -1727,6 +1730,10 @@ namespace CsVerify.Verifier.Boogie
         {
             if (to != null && _forEachAt.TryGetValue(to.Ordinal, out var fe) && from.Ordinal >= fe.Head)
             {
+                if (fe.Stepped || fe.Opaque)
+                {
+                    NotChanged(fe, edge);
+                }
                 edge.AddStmt(KAssign.Of(fe.Index, Plus(new KVar(fe.Index), KLit.One)));
             }
         }

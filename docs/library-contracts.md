@@ -436,7 +436,8 @@ In a `foreach`, "the version is still the enumerator's" is inferred as a loop fa
 another collection (one shown to be different), or changes this one and leaves at once (`break`): the next `MoveNext`
 is what fails, and it never runs. `Dictionary.Remove`, and overwriting an existing key's value (`d[k] = v`), keep the
 version, since both are allowed during enumeration from .NET Core 3.0 on. The conformance tests check that against
-the collections' own `_version`.
+the collections' own `_version`. A `foreach` through an interface, or over a query, checks the version of each collection
+it enumerates in the same way.
 
 A dictionary's `Keys` and `Values` are views of it: their enumerators check the dictionary's version, and their
 `Count` is its `Count`. In a `foreach` over a dictionary, the current pair is one the dictionary has
@@ -458,7 +459,7 @@ model follows.
 - an array's cells for the indexer. The other writes throw `NotSupportedException`, since arrays are fixed-size.
 - anything at all for another collection, as a library call without a contract may.
 
-A `foreach` over an `IReadOnlyList<T>` or `IList<T>` whose loop changes no state (and when the program implements no
+A `foreach` over an `IReadOnlyList<T>` or `IList<T>` whose loop changes nothing the list may be (and when the program implements no
 list of its own) runs over `Count` and the indexer, like a foreach over an array: `Spec.Index(x)` is its index, it ends
 by itself, and its enumerator's `Dispose` is taken to do nothing. Library collections are trusted to enumerate as they
 index.
@@ -621,8 +622,23 @@ other) make views. A view is read when it is enumerated: by the eager methods ab
 `foreach`. It reads its source as it is then, and runs its lambda then, on what it captures as it is then. So
 `var q = list.Select(x => x); list.Add(5); q.First()` is 5. A `Select`'s elements are its selector's values. A
 `Where`'s elements are the matching ones, in order and all of them: `a.Where(x => x > 5).Count()` is exact. A
-`foreach` over such a chain, whose loop changes no state, runs over the view like a foreach over an array. A view
-kept in a variable is known in its own method only.
+`foreach` over such a chain, whose loop changes nothing the chain reads, runs over the view like a foreach over an
+array. A view kept in a variable is known in its own method only.
+
+A `foreach` runs its body between the elements, and the query goes on in the state the body leaves. Where the body
+may change what the query reads (an element of the source, a field a lambda reads, a captured variable), each element is
+read, and each lambda checked, in the state it is reached in:
+
+```csharp
+foreach (var x in a.Select(y => 10 / y)) { a[1] = 0; }                    // reported: division by zero, at the second element
+foreach (var x in a.Where(y => y != 0).Select(y => 10 / y)) { a[1] = 0; } // verified: the filter runs then too
+foreach (var o in orders.Where(o => o.Open)) { o.Open = false; }          // verified
+foreach (var x in a.Select(y => 10 / y).ToList()) { a[1] = 0; }           // verified: all read before the loop
+```
+
+Some operators read a source to its end before they give their first element, so the body can't change what they read: the
+sorts, `Reverse`, `GroupBy`, the inner source of a `Join` or `GroupJoin` (the outer one of a `RightJoin`), and the second of
+`Intersect` and `Except`. Their definitions say so (`[Buffers]`), and the conformance tests check it against .NET.
 
 These make views too, read the same way:
 

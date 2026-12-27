@@ -511,6 +511,7 @@ namespace CsVerify.Verifier.Boogie
                                 break;
                             case MHavocAll _: case MAwait _:
                                 frame.Anything = true;
+                                frame.RunsOthers |= s is not MHavocAll { Enumerates: true };
                                 break;
                         }
                         Made(fresh, s);
@@ -653,6 +654,7 @@ namespace CsVerify.Verifier.Boogie
                         }
                     }
                 }
+                h.LoopFrames[head] = frame;
                 if (frame.Anything || entry == null)
                 {
                     continue;

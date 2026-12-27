@@ -48,18 +48,23 @@ namespace CsVerify.Bcl
         public static IEnumerable<T> Distinct<T>(IEnumerable<T> source) =>
             Q.For(Q.Range(0, Q.Count(source)), j => Q.If(Q.Unseen(source, j), Q.Yield(Q.At(source, j))));
 
+        [Buffers]
         public static IOrderedEnumerable<T> OrderBy<T, K>(IEnumerable<T> source, Func<T, K> keySelector) => Q.Sort(source, keySelector, false);
 
+        [Buffers]
         public static IOrderedEnumerable<T> OrderByDescending<T, K>(IEnumerable<T> source, Func<T, K> keySelector) => Q.Sort(source, keySelector, true);
 
+        [Buffers]
         public static IOrderedEnumerable<T> ThenBy<T, K>(IOrderedEnumerable<T> source, Func<T, K> keySelector) => Q.ThenSort(source, keySelector, false);
 
+        [Buffers]
         public static IOrderedEnumerable<T> ThenByDescending<T, K>(IOrderedEnumerable<T> source, Func<T, K> keySelector) => Q.ThenSort(source, keySelector, true);
 
         public static IEnumerable<R> SelectMany<T, R>(IEnumerable<T> source, Func<T, IEnumerable<R>> selector) =>
             Q.For(source, x => Q.For(selector(x), y => Q.Yield(y)));
 
         // the groups in the order their keys first appear, each with the source's elements of its key, in order
+        [Buffers]
         public static IEnumerable<IGrouping<K, T>> GroupBy<T, K>(IEnumerable<T> source, Func<T, K> keySelector)
         {
             var keys = Select(source, keySelector);
@@ -72,6 +77,7 @@ namespace CsVerify.Bcl
             Q.For(source, x => Q.For(collectionSelector(x), y => Q.Yield(resultSelector(x, y))));
 
         // (query syntax: group e by k)
+        [Buffers]
         public static IEnumerable<IGrouping<K, E>> GroupBy<T, K, E>(IEnumerable<T> source, Func<T, K> keySelector, Func<T, E> elementSelector)
         {
             var keys = Select(source, keySelector);
@@ -79,10 +85,10 @@ namespace CsVerify.Bcl
                 Q.Yield(Q.Group(Q.At(keys, j), k => Q.For(source, x => Q.If(Spec.Equal(Ghost.Of(keySelector(x)), Ghost.Of(k)), Q.Yield(elementSelector(x))))))));
         }
 
-        public static IEnumerable<R> GroupBy<T, K, R>(IEnumerable<T> source, Func<T, K> keySelector, Func<K, IEnumerable<T>, R> resultSelector) =>
+        public static IEnumerable<R> GroupBy<T, K, R>([Buffers] IEnumerable<T> source, [Buffers] Func<T, K> keySelector, Func<K, IEnumerable<T>, R> resultSelector) =>
             Q.For(GroupBy(source, keySelector), g => Q.Yield(resultSelector(g.Key, g)));
 
-        public static IEnumerable<R> GroupBy<T, K, E, R>(IEnumerable<T> source, Func<T, K> keySelector, Func<T, E> elementSelector, Func<K, IEnumerable<E>, R> resultSelector) =>
+        public static IEnumerable<R> GroupBy<T, K, E, R>([Buffers] IEnumerable<T> source, [Buffers] Func<T, K> keySelector, [Buffers] Func<T, E> elementSelector, Func<K, IEnumerable<E>, R> resultSelector) =>
             Q.For(GroupBy(source, keySelector, elementSelector), g => Q.Yield(resultSelector(g.Key, g)));
 
         public static IEnumerable<(A First, B Second)> Zip<A, B>(IEnumerable<A> first, IEnumerable<B> second) =>
@@ -92,21 +98,21 @@ namespace CsVerify.Bcl
             Q.For(Q.Range(0, Math.Min(Q.Count(first), Q.Count(second))), i => Q.Yield(resultSelector(Q.At(first, i), Q.At(second, i))));
 
         // for each outer element in order, the inner ones with an equal key, in order (a null key matches none)
-        public static IEnumerable<R> Join<A, B, K, R>(IEnumerable<A> outer, IEnumerable<B> inner, Func<A, K> outerKeySelector,
-                                                      Func<B, K> innerKeySelector, Func<A, B, R> resultSelector) =>
+        public static IEnumerable<R> Join<A, B, K, R>(IEnumerable<A> outer, [Buffers] IEnumerable<B> inner, Func<A, K> outerKeySelector,
+                                                      [Buffers] Func<B, K> innerKeySelector, Func<A, B, R> resultSelector) =>
             Q.For(outer, x => Q.For(inner, y => Q.If(outerKeySelector(x) != null && Spec.Equal(Ghost.Of(outerKeySelector(x)), Ghost.Of(innerKeySelector(y))), Q.Yield(resultSelector(x, y)))));
 
         // for each outer element in order, it and the inner ones with an equal key, in order (a null key matches none;
         // query syntax: join ... into)
-        public static IEnumerable<R> GroupJoin<A, B, K, R>(IEnumerable<A> outer, IEnumerable<B> inner, Func<A, K> outerKeySelector,
-                                                           Func<B, K> innerKeySelector, Func<A, IEnumerable<B>, R> resultSelector) =>
+        public static IEnumerable<R> GroupJoin<A, B, K, R>(IEnumerable<A> outer, [Buffers] IEnumerable<B> inner, Func<A, K> outerKeySelector,
+                                                           [Buffers] Func<B, K> innerKeySelector, Func<A, IEnumerable<B>, R> resultSelector) =>
             Q.For(outer, x => Q.Yield(resultSelector(x, Q.For(inner, y => Q.If(outerKeySelector(x) != null && Spec.Equal(Ghost.Of(outerKeySelector(x)), Ghost.Of(innerKeySelector(y))), Q.Yield(y))))));
 
         // for each outer element in order, the inner ones with an equal key, in order, or default if there are none
         // (a null key matches none). (Over the inner indices and one more, which gives the default: the same source
         // for every outer element.)
-        public static IEnumerable<R> LeftJoin<A, B, K, R>(IEnumerable<A> outer, IEnumerable<B> inner, Func<A, K> outerKeySelector,
-                                                          Func<B, K> innerKeySelector, Func<A, B?, R> resultSelector) =>
+        public static IEnumerable<R> LeftJoin<A, B, K, R>(IEnumerable<A> outer, [Buffers] IEnumerable<B> inner, Func<A, K> outerKeySelector,
+                                                          [Buffers] Func<B, K> innerKeySelector, Func<A, B?, R> resultSelector) =>
             Q.For(outer, x => Q.For(Q.Range(0, Q.Count(inner) + 1), k => Q.If(
                 k < Q.Count(inner)
                     ? outerKeySelector(x) != null && Spec.Equal(Ghost.Of(outerKeySelector(x)), Ghost.Of(innerKeySelector(Q.At(inner, k))))
@@ -115,7 +121,7 @@ namespace CsVerify.Bcl
 
         // for each inner element in order, the outer ones with an equal key, in order, or default if there are none
         // (a null key matches none)
-        public static IEnumerable<R> RightJoin<A, B, K, R>(IEnumerable<A> outer, IEnumerable<B> inner, Func<A, K> outerKeySelector,
+        public static IEnumerable<R> RightJoin<A, B, K, R>([Buffers] IEnumerable<A> outer, IEnumerable<B> inner, [Buffers] Func<A, K> outerKeySelector,
                                                            Func<B, K> innerKeySelector, Func<A?, B, R> resultSelector) =>
             Q.For(inner, y => Q.For(Q.Range(0, Q.Count(outer) + 1), k => Q.If(
                 k < Q.Count(outer)
@@ -126,10 +132,12 @@ namespace CsVerify.Bcl
         public static IEnumerable<T> Concat<T>(IEnumerable<T> first, IEnumerable<T> second) =>
             Q.For(Q.Range(0, Q.Count(first) + Q.Count(second)), i => Q.Yield(i < Q.Count(first) ? Q.At(first, i) : Q.At(second, i - Q.Count(first))));
 
+        [Buffers]
         public static IEnumerable<T> Reverse<T>(IEnumerable<T> source) =>
             Q.For(Q.Range(0, Q.Count(source)), i => Q.Yield(Q.At(source, Q.Count(source) - 1 - i)));
 
         // (an array's own overload, which a call on an array binds to)
+        [Buffers]
         public static IEnumerable<T> Reverse<T>(T[] array) =>
             Q.For(Q.Range(0, Q.Count(array)), i => Q.Yield(Q.At(array, Q.Count(array) - 1 - i)));
 
@@ -154,9 +162,11 @@ namespace CsVerify.Bcl
         public static IEnumerable<T> DefaultIfEmpty<T>(IEnumerable<T> source, T defaultValue) =>
             Q.For(Q.Range(0, Math.Max(Q.Count(source), 1)), i => Q.Yield(Q.Count(source) == 0 ? defaultValue : Q.At(source, i)));
 
+        [Lags]
         public static IEnumerable<T> TakeLast<T>(IEnumerable<T> source, int count) =>
             Q.For(Q.Range(Q.Count(source) - Math.Min(Math.Max(count, 0), Q.Count(source)), Q.Count(source)), i => Q.Yield(Q.At(source, i)));
 
+        [Lags]
         public static IEnumerable<T> SkipLast<T>(IEnumerable<T> source, int count) =>
             Q.For(Q.Range(0, Q.Count(source) - Math.Min(Math.Max(count, 0), Q.Count(source))), i => Q.Yield(Q.At(source, i)));
 
@@ -198,20 +208,20 @@ namespace CsVerify.Bcl
         public static IEnumerable<T> UnionBy<T, K>(IEnumerable<T> first, IEnumerable<T> second, Func<T, K> keySelector) =>
             DistinctBy(Concat(first, second), keySelector);
 
-        public static IEnumerable<T> Intersect<T>(IEnumerable<T> first, IEnumerable<T> second) =>
+        public static IEnumerable<T> Intersect<T>(IEnumerable<T> first, [Buffers] IEnumerable<T> second) =>
             Q.For(Q.Range(0, Q.Count(first)), j => Q.If(Q.Unseen(first, j) && Contains(second, Q.At(first, j)), Q.Yield(Q.At(first, j))));
 
-        public static IEnumerable<T> Except<T>(IEnumerable<T> first, IEnumerable<T> second) =>
+        public static IEnumerable<T> Except<T>(IEnumerable<T> first, [Buffers] IEnumerable<T> second) =>
             Q.For(Q.Range(0, Q.Count(first)), j => Q.If(Q.Unseen(first, j) && !Contains(second, Q.At(first, j)), Q.Yield(Q.At(first, j))));
 
         // (first's elements whose keys are among second, or not: one for each key)
-        public static IEnumerable<T> IntersectBy<T, K>(IEnumerable<T> first, IEnumerable<K> second, Func<T, K> keySelector)
+        public static IEnumerable<T> IntersectBy<T, K>(IEnumerable<T> first, [Buffers] IEnumerable<K> second, Func<T, K> keySelector)
         {
             var keys = Select(first, keySelector);
             return Q.For(Q.Range(0, Q.Count(first)), j => Q.If(Q.Unseen(keys, j) && Contains(second, Q.At(keys, j)), Q.Yield(Q.At(first, j))));
         }
 
-        public static IEnumerable<T> ExceptBy<T, K>(IEnumerable<T> first, IEnumerable<K> second, Func<T, K> keySelector)
+        public static IEnumerable<T> ExceptBy<T, K>(IEnumerable<T> first, [Buffers] IEnumerable<K> second, Func<T, K> keySelector)
         {
             var keys = Select(first, keySelector);
             return Q.For(Q.Range(0, Q.Count(first)), j => Q.If(Q.Unseen(keys, j) && !Contains(second, Q.At(keys, j)), Q.Yield(Q.At(first, j))));
@@ -238,8 +248,10 @@ namespace CsVerify.Bcl
         public static IEnumerable<T> Empty<T>() => Q.Empty<T>();
 
         // a stable sort by the elements themselves
+        [Buffers]
         public static IOrderedEnumerable<T> Order<T>(IEnumerable<T> source) => Q.Sort(source, x => x, false);
 
+        [Buffers]
         public static IOrderedEnumerable<T> OrderDescending<T>(IEnumerable<T> source) => Q.Sort(source, x => x, true);
 
         // ------------------------------------------------------------------ values

@@ -252,5 +252,26 @@ public sealed class Db(DbContextOptions<Db> options) : DbContext(options)
             var r = VerifyEf(Shelves + "public sealed class Store(Db db)\n{\n    " + method + "\n}");
             Assert.True(r.Errors("Store.M").Contains(id), name + ": " + r.Explain("Store.M"));
         }
+
+        [Fact]
+        public void ALoopOverRows_LeavesThemToTheReader_AndLinqAfterThemRunsAsItGoes()
+        {
+            // (what the body does to a row isn't seen by the database's query. What LINQ to Objects does to a list of the
+            // rows runs between the rounds, of what the body has left)
+            var r = VerifyEf(Shelves + @"public sealed class Store(Db db)
+{
+    public async Task Rows(int size)
+    {
+        await foreach (var i in db.Items.AsNoTracking().Where(i => i.Size == size).AsAsyncEnumerable()) { i.Size = 0; }
+    }
+    public void Changed()
+    {
+        var all = db.Items.AsNoTracking().Where(i => i.Size > 0).ToList();
+        foreach (var n in all.Select(i => 10 / i.Size)) { foreach (var i in all) { i.Size = 0; } }
+    }
+}");
+            Assert.Contains(r.Methods, m => m.Name.StartsWith("Store.Changed") && r.Errors(m.Name).Contains("CSV1009"));
+            Assert.True(!r.Errors("Store.Rows").Any(), r.Explain("Store.Rows"));
+        }
     }
 }

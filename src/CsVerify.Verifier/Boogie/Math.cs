@@ -731,6 +731,8 @@ namespace CsVerify.Verifier.Boogie
         public bool ProgramState;
         /// <summary>The code that runs is this method's caller, which may be a constructor still making its object.</summary>
         public bool Callers;
+        /// <summary>The code is a sequence's, enumerated (KHavocAll.Enumerates).</summary>
+        public bool Enumerates;
     }
 
     /// <summary>Around a call of an async method: the objects of these (confined) locals, which no code can reach, are as they were.</summary>
@@ -761,6 +763,13 @@ namespace CsVerify.Verifier.Boogie
     /// <summary>A path of its own (KSide): what follows up to its end runs on a branch that ends there.</summary>
     internal sealed class MSide : MStmt, IHeapStmt
     {
+        public bool End;
+    }
+
+    /// <summary>What a foreach reads as it goes is read between this and its end (KLoopReads).</summary>
+    internal sealed class MLoopReads : MStmt, IHeapStmt
+    {
+        public int Head;
         public bool End;
     }
 
@@ -894,6 +903,8 @@ namespace CsVerify.Verifier.Boogie
         public MExpr Frame, ReadsFrame, InferredReads, FunctionBody;
         public List<IHeapStmt> Entry = new List<IHeapStmt>();
         public List<HBlock> Blocks = new List<HBlock>();
+        /// <summary>What each loop writes, by its head.</summary>
+        public Dictionary<int, HLoopFrame> LoopFrames = new Dictionary<int, HLoopFrame>();
         public int Obligations;
 
         /// <summary>A level 2 procedure at level 3: its entry's statements and its blocks these.</summary>
@@ -962,6 +973,8 @@ namespace CsVerify.Verifier.Boogie
         public List<(MExpr called, string key)> Invokes = new List<(MExpr, string)>();
         /// <summary>It runs code that may write anything (an await, a call of unknown code).</summary>
         public bool Anything;
+        /// <summary>That code is other than a sequence's, enumerated (which writes nothing that was there, CSV1037).</summary>
+        public bool RunsOthers;
         /// <summary>It may make objects: by its own statements, or by what it calls (the program says).</summary>
         public bool Allocates;
         /// <summary>The variables it assigns: a frame over one of them isn't the same at every iteration.</summary>

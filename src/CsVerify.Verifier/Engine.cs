@@ -272,6 +272,7 @@ namespace CsVerify.Verifier
 
         internal readonly DataTypes Data;
         internal readonly FieldEffects Fields;
+        internal readonly EnumeratedCollections Enumerated;
         internal readonly StaticInitialization Statics;
         /// <summary>The program's types, each once (a partial one has several declarations).</summary>
         internal readonly IReadOnlyList<INamedTypeSymbol> SourceTypes;
@@ -340,6 +341,7 @@ namespace CsVerify.Verifier
                 ? Stubs.Models : new List<IMethodSymbol>();
             Data = new DataTypes(compilation, UserTrees);
             Fields = new FieldEffects(this);
+            Enumerated = new EnumeratedCollections(this);
             Statics = new StaticInitialization(this);
             Locks = new LockGuards(compilation, UserTrees);
             UsesDynamicFrames = UserTrees.Any(t => t.GetRoot().DescendantNodes().OfType<IdentifierNameSyntax>()
@@ -1215,6 +1217,7 @@ namespace CsVerify.Verifier
             Boogie.KernelTypes.WritesFieldsAt = engine.Fields.WritesFieldsAt;
             Boogie.KernelTypes.CalledUnseen = engine.CalledUnseen;
             Boogie.KernelTypes.WritesAsEnumerated = (c, sequence) => StaticChecks.WritesAsEnumerated(engine, c, sequence);
+            Boogie.KernelTypes.Enumerated = engine.Enumerated;
             Boogie.KernelTypes.RunsUserCode = engine.Fields.RunsUserCode;
             var equalsBelow = new Dictionary<ITypeSymbol, bool>(SymbolEqualityComparer.Default);
             Boogie.KernelTypes.EqualsBelow = t => equalsBelow.TryGetValue(t.OriginalDefinition, out var known) ? known

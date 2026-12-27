@@ -249,6 +249,9 @@ namespace CsVerify.Verifier.Boogie
                     Lambda(lam);
                     return;
                 }
+                case KLoopReads reads:
+                    Emit(new MLoopReads { Head = reads.Head, End = reads.End });
+                    return;
                 case KSide side:
                     Emit(new MSide { End = side.End });
                     return;
@@ -443,6 +446,7 @@ namespace CsVerify.Verifier.Boogie
                         Unless = d == null || ha.Also != null ? null : new MOp("$nochange", d),
                         ProgramState = ha.ProgramState,
                         Callers = ha.Callers,
+                        Enumerates = ha.Enumerates,
                     });
                     return;
                 }

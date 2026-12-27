@@ -40,6 +40,8 @@ namespace CsVerify.Verifier.Boogie
             public bool InTerm;
             /// <summary>It as a value (Lowering.Linq's model of a sequence made), once it is one: of each index it was made under.</summary>
             public KExpr Value;
+            /// <summary>What a loop's step of it reads (ShapeOf), once it is known: one element for each of its source's; several of one.</summary>
+            public (bool one, bool many)? Shape;
         }
 
         /// <summary>A sequence of its own: a source the program gave, a range.</summary>
@@ -48,6 +50,11 @@ namespace CsVerify.Verifier.Boogie
             public Func<LSeq> Make;
             /// <summary>A value of each element of a comprehension (a lambda's list of it): made anew at each, never kept.</summary>
             public bool OfEach;
+            /// <summary>Of a loop read step by step: how it is read in the state a step is in; or that nothing is known of its elements.</summary>
+            public Func<LSeq> Again;
+            public bool Unknown;
+            /// <summary>The type of the collection a lambda gave.</summary>
+            public ITypeSymbol Given;
         }
 
         /// <summary>For each element of the source, in order: the body's comprehension for it.</summary>
@@ -412,6 +419,12 @@ namespace CsVerify.Verifier.Boogie
             {
                 return null;
             }
+            // (a loop's, read step by step: all of it read before its first element, where the loop starts)
+            var starting = nested ? null : _loopStarting;
+            if (starting != null && Buffers(definition))
+            {
+                return Snapshot(() => ReadByDefinition(call, sequence: true) as LSeq) is Qry kept ? QueryTerm(kept) : null;
+            }
             _declinable |= nested || BodyOf(definition).Descendants().OfType<IInvocationOperation>().Any(i =>
                 i.TargetMethod.Name == "Group" && IsQ(i.TargetMethod.ContainingType) ||
                 i.TargetMethod.MethodKind == MethodKind.DelegateInvoke && i.Arguments.Any(a => a.Value.Type is INamedTypeSymbol { Name: "IEnumerable" or "IGrouping" }));
@@ -427,7 +440,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     var body = ((IReturnOperation)maker.Body.Operations[0]).ReturnedValue;
                     _makers[body] = (made, members, through);
-                    if (!nested && (members.Any(m => Throws(m.value)) || through != null && Throws(through)))
+                    if (!nested && starting == null && (members.Any(m => Throws(m.value)) || through != null && Throws(through)))
                     {
                         MayThrow();
                     }
@@ -467,6 +480,15 @@ namespace CsVerify.Verifier.Boogie
                 else if (type is IArrayTypeSymbol || type is INamedTypeSymbol { Arity: 1 } && type.SpecialType != SpecialType.System_Nullable_T && !Scalar(type) ||
                          type.SpecialType == SpecialType.System_Collections_IEnumerable)
                 {
+                    if (starting != null && Buffers(definition.Parameters[k]))
+                    {
+                        if (Snapshot(() => Sequence(arg)) is not Qry before)
+                        {
+                            return null;
+                        }
+                        values.Add(QueryTerm(before));
+                        continue;
+                    }
                     // (a call that is read by its definition too: its comprehension; any other source, its sequence)
                     var source = Unconverted(arg);
                     while (source is IFlowCaptureReferenceOperation c && _captured.TryGetValue(c.Id, out var kept) && !_branched.Contains(c.Id))
@@ -482,6 +504,10 @@ namespace CsVerify.Verifier.Boogie
                     {
                         values.Add(composed);
                     }
+                    else if (starting != null)
+                    {
+                        values.Add(QueryTerm(AtEachStep(arg)));
+                    }
                     else if (!nested)
                     {
                         values.Add(QueryTerm(new QSeq { Make = () => Sequence(arg), ElementType = ElementOf(Unconverted(arg).Type) }));
@@ -490,7 +516,7 @@ namespace CsVerify.Verifier.Boogie
                     else if (Unconverted(arg).Type is ITypeSymbol listed && (IsArray(listed) || IsList(listed)))
                     {
                         var list = Spec(arg, null);
-                        values.Add(QueryTerm(new QSeq { Make = () => Inner(list, listed), OfEach = true, ElementType = ElementOf(listed) }));
+                        values.Add(QueryTerm(new QSeq { Make = () => Inner(list, listed), OfEach = true, ElementType = ElementOf(listed), Given = listed }));
                     }
                     else
                     {
@@ -507,6 +533,10 @@ namespace CsVerify.Verifier.Boogie
                         value = Hoisted(value, element);
                         PutIn(value, element, arg.Syntax, call.TargetMethod.Name);
                     }
+                    else if (starting != null && value is not KLit && InSubset(arg.Type))
+                    {
+                        value = Hoisted(value, arg.Type);
+                    }
                     values.Add(value);
                 }
             }
@@ -515,7 +545,7 @@ namespace CsVerify.Verifier.Boogie
                 Console.Error.WriteLine($"[definition] {definition.Name}/{definition.Parameters.Length}: {call.Syntax}");
             }
             // (what a lambda does may throw, where the elements are read, and so may a sum of decimals)
-            if (!nested && (lambdas.Values.Any(l => Throws(l.body)) || Overflows(BodyOf(definition), new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default))))
+            if (!nested && starting == null && (lambdas.Values.Any(l => Throws(l.body)) || Overflows(BodyOf(definition), new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default))))
             {
                 MayThrow();
             }
@@ -525,6 +555,10 @@ namespace CsVerify.Verifier.Boogie
             {
                 return null;
             }
+            if (starting != null)
+            {
+                return sequence ? DefinedAtEachStep(definition, values, lambdas, call) : null;
+            }
             return RunDefinition(definition, values, call.TargetMethod.ReducedFrom ?? call.TargetMethod, call.Syntax, called: true);
         }
 
@@ -532,7 +566,7 @@ namespace CsVerify.Verifier.Boogie
         /// A definition, run on these values (a comprehension's and a lambda's each a term that stands for it): its
         /// Spec.Requires checked where the call is, its locals bound, its value.
         /// </summary>
-        private KExpr RunDefinition(IMethodSymbol definition, IReadOnlyList<KExpr> values, IMethodSymbol constructed, SyntaxNode at, bool called = false)
+        private KExpr RunDefinition(IMethodSymbol definition, IReadOnlyList<KExpr> values, IMethodSymbol constructed, SyntaxNode at, bool called = false, bool requires = false)
         {
             var block = BodyOf(definition) ?? throw new NotTranslated("LINQ's " + definition.Name + ": its definition");
             // (one the program calls is its own run; one a definition calls is part of that definition's)
@@ -555,6 +589,19 @@ namespace CsVerify.Verifier.Boogie
                 var promised = new List<IAnonymousFunctionOperation>();
                 foreach (var s in block.Operations)
                 {
+                    // (a loop's, where it starts: what it requires of its arguments; at a step, of the element there)
+                    if (requires || Stepping)
+                    {
+                        bool said = s is IExpressionStatementOperation { Operation: IInvocationOperation { TargetMethod.Name: "Requires" } };
+                        if (Stepping && OfEachElement(s))
+                        {
+                            RequiredNow(((IInvocationOperation)((IExpressionStatementOperation)s).Operation).Arguments[0].Value, run);
+                        }
+                        if (said ? Stepping || OfEachElement(s) : requires || s is IExpressionStatementOperation)
+                        {
+                            continue;
+                        }
+                    }
                     switch (s)
                     {
                         case IExpressionStatementOperation { Operation: IInvocationOperation { TargetMethod.Name: "Ensures" } ensures }:
@@ -596,6 +643,10 @@ namespace CsVerify.Verifier.Boogie
                             return value;
                         }
                     }
+                }
+                if (requires)
+                {
+                    return null;
                 }
                 // (a definition that ends in a throw says where the member throws, and of its value only what it ensures:
                 // a value of the library's, of the call's type, not null)
@@ -816,7 +867,8 @@ namespace CsVerify.Verifier.Boogie
         private Qry QryOf(KExpr term) =>
             QueryOf(term)
             // (a lambda's value that is an array or a List: its elements)
-            ?? (_sequenceTerms.TryGetValue(term, out var type) ? new QSeq { Make = () => Inner(term, type), OfEach = true, ElementType = ElementOf(type) }
+            ?? (_sequenceTerms.TryGetValue(term, out var type) ? new QSeq { Make = () => Inner(term, type), OfEach = true, ElementType = ElementOf(type), Given = type }
+            : term is KVar earlier && _earlierSequences.TryGetValue(earlier.Name, out var then) ? new QSeq { Unknown = true, ElementType = ElementOf(then), Given = then }
             : throw new NotTranslated("LINQ: a sequence a definition doesn't give"));
 
         /// <summary>
@@ -1030,6 +1082,26 @@ namespace CsVerify.Verifier.Boogie
             return IsQ(m.ContainingType) ? QOperation(inv, result) : null;
         }
 
+        /// <summary>A fold's step: of what it has, and an element.</summary>
+        private Func<KExpr, KExpr, KExpr> FoldStep(IOperation written, Func<KExpr> value, IMethodSymbol m)
+        {
+            if (Unconverted(written) is IDelegateCreationOperation { Target: IAnonymousFunctionOperation { Body.Operations: [IReturnOperation { ReturnedValue: { } stepped }] } fn })
+            {
+                var env = Captured();
+                return (a, x) => InDefinition(env, () =>
+                {
+                    _boundParams[fn.Symbol.Parameters[0]] = a;
+                    _boundParams[fn.Symbol.Parameters[1]] = x;
+                    return Spec(stepped, null);
+                });
+            }
+            if (value() is KVar name && _lambdaTerms.TryGetValue(name.Name, out var given))
+            {
+                return (a, x) => ApplyGiven(given, new List<KExpr> { a, x });
+            }
+            throw new NotTranslated("Q." + m.Name + " by what isn't a lambda");
+        }
+
         private KExpr QOperation(IInvocationOperation inv, IParameterSymbol result)
         {
             var m = inv.TargetMethod;
@@ -1037,6 +1109,10 @@ namespace CsVerify.Verifier.Boogie
             KExpr A(int k) => Spec(Op(k), result);
             Qry S(int k) => QryOf(A(k));
             var element = Resolve(ElementOf(m.ReturnType));
+            if (Stepping && StepOperation(m, A, S, () => FoldStep(Op(2), () => A(2), m)) is KExpr now)
+            {
+                return now;
+            }
             switch (m.Name)
             {
                 case "For":
@@ -1154,25 +1230,7 @@ namespace CsVerify.Verifier.Boogie
                         throw new NotTranslated("LINQ: a fold of " + accumulator);
                     }
                     var seed = A(1);
-                    Func<KExpr, KExpr, KExpr> step;
-                    if (Unconverted(Op(2)) is IDelegateCreationOperation { Target: IAnonymousFunctionOperation { Body.Operations: [IReturnOperation { ReturnedValue: { } stepped }] } fn })
-                    {
-                        var env = Captured();
-                        step = (a, x) => InDefinition(env, () =>
-                        {
-                            _boundParams[fn.Symbol.Parameters[0]] = a;
-                            _boundParams[fn.Symbol.Parameters[1]] = x;
-                            return Spec(stepped, null);
-                        });
-                    }
-                    else if (A(2) is KVar name && _lambdaTerms.TryGetValue(name.Name, out var given))
-                    {
-                        step = (a, x) => ApplyGiven(given, new List<KExpr> { a, x });
-                    }
-                    else
-                    {
-                        throw new NotTranslated("Q." + m.Name + " by what isn't a lambda");
-                    }
+                    var step = FoldStep(Op(2), () => A(2), m);
                     // (acc[0] the seed, acc[j + 1] the step of acc[j] and element j: a running value, Running. The step is
                     // read once, of an accumulator named here, which each layer's recurrence then has as the layer below;
                     // where its lambda is checked, at an arbitrary index, it is the accumulator there)
@@ -1283,6 +1341,10 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>A lambda a definition was given, applied to these values: checked of them (Applied), and its value.</summary>
         private KExpr ApplyGiven((IOperation body, IParameterSymbol p1, IParameterSymbol p2) lambda, List<KExpr> values)
         {
+            if (Stepping && NotAppliedNow(lambda, values) is KExpr before)
+            {
+                return before;
+            }
             Applied(lambda, values);
             _fromDefinition++;
             try
@@ -1322,7 +1384,7 @@ namespace CsVerify.Verifier.Boogie
             var at = made.Syntax;
             KExpr Value(IOperation v) => InItsFile(v, () => _inDatabase == 0 && MakesOnly(v) ? MadeIn(v, through)
                 : through != null ? WithInlined(through, null, _ => Spec(v, null)) : Spec(v, null));
-            if (_checking > 0 || _side > 0)
+            if ((_checking > 0 || _side > 0) && !(_step != null && _lift.Count == 0))
             {
                 var some = Declare("t$" + _temps++, made.Type);
                 Emit(KHavoc.Of(some));
@@ -1358,6 +1420,17 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         private KExpr NewOfEach(SyntaxNode at)
         {
+            // (a loop's step makes one)
+            if (_step != null && _lift.Count == 0)
+            {
+                var made = new KVar(Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Object)));
+                Emit(KHavoc.Of(made.Name));
+                ShapeFact(AndAlso(NotNull(made), Not(Sel(AllocMap, made))), at);
+                _p.AddModifies(AllocMap);
+                _p.AddAnyWrite(AllocMap);
+                Emit(KRow.Of(AllocMap, null, Store(new KVar(AllocMap), made, KLit.True)));
+                return made;
+            }
             if (_lift.Count == 0)
             {
                 throw new NotTranslated("LINQ: an object made by a lambda that is applied to no element of a comprehension");
@@ -1550,6 +1623,11 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         private void Applied((IOperation body, IParameterSymbol p1, IParameterSymbol p2) f, List<KExpr> values)
         {
+            // (a loop's step that reads its element: checked where the loop moved on to it)
+            if (_step is { Quiet: true })
+            {
+                return;
+            }
             _applications++;
             if (TermOnly)
             {
@@ -1771,6 +1849,15 @@ namespace CsVerify.Verifier.Boogie
             if (q.Compiled != null)
             {
                 return q.Compiled;
+            }
+            if (q is QSeq { Again: { } again })
+            {
+                return Stepping ? Now(q) : OfProgram(again);
+            }
+            // (at a loop's step, all of a comprehension isn't what the loop is given)
+            if (Stepping && !q.InTerm && q is not (QSeq { Unknown: false } or QYield or QEmpty))
+            {
+                throw new NotTranslated("LINQ: a step that reads all of a comprehension");
             }
             if (_side > 0)
             {

@@ -741,7 +741,8 @@ list behind an interface holds. A sequence of unknown origin (an `IEnumerable<T>
 state, nothing written: a static check (CSV1037, `StaticChecks.Sequences`) has every sequence that would write as it
 is enumerated enumerated where it is made. A double `Sum` adds in order from 0.0, rounding at each step; a `decimal` one from 0,
 each sum as decimal `+` gives it (`$dround`). A `foreach` over a query, or over a list interface of any
-expression (a parameter, a property, a call's result), reads it into a map where the loop starts; `GroupBy` (with a result selector of the key and the group too) gives each key's first element's index, a
+expression (a parameter, a property, a call's result), reads it into a map where the loop starts, unless the loop may
+change what it reads (Queries read step by step, below); `GroupBy` (with a result selector of the key and the group too) gives each key's first element's index, a
 selector reading its `Key` and `Count()` (exact: a running count of the source's elements of that key; a database's
 are bounds); over a database's `GroupBy`, each group is its key's first element's index, its `Key` that element's key, and a `foreach`
 over it the source's elements of that key, as read when the groups were (LINQ to Objects' groups are values, below). Lambdas are inlined where they are pure
@@ -1559,8 +1560,42 @@ functions of it, `$kvp.Key.`*K* and `$kvp.Value.`*V*). `Spec.Index` of such a lo
 its head, as for an array, at most the `Count` the collection had where the loop began (`fe$`*n*`$c`): `MoveNext`
 gives another only while fewer have gone, and, where the `Count` is still that, all of them (a dictionary's `Remove`
 may go on while it's enumerated, so fewer may be given). A dictionary's `Keys` or `Values` are enumerated as the
-dictionary is; a query's, or an interface's list's, elements are read where the loop starts; any other `IEnumerable<T>`
-is an enumerator whose elements aren't known (see Iterators).
+dictionary is; a query's, or an interface's list's, elements are read where the loop starts, if the loop doesn't change
+what they are read from; any other `IEnumerable<T>` is an enumerator whose elements aren't known (see Iterators).
+
+**Queries read step by step.** C# runs a query lazily: a `MoveNext` reads the source and calls the lambdas in the state
+the body has left. Reading it all where the loop starts is the same thing only if the loop changes nothing it reads. So a
+procedure is lowered so first, with what is read there marked (`KLoopReads`). Once the heap is maps and each loop's
+frame is known, `QueryLoops.Changed` compares the two: the maps and variables read against those the loop writes, but
+for objects made in the method that nothing else reaches (confined), and what calls in the loop may change by their
+frames. If a loop changes what it reads, the procedure is lowered again with that loop *stepped*
+(`Lowering.QueryLoops`):
+
+- Where the loop starts, the sources and arguments are evaluated (C# evaluates them once), and what a definition reads
+  before its first element (`[Buffers]`) is read into maps, as before.
+- At each `MoveNext` the definitions are run again, in the state there, for one arbitrary element: a source gives an
+  element it has now, a `Q.If` assumes its condition, and a lambda is checked of what it is applied to. The answer is
+  unknown, but for a comprehension with one element for each of its source's, which goes on while the index is below the
+  source's length now; there the element is that index's.
+- `Current` is what the definitions give in that state. A part read at an earlier step (the outer element of a
+  `SelectMany` whose inner sequence goes on) is a value of its type, and what the query's conditions said of it then isn't
+  assumed now; so is every element of a definition that keeps some back (`[Lags]`).
+- Where a definition can't be run so (it scans, or a lambda isn't an expression), the element is unknown, and each
+  lambda is verified by itself, of any argument in any state.
+
+A database's query is not stepped: its rows are what the reader gave. The operators of LINQ to Objects after it are.
+
+A loop that isn't over a snapshot also keeps the version of each collection it enumerates, set after each `MoveNext`
+(`fe$v`*n*) and compared on each edge back to the head (CSV1001): of the query's sources, of any `IEnumerable<T>` that is
+a modeled collection (`$coll`), and of one arbitrary collection standing for those the sequence reads that the loop doesn't
+name: those a lambda gives (`SelectMany`), and those a sequence made elsewhere was made of. `EnumeratedCollections.ReadBy`
+finds the types of what a helper's, a getter's or an iterator's sequence reads from its body; of one handed in, they are any
+its type allows. The arbitrary collection is none that is confined, nor a kept field's (`EnumeratedCollections.KeptFields`: a
+private field whose collection is made in its class, and which nothing in the class hands on, itself or in a lazy sequence).
+Those versions stay across a `MoveNext` of an inner loop's sequence, which writes nothing, across an iterator's `yield` (what
+its caller does to them then, the caller's own loop is checked for), and across a call of a method without a frame that
+changes only kept fields' collections, or those of other types (`EnumeratedCollections.ChangesOthers`). A call that is handed a collection of a type the enumerated one can't have is told that they are
+two objects. A `MoveNext` that may run a throwing lambda has an exceptional edge.
 
 **Collections.** A `List<T>`, `Dictionary<K, V>`, `HashSet<T>`, `Stack<T>` or `Queue<T>` of the subset's values is an object whose contents
 are CsVerify.Bcl's models: maps as fields are, `$F.$M.Size: [Ref]int` (an `int`'s, never negative), `$F.$M.Version: [Ref]int`, and
@@ -2122,7 +2157,8 @@ capture written on each path, which is a variable, and no name for what one path
 too; a typed id (a record struct) is compared by its value in `Distinct` and the like. A `Select`, `Where` or `OrderBy` of LINQ to Objects whose lambda isn't an expression a definition reads (it
 calls, or makes an object) gives elements not known; where the effects analysis finds that the lambda changes nothing
 that was there (`FieldEffects.ChangesNothing`), nothing is forgotten, and the lambda is checked of an arbitrary element
-of its source (`Lowering.AppliedToAny`) but in a `foreach`'s query, whose loop's body runs between its calls. A collection made of another
+of its source (`Lowering.AppliedToAny`) but in a `foreach`'s query, whose loop's body runs between its calls (there it
+is verified by itself, of any). A collection made of another
 (`new Dictionary<K, V>(other)`), where no stub says more, is a new one: of a collection of its own type, what that
 one holds; of anything else, what isn't said, and it may throw. `x is var y` names any value. Objects a `Select` makes
 (`xs.Select(x => new T { A = x.A })`, of a class whose constructors run nothing) have each member the initializer

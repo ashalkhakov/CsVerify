@@ -37,6 +37,93 @@ namespace CsVerify.Tests
             Assert.True(failures.Count == 0, $"{failures.Count} of {pairs.Count} definitions disagree with LINQ:\n" + string.Join("\n", failures));
         }
 
+        /// <summary>
+        /// What a definition says is read before the first element ([Buffers]) is what the member reads there, no more and
+        /// no less, and an element is given as soon as it is read, unless the definition says otherwise ([Lags]): a
+        /// foreach whose body changes the source relies on it.
+        /// </summary>
+        [Fact]
+        public void Definitions_SayWhenLinqReads()
+        {
+            var failures = new List<string>();
+            int seen = 0;
+            foreach (var definition in typeof(Spec).Assembly.GetTypes().Single(t => t.Name == "EnumerableQueries").GetMethods(BindingFlags.Public | BindingFlags.Static))
+            {
+                bool Said(ICustomAttributeProvider of, Type what) => of.IsDefined(what, false);
+                if (!definition.ReturnType.IsInterface || !typeof(System.Collections.IEnumerable).IsAssignableFrom(definition.ReturnType) || definition.GetParameters().All(p => p.ParameterType.IsGenericParameter || !IsSource(p.ParameterType)))
+                {
+                    continue;
+                }
+                MethodInfo OfInts(MethodInfo m) => m.IsGenericMethodDefinition ? m.MakeGenericMethod(m.GetGenericArguments().Select(_ => typeof(int)).ToArray()) : m;
+                var parameters = OfInts(definition).GetParameters();
+                var member = typeof(Enumerable).GetMethods(BindingFlags.Public | BindingFlags.Static)
+                    .Where(m => m.Name == definition.Name && m.GetGenericArguments().Length == definition.GetGenericArguments().Length).Select(OfInts)
+                    .Where(m => m.GetParameters().Select(p => p.ParameterType).SequenceEqual(parameters.Select(p => p.ParameterType))).Distinct().Single();
+                seen++;
+                var reads = new int[parameters.Length];
+                var last = 0;
+                int[] array = null;
+                IEnumerable<int> Source(int k)
+                {
+                    foreach (var x in Enumerable.Range(k == 0 ? 1 : 3, 10))
+                    {
+                        (reads[k], last) = (reads[k] + 1, x);
+                        yield return x;
+                    }
+                }
+                T Applied<T>(int k, T value)
+                {
+                    reads[k]++;
+                    return value;
+                }
+                object Given(int k, Type type) =>
+                    type == typeof(int) ? 3
+                    : type == typeof(int[]) ? array = Enumerable.Range(1, 10).ToArray()
+                    : type == typeof(IOrderedEnumerable<int>) ? Source(k).OrderBy(x => 0)
+                    : IsSource(type) ? type == typeof(System.Collections.IEnumerable) ? Source(k).Select(x => (object)x) : Source(k)
+                    : type == typeof(Func<int, bool>) ? new Func<int, bool>(x => Applied(k, x < 3))
+                    : type == typeof(Func<int, int, bool>) ? new Func<int, int, bool>((x, i) => Applied(k, x < 3))
+                    : type == typeof(Func<int, int>) ? new Func<int, int>(x => Applied(k, x))
+                    : type == typeof(Func<int, int, int>) ? new Func<int, int, int>((x, y) => Applied(k, x))
+                    : type == typeof(Func<int, IEnumerable<int>>) ? new Func<int, IEnumerable<int>>(x => Applied(k, new[] { x }))
+                    : type == typeof(Func<int, int, IEnumerable<int>>) ? new Func<int, int, IEnumerable<int>>((x, i) => Applied(k, new[] { x }))
+                    : type == typeof(Func<int, IEnumerable<int>, int>) ? new Func<int, IEnumerable<int>, int>((x, xs) => Applied(k, x))
+                    : throw new InvalidOperationException($"{definition}: an argument for {type}");
+                var given = member.Invoke(null, parameters.Select((p, k) => Given(k, p.ParameterType)).ToArray());
+                bool lags = Said(definition, typeof(LagsAttribute)), all = Said(definition, typeof(BuffersAttribute));
+                var elements = ((System.Collections.IEnumerable)given).GetEnumerator();
+                Assert.True(elements.MoveNext(), definition.ToString());
+                for (int k = 0; k < parameters.Length; k++)
+                {
+                    bool said = all || Said(definition.GetParameters()[k], typeof(BuffersAttribute));
+                    if (parameters[k].ParameterType == typeof(int[]))
+                    {
+                        Array.Clear(array);
+                        elements.MoveNext();
+                        if (said != ((int)elements.Current != 0)) failures.Add($"{definition}: {parameters[k].Name}, an array");
+                    }
+                    else if (parameters[k].ParameterType != typeof(int) && !lags && said != (reads[k] == 10))
+                    {
+                        failures.Add($"{definition}: {parameters[k].Name}, {reads[k]} of 10 read before the first element");
+                    }
+                }
+                if (!all && definition.ReturnType.IsGenericType && definition.ReturnType.GetGenericArguments()[0] == definition.GetParameters()[0].ParameterType.GetGenericArguments().FirstOrDefault())
+                {
+                    bool late = false;
+                    for (int n = 0; n < 2 && last > 0; n++)
+                    {
+                        late |= (int)elements.Current != last;
+                        if (!elements.MoveNext()) break;
+                    }
+                    if (late != lags) failures.Add($"{definition}: an element {(late ? "is" : "isn't")} given later than it is read");
+                }
+            }
+            Assert.True(seen >= 45, $"only {seen} definitions of sequences found");
+            Assert.True(failures.Count == 0, string.Join("\n", failures));
+        }
+
+        private static bool IsSource(Type t) => t.IsArray || t == typeof(System.Collections.IEnumerable) || t.IsGenericType && t.GetGenericTypeDefinition() is var d && (d == typeof(IEnumerable<>) || d == typeof(IOrderedEnumerable<>));
+
         /// <summary>The checks catch wrong definitions: each of these is wrong in its own way.</summary>
         [Fact]
         public void WrongDefinitions_AreCaught()
@@ -293,6 +380,8 @@ namespace CsVerify
     // (what Q says of its members: functions, whose code here is no part of a proof)
     public sealed class PureAttribute : Attribute { }
     public sealed class TrustedAttribute : Attribute { }
+    public sealed class BuffersAttribute : Attribute { }
+    public sealed class LagsAttribute : Attribute { }
 }
 
 namespace CsVerify.Conformance
