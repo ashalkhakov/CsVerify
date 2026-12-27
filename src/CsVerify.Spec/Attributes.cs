@@ -305,6 +305,22 @@ namespace CsVerify
     public sealed class ComprehensionsAttribute : Attribute { }
 
     /// <summary>
+    /// In a [Comprehensions] definition, what is read before the first element is given: on the definition, everything
+    /// it reads (a sort's source and keys: its elements are those there were where the enumeration began); on a
+    /// parameter, that sequence, or what that function is applied to (a join's inner sequence and its keys). What
+    /// isn't marked is read as it is reached: a <c>foreach</c> runs its body between.
+    /// </summary>
+    [AttributeUsage(AttributeTargets.Method | AttributeTargets.Parameter)]
+    public sealed class BuffersAttribute : Attribute { }
+
+    /// <summary>
+    /// On a [Comprehensions] definition: an element it gives may have been read at any step before (SkipLast keeps
+    /// some back), so where a <c>foreach</c> changes what it reads, nothing is known of the element.
+    /// </summary>
+    [AttributeUsage(AttributeTargets.Method)]
+    public sealed class LagsAttribute : Attribute { }
+
+    /// <summary>
     /// A model function: ghost state of an object whose class the program has no sources of, such as the elements
     /// of a <c>List&lt;T&gt;</c>. A static method whose first parameter is the object, and optionally a second one, a key
     /// (a dictionary's value at a key); it is a ghost field of the object, which stubs ([ContractsFor]) and

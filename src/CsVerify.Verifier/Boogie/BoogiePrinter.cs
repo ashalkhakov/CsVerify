@@ -4183,6 +4183,8 @@ namespace CsVerify.Verifier.Boogie
                         Line($"    assume (forall o: Ref :: ({string.Join(" || ", keep.Keep.Select(x => $"o == {E(new MVar(x), cx)}"))}) ==> {RowOf(m, m.Name, "o")} == {RowOf(m, $"k${keep.Id}{m.Name}", "o")});");
                     }
                     return;
+                case MLoopReads _:
+                    return;
                 // (a path of its own, which ends where it ends)
                 case MSide { End: false }:
                 {

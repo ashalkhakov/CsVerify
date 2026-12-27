@@ -954,6 +954,16 @@ namespace CsVerify.Verifier.Boogie
         public bool End;
     }
 
+    /// <summary>
+    /// What a foreach reads as it goes is read between this and its end (a query, where the loop starts): what its body
+    /// must leave as it is, for that to be what is read later too (QueryLoops). No statement of its own.
+    /// </summary>
+    internal sealed class KLoopReads : KStmt
+    {
+        public int Head;
+        public bool End;
+    }
+
     /// <summary>An await: other code may run, changing anything but the objects of these (confined) locals.</summary>
     internal sealed class KAwait : KStmt
     {

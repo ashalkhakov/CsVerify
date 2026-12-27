@@ -880,8 +880,23 @@ namespace CsVerify.Verifier.Boogie
         public void Procedure(IMethodSymbol m, Contract contract, SyntaxNode decl, SemanticModel model, MethodResult result, ControlFlowGraph graph = null)
         {
             // (the passes: level 0 to 1, 1 to 2, 2 to 3)
-            var k = Lowering.Lower(m, contract, decl, model, result, x => _procedures.Contains(x.OriginalDefinition), IsFunction, Literal, ContractOf, graph: graph);
-            var p = Heap.Run(Closures.Run(Checks.Run(k, this)));
+            // (again, where a loop's body may change what its query has yet to read: that loop's query is then read as the
+            // loop reaches it, not where the loop starts)
+            var stepped = new HashSet<int>();
+            KProcedure k;
+            HProcedure p;
+            while (true)
+            {
+                k = Lowering.Lower(m, contract, decl, model, result, x => _procedures.Contains(x.OriginalDefinition), IsFunction, Literal, ContractOf, graph: graph, stepped: stepped);
+                var checkedOf = Closures.Run(Checks.Run(k, this));
+                p = Heap.Run(checkedOf);
+                var changed = QueryLoops.Changed(checkedOf, p, ContractOf).Where(h => !stepped.Contains(h)).ToList();
+                if (changed.Count == 0)
+                {
+                    break;
+                }
+                stepped.UnionWith(changed);
+            }
             // (the library members it calls: each a procedure of its stub's contract, once; one that doesn't translate refuses this)
             var lib = new List<HProcedure>();
             foreach (var callee in k.LibCalls.Where(c => !_libraries.Contains(c)))
@@ -1880,7 +1895,7 @@ namespace CsVerify.Verifier.Boogie
         /// Is a map one a write of a [Model] function's values changes: its own, or, of a collection's (Size, Items),
         /// any the collections have, whose names are of their elements' kinds?
         /// </summary>
-        private static bool IsModelOf(string map, IMethodSymbol model) =>
+        internal static bool IsModelOf(string map, IMethodSymbol model) =>
             map == UserModel(model).Name ||
             CollectionKind(model.Parameters[0].Type) != null && IsModelMap(map) && !IsLibraryState(map) && !map.StartsWith(UserModelPrefix, StringComparison.Ordinal);
 

@@ -1353,7 +1353,12 @@ namespace CsVerify.Verifier.Boogie
             if (IsLinqGroup(src.Type) && ElementOf(src.Type) is ITypeSymbol member && InSubset(member) &&
                 !(src is ILocalReferenceOperation looped && _groups.ContainsKey(looped.Local)) && _inDatabase == 0 && !OfDatabase(src))
             {
-                var group = Expr(src);
+                var group = _evaluated != null && _evaluated.TryGetValue(src.Syntax, out var there) ? there : Hoisted(Expr(src), src.Type);
+                if (_evaluated != null)
+                {
+                    _evaluated[src.Syntax] = group;
+                }
+                _ofCollection = true;
                 ShapeFact(Lt(KLit.Zero, GroupLength(group)), src.Syntax);
                 var at = Atom();
                 return OfElementType(new LSeq
@@ -1430,9 +1435,8 @@ namespace CsVerify.Verifier.Boogie
             if (src is IPropertyReferenceOperation { Property.Name: "Keys" or "Values", Instance: { } whole } part && CollectionKind(whole.Type) == "Dictionary" && IsCollection(whole.Type) &&
                 whole.Type is INamedTypeSymbol { TypeArguments: { Length: 2 } kv } dictionary && InSubset(kv[0]) && InSubset(kv[1]))
             {
-                var d = Declare("t$" + _temps++, dictionary);
-                Emit(KAssign.Of(d, Expr(whole)));
-                Emit(KCheck.Of(NotNull(new KVar(d)), "CSV1013", whole.Syntax, $"'{whole.Syntax}' might be null in '{part.Syntax}'"));
+                var d = SourceObject(whole, dictionary, $"'{whole.Syntax}' might be null in '{part.Syntax}'").Name;
+                _ofCollection = true;
                 foreach (var m in ModelsOf(dictionary))
                 {
                     _p.Models[m.Name] = m;
@@ -1488,13 +1492,8 @@ namespace CsVerify.Verifier.Boogie
             // (a set's members, in some order: as many as its Size, each a member, no two the same)
             if (elem != null && InSubset(elem) && CollectionKind(type) == "HashSet" && IsCollection(type))
             {
-                var hs = Declare("t$" + _temps++, type);
-                Emit(KAssign.Of(hs, Expr(src)));
-                Emit(KCheck.Of(
-                    NotNull(new KVar(hs)),
-                    "CSV1013",
-                    src.Syntax,
-                    $"'{src.Syntax}' might be null: LINQ would throw ArgumentNullException"));
+                var hs = SourceObject(src, type, $"'{src.Syntax}' might be null: LINQ would throw ArgumentNullException").Name;
+                _ofCollection = true;
                 foreach (var m in ModelsOf((INamedTypeSymbol)type))
                 {
                     _p.Models[m.Name] = m;
@@ -1534,6 +1533,7 @@ namespace CsVerify.Verifier.Boogie
                     if (IsSequence(type) || IsQueryHandle(type))
                     {
                         Emit(KCheck.Of(NotNull(given), "CSV1013", src.Syntax, $"'{src.Syntax}' might be null: LINQ would throw ArgumentNullException"));
+                        given = Enumerating(given, type, src);
                     }
                 }
                 var some = SomeOf(elem, src.Syntax);
@@ -1560,9 +1560,8 @@ namespace CsVerify.Verifier.Boogie
             // (a string: its chars)
             if (IsString(type))
             {
-                var st = Declare("t$" + _temps++, type);
-                Emit(KAssign.Of(st, Expr(src)));
-                Emit(KCheck.Of(NotNull(new KVar(st)), "CSV1013", src.Syntax, $"'{src.Syntax}' might be null: LINQ would throw ArgumentNullException"));
+                var st = SourceObject(src, type, $"'{src.Syntax}' might be null: LINQ would throw ArgumentNullException").Name;
+                _ofCollection = true;
                 var ci = Atom();
                 return new LSeq
                 {
@@ -1575,10 +1574,8 @@ namespace CsVerify.Verifier.Boogie
             {
                 throw new NotTranslated("a LINQ source of " + type + " (" + src.Kind + ")");
             }
-            var t = Declare("t$" + _temps++, type);
-            Emit(KAssign.Of(t, Expr(src)));
-            Emit(KCheck.Of(NotNull(new KVar(t)), "CSV1013", src.Syntax, $"'{src.Syntax}' might be null: LINQ would throw ArgumentNullException"));
-            var x = new KVar(t);
+            var x = SourceObject(src, type, $"'{src.Syntax}' might be null: LINQ would throw ArgumentNullException");
+            _ofCollection = true;
             if (IsArray(type))
             {
                 var i = Atom();
@@ -1639,7 +1636,10 @@ namespace CsVerify.Verifier.Boogie
             if (MathTypes.SaysHeld(s.Type))
             {
                 var i = Atom();
-                ShapeFact(Over(KLit.Zero, s.Length, i, KernelTerms.Of(MathTypes.Held(MathTerms.Math(s.Elem.At(i)), s.Type))), at);
+                // (an element that is read by code, a list's a member holds: said of its value)
+                var element = s.Elem.At(i);
+                ShapeFact(Over(KLit.Zero, s.Length, i, MathTerms.ToMath(element) is MExpr plain ? KernelTerms.Of(MathTypes.Held(plain, s.Type))
+                    : KLet.Of("q$held", element, KernelTerms.Of(MathTypes.Held(new MVar("q$held"), s.Type)))), at);
             }
             return s;
         }
@@ -2365,6 +2365,7 @@ namespace CsVerify.Verifier.Boogie
                 GroupOf = groupOf,
                 Mat = "fe$" + n + "$m",
                 Count = Declare($"fe${n}$n", _model.Compilation.GetSpecialType(SpecialType.System_Int32)),
+                Stepped = _stepped.Contains(head.Ordinal),
             };
             _p.AddLocal(KLocal.Of(fe.Mat, "[int]" + (IsGrouping(element) ? "int" : TypeOf(element))));
             _forEach[capture.Id] = fe;
@@ -2392,6 +2393,18 @@ namespace CsVerify.Verifier.Boogie
         {
             var at = fe.At;
             LSeq seq;
+            if (fe.Stepped)
+            {
+                StartStepped(fe);
+                return;
+            }
+            // (what it reads as it goes, which its body must leave as it is for it to be read here, QueryLoops)
+            bool goes = ReadAsItGoes(fe);
+            if (goes)
+            {
+                Emit(new KLoopReads { Head = fe.Head });
+                _enumerating = fe.Collections;
+            }
             if (fe.GroupOf != null && _groups.TryGetValue(fe.GroupOf, out var g))
             {
                 // (a database's group: the elements of its source, as read where the groups were, whose key is the group's)
@@ -2450,10 +2463,15 @@ namespace CsVerify.Verifier.Boogie
                     _enumeratedByLoop = false;
                 }
             }
+            _enumerating = null;
             Emit(KAssign.Of(fe.Count, seq.Length));
             Emit(KHavoc.Of(fe.Mat));
             var i3 = Atom();
             LinqFact(Over(KLit.Zero, new KVar(fe.Count), i3, Eq(Sel(fe.Mat, i3), seq.Elem.At(i3))), at);
+            if (goes)
+            {
+                Emit(new KLoopReads { Head = fe.Head, End = true });
+            }
             Emit(KAssign.Of(fe.Index, KLit.Zero));
         }
 

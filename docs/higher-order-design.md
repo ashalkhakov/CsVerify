@@ -23,6 +23,7 @@ Each row was run through the verifier.
 | `Where`/`Select`/`OrderBy` chains over a `List`, then a fact about each result | proved | Read from LINQ's definitions |
 | `GroupBy`, with a nested `foreach` over each group | proved | Groups are values |
 | Deferred execution: the source or a captured variable changes before the query is enumerated | proved, and the wrong answers are refused | The query is read where it is enumerated |
+| Deferred execution: the body of a `foreach` changes what its query has yet to read | the wrong answers were accepted when this was written; now refused | The query is run a step at each `MoveNext`, in the state the body left |
 | A selector that divides by zero; the same after a `Where` that rules it out | reported; proved | Lambdas are checked on what they are applied to |
 | A user's generic `Map(xs, f)` with a contract over `Spec.Post(f, ...)` | proved, and its caller gets each lambda's values | `Spec.Pre`, `Spec.Post` |
 | `xs.All(...)`, `q.Count()` inside a specification | refused (CSV1902), or treated as unknown | No specification reads a query |

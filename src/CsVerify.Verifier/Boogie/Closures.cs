@@ -190,7 +190,7 @@ namespace CsVerify.Verifier.Boogie
                 case MAssert s: s.Cond = f(s.Cond); break;
                 case MAssume s: s.Cond = f(s.Cond); break;
                 case MMapUpdate s: (s.Ref, s.Index, s.Value) = (f(s.Ref), f(s.Index), f(s.Value)); break;
-                case MHavoc or MNewExc or MKeep or MAtomicSteps or MSide: break;
+                case MHavoc or MNewExc or MKeep or MAtomicSteps or MSide or MLoopReads: break;
                 default: throw new InvalidOperationException("a level 2 statement Map doesn't know: " + GetType().Name);
             }
         }

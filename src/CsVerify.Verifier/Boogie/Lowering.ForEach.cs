@@ -20,7 +20,8 @@ namespace CsVerify.Verifier.Boogie
         {
             _p.HavocsAll = true;
             _p.CallsDelegates = true;
-            Emit(new KHavocAll { Callers = true });
+            // (what the caller does to a collection this enumerates, it does while it enumerates this: its own loop answers for that)
+            KeepingVersions(_forEachAt.Values.Where(f => f.Collection == null), () => Emit(new KHavocAll { Callers = true }));
         }
 
         // ------------------------------------------------------------------ foreach
@@ -50,7 +51,16 @@ namespace CsVerify.Verifier.Boogie
             public IOperation Query;
             public ILocalSymbol GroupOf;
             public string Mat, Count;
+            /// <summary>Its query is read step by step (Lowering.QueryLoops): Steps, what each step reads (null: not known);
+            /// whether there is one element for each of the source's; the types of the collections its lambdas give, which it enumerates.</summary>
+            public bool Stepped, OneEach;
+            public readonly List<ITypeSymbol> InnerOf = new List<ITypeSymbol>();
+            public Qry Steps;
+            /// <summary>The collections it enumerates, which mustn't change while it does.</summary>
+            public readonly List<Enumerated> Collections = new List<Enumerated>();
             public SyntaxNode At;
+            /// <summary>Any IEnumerable: what is enumerated.</summary>
+            public IOperation Sequence;
         }
 
         /// <summary>The loops whose enumerator's Current was reported as not modeled.</summary>
@@ -206,6 +216,7 @@ namespace CsVerify.Verifier.Boogie
                 Element = element,
                 At = fs.Expression,
                 Opaque = true,
+                Sequence = collection,
             };
             _forEach[capture.Id] = fe;
             _forEachAt[head.Ordinal] = fe;
@@ -345,6 +356,10 @@ namespace CsVerify.Verifier.Boogie
 
         private KExpr CurrentCore(ForEach fe)
         {
+            if (fe.Stepped)
+            {
+                return CurrentOfQuery(fe);
+            }
             if (fe.Mat != null)
             {
                 return Sel(fe.Mat, new KVar(fe.Index));
@@ -352,6 +367,7 @@ namespace CsVerify.Verifier.Boogie
             // (an enumerator the kernel doesn't look into: a value of the element's type, not null where that says so)
             if (fe.Opaque)
             {
+                MovedOn(fe);
                 var e = Declare("t$" + _temps++, fe.Element);
                 Emit(KHavoc.Of(e));
                 if (MathTypes.SaysHeld(fe.Element))
@@ -661,7 +677,7 @@ namespace CsVerify.Verifier.Boogie
                 var i = new KVar(fe.Index);
                 // (through an enumerator: at most as many as the collection had where the loop began)
                 list.Insert(0, KSpec.Of(
-                    fe.Opaque ? Le(KLit.Zero, i)
+                    fe.Opaque || fe.Stepped ? Le(KLit.Zero, i)
                   : fe.Version == null ? AndAlso(Le(KLit.Zero, i), Le(i, LengthOf(fe, true)))
                   : fe.Size0 != null ? AndAlso(Le(KLit.Zero, i), Le(i, new KVar(fe.Size0)))
                   : Le(KLit.Zero, i),

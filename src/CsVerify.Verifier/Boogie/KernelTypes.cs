@@ -992,6 +992,9 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>May enumerating this sequence, in the method of this contract, write (StaticChecks.WritesAsEnumerated)?</summary>
         [System.ThreadStatic] public static System.Func<Contract, IOperation, bool> WritesAsEnumerated;
 
+        /// <summary>Which collections a sequence may read as it is enumerated, and which never leave their class.</summary>
+        [System.ThreadStatic] public static EnumeratedCollections Enumerated;
+
         /// <summary>May a library member run the program's code (what it is handed, its receiver)? A stub's call changes what it says, and, where it may, anything.</summary>
         [System.ThreadStatic] public static System.Func<IMethodSymbol, bool> RunsUserCode;
         /// <summary>The program's methods that override or implement a member (the Engine's).</summary>
@@ -1941,6 +1944,9 @@ namespace CsVerify.Verifier.Boogie
             _heapMaps.Add(map.Name, map);
             return map;
         }
+
+        /// <summary>The names of the program's maps of a kind.</summary>
+        public static List<string> AllMaps(System.Func<string, bool> of) => (_heapMaps ??= NoMapsYet()).Keys.Where(of).ToList();
 
         /// <summary>A map of the heap, of any kind.</summary>
         public static bool IsHeapMap(string name) => MapOf(name) != null;

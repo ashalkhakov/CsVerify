@@ -909,8 +909,17 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                 // (an enumerator the kernel doesn't look into: its MoveNext may run the program's code, which may change
                 // anything; whether there's another isn't known)
                 case IInvocationOperation om when om.TargetMethod.Name == "MoveNext" && om.Instance is IFlowCaptureReferenceOperation eo && _forEach.TryGetValue(eo.Id, out var fo) && fo.Opaque:
-                    return MoveNextOfAnyEnumerable(om);
+                    return MoveNextOfAnyEnumerable(om, fo);
                 case IInvocationOperation mn when mn.TargetMethod.Name == "MoveNext" && mn.Instance is IFlowCaptureReferenceOperation er && _forEach.TryGetValue(er.Id, out var fm):
+                    // (a lambda of its query runs here, and may throw)
+                    if (fm.Query != null && StepThrows(fm))
+                    {
+                        MayThrow();
+                    }
+                    if (fm.Stepped)
+                    {
+                        return MoveNextOfQuery(fm);
+                    }
                     return Lt(new KVar(fm.Index), LengthOf(fm));
                 // (object.ReferenceEquals(a, b): == of the two objects)
                 case IInvocationOperation re when re.TargetMethod is { Name: "ReferenceEquals", IsStatic: true, ContainingType.SpecialType: SpecialType.System_Object } && re.Arguments.Length == 2 &&
@@ -2317,9 +2326,9 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             return new KVar(v);
         }
 
-        private KExpr MoveNextOfAnyEnumerable(IInvocationOperation om)
+        private KExpr MoveNextOfAnyEnumerable(IInvocationOperation om, ForEach fe)
         {
-            CodeOfAnyEnumerable(om.Syntax);
+            CodeOfAnyEnumerable(om.Syntax, fe);
             var more = Declare("t$" + _temps++, _model.Compilation.GetSpecialType(SpecialType.System_Boolean));
             Emit(KHavoc.Of(more));
             return new KVar(more);
@@ -2336,11 +2345,13 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
         }
 
         /// <summary>The sequence's code runs, called from here: it may change anything code called may.</summary>
-        private void CodeOfAnyEnumerable(SyntaxNode at)
+        private void CodeOfAnyEnumerable(SyntaxNode at, ForEach fe)
         {
             _p.HavocsAll = true;
             _p.CallsDelegates = true;
-            Emit(new KHavocAll { At = at, Enumerates = true });
+            // (a sequence handed on writes nothing: the collections the loops around enumerate are as they were)
+            bool quiet = Unconverted(fe.Sequence) is IParameterReferenceOperation or IMemberReferenceOperation or IInvocationOperation && KernelTypes.WritesAsEnumerated?.Invoke(_contract, fe.Sequence) == false;
+            KeepingVersions(quiet ? _forEachAt.Values : Enumerable.Empty<ForEach>(), () => Emit(new KHavocAll { At = at, Enumerates = true }));
         }
 
         private KExpr IntegerMathCall(IInvocationOperation im)

@@ -1,0 +1,220 @@
+using System.Linq;
+using Xunit;
+
+namespace CsVerify.Tests
+{
+    /// <summary>
+    /// A foreach over a query runs it a step at each MoveNext: its lambdas run, and its elements are read, in the state
+    /// the body has left. What the body may change isn't known of the elements to come; what it doesn't change is, as is
+    /// everything of a query that has been read before the loop (ToList) or before its first element (OrderBy).
+    /// </summary>
+    public class QueryLoopTests
+    {
+        private const string Types = @"using System.Collections; using System.Collections.Generic; using System.Linq; using System.Threading.Tasks;
+public sealed class Cell { public int V; public int W; }
+public sealed class Shelf { public int Id; public List<Cell> Cells = new List<Cell>(); public int[] Marks = new int[1]; }
+public static class Change
+{
+    public static void Zeros(int[] a) { Spec.Modifies(ObjSet.Of(a)); for (int k = 0; k < a.Length; k++) { a[k] = 0; } }
+    public static void Zero(Cell c) { Spec.Modifies(ObjSet.Of(c)); c.V = 0; }
+}
+";
+
+        /// <summary>Methods of one class, each on a line of its own, verified in one run: the errors on a line are its method's and its lambdas'.</summary>
+        private static void Check(params (string name, string expected, string code)[] cases)
+        {
+            var source = Harness.Usings + Types + "public static class C\n{\n";
+            int first = source.Count(c => c == '\n');
+            var r = Harness.Verify(source.Substring(Harness.Usings.Length) + string.Join("\n", cases.Select(c => "    public static " + c.code)) + "\n}");
+            var errors = r.Methods.SelectMany(m => m.Diagnostics).Where(d => d.IsError).ToLookup(d => d.Span.StartLinePosition.Line);
+            var wrong = cases.Select((c, k) => (c.name, c.expected, actual: string.Join(" ", errors[first + k].Select(d => d.Id).Distinct().OrderBy(x => x)), said: string.Join("; ", errors[first + k].Select(d => d.Message))))
+                .Where(c => c.expected != c.actual).Select(c => $"{c.name}: expected '{c.expected}', got '{c.actual}' ({c.said})").ToList();
+            Assert.True(wrong.Count == 0, string.Join("\n", wrong));
+            Assert.All(cases, c => Assert.Contains(r.Methods, m => m.Name.EndsWith("C." + c.name)));
+        }
+
+        private const string NoZeros = "Spec.Requires(Spec.Forall(0, a.Length, i => a[i] != 0));", Ones = "Spec.Requires(Spec.Forall(0, a.Length, i => a[i] == 1));";
+
+        [Fact]
+        public void ALambda_RunsInTheStateTheBodyLeft() => Check(
+            ("Select", "CSV1009", "void Select(int[] a) { " + NoZeros + " foreach (var t in a.Select(x => 10 / x)) { Change.Zeros(a); } }"),
+            ("Where", "CSV1009", "void Where(int[] a) { " + NoZeros + " foreach (var t in a.Where(x => 10 / x > 0)) { Change.Zeros(a); } }"),
+            ("Syntax", "CSV1009", "void Syntax(int[] a) { " + NoZeros + " foreach (var t in from x in a where 10 / x > 0 select x) { Change.Zeros(a); } }"),
+            ("Kept", "CSV1009", "void Kept(int[] a) { " + NoZeros + " var q = a.Select(x => 10 / x); foreach (var t in q) { Change.Zeros(a); } }"),
+            ("Tenths", "CSV1009", "IEnumerable<int> Tenths(int[] a) => a.Select(x => 10 / x);"),
+            ("Captured", "CSV1009", "void Captured(int[] a) { int d = 1; foreach (var t in a.Select(x => 10 / d)) { d = 0; } }"),
+            ("While", "CSV1009", "void While(int[] a) { " + NoZeros + " foreach (var t in a.TakeWhile(x => 10 / x > -100)) { Change.Zeros(a); } }"),
+            ("Zipped", "CSV1009", "void Zipped(int[] b, int[] a) { " + NoZeros + " foreach (var t in b.Zip(a, (x, y) => x / y)) { Change.Zeros(a); } }"),
+            ("Alias", "CSV1009", "void Alias(List<Cell> cs, Cell c) { Spec.Requires(Spec.Forall(0, cs.Count, i => cs[i] != null && cs[i].V != 0)); foreach (var t in cs.Select(x => 10 / x.V)) { c.V = 0; } }"),
+            ("Called", "CSV1009", "void Called(List<Cell> cs) { Spec.Requires(cs.Count > 0 && Spec.Forall(0, cs.Count, i => cs[i] != null && cs[i].V != 0)); foreach (var t in cs.Select(x => 10 / x.V)) { Change.Zero(cs[cs.Count - 1]); } }"),
+            ("Continued", "CSV1009", "void Continued(int[] a) { " + NoZeros + " foreach (var t in a.Select(x => 10 / x)) { if (a.Length > 1) { a[1] = 0; continue; } } }"),
+            ("Inner", "CSV1009", "void Inner(int[] a, int[] b) { " + NoZeros + " foreach (var t in a.Select(x => 10 / x)) { foreach (var u in b.Where(y => y > 0)) { if (a.Length > 1) { a[1] = 0; } } } }"),
+            ("AfterSort", "CSV1009", "void AfterSort(List<Cell> cs) { Spec.Requires(Spec.Forall(0, cs.Count, i => cs[i] != null && cs[i].V != 0)); foreach (var t in cs.OrderBy(x => x.V).Select(x => 10 / x.V)) { foreach (var c in cs) { c.V = 0; } } }"),
+            ("Awaited", "CSV1009 CSV1013", "async Task Awaited(Cell[] cs) { Spec.Requires(Spec.Forall(0, cs.Length, i => cs[i] != null && cs[i].V != 0)); foreach (var t in cs.Select(x => 10 / x.V)) { await Task.Yield(); } }"),
+            ("Flattened", "CSV1009", "void Flattened(List<Shelf> s) { foreach (var v in s.SelectMany(b => b.Marks.Select(c => 10 / c))) { foreach (var b in s) { if (b.Marks.Length > 1) { b.Marks[1] = 0; } } } }"),
+            // (an exception of a lambda leaves the loop at any MoveNext)
+            ("Thrown", "CSV1004", "void Thrown(int[] a) { int n = 0; try { foreach (var t in a.Select(x => checked(x + 1))) { n = 1; } } catch (OverflowException) { Spec.Assert(n == 0); } }"));
+
+        [Fact]
+        public void AnElement_IsReadWhereItIsReached() => Check(
+            ("Select", "CSV1004", "void Select(int[] a) { " + Ones + " foreach (var t in a.Select(x => x / 1)) { Spec.Assert(t == 1); Change.Zeros(a); } }"),
+            ("List", "CSV1004", "void List(int[] a) { " + Ones + " IReadOnlyList<int> r = a; foreach (var t in r) { Spec.Assert(t == 1); Change.Zeros(a); } }"),
+            ("Sequence", "CSV1004", "void Sequence(int[] a) { " + Ones + " IEnumerable<int> r = a; foreach (var t in r) { Spec.Assert(t == 1); Change.Zeros(a); } }"),
+            ("Take", "CSV1004", "void Take(int[] a) { " + Ones + " foreach (var t in a.Take(5)) { Spec.Assert(t == 1); Change.Zeros(a); } }"),
+            ("Skip", "CSV1004", "void Skip(int[] a) { " + Ones + " foreach (var t in a.Skip(1)) { Spec.Assert(t == 1); Change.Zeros(a); } }"),
+            ("SkipLast", "CSV1004", "void SkipLast(int[] a) { " + Ones + " foreach (var t in a.SkipLast(1)) { Spec.Assert(t == 1); Change.Zeros(a); } }"),
+            ("Concat", "CSV1004", "void Concat(int[] b, int[] a) { " + Ones + " foreach (var t in b.Where(x => x == 1).Concat(a)) { Spec.Assert(t == 1); Change.Zeros(a); } }"),
+            ("Distinct", "CSV1004", "void Distinct(int[] a) { " + Ones + " foreach (var t in a.Distinct()) { Spec.Assert(t == 1); Change.Zeros(a); } }"),
+            ("Outer", "CSV1004", "void Outer(List<Cell> cs, List<Shelf> s) { Spec.Requires(Spec.Forall(0, cs.Count, i => cs[i] != null && cs[i].W == 1)); foreach (var t in cs.Join(s, c => c.V, b => b.Id, (c, b) => c.W)) { Spec.Assert(t == 1); foreach (var c in cs) { c.W = 2; } } }"),
+            ("Reassigned", "CSV1004", "void Reassigned(int[] a, int[] b) { " + Ones + " var c = a; foreach (var t in c.Select(x => x)) { Spec.Assert(t == 1); c = b; Change.Zeros(a); } }"));
+
+        [Fact]
+        public void NothingImpossible_IsAssumedOfAStep() => Check(
+            ("Concat", "CSV1004", "void Concat(List<Cell> cs) { foreach (var c in cs.Where(x => x.V > 5).Concat(cs.Where(x => x.V < 2))) { foreach (var y in cs) { y.V = 3; } Spec.Assert(false); } }"),
+            ("Join", "CSV1004", "void Join(List<Cell> cs, List<Shelf> s) { foreach (var c in cs.Join(s, x => x.V, b => b.Id, (x, b) => new { x, b })) { foreach (var y in cs) { y.V = 3; } Spec.Assert(false); } }"),
+            ("Chain", "CSV1004", "void Chain(int[] a) { foreach (var t in a.Distinct().TakeWhile(x => x < 100).DefaultIfEmpty(4).Append(7).Take(9).Skip(1)) { Change.Zeros(a); Spec.Assert(false); } }"),
+            ("Pairs", "CSV1004", "void Pairs(List<Shelf> s) { foreach (var p in s.SelectMany(b => b.Cells.Where(z => z.V > 0), (b, z) => new { b, z })) { foreach (var y in s) { y.Id = 3; } p.z.V = 0; Spec.Assert(false); } }"),
+            ("Made", "CSV1004", "void Made(List<Cell> cs) { foreach (var c in cs.Select(x => new { x.V, X = new Cell { V = 1 } })) { foreach (var y in cs) { y.V = 3; } Spec.Assert(false); } }"));
+
+        [Fact]
+        public void ACollectionChanged_WhereAnythingEnumeratesIt()
+        {
+            const string changes = "Spec.Modifies(ObjSet.Of(l)); ";
+            Check(
+                ("Query", "CSV1001", "void Query(List<int> l) { " + changes + "foreach (var t in l.Select(x => 1)) { l.Add(1); } }"),
+                ("Sequence", "CSV1001", "void Sequence(List<int> l) { " + changes + "IEnumerable<int> r = l; foreach (var t in r) { l.Add(1); } }"),
+                ("Collection", "CSV1001", "void Collection(List<int> l) { " + changes + "ICollection<int> r = l; foreach (var t in r) { l.Add(1); } }"),
+                ("List", "CSV1001", "void List(List<int> l) { " + changes + "IList<int> r = l; foreach (var t in r) { r.Add(1); } }"),
+                ("Set", "CSV1001", "void Set(HashSet<int> l) { " + changes + "foreach (var t in l.Where(x => x > 0)) { l.Add(5); } }"),
+                ("Passed", "CSV1001", "void Passed(IEnumerable<int> r, List<int> l) { " + changes + "foreach (var t in r) { l.Add(1); } }"),
+                ("Covariant", "CSV1001", "void Covariant(IEnumerable<object> r, List<string> l) { " + changes + "foreach (var t in r) { l.Add(\"\"); } }"),
+                ("Inner", "CSV1001", "void Inner(List<Shelf> s) { foreach (var c in s.SelectMany(b => b.Cells)) { if (s.Count > 0) { s[0].Cells.Add(c); } } }"),
+                ("Awaited", "CSV1001", "async Task Awaited(IEnumerable<int> r) { foreach (var t in r) { await Task.Yield(); } }"));
+        }
+
+        [Fact]
+        public void WhatTheBodyDoesNotChange_IsKnown() => Check(
+            ("Close", "", "void Close(List<Cell> cs) { foreach (var c in cs.Where(c => c.V == 1)) { Spec.Assert(c.V == 1); c.V = 0; } }"),
+            ("Reads", "", "void Reads(int[] a) { " + NoZeros + " int s = 0; foreach (var t in a.Select(x => 10 / x)) { s = t; } }"),
+            ("OtherField", "", "void OtherField(List<Cell> cs) { Spec.Requires(Spec.Forall(0, cs.Count, i => cs[i] != null && cs[i].V != 0)); foreach (var c in cs.Where(c => 10 / c.V > 1)) { c.W = 0; } }"),
+            ("Guarded", "", "void Guarded(int[] a) { foreach (var t in a.Where(x => x != 0).Select(x => 10 / x)) { Change.Zeros(a); } }"),
+            ("GuardedSyntax", "", "void GuardedSyntax(List<Shelf> s) { foreach (var t in from b in s from x in b.Cells where x.V != 0 select 10 / x.V) { foreach (var b in s) { b.Id = 1; foreach (var y in b.Cells) { y.V = 0; } } } }"),
+            ("Leaves", "", "void Leaves(int[] a) { " + NoZeros + " foreach (var t in a.Select(x => 10 / x)) { Change.Zeros(a); break; } }"),
+            ("RemovesAndLeaves", "", "void RemovesAndLeaves(List<int> l) { Spec.Modifies(ObjSet.Of(l)); foreach (var t in l.Where(x => x > 0)) { l.Remove(t); break; } }"),
+            ("Passed", "", "void Passed(int[] a) { " + NoZeros + " int n = 0; foreach (var t in a.Select(x => 10 / x)) { Spec.Invariant(n == Spec.Index(t) && n <= a.Length && Spec.Forall(n, a.Length, i => a[i] != 0)); a[n] = 0; n++; } Spec.Assert(n == a.Length); }"),
+            ("Later", "CSV1006", "void Later(int[] a) { " + NoZeros + " int n = 0; foreach (var t in a.Select(x => 10 / x)) { Spec.Invariant(n == Spec.Index(t) && n <= a.Length && Spec.Forall(n, a.Length, i => a[i] != 0)); if (n + 1 < a.Length) { a[n + 1] = 0; } n++; } }"),
+            ("Copies", "", "void Copies(int[] a) { var b = new int[a.Length]; int n = 0; foreach (var t in a.Select(x => x / 2)) { Spec.Invariant(n == Spec.Index(t)); b[n] = t; n++; } }"),
+            ("Made", "", "void Made(List<Cell> cs) { foreach (var c in cs.Select(x => new { x.V, X = x })) { Spec.Assert(c.V == c.X.V); foreach (var y in cs) { y.V = 3; } } }"));
+
+        [Fact]
+        public void WhatIsReadFirst_IsKept() => Check(
+            ("ToList", "", "void ToList(int[] a) { " + NoZeros + " foreach (var t in a.Select(x => 10 / x).ToList()) { Change.Zeros(a); } }"),
+            ("ToArray", "", "void ToArray(List<int> l) { Spec.Modifies(ObjSet.Of(l)); foreach (var t in l.Where(x => x > 0).ToArray()) { Spec.Assert(t > 0); l.Remove(t); } }"),
+            ("Ordered", "", "void Ordered(List<Cell> cs) { Spec.Modifies(ObjSet.Of(cs)); foreach (var c in cs.OrderBy(x => x.V)) { cs.Remove(c); } }"),
+            ("OrderedThen", "", "void OrderedThen(List<Cell> cs) { Spec.Modifies(ObjSet.Of(cs)); foreach (var c in cs.OrderBy(x => x.V).Select(x => x)) { cs.Remove(c); } }"),
+            ("Reversed", "", "void Reversed(List<int> l) { Spec.Modifies(ObjSet.Of(l)); foreach (var t in Enumerable.Reverse(l)) { l.Remove(t); } }"),
+            ("Grouped", "", "void Grouped(List<Cell> cs) { foreach (var g in cs.GroupBy(c => c.V)) { foreach (var c in g) { c.V = 0; } } }"),
+            ("Counted", "", "void Counted(List<Cell> cs) { foreach (var n in cs.GroupBy(c => c.V, (k, g) => g.Count())) { foreach (var c in cs) { c.V = 3; } } }"),
+            ("Inner", "", "void Inner(List<Cell> cs, List<Shelf> s) { Spec.Modifies(ObjSet.Of(s)); foreach (var t in cs.Join(s, c => c.V, b => b.Id, (c, b) => b.Id)) { s.Clear(); } }"),
+            ("Excepted", "", "void Excepted(int[] a, int[] b) { foreach (var t in a.Except(b)) { Change.Zeros(b); } }"));
+
+        [Fact]
+        public void AnotherCollection_MayBeChanged() => Check(
+            ("Fresh", "", "void Fresh(IEnumerable<int> xs) { var r = new List<int>(); foreach (var t in xs) { r.Add(t); } }"),
+            ("FreshOfQuery", "", "void FreshOfQuery(List<int> l) { var r = new List<int>(); foreach (var t in l.Where(x => x > 0)) { Spec.Assert(t > 0); r.Add(t); } }"),
+            ("Named", "", "void Named(List<int> l, List<int> m) { Spec.Requires(l != m); Spec.Modifies(ObjSet.Of(m)); foreach (var t in l.Where(x => x > 0)) { Spec.Assert(t > 0); m.Add(t); } }"),
+            // (a list of another type is another list)
+            ("OtherType", "", "void OtherType(List<Cell> cs, List<int> r) { Spec.Modifies(ObjSet.Of(r)); foreach (var c in cs.Where(x => x.V > 0)) { r.Add(c.V); } }"),
+            // (a sequence may be a query of any list, r.Select(v => new Cell(v)) here)
+            ("OtherSequence", "CSV1001", "void OtherSequence(IEnumerable<Cell> cs, List<int> r) { Spec.Modifies(ObjSet.Of(r)); foreach (var c in cs) { r.Add(c.V); } }"),
+            ("OtherInner", "", "void OtherInner(List<Shelf> s, List<int> r) { Spec.Modifies(ObjSet.Of(r)); foreach (var c in s.SelectMany(b => b.Cells)) { r.Add(c.V); } }"),
+            ("Own", "", "async Task Own() { var l = new List<int>(); l.Add(1); foreach (var t in l.Where(x => x > 0)) { Spec.Assert(t > 0); await Task.Yield(); } }"));
+
+        [Fact]
+        public void ASequenceOfTheProgramsOwn_ReadsWhatItsCodeDoes()
+        {
+            // (a property or a helper that gives a query, an iterator: what is enumerated is the list it reads. And a list
+            // that never leaves its class is in no sequence that comes from elsewhere)
+            var r = Harness.Verify(@"using System.Collections.Generic; using System.Linq;
+public sealed class Order { public bool Open; public int Id; }
+public sealed class Book
+{
+    private readonly List<Order> orders = new List<Order>();
+    private readonly List<Order> closed = new List<Order>();
+    public IEnumerable<Order> Open => orders.Where(o => o.Open);
+    public IReadOnlyList<Order> All => orders;
+    private IEnumerable<int> Ids => orders.Select(o => o.Id);
+    private IEnumerable<int> Either(bool b) => b ? Ids : Numbers();
+    private static IEnumerable<Order> Of(List<Order> l) => l.Where(o => o.Open);
+    private static IEnumerable<Order> Each(List<Order> l) { for (int i = 0; i < l.Count; i++) { yield return l[i]; } }
+    private static IEnumerable<int> Numbers() { yield return 1; yield return 2; }
+    private void Close(Order o) { closed.Add(o); }
+    private void Reopen(Order o) { orders.Add(o); }
+    public void BadProperty() { foreach (var o in Open) { orders.Remove(o); } }
+    public void BadQueryOfProperty() { foreach (var o in Open.Where(o => o.Id > 0)) { orders.Remove(o); } }
+    public void BadHelper() { foreach (var o in Of(orders)) { orders.Remove(o); } }
+    public void BadIterator() { foreach (var o in Each(orders)) { orders.Remove(o); } }
+    public void BadAll() { foreach (var o in All) { orders.Remove(o); } }
+    public void BadIds() { foreach (var i in Ids) { orders.Clear(); } }
+    public void BadEither(bool b) { foreach (var i in Either(b)) { orders.Clear(); } }
+    public void BadQueryOfIds() { foreach (var i in Ids.Where(x => x > 1)) { orders.Clear(); } }
+    public void BadExposed(IEnumerable<Order> given) { foreach (var o in given) { orders.Add(o); } }
+    public void BadExposedHelper(IEnumerable<Order> given) { foreach (var o in given) { Reopen(o); } }
+    public void OkToList() { foreach (var o in Open.ToList()) { orders.Remove(o); } }
+    public void OkOther() { foreach (var o in Open) { closed.Add(o); } }
+    public void OkNumbers() { foreach (var n in Numbers()) { orders.Clear(); } }
+    public void OkKept(IEnumerable<Order> given) { foreach (var o in given) { closed.Add(o); } }
+    public void OkKeptHelper(IEnumerable<Order> given) { foreach (var o in given) { Close(o); } }
+    public static IEnumerable<Order> OkIterator(IEnumerable<Order> xs) { foreach (var x in xs) { if (x.Open) { yield return x; } } }
+    public static int OkNested(IEnumerable<int> xs, IEnumerable<int> ys) { int n = 0; foreach (var x in xs) { foreach (var y in ys) { if (x == y) { n = x; } } } return n; }
+}");
+            foreach (var m in r.Methods.Where(m => m.Name.StartsWith("Book.Bad") || m.Name.StartsWith("Book.Ok")).Where(m => !m.Name.Contains("<lambda")))
+            {
+                Assert.True(string.Join(" ", r.Errors(m.Name).Distinct()) == (m.Name.StartsWith("Book.Bad") ? "CSV1001" : ""), r.Explain(m.Name) + m.Name);
+            }
+            Assert.Equal(17, r.Methods.Count(m => (m.Name.StartsWith("Book.Bad") || m.Name.StartsWith("Book.Ok")) && !m.Name.Contains("<lambda")));
+        }
+
+        [Fact]
+        public void ASequenceHandedIn_MayReadAnyCollection()
+        {
+            // (what is handed in may be a query of a list of another type, or a view of one that isn't it: a copy is neither)
+            var r = Harness.Verify(@"using System.Collections.Generic; using System.Linq;
+public sealed class Order { public int Id; }
+public sealed class Book
+{
+    public readonly List<Order> Orders = new List<Order>();
+    public void BadQuery(IEnumerable<int> ids) { foreach (var i in ids) { Orders.Clear(); } }
+    public static void BadView(IReadOnlyList<int> xs, List<int> l) { Spec.Requires(l != xs); foreach (var x in xs) { l.Clear(); } }
+    public static void BadOfQuery(IEnumerable<int> xs, List<int> l) { Spec.Requires(l != xs); foreach (var x in xs.Where(x => x > 0)) { l.Clear(); } }
+    public void OkCopy(IEnumerable<int> ids) { foreach (var i in ids.ToList()) { Orders.Clear(); } }
+    public static List<int> OkNew(IEnumerable<int> ids) { var l = new List<int>(); foreach (var i in ids) { l.Add(i); } return l; }
+    public static void OkView(IReadOnlyList<int> xs, List<string> l) { foreach (var x in xs) { l.Clear(); } }
+}");
+            foreach (var m in r.Methods.Where(m => m.Name.StartsWith("Book.Bad") || m.Name.StartsWith("Book.Ok")).Where(m => !m.Name.Contains("<lambda")))
+            {
+                Assert.True(string.Join(" ", r.Errors(m.Name).Distinct()) == (m.Name.StartsWith("Book.Bad") ? "CSV1001" : ""), r.Explain(m.Name) + m.Name);
+            }
+        }
+
+        /// <summary>A list is kept in its class only if nothing gives it away: each of these does, so a sequence from elsewhere may be it.</summary>
+        [Theory]
+        [InlineData("public IEnumerable<int> Out() => kept;")]
+        [InlineData("public IEnumerable<int> Out() => kept.Where(x => x > 0);")]
+        [InlineData("public IReadOnlyList<int> Out() => kept.AsReadOnly();")]
+        [InlineData("public IEnumerable<int> Out() { foreach (var x in kept) { yield return x; } }")]
+        [InlineData("public static IEnumerable<int>? Last; public void Out() { Last = kept; }")]
+        [InlineData("public void Out(List<int> l) { kept = l; }")]
+        [InlineData("public void Out(List<IEnumerable<int>> l) { l.Add(kept); }")]
+        [InlineData("public List<IEnumerable<int>> Out() => Enumerable.Repeat<IEnumerable<int>>(kept, 1).ToList();")]
+        [InlineData("public List<IEnumerable<int>> Out() { var k = kept; return new List<IEnumerable<int>> { k }; }")]
+        [InlineData("public IEnumerable<int> Out(List<int> xs) => xs.SelectMany(x => kept);")]
+        [InlineData("public object Out() { var k = kept; return k; }")]
+        public void AListGivenAway_MayBeAnySequence(string gives)
+        {
+            var r = Harness.Verify("using System.Collections.Generic; using System.Linq;\npublic sealed class Bag { private List<int> kept = new List<int>(); " + gives +
+                " public void Take(IEnumerable<int> given) { foreach (var x in given) { kept.Add(x); } } }");
+            Assert.Contains("CSV1001", r.Errors("Take"));
+        }
+    }
+}

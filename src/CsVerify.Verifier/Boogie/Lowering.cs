@@ -87,13 +87,14 @@ namespace CsVerify.Verifier.Boogie
 
         public static KProcedure Lower(IMethodSymbol m, Contract contract, SyntaxNode decl, SemanticModel model, MethodResult result,
                                        Func<IMethodSymbol, bool> isProcedure, Func<IMethodSymbol, bool> isFunction, Func<string, string> literal = null, Func<IMethodSymbol, Contract> contractOf = null,
-                                       bool contractOnly = false, ControlFlowGraph graph = null)
+                                       bool contractOnly = false, ControlFlowGraph graph = null, IReadOnlyCollection<int> stepped = null)
         {
             AssumedAt.Of = result;
             return new Lowering(m, contract, decl, model, result, isProcedure, isFunction, literal, contractOf)
             {
                 _contractOnly = contractOnly,
                 _graph = graph,
+                _stepped = stepped ?? new int[0],
             }.Run();
         }
 
@@ -584,6 +585,7 @@ namespace CsVerify.Verifier.Boogie
             NewCellsOnEntry();
             SharedAtHeads();
             NoNullsAtHeads();
+            VersionsAtHeads();
             // (a loop fact's value on the loop's entry, taken on each way in)
             foreach (var (h, var, value) in _entryValues)
             {
@@ -698,10 +700,24 @@ namespace CsVerify.Verifier.Boogie
 
         private void Emit(KStmt s)
         {
+            if (s is KCall { Callee: { } callee } && _forEachAt.Values.Where(f => ChangesNone(callee, f)).ToList() is { Count: > 0 } around)
+            {
+                KeepingVersions(around, () => EmitOne(s));
+                return;
+            }
+            EmitOne(s);
+        }
+
+        private void EmitOne(KStmt s)
+        {
             // (under a comprehension's bound index, Lowering.Linq's _lift: only what is said of every such index)
             if (_lift.Count > 0 && !(s is KHavoc or KSpecStmt or KCheck))
             {
                 throw new NotTranslated("LINQ: a statement of each element of a comprehension");
+            }
+            if (s is KCall call)
+            {
+                OtherCollections(call);
             }
             var known = _p.Cells.Count > 0 && RunsOtherCode(s) ? StillKnown().Select(c => (c.variable, c.same, was: Kept(c.variable, c.type))).ToList() : null;
             if (s is KHavocAll { Callers: false } or KInvoke)
