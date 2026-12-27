@@ -56,6 +56,18 @@ public static class Change
             ("Thrown", "CSV1004", "void Thrown(int[] a) { int n = 0; try { foreach (var t in a.Select(x => checked(x + 1))) { n = 1; } } catch (OverflowException) { Spec.Assert(n == 0); } }"));
 
         [Fact]
+        public void AFilterOfOneType_IsReadAStepAtATime() => Check(
+            ("Filtered", "", "void Filtered(List<object> es) { Spec.Requires(Spec.Forall(0, es.Count, i => es[i] != null)); foreach (var c in es.OfType<Cell>().Where(x => x.V == 1)) { Spec.Assert(c.V == 1); } }"),
+            ("Mapped", "", "void Mapped(List<object> es) { foreach (var v in es.OfType<Cell>().Where(x => x.V > 0).Select(x => 10 / x.V)) { } }"),
+            ("MappedWrong", "CSV1009", "void MappedWrong(List<object> es) { foreach (var v in es.OfType<Cell>().Where(x => x.V > -1).Select(x => 10 / x.V)) { } }"),
+            ("CastAfter", "", "void CastAfter(List<object> es) { Spec.Requires(Spec.Forall(0, es.Count, i => es[i] is Cell)); foreach (var c in es.Select(x => (Cell)x).Where(x => x.V == 1)) { Spec.Assert(c.V == 1); } }"),
+            ("Changed", "CSV1004", "void Changed(List<object> es, Cell d) { foreach (var c in es.OfType<Cell>().Where(x => x.V == 1)) { d.V = 0; Spec.Assert(c.V == 1); } }"));
+
+        [Fact]
+        public void ACallThatChangesACollection_NoOtherCodeHere_IsReadWithItsMaps() => Check(
+            ("Collected", "", "void Collected(List<Cell> cs, HashSet<string> names, Queue<long> ids) { Spec.Requires(Spec.Forall(0, cs.Count, i => cs[i] != null)); foreach (var c in cs.Where(x => x.V == 1)) { Named(names, ids); } } static void Named(HashSet<string> names, Queue<long> ids) { Spec.Modifies(ObjSet.Of(names).Add(ids)); names.Add(\"a\"); ids.Enqueue(1); }"));
+
+        [Fact]
         public void AnElement_IsReadWhereItIsReached() => Check(
             ("Select", "CSV1004", "void Select(int[] a) { " + Ones + " foreach (var t in a.Select(x => x / 1)) { Spec.Assert(t == 1); Change.Zeros(a); } }"),
             ("List", "CSV1004", "void List(int[] a) { " + Ones + " IReadOnlyList<int> r = a; foreach (var t in r) { Spec.Assert(t == 1); Change.Zeros(a); } }"),

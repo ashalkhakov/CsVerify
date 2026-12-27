@@ -576,13 +576,7 @@ namespace CsVerify.Verifier.Boogie
                     int temps = _temps;
                     length = fe.OneEach ? LengthNow(fe.Steps, fe) : null;
                     // (of the source as it is at the loop's head: at most as many)
-                    bool ofSource = true;
-                    length?.Rewrite(x =>
-                    {
-                        ofSource &= !(x is KVar { Name: var v } && MadeSince(v, temps));
-                        return null;
-                    });
-                    if (length != null && ofSource)
+                    if (length != null && !Nameless.VariablesOf(length).Any(v => MadeSince(v, temps)))
                     {
                         if (!_p.Candidates.TryGetValue(fe.Head, out var facts))
                         {
@@ -797,17 +791,8 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>Is a value one of an earlier step's, with nothing of this one's?</summary>
         private bool IsEarlier(KExpr term)
         {
-            bool earlier = false, now = false;
-            term.Rewrite(x =>
-            {
-                if (x is KVar { Name: var v })
-                {
-                    earlier |= _step.Stale.Contains(v);
-                    now |= !_step.Stale.Contains(v) && MadeSince(v, _step.From);
-                }
-                return null;
-            });
-            return earlier && !now;
+            var variables = Nameless.VariablesOf(term);
+            return variables.Overlaps(_step.Stale) && !variables.Any(v => !_step.Stale.Contains(v) && MadeSince(v, _step.From));
         }
 
         /// <summary>Is a variable a temporary made since there were so many?</summary>

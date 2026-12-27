@@ -239,6 +239,25 @@ namespace CsVerify.Verifier.Boogie
     /// <summary>Opening, closing, substituting and naming locally nameless terms.</summary>
     internal static class Nameless
     {
+        /// <summary>The names of the variables a term reads, code's or mathematics'.</summary>
+        public static HashSet<string> VariablesOf(KExpr term)
+        {
+            var names = new VariableNames();
+            names.Visit(term);
+            return names.Found;
+        }
+
+        private sealed class VariableNames : KRewriter
+        {
+            public readonly HashSet<string> Found = new HashSet<string>();
+
+            protected override KExpr VisitVar(KVar v)
+            {
+                Found.Add(v.Name);
+                return v;
+            }
+        }
+
         /// <summary>An atom's name: of this prefix, and nowhere else.</summary>
         public const string AtomPrefix = "ln$";
 
