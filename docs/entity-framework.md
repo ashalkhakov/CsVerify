@@ -153,7 +153,7 @@ precondition, which no code shows: the database decides. A query by key, `Single
 throw ...`, says it fails where there is none, and verifies, tracked or not. (A tracked query gives the instances the
 context tracks, as the program left them; what the database matched is known of them only where the context tracked
 none of the type before, or where the predicate reads only key or alternate key columns, which a tracked entity's are
-its row's.) A property the configuration names (`Property`, `HasKey`, `HasAlternateKey`)
+its row's: numbers, enums, Guids, and typed ids, record structs of these a converter stores.) A property the configuration names (`Property`, `HasKey`, `HasAlternateKey`)
 is a column, a get-only one too.
 
 **Queries built in steps.** A query may be kept in a local and extended on some paths only (`if (kind != null) q =

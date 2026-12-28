@@ -1476,6 +1476,15 @@ namespace CsVerify.Verifier.Boogie
             {
                 var given = Expr(Unconverted(maybe));
                 var none = Sequence(otherwise);
+                if (_enumerating != null)
+                {
+                    // (the one given is enumerated, where there is one: else an object that is no collection stands for the
+                    // other, whose own are enumerated above)
+                    var other = new KVar(Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Object)));
+                    Emit(KHavoc.Of(other.Name));
+                    Emit(KAssume.Of(AndAll(new KExpr[] { NotNull(other), Sel(AllocMap, other), Not(new KOp("$coll", other)) }), Why.Typed));
+                    Enumerating(Ite(IsNull(given), other, given), Unconverted(maybe).Type.WithNullableAnnotation(NullableAnnotation.NotAnnotated));
+                }
                 var items = LinqMapTerm(TypeOf(of), "int");
                 var n = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Int32));
                 Emit(KHavoc.Of(n));
@@ -3450,8 +3459,15 @@ namespace CsVerify.Verifier.Boogie
                 return false;
             }
             return body.DescendantsAndSelf().OfType<IParameterReferenceOperation>().Where(r => SymbolEqualityComparer.Default.Equals(r.Parameter, p))
-                .All(r => r.Parent is IPropertyReferenceOperation pr && pr.Instance == r && e.IsKeyProperty(pr.Property) && ComparedAlike(pr.Property.Type));
+                .All(r => r.Parent is IPropertyReferenceOperation pr && pr.Instance == r && e.IsKeyProperty(pr.Property) && KeyComparedAlike(pr.Property.Type));
         }
+
+        /// <summary>
+        /// A key's type the database and .NET compare alike: one compared alike itself, or a record struct a value
+        /// converter stores (a typed id), which its == compares by its parts, each of such a type.
+        /// </summary>
+        private static bool KeyComparedAlike(ITypeSymbol t) =>
+            ComparedAlike(t) || t is INamedTypeSymbol { IsRecord: true } n && IsStruct(n) && !OwnEquals(n) && PartsOf(n).All(KeyComparedAlike);
 
         private KExpr LinqValue(KExpr v, ITypeSymbol callType, SyntaxNode at)
         {

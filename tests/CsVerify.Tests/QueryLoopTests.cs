@@ -56,6 +56,18 @@ public static class Change
             ("Thrown", "CSV1004", "void Thrown(int[] a) { int n = 0; try { foreach (var t in a.Select(x => checked(x + 1))) { n = 1; } } catch (OverflowException) { Spec.Assert(n == 0); } }"));
 
         [Fact]
+        public void AFilterOfOneType_IsReadAStepAtATime() => Check(
+            ("Filtered", "", "void Filtered(List<object> es) { Spec.Requires(Spec.Forall(0, es.Count, i => es[i] != null)); foreach (var c in es.OfType<Cell>().Where(x => x.V == 1)) { Spec.Assert(c.V == 1); } }"),
+            ("Mapped", "", "void Mapped(List<object> es) { foreach (var v in es.OfType<Cell>().Where(x => x.V > 0).Select(x => 10 / x.V)) { } }"),
+            ("MappedWrong", "CSV1009", "void MappedWrong(List<object> es) { foreach (var v in es.OfType<Cell>().Where(x => x.V > -1).Select(x => 10 / x.V)) { } }"),
+            ("CastAfter", "", "void CastAfter(List<object> es) { Spec.Requires(Spec.Forall(0, es.Count, i => es[i] is Cell)); foreach (var c in es.Select(x => (Cell)x).Where(x => x.V == 1)) { Spec.Assert(c.V == 1); } }"),
+            ("Changed", "CSV1004", "void Changed(List<object> es, Cell d) { foreach (var c in es.OfType<Cell>().Where(x => x.V == 1)) { d.V = 0; Spec.Assert(c.V == 1); } }"));
+
+        [Fact]
+        public void ACallThatChangesACollection_NoOtherCodeHere_IsReadWithItsMaps() => Check(
+            ("Collected", "", "void Collected(List<Cell> cs, HashSet<string> names, Queue<long> ids) { Spec.Requires(Spec.Forall(0, cs.Count, i => cs[i] != null)); foreach (var c in cs.Where(x => x.V == 1)) { Named(names, ids); } } static void Named(HashSet<string> names, Queue<long> ids) { Spec.Modifies(ObjSet.Of(names).Add(ids)); names.Add(\"a\"); ids.Enqueue(1); }"));
+
+        [Fact]
         public void AnElement_IsReadWhereItIsReached() => Check(
             ("Select", "CSV1004", "void Select(int[] a) { " + Ones + " foreach (var t in a.Select(x => x / 1)) { Spec.Assert(t == 1); Change.Zeros(a); } }"),
             ("List", "CSV1004", "void List(int[] a) { " + Ones + " IReadOnlyList<int> r = a; foreach (var t in r) { Spec.Assert(t == 1); Change.Zeros(a); } }"),
@@ -194,6 +206,299 @@ public sealed class Book
             foreach (var m in r.Methods.Where(m => m.Name.StartsWith("Book.Bad") || m.Name.StartsWith("Book.Ok")).Where(m => !m.Name.Contains("<lambda")))
             {
                 Assert.True(string.Join(" ", r.Errors(m.Name).Distinct()) == (m.Name.StartsWith("Book.Bad") ? "CSV1001" : ""), r.Explain(m.Name) + m.Name);
+            }
+        }
+
+        /// <summary>
+        /// A call without a frame can't change a collection only the method reaches: a new one the loop enumerates, or a
+        /// confined local's; one it made and handed on, or an element of a list of lists, it can.
+        /// </summary>
+        [Fact]
+        public void ACopyNothingElseHolds_IsNotChangedByACall()
+        {
+            var r = Harness.Verify(@"using System.Collections.Generic; using System.Linq; using System.Threading.Tasks;
+public sealed class Q {
+  private readonly List<int> kept = new(); private List<List<int>> lists = new(); private List<int>? last; private int n;
+  public IReadOnlyList<int> Kept => kept; public List<List<int>> Lists => lists;
+  private void Any(int e) { kept.Add(e); lists.Add(new List<int>()); n = e; }
+  private void ToFirst() { if (lists.Count > 0 && lists[0] != null) { lists[0].Add(1); } }
+  private void Keep(List<int> l) { last = l; }
+  private void ToLast() { if (last != null) { last.Add(1); } }
+  public void OkCopy(IReadOnlyList<int> a) { foreach (var e in a.ToList()) { Any(e); kept.Add(e); } }
+  public void OkNamed(IReadOnlyList<int> a) { var es = a.ToList(); foreach (var e in es) { Any(e); kept.Add(e); } }
+  public void OkNew(IReadOnlyList<int> a) { foreach (var e in new List<int>(a)) { Any(e); kept.Add(e); } }
+  public void OkSet(IReadOnlyList<int> a) { foreach (var e in a.ToHashSet()) { Any(e); kept.Add(e); } }
+  public async Task OkAwait(IReadOnlyList<int> a) { foreach (var e in a.ToList()) { await Task.Yield(); } }
+  public void OkNested(IReadOnlyList<int> a) { foreach (var e in a.ToList()) { foreach (var g in a.ToList()) { Any(g); } Any(e); } }
+  public void BadFirst() { Spec.Requires(lists.Count > 0 && lists[0] != null); foreach (var e in lists.First()) { ToFirst(); } }
+  public void BadOwn(IReadOnlyList<int> a) { var es = a.ToList(); foreach (var e in es) { es.Add(e); } }
+  public void BadOwnIf(IReadOnlyList<int> a) { var es = a.ToList(); foreach (var e in es) { if (e > 0) { es.Remove(e); } } }
+  public void BadKept(IReadOnlyList<int> a) { var es = a.ToList(); Keep(es); foreach (var e in es) { ToLast(); } }
+  public void BadAlias(IReadOnlyList<int> a) { var es = a.ToList(); var o = es; foreach (var e in es) { o.Add(e); } }
+  public void BadLambda(IReadOnlyList<int> a) { var es = a.ToList(); Action f = () => es.Add(1); foreach (var e in es) { f(); } }
+  public void BadLive() { foreach (var e in kept) { Any(e); } }
+  public void BadNested(IReadOnlyList<int> a) { var es = a.ToList(); foreach (var e in es) { foreach (var g in a.ToList()) { es.Clear(); } } }
+}");
+            var loops = r.Methods.Where(m => m.Name.StartsWith("Q.Bad") || m.Name.StartsWith("Q.Ok")).Where(m => !m.Name.Contains("<lambda")).ToList();
+            Assert.Equal(14, loops.Count);
+            foreach (var m in loops)
+            {
+                Assert.True(string.Join(" ", r.Errors(m.Name).Distinct()) == (m.Name.StartsWith("Q.Bad") ? "CSV1001" : ""), r.Explain(m.Name) + m.Name);
+            }
+        }
+
+        /// <summary>
+        /// A sequence is followed to where it was made, through locals, patterns, calls and init-only properties of records
+        /// made in view: arrays all, no list is being enumerated. What may be a list the class gives out, or isn't known, is any.
+        /// </summary>
+        [Fact]
+        public void ASequence_IsFollowedToWhereItIsMade()
+        {
+            var r = Harness.Verify(@"using System.Collections.Generic; using System.Linq;
+public abstract record Ev; public sealed record Moved(int N) : Ev; public sealed record Asked(int N);
+public abstract record Answer<T>
+{
+    public sealed record Yes(IReadOnlyList<T> Events) : Answer<T>;
+    public sealed record No(int Why) : Answer<T> { public IReadOnlyList<T> Events { get; init; } = System.Array.Empty<T>(); }
+    public static Answer<T> Accept(params T[] events) => new Yes(events);
+    public static Answer<T> Refuse(int why) => new No(why);
+    public static Answer<T> Refuse(int why, IReadOnlyList<T> kept) => new No(why) { Events = kept };
+    public static Answer<T> Of(IReadOnlyList<T> events) => new Yes(events);
+    public IReadOnlyList<T> Recorded => this is Yes yes ? yes.Events : ((No)this).Events;
+    public IReadOnlyList<T> Known() => this switch { Yes yes => yes.Events, No no => no.Events, _ => throw new System.InvalidOperationException() };
+}
+public sealed record Settable(IReadOnlyList<Ev> Events) { public IReadOnlyList<Ev> Later { get; set; } = System.Array.Empty<Ev>(); }
+public record Open(IReadOnlyList<Ev> Events) { public virtual IReadOnlyList<Ev> Given => Events; }
+public sealed class Doc
+{
+    private readonly List<Ev> unsaved = new(); private List<Ev> log = new(); private int n;
+    public IReadOnlyList<Ev> Unsaved => unsaved; public IReadOnlyList<Ev> Log => log;
+    private void Apply(Ev e) { log.Add(e); n = 1; }
+    private Answer<Ev> Decide(Asked a) => a switch { { N: > 5 } => Answer<Ev>.Refuse(1), { N: > 3 } => Answer<Ev>.Refuse(2, new Ev[] { new Moved(1) }), _ => Move(a.N) };
+    private static Answer<Ev> Move(int k) { var made = new Moved(k); return k > 0 ? Answer<Ev>.Accept(made) : Answer<Ev>.Accept(); }
+    private Answer<Ev> Leaks(Asked a) => a.N > 5 ? Answer<Ev>.Refuse(1) : Answer<Ev>.Of(unsaved);
+    private Answer<Ev> LeaksKept(Asked a) => a.N > 5 ? Answer<Ev>.Refuse(1, Unsaved) : Answer<Ev>.Accept();
+    private Answer<Ev> LeaksView(Asked a) => Answer<Ev>.Of(unsaved.AsReadOnly());
+    private static IReadOnlyList<Ev> Or(IReadOnlyList<Ev> given, IReadOnlyList<Ev> other) { if (given.Count == 0) { given = other; } return given; }
+    public Answer<Ev> OkHandle(Asked a) { var d = Decide(a); foreach (var e in d.Known()) { Apply(e); unsaved.Add(e); } return d; }
+    public void OkLocal(Asked a) { var es = Decide(a).Known(); foreach (var e in es) { Apply(e); unsaved.Add(e); } }
+    public void OkGetter(Asked a) { var d = Decide(a); foreach (var e in d.Recorded) { Apply(e); unsaved.Add(e); } }
+    public void OkExpression(int k) { IReadOnlyList<Ev> es = [new Moved(k)]; foreach (var e in es) { Apply(e); unsaved.Add(e); } }
+    public void BadLeaks(Asked a) { var d = Leaks(a); foreach (var e in d.Known()) { unsaved.Add(e); } }
+    public void BadKept(Asked a) { var d = LeaksKept(a); foreach (var e in d.Known()) { unsaved.Add(e); } }
+    public void BadView(Asked a) { var d = LeaksView(a); foreach (var e in d.Known()) { unsaved.Add(e); } }
+    public void BadGiven(Answer<Ev> d) { foreach (var e in d.Known()) { unsaved.Add(e); } }
+    public void BadAssigned(Asked a) { var d = Decide(a); if (a.N > 9) { d = Leaks(a); } foreach (var e in d.Known()) { unsaved.Add(e); } }
+    public void BadWith() { var d = new Answer<Ev>.No(1) with { Events = unsaved }; foreach (var e in d.Events) { unsaved.Add(e); } }
+    public void BadSet() { var d = new Settable(new Ev[] { new Moved(1) }); d.Later = unsaved; foreach (var e in d.Later) { unsaved.Add(e); } }
+    public void BadInitializer() { var d = new Answer<Ev>.No(1) { Events = unsaved }; foreach (var e in d.Events) { unsaved.Add(e); } }
+    public void BadVirtual(Open o) { foreach (var e in o.Given) { unsaved.Add(e); } }
+    public void BadParameter(Asked a) { foreach (var e in Or(new Ev[] { new Moved(1) }, unsaved)) { unsaved.Add(e); } }
+    public void BadOut() { IReadOnlyList<Ev> es = new Ev[] { new Moved(1) }; Give(out es); foreach (var e in es) { unsaved.Add(e); } }
+    private void Give(out IReadOnlyList<Ev> es) { es = unsaved; }
+}");
+            var loops = r.Methods.Where(m => m.Name.StartsWith("Doc.Bad") || m.Name.StartsWith("Doc.Ok")).ToList();
+            Assert.Equal(15, loops.Count);
+            var wrong = loops.Where(m => r.Errors(m.Name).Contains("CSV1001") != m.Name.StartsWith("Doc.Bad") || m.Name.StartsWith("Doc.Ok") && r.Errors(m.Name).Length > 0).Select(m => m.Name + ": " + r.Explain(m.Name)).ToList();
+            Assert.True(wrong.Count == 0, string.Join("\n", wrong));
+        }
+
+        /// <summary>A private method's parameter is what its callers give it, all of them in its class; a list handed in, or an empty sequence, is the one handed in.</summary>
+        [Fact]
+        public void APrivateMethodsSequence_IsWhatItsCallersGive()
+        {
+            var r = Harness.Verify(@"using System; using System.Collections.Generic; using System.Linq;
+public abstract record Ev; public sealed record Moved(int N) : Ev;
+public sealed record Batch(IReadOnlyList<Ev> Events);
+public sealed class Doc
+{
+    private readonly List<Ev> unsaved = new(); private List<Ev> log = new(); private int n;
+    private readonly Dictionary<int, Ev> byId = new();
+    public IReadOnlyList<Ev> Unsaved => unsaved; public IReadOnlyList<Ev> Log => log; public IReadOnlyDictionary<int, Ev> ById => byId;
+    private void Apply(Ev e) { log.Add(e); n = 1; }
+    public void One(int k) { OkAll(new Ev[] { new Moved(k) }); OkBatch(new Batch(new Ev[] { new Moved(k) })); BadOne(new Ev[] { new Moved(k) }); BadBatch(new Batch(unsaved)); }
+    public void Two() { OkAll(Array.Empty<Ev>()); BadOne(unsaved); BadNamed(Array.Empty<Ev>()); Action<IReadOnlyList<Ev>> f = BadNamed; f(unsaved); BadAgain(new Ev[] { new Moved(1) }, 3); OkThrough(new Ev[] { new Moved(2) }); BadSet(Array.Empty<Ev>()); }
+    private void OkAll(IReadOnlyList<Ev> es) { foreach (var e in es) { Apply(e); unsaved.Add(e); } }
+    private void OkBatch(Batch b) { foreach (var e in b.Events) { Apply(e); unsaved.Add(e); } }
+    private void OkThrough(IReadOnlyList<Ev> es) { OkInner(es); }
+    private void OkInner(IReadOnlyList<Ev> es) { foreach (var e in es) { Apply(e); unsaved.Add(e); } }
+    private void BadOne(IReadOnlyList<Ev> es) { foreach (var e in es) { unsaved.Add(e); } }
+    private void BadBatch(Batch b) { foreach (var e in b.Events) { unsaved.Add(e); } }
+    private void BadNamed(IReadOnlyList<Ev> es) { foreach (var e in es) { unsaved.Add(e); } }
+    private void BadAgain(IReadOnlyList<Ev> es, int k) { if (k > 0) { BadAgain(unsaved, k - 1); } foreach (var e in es) { unsaved.Add(e); } }
+    private void BadSet(IReadOnlyList<Ev> es) { es = unsaved; foreach (var e in es) { unsaved.Add(e); } }
+    public void BadPublic(IReadOnlyList<Ev> es) { foreach (var e in es) { unsaved.Add(e); } }
+    internal void BadInternal(IReadOnlyList<Ev> es) { foreach (var e in es) { unsaved.Add(e); } }
+    public void BadOrEmpty(IReadOnlyList<Ev>? es) { foreach (var e in es ?? Enumerable.Empty<Ev>()) { unsaved.Add(e); } }
+}
+public sealed class Shelf
+{
+    private readonly List<Ev> held; public IReadOnlyList<Ev> Held => held;
+    public Shelf(IEnumerable<Ev>? given = null) { held = new List<Ev>(); foreach (var e in given ?? Enumerable.Empty<Ev>()) { held.Add(e); } }
+}");
+            var loops = r.Methods.Where(m => m.Name.StartsWith("Doc.Bad") || m.Name.StartsWith("Doc.Ok") || m.Name.StartsWith("Shelf.Shelf") || m.Name.StartsWith("Shelf..ctor")).ToList();
+            Assert.Equal(13, loops.Count);
+            var wrong = loops.Where(m => string.Join(" ", r.Errors(m.Name).Distinct()) != (m.Name.StartsWith("Doc.Bad") ? "CSV1001" : "")).Select(m => m.Name + ": " + r.Explain(m.Name)).ToList();
+            Assert.True(wrong.Count == 0, string.Join("\n", wrong));
+        }
+
+        /// <summary>
+        /// While a constructor hands its object to nothing, a sequence given to it reads no collection it makes. A second
+        /// name for a list, or a query over one given or else an empty one, is still that list.
+        /// </summary>
+        [Fact]
+        public void ASequenceGivenToAConstructor_ReadsNothingItMakes()
+        {
+            var r = Harness.Verify(@"using System.Collections.Generic; using System.Linq;
+public sealed record Item(int Id);
+public static class World { public static object? Last; public static List<Item>? Lent; }
+public sealed class OkOne { private readonly List<Item> held; public IReadOnlyList<Item> Held => held;
+    public OkOne(IEnumerable<Item>? given) { held = new List<Item>(); foreach (var f in given ?? Enumerable.Empty<Item>()) { held.Add(f); } } }
+public sealed class OkCalls { private readonly List<Item> held; private int n; public IReadOnlyList<Item> Held => held; private void Take(Item f) { held.Add(f); n = 1; }
+    public OkCalls(IEnumerable<Item> given) { held = new List<Item>(); foreach (var f in given) { Take(f); } } }
+public sealed class OkJoined { private readonly Dictionary<int, Item> held; public IReadOnlyDictionary<int, Item> Held => held;
+    public OkJoined(IEnumerable<Item>? given, bool none) { held = new Dictionary<int, Item>(); var more = none ? Enumerable.Empty<Item>() : new[] { new Item(1) }; foreach (var f in (given ?? Enumerable.Empty<Item>()).Concat(more)) { held[f.Id] = f; } }
+    public void BadJoined(IEnumerable<Item>? given, bool none) { var more = none ? Enumerable.Empty<Item>() : new[] { new Item(1) }; foreach (var f in (given ?? Enumerable.Empty<Item>()).Concat(more)) { held[f.Id] = f; } } }
+public sealed class BadHandsItself { private readonly List<Item> held; public IReadOnlyList<Item> Held => held;
+    public BadHandsItself(IEnumerable<Item> given) { held = new List<Item>(); World.Last = this; foreach (var f in given) { held.Add(f); } } }
+public sealed class BadLends { private readonly List<Item> held;
+    public BadLends(IEnumerable<Item> given) { held = new List<Item>(); World.Lent = held; foreach (var f in given) { held.Add(f); } } }
+public sealed class BadCallHandsItself { private readonly List<Item> held; public IReadOnlyList<Item> Held => held; private void Leak() { World.Last = this; }
+    public BadCallHandsItself(IEnumerable<Item> given) { held = new List<Item>(); Leak(); foreach (var f in given) { held.Add(f); } } }
+public sealed class BadIsGiven { private readonly List<Item> held;
+    public BadIsGiven(List<Item> given) { held = given; foreach (var f in given) { held.Add(f); } } }
+public sealed class BadOther { private readonly List<Item> held; public IReadOnlyList<Item> Held => held; private void Take(Item f) { held.Add(f); } private void Pass(BadOther o, Item f) { o.Take(f); }
+    public BadOther(IEnumerable<Item> given, BadOther other) { held = new List<Item>(); foreach (var f in given) { Pass(other, f); } } }
+public sealed class Kept { private readonly List<int> kept = new(); public int Count() => kept.Count;
+    public void OkGiven(IEnumerable<int> given) { foreach (var x in given) { kept.Add(1); } }
+    public void BadAlias() { IEnumerable<int> v = kept; foreach (var x in v) { kept.Add(1); } }
+    public void BadAliasRead() { IReadOnlyList<int> v = kept; foreach (var x in v) { kept.Add(1); } }
+    public void BadAliasQuery() { var q = kept.Where(x => x > 0); foreach (var x in q) { kept.Add(1); } } }
+public sealed class Shown { private readonly List<Item> list = new(); public IReadOnlyList<Item> List => list;
+    public void BadQuery(IEnumerable<Item>? given) { foreach (var f in (given ?? Enumerable.Empty<Item>()).Where(x => true)) { list.Add(f); } } }");
+            var loops = r.Methods.Where(m => !m.Name.Contains("<")).Where(m => m.Name.Contains(".Ok") || m.Name.Contains(".Bad") || (m.Name.StartsWith("Ok") || m.Name.StartsWith("Bad")) && m.Name.EndsWith("ctor")).ToList();
+            Assert.Equal(14, loops.Count);
+            var wrong = loops.Where(m => string.Join(" ", r.Errors(m.Name).Distinct()) != (m.Name.Contains("Bad") ? "CSV1001" : "")).Select(m => m.Name + ": " + r.Explain(m.Name)).ToList();
+            Assert.True(wrong.Count == 0, string.Join("\n", wrong));
+        }
+
+        /// <summary>
+        /// A list that a call made, filled and handed out as a read-only interface is no list anything changes: unless the
+        /// call put it elsewhere too, or the program casts one back.
+        /// </summary>
+        [Theory]
+        [InlineData("", false)]
+        [InlineData("public static class Casts { public static void Add(IReadOnlyList<Ev> v, Ev e) { if (v is List<Ev> l) { l.Add(e); } } }", true)]
+        [InlineData("public static class Casts { public static void Add(object v, Ev e) { ((ICollection<Ev>)v).Add(e); } }", true)]
+        [InlineData("public static class Casts { public static int Count(object v) { return v is List<string> l ? l.Count : 0; } }", false)]
+        public void AListACallBuilt_IsChangedByNobody(string more, bool cast)
+        {
+            var r = Harness.Verify(@"using System.Collections.Generic; using System.Linq;
+public abstract record Ev; public sealed record Moved(int N) : Ev;
+public sealed record Batch(IReadOnlyList<Ev> Events);
+public static class World { public static List<Ev>? Lent; public static void Fill(List<Ev> l) { World.Lent = l; } }
+public sealed class Doc
+{
+    private readonly List<Ev> unsaved = new(); private List<Ev> log = new(); private int n; private readonly List<Ev> shown = new();
+    public IReadOnlyList<Ev> Unsaved => unsaved; public IReadOnlyList<Ev> Log => log; public IReadOnlyList<Ev> Shown => shown;
+    private void Apply(Ev e) { log.Add(e); n = 1; }
+    private static IReadOnlyList<Ev> Built(int k) { var l = new List<Ev>(); if (k > 0) { l.Add(new Moved(k)); } return l; }
+    private IReadOnlyList<Ev> Taken() { var taken = unsaved.ToList(); unsaved.Clear(); return taken; }
+    private static Batch Batched(int k) { var l = new List<Ev> { new Moved(k) }; return new Batch(l); }
+    private static List<Ev> Open(int k) { var l = new List<Ev> { new Moved(k) }; return l; }
+    private static IReadOnlyList<Ev> Lends(int k) { var l = new List<Ev> { new Moved(k) }; World.Fill(l); return l; }
+    private IReadOnlyList<Ev> Stores(int k) { var l = new List<Ev> { new Moved(k) }; log = l; return l; }
+    private IReadOnlyList<Ev> Either(int k) { var l = new List<Ev>(); if (k > 0) { l = unsaved; } return l; }
+    private static IReadOnlyList<Ev> Given(List<Ev> l) => l;
+    private static Batch Nested(int k) => new Batch(Open(k));
+    private static Batch NestedLocal(int k) { var l = Open(k); l.Add(new Moved(k)); return new Batch(l); }
+    private List<Ev> Mine() => unsaved;
+    private Batch NestedMine() => new Batch(Mine());
+    private static List<Ev> OpenLent(int k) { var l = new List<Ev> { new Moved(k) }; World.Fill(l); return l; }
+    private static Batch NestedLent(int k) => new Batch(OpenLent(k));
+    public void OkNested(int k) { foreach (var e in Nested(k).Events) { Apply(e); unsaved.Add(e); } }
+    public void OkNestedLocal(int k) { foreach (var e in NestedLocal(k).Events) { Apply(e); unsaved.Add(e); } }
+    public void BadNestedMine() { foreach (var e in NestedMine().Events) { unsaved.Add(e); } }
+    public void BadNestedLent(int k) { foreach (var e in NestedLent(k).Events) { if (World.Lent != null) { World.Lent.Add(e); } } }
+    public void OkBuilt(int k) { foreach (var e in Built(k)) { Apply(e); unsaved.Add(e); } }
+    public void OkTaken() { var es = Taken(); foreach (var e in es) { Apply(e); unsaved.Add(e); } }
+    public void OkBatch(int k) { var b = Batched(k); foreach (var e in b.Events) { Apply(e); unsaved.Add(e); } }
+    public void BadHere(int k) { var l = new List<Ev> { new Moved(k) }; IReadOnlyList<Ev> v = l; foreach (var e in v) { l.Add(e); } }
+    public void BadOpen(int k) { var l = Open(k); IReadOnlyList<Ev> v = l; foreach (var e in v) { l.Add(e); } }
+    public void BadLends(int k) { var v = Lends(k); foreach (var e in v) { if (World.Lent != null) { World.Lent.Add(e); } } }
+    public void BadStores(int k) { var v = Stores(k); foreach (var e in v) { log.Add(e); } }
+    public void BadEither(int k) { var v = Either(k); foreach (var e in v) { unsaved.Add(e); } }
+    public void BadGiven() { var v = Given(unsaved); foreach (var e in v) { unsaved.Add(e); } }
+}" + more);
+            var loops = r.Methods.Where(m => m.Name.StartsWith("Doc.Ok") || m.Name.StartsWith("Doc.Bad")).ToList();
+            Assert.Equal(13, loops.Count);
+            var wrong = loops.Where(m => string.Join(" ", r.Errors(m.Name).Distinct()) != (m.Name.StartsWith("Doc.Bad") || cast ? "CSV1001" : "")).Select(m => m.Name + ": " + r.Explain(m.Name)).ToList();
+            Assert.True(wrong.Count == 0, string.Join("\n", wrong));
+        }
+
+        /// <summary>
+        /// What a constructor makes is another's once it, or the object, gets out in any way; a private method's callers are
+        /// all of them, wherever they are; what a sequence is given or else is checked.
+        /// </summary>
+        [Fact]
+        public void AListThatGetsOut_MayBeTheOneEnumerated()
+        {
+            var r = Harness.Verify(@"using System; using System.Collections.Generic; using System.Linq; using CsVerify;
+public abstract record Ev; public sealed record Moved(int N) : Ev; public sealed record Batch(IReadOnlyList<Ev> Events);
+public sealed class Wrap { public readonly List<Ev> L; public Wrap(List<Ev> l) { L = l; } }
+public static class W { public static object? O; public static Action? Act; public static Wrap? Wr; public static void Keep(object o) { O = o; } }
+public sealed class G1 { private readonly List<Ev> h; public IReadOnlyList<Ev> H => h; public G1(IEnumerable<Ev> g) { h = new List<Ev>(); W.Wr = new Wrap(h);
+ foreach (var e in g) { h.Add(e); } } }
+public sealed class G2 { private readonly List<Ev> h; public IReadOnlyList<Ev> H => h; public G2(IEnumerable<Ev> g) { h = new List<Ev>(); W.Act = () => h.Clear();
+ foreach (var e in g) { h.Add(e); } } }
+public sealed class G3 { private readonly List<Ev> h; public IReadOnlyList<Ev> H { get { W.O = this; return h; } } public G3(IEnumerable<Ev> g) { h = new List<Ev>(); int k = H.Count;
+ foreach (var e in g) { h.Add(e); } } }
+public class Base { public Base() { W.O = this; } }
+public sealed class G4 : Base { private readonly List<Ev> h; public IReadOnlyList<Ev> H => h; public G4(IEnumerable<Ev> g) { h = new List<Ev>();
+ foreach (var e in g) { h.Add(e); } } }
+public sealed class G5 { private readonly List<Ev> h; public IReadOnlyList<Ev> H => h; private G5(int k) { h = new List<Ev>(); W.O = this; } public G5(IEnumerable<Ev> g) : this(1) {
+ foreach (var e in g) { h.Add(e); } } }
+public class G6 { protected readonly List<Ev> h; public IReadOnlyList<Ev> H => h; protected virtual void Hook() { } public G6(IEnumerable<Ev> g) { h = new List<Ev>(); Hook();
+ foreach (var e in g) { h.Add(e); } } }
+public sealed class G7 { private readonly List<Ev> h; public IReadOnlyList<Ev> H => h; public G7(IEnumerable<Ev> g, G7 o) { h = new List<Ev>();
+ foreach (var e in g) { o.h.Add(e); } } }
+public static class X { public static void Reg(this G8 g) { W.O = g; } }
+public sealed class G8 { private readonly List<Ev> h; public IReadOnlyList<Ev> H => h; public G8(IEnumerable<Ev> g) { h = new List<Ev>(); this.Reg();
+ foreach (var e in g) { h.Add(e); } } }
+public sealed class P1 { private readonly List<Ev> u = new(); public IReadOnlyList<Ev> U => u; private static readonly Ev[] none = new Ev[0];
+ public sealed class Inner { public void Go(P1 p) { p.Loop(p.U); } }
+ public void A1() { Loop(none); }
+ private void Loop(IReadOnlyList<Ev> es) { foreach (var e in es) { u.Add(e); } }
+ public void A2() { Action a = () => Loop2(u); a(); Loop2(none); }
+ private void Loop2(IReadOnlyList<Ev> es) { foreach (var e in es) { u.Add(e); } }
+ public void A3() { Loop3(b: 1, es: u); Loop3(none, 2); }
+ private void Loop3(IReadOnlyList<Ev> es, int b) { foreach (var e in es) { u.Add(e); } }
+ public void A4() { Loop4(); Loop4(u); }
+ private void Loop4(params IReadOnlyList<Ev>[] ess) { Spec.Requires(ess.Length > 0 && ess[0] != null); foreach (var e in ess[0]) { u.Add(e); } }
+ public void OrAny(IEnumerable<Ev>? g) { foreach (var e in g ?? u) { u.Add(e); } }
+ public void OrAny2(IEnumerable<Ev>? g) { g = g ?? u; foreach (var e in g ?? Enumerable.Empty<Ev>()) { u.Add(e); } }
+ public void OrAny3(IEnumerable<Ev>? g) { var h = g; foreach (var e in h ?? Enumerable.Empty<Ev>()) { h = null; u.Add(e); } }
+}");
+            var loops = Enumerable.Range(1, 8).Select(k => "G" + k + "..ctor").Concat(new[] { "Loop", "Loop2", "Loop3", "Loop4", "OrAny", "OrAny2", "OrAny3" }.Select(n => "P1." + n)).ToList();
+            Assert.Equal(new string[0], loops.Where(n => !r.Methods.Any(m => m.Name == n && m.Diagnostics.Any(d => d.IsError && d.Id == "CSV1001"))).ToArray());
+        }
+
+        /// <summary>A loop over a list given or else another goes on after it: nothing false is assumed of either.</summary>
+        [Fact]
+        public void AfterALoopOverAListGivenOrElseAnother_NothingFollows()
+        {
+            var r = Harness.Verify(@"using System.Collections.Generic; using System.Linq;
+public sealed class A
+{
+    private int n;
+    private static IEnumerable<int> Built(int k) { var l = new List<int> { k }; return l; }
+    public void OrBuilt(IEnumerable<int>? g) { Spec.Requires(g == null); foreach (var e in g ?? Built(1)) { n = 1; } Spec.Assert(false); }
+    public void OrEmpty(IEnumerable<int>? g) { Spec.Requires(g == null); foreach (var e in g ?? Enumerable.Empty<int>()) { n = 1; } Spec.Assert(false); }
+    public void OrEmptyQuery(IEnumerable<int>? g) { Spec.Requires(g == null); foreach (var e in (g ?? Enumerable.Empty<int>()).Where(x => true)) { n = 1; } Spec.Assert(false); }
+}");
+            foreach (var name in new[] { "A.OrBuilt", "A.OrEmpty", "A.OrEmptyQuery" })
+            {
+                Assert.Equal(new[] { "CSV1004" }, r.Errors(name).Distinct().ToArray());
             }
         }
 

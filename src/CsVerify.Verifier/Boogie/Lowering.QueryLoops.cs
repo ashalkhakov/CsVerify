@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using CsVerify.Analyzers;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
 using static CsVerify.Verifier.Boogie.KernelTypes;
 using static CsVerify.Verifier.Boogie.KOp;
@@ -32,6 +33,8 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>A collection a loop enumerates, where the loop began, and its version when the loop last moved on.</summary>
         private sealed class Enumerated
         {
+            /// <summary>A variable: is this the one enumerated? Null: it is.</summary>
+            public string Only;
             public KExpr Object;
             public ITypeSymbol Type;
             public string Version;
@@ -115,8 +118,8 @@ namespace CsVerify.Verifier.Boogie
                 return;
             }
             fe ??= _forEachAt.Values.First(f => f.Collections == _enumerating);
-            // (a sequence the program's own code makes, lazily: the collections it reads, not itself)
-            if (IsSequence(type) && Unconverted(of) is IInvocationOperation or IPropertyReferenceOperation && KernelTypes.Enumerated.ReadBy(of) is { } read)
+            // (a sequence the program's own code makes: the collections it reads or may be, followed to where it is made)
+            if ((IsSequence(type) || IsCollectionInterface(type)) && Unconverted(of) is IInvocationOperation or IPropertyReferenceOperation or ILocalReferenceOperation && KernelTypes.Enumerated.ReadBy(of) is { } read)
             {
                 fe.InnerOf.AddRange(read);
                 if (read.Count > 0)
@@ -127,12 +130,25 @@ namespace CsVerify.Verifier.Boogie
                 }
                 return;
             }
+            // (given, by every caller of a private method, what reads none)
+            if (Unconverted(of) is IParameterReferenceOperation && KernelTypes.Enumerated.ReadBy(of) is { Count: 0 })
+            {
+                return;
+            }
+            // (what is handed in, or else what reads none, Enumerable.Empty: checked only where it is what was handed in)
+            string isHanded = null;
+            if (Unconverted(of) is ICoalesceOperation { Value: var handed, WhenNull: var otherwise } && Unconverted(handed) is IParameterReferenceOperation or ILocalReferenceOperation &&
+                KernelTypes.Enumerated.ReadBy(otherwise) is { Count: 0 })
+            {
+                isHanded = Declare("fe$h" + _temps++, _model.Compilation.GetSpecialType(SpecialType.System_Boolean));
+                Emit(KAssign.Of(isHanded, Eq(source, Expr(handed))));
+            }
             // (one from elsewhere is a collection, or reads one: a query of any, a list's read-only view of one like it)
             if (!IsCollection(type))
             {
                 fe.InnerOf.Add(type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Collections_Generic_IEnumerable_T } ? KernelTypes.Compilation.GetSpecialType(SpecialType.System_Object) : type);
             }
-            var seen = new Enumerated { Object = source, Type = type, Of = new List<ITypeSymbol> { type }, Version = Declare("fe$v" + _temps++, _model.Compilation.GetSpecialType(SpecialType.System_Int32)) };
+            var seen = new Enumerated { Object = source, Type = type, Of = new List<ITypeSymbol> { type }, Only = isHanded, Version = Declare("fe$v" + _temps++, _model.Compilation.GetSpecialType(SpecialType.System_Int32)) };
             Versioned();
             _enumerating.Add(seen);
             Emit(KAssign.Of(seen.Version, Sel(VersionMap, source)));
@@ -179,9 +195,9 @@ namespace CsVerify.Verifier.Boogie
                     }
                 }
                 // (what comes from elsewhere is no collection that never leaves this class)
-                if (!IsCollection(c.Type) && _m is { IsStatic: false, ContainingType: { TypeKind: TypeKind.Class } mine })
+                if (!IsCollection(c.Type) && _m is { IsStatic: false, ContainingType: { TypeKind: TypeKind.Class } })
                 {
-                    foreach (var f in KernelTypes.Enumerated.KeptFields(mine))
+                    foreach (var f in KernelTypes.Enumerated.OwnFields(_m))
                     {
                         Emit(KAssume.Of(Ne(c.Object, new KField { Field = f, Instance = new KVar("this"), OnThis = true, At = fe.At, InstanceAt = fe.At }), Why.Made));
                     }
@@ -198,6 +214,10 @@ namespace CsVerify.Verifier.Boogie
             foreach (var c in fe.Collections)
             {
                 var same = Eq(Sel(VersionMap, c.Object), new KVar(c.Version));
+                if (c.Only != null)
+                {
+                    same = Implies(new KVar(c.Only), same);
+                }
                 edge.AddStmt(KCheck.Of(
                     IsCollection(c.Type) ? same : Implies(new KOp("$coll", c.Object), same),
                     "CSV1001",
@@ -256,9 +276,19 @@ namespace CsVerify.Verifier.Boogie
         /// A call of a member without a frame, which may change any collection its calls say: where its code changes only
         /// those that never leave their class, or of types an enumerated one can't have, not that one.
         /// </summary>
-        private bool ChangesNone(IMethodSymbol callee, ForEach fe) =>
+        private bool ChangesNone(IMethodSymbol callee, KExpr on, ForEach fe) =>
             fe.Collections.Count > 0 && callee.DeclaringSyntaxReferences.Length > 0 && fe.Collections.All(c => !IsCollection(c.Type)) &&
-            !KernelTypes.Enumerated.ChangesOthers(callee, t => fe.Collections.Any(c => c.Of == null || c.Of.Any(o => MayBeOne(t, o))));
+            !KernelTypes.Enumerated.ChangesOthers(callee, t => fe.Collections.Any(c => c.Of == null || c.Of.Any(o => MayBeOne(t, o))), on is KVar { Name: "this" } && _m?.MethodKind == MethodKind.Constructor ? _m : null);
+
+        /// <summary>
+        /// Does the loop enumerate a collection the code called here can't reach: a new one, which only its enumerator
+        /// holds, or a confined local's, where the statement (at, where known) doesn't name the local?
+        /// </summary>
+        private bool OutOfReach(ForEach fe, SyntaxNode at) =>
+            fe.Version != null && fe.View == null && !_opaque &&
+            (EnumeratedCollections.IsNew(fe.Source) ||
+             at != null && Unconverted(fe.Source) is ILocalReferenceOperation { Local: var own } && Confined().Contains(own, SymbolEqualityComparer.Default) &&
+             !(at.FirstAncestorOrSelf<StatementSyntax>() ?? at).DescendantNodesAndSelf().OfType<IdentifierNameSyntax>().Any(i => i.Identifier.ValueText == own.Name));
 
         /// <summary>
         /// In a loop that enumerates collections, a call given one: another object than those its type can't be (a
@@ -576,13 +606,7 @@ namespace CsVerify.Verifier.Boogie
                     int temps = _temps;
                     length = fe.OneEach ? LengthNow(fe.Steps, fe) : null;
                     // (of the source as it is at the loop's head: at most as many)
-                    bool ofSource = true;
-                    length?.Rewrite(x =>
-                    {
-                        ofSource &= !(x is KVar { Name: var v } && MadeSince(v, temps));
-                        return null;
-                    });
-                    if (length != null && ofSource)
+                    if (length != null && !Nameless.VariablesOf(length).Any(v => MadeSince(v, temps)))
                     {
                         if (!_p.Candidates.TryGetValue(fe.Head, out var facts))
                         {
@@ -797,17 +821,8 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>Is a value one of an earlier step's, with nothing of this one's?</summary>
         private bool IsEarlier(KExpr term)
         {
-            bool earlier = false, now = false;
-            term.Rewrite(x =>
-            {
-                if (x is KVar { Name: var v })
-                {
-                    earlier |= _step.Stale.Contains(v);
-                    now |= !_step.Stale.Contains(v) && MadeSince(v, _step.From);
-                }
-                return null;
-            });
-            return earlier && !now;
+            var variables = Nameless.VariablesOf(term);
+            return variables.Overlaps(_step.Stale) && !variables.Any(v => !_step.Stale.Contains(v) && MadeSince(v, _step.From));
         }
 
         /// <summary>Is a variable a temporary made since there were so many?</summary>

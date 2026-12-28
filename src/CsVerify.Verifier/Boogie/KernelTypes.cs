@@ -1945,8 +1945,24 @@ namespace CsVerify.Verifier.Boogie
             return map;
         }
 
-        /// <summary>The names of the program's maps of a kind.</summary>
-        public static List<string> AllMaps(System.Func<string, bool> of) => (_heapMaps ??= NoMapsYet()).Keys.Where(of).ToList();
+        /// <summary>The names of the program's maps of a kind, those declared while each is asked about too.</summary>
+        public static List<string> AllMaps(System.Func<string, bool> of)
+        {
+            var maps = _heapMaps ??= NoMapsYet();
+            var found = new List<string>();
+            for (int asked = 0; asked < maps.Count;)
+            {
+                foreach (var name in maps.Keys.Skip(asked).ToList())
+                {
+                    asked++;
+                    if (of(name))
+                    {
+                        found.Add(name);
+                    }
+                }
+            }
+            return found;
+        }
 
         /// <summary>A map of the heap, of any kind.</summary>
         public static bool IsHeapMap(string name) => MapOf(name) != null;

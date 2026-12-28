@@ -1589,12 +1589,20 @@ A loop that isn't over a snapshot also keeps the version of each collection it e
 (`fe$v`*n*) and compared on each edge back to the head (CSV1001): of the query's sources, of any `IEnumerable<T>` that is
 a modeled collection (`$coll`), and of one arbitrary collection standing for those the sequence reads that the loop doesn't
 name: those a lambda gives (`SelectMany`), and those a sequence made elsewhere was made of. `EnumeratedCollections.ReadBy`
-finds the types of what a helper's, a getter's or an iterator's sequence reads from its body; of one handed in, they are any
-its type allows. The arbitrary collection is none that is confined, nor a kept field's (`EnumeratedCollections.KeptFields`: a
-private field whose collection is made in its class, and which nothing in the class hands on, itself or in a lazy sequence).
+follows a sequence to where it is made: through locals, patterns and conditionals, the arguments and results of members that
+can't be overridden, and the init-only properties of objects made in view (`decision.Events`, where `Decide` made the
+decision of an array). A private method's parameter is what its callers give it, all of them in its class. It gives the
+types of the collections found, none for an array, nor for a list that a call made, filled and handed out only as a
+read-only interface (nobody can change that one, unless the program casts one back: then it counts); of one handed in, or
+that goes through anything else, they are any its type allows. The arbitrary collection is none that is confined, nor one of `EnumeratedCollections.OwnFields`: a private
+field whose collection is made in its class, and which nothing in the class hands on, itself or in a lazy sequence; or, in a
+constructor that hands its object to nothing, a field it gives a new collection. Not so a field that a local sequence of the
+method's names or reads.
 Those versions stay across a `MoveNext` of an inner loop's sequence, which writes nothing, across an iterator's `yield` (what
 its caller does to them then, the caller's own loop is checked for), and across a call of a method without a frame that
-changes only kept fields' collections, or those of other types (`EnumeratedCollections.ChangesOthers`). A call that is handed a collection of a type the enumerated one can't have is told that they are
+changes only kept fields' collections, or those of other types (`EnumeratedCollections.ChangesOthers`). So does the
+version of a collection only the method reaches, across any call: a new one the loop enumerates (`foreach (var x in
+xs.ToList())`), or a confined local's, in a statement that doesn't name the local (`Lowering.OutOfReach`). A call that is handed a collection of a type the enumerated one can't have is told that they are
 two objects. A `MoveNext` that may run a throwing lambda has an exceptional edge.
 
 **Collections.** A `List<T>`, `Dictionary<K, V>`, `HashSet<T>`, `Stack<T>` or `Queue<T>` of the subset's values is an object whose contents

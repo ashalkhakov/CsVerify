@@ -37,6 +37,8 @@ namespace CsVerify.Verifier.Boogie
             public bool String;
             /// <summary>Over a collection (null: an array or a string).</summary>
             public INamedTypeSymbol Collection;
+            /// <summary>What that collection is given by.</summary>
+            public IOperation Source;
             /// <summary>A list its loop may change: through its enumerator, whose MoveNext checks the list's version (Version, as it was).</summary>
             public string Version;
             /// <summary>Through an enumerator: the collection's Count where the loop began.</summary>
@@ -148,6 +150,7 @@ namespace CsVerify.Verifier.Boogie
                     String = isString,
                     At = fs.Expression,
                     Collection = isCollection ? (INamedTypeSymbol)collection.Type : null,
+                    Source = collection,
                     View = view,
                     Of = view != null ? collection : null,
                 };
