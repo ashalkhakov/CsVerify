@@ -702,7 +702,7 @@ namespace CsVerify.Verifier.Boogie
         {
             var at = s switch { KCall c => c.At, KInvoke iv => iv.At, KHavocAll h => h.At, _ => null };
             if (s is KCall or KInvoke or KHavocAll or KAwait &&
-                _forEachAt.Values.Where(f => s is KCall { Callee: { } callee } && ChangesNone(callee, f) || OutOfReach(f, at)).ToList() is { Count: > 0 } around)
+                _forEachAt.Values.Where(f => s is KCall { Callee: { } callee, Receiver: var on } && ChangesNone(callee, on, f) || OutOfReach(f, at)).ToList() is { Count: > 0 } around)
             {
                 KeepingVersions(around, () => EmitOne(s));
                 return;

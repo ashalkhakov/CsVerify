@@ -128,6 +128,17 @@ namespace CsVerify.Verifier.Boogie
                 }
                 return;
             }
+            // (given, by every caller of a private method, what reads none)
+            if (Unconverted(of) is IParameterReferenceOperation && KernelTypes.Enumerated.ReadBy(of) is { Count: 0 })
+            {
+                return;
+            }
+            // (what is handed in, or else what reads none, Enumerable.Empty: a collection only where it is what was handed in)
+            if (Unconverted(of) is ICoalesceOperation { Value: var handed, WhenNull: var otherwise } && Unconverted(handed) is IParameterReferenceOperation or ILocalReferenceOperation &&
+                KernelTypes.Enumerated.ReadBy(otherwise) is { Count: 0 })
+            {
+                Emit(KAssume.Of(OrElse(Eq(source, Expr(handed)), Not(new KOp("$coll", source))), Why.Made));
+            }
             // (one from elsewhere is a collection, or reads one: a query of any, a list's read-only view of one like it)
             if (!IsCollection(type))
             {
@@ -180,9 +191,9 @@ namespace CsVerify.Verifier.Boogie
                     }
                 }
                 // (what comes from elsewhere is no collection that never leaves this class)
-                if (!IsCollection(c.Type) && _m is { IsStatic: false, ContainingType: { TypeKind: TypeKind.Class } mine })
+                if (!IsCollection(c.Type) && _m is { IsStatic: false, ContainingType: { TypeKind: TypeKind.Class } })
                 {
-                    foreach (var f in KernelTypes.Enumerated.KeptFields(mine))
+                    foreach (var f in KernelTypes.Enumerated.OwnFields(_m))
                     {
                         Emit(KAssume.Of(Ne(c.Object, new KField { Field = f, Instance = new KVar("this"), OnThis = true, At = fe.At, InstanceAt = fe.At }), Why.Made));
                     }
@@ -257,9 +268,9 @@ namespace CsVerify.Verifier.Boogie
         /// A call of a member without a frame, which may change any collection its calls say: where its code changes only
         /// those that never leave their class, or of types an enumerated one can't have, not that one.
         /// </summary>
-        private bool ChangesNone(IMethodSymbol callee, ForEach fe) =>
+        private bool ChangesNone(IMethodSymbol callee, KExpr on, ForEach fe) =>
             fe.Collections.Count > 0 && callee.DeclaringSyntaxReferences.Length > 0 && fe.Collections.All(c => !IsCollection(c.Type)) &&
-            !KernelTypes.Enumerated.ChangesOthers(callee, t => fe.Collections.Any(c => c.Of == null || c.Of.Any(o => MayBeOne(t, o))));
+            !KernelTypes.Enumerated.ChangesOthers(callee, t => fe.Collections.Any(c => c.Of == null || c.Of.Any(o => MayBeOne(t, o))), on is KVar { Name: "this" } && _m?.MethodKind == MethodKind.Constructor ? _m : null);
 
         /// <summary>
         /// Does the loop enumerate a collection the code called here can't reach: a new one, which only its enumerator

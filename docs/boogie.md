@@ -1591,9 +1591,12 @@ a modeled collection (`$coll`), and of one arbitrary collection standing for tho
 name: those a lambda gives (`SelectMany`), and those a sequence made elsewhere was made of. `EnumeratedCollections.ReadBy`
 follows a sequence to where it is made: through locals, patterns and conditionals, the arguments and results of members that
 can't be overridden, and the init-only properties of objects made in view (`decision.Events`, where `Decide` made the
-decision of an array). It gives the types of the collections found, none for an array; of one handed in, or that goes
-through anything else, they are any its type allows. The arbitrary collection is none that is confined, nor a kept field's (`EnumeratedCollections.KeptFields`: a
-private field whose collection is made in its class, and which nothing in the class hands on, itself or in a lazy sequence).
+decision of an array). A private method's parameter is what its callers give it, all of them in its class. It gives the
+types of the collections found, none for an array; of one handed in, or that goes through anything else, they are any its
+type allows. The arbitrary collection is none that is confined, nor one of `EnumeratedCollections.OwnFields`: a private
+field whose collection is made in its class, and which nothing in the class hands on, itself or in a lazy sequence; or, in a
+constructor that hands its object to nothing, a field it gives a new collection. Not so a field that a local sequence of the
+method's names or reads.
 Those versions stay across a `MoveNext` of an inner loop's sequence, which writes nothing, across an iterator's `yield` (what
 its caller does to them then, the caller's own loop is checked for), and across a call of a method without a frame that
 changes only kept fields' collections, or those of other types (`EnumeratedCollections.ChangesOthers`). So does the

@@ -1476,6 +1476,15 @@ namespace CsVerify.Verifier.Boogie
             {
                 var given = Expr(Unconverted(maybe));
                 var none = Sequence(otherwise);
+                if (_enumerating != null)
+                {
+                    // (the one given is enumerated, where there is one: else an object that is no collection stands for the
+                    // other, whose own are enumerated above)
+                    var other = new KVar(Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Object)));
+                    Emit(KHavoc.Of(other.Name));
+                    Emit(KAssume.Of(AndAll(new KExpr[] { NotNull(other), Sel(AllocMap, other), Not(new KOp("$coll", other)) }), Why.Typed));
+                    Enumerating(Ite(IsNull(given), other, given), Unconverted(maybe).Type.WithNullableAnnotation(NullableAnnotation.NotAnnotated));
+                }
                 var items = LinqMapTerm(TypeOf(of), "int");
                 var n = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Int32));
                 Emit(KHavoc.Of(n));

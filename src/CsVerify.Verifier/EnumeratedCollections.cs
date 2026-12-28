@@ -16,7 +16,7 @@ namespace CsVerify.Verifier
     {
         private readonly Engine _engine;
         private readonly Dictionary<IFieldSymbol, bool> _kept = new Dictionary<IFieldSymbol, bool>(SymbolEqualityComparer.Default);
-        private readonly Dictionary<IMethodSymbol, List<ITypeSymbol>> _changed = new Dictionary<IMethodSymbol, List<ITypeSymbol>>(SymbolEqualityComparer.Default);
+        private readonly Dictionary<IMethodSymbol, List<(ITypeSymbol type, IFieldSymbol own)>> _changed = new Dictionary<IMethodSymbol, List<(ITypeSymbol type, IFieldSymbol own)>>(SymbolEqualityComparer.Default);
 
         public EnumeratedCollections(Engine engine)
         {
@@ -111,7 +111,9 @@ namespace CsVerify.Verifier
                 case ILiteralOperation or IDefaultValueOperation or IThrowOperation:
                     return Here();
                 case IParameterReferenceOperation p:
-                    return scope.Given.TryGetValue(p.Parameter.OriginalDefinition, out var given) && !Assigned(p.Parameter) ? new List<(IOperation, Scope)> { given } : null;
+                    return Assigned(p.Parameter) ? null
+                        : scope.Given.TryGetValue(p.Parameter.OriginalDefinition, out var given) ? new List<(IOperation, Scope)> { given }
+                        : scope.Member == null || scope.Member is IParameterSymbol ? ByCallers(p.Parameter.OriginalDefinition, scope) : null;
                 case IInstanceReferenceOperation { ReferenceKind: InstanceReferenceKind.ContainingTypeInstance }:
                     return scope.This.value != null ? new List<(IOperation, Scope)> { scope.This } : null;
                 case ILocalReferenceOperation l:
@@ -130,6 +132,50 @@ namespace CsVerify.Verifier
                 default:
                     return null;
             }
+        }
+
+        /// <summary>
+        /// What a private method's callers give a parameter: every call is in its class. Null where the method is used other
+        /// than by calling it, or is called from within what is followed already.
+        /// </summary>
+        private List<(IOperation, Scope)> ByCallers(IParameterSymbol parameter, Scope scope)
+        {
+            if (parameter.ContainingSymbol is not IMethodSymbol { MethodKind: MethodKind.Ordinary, DeclaredAccessibility: Accessibility.Private } method || method.IsPartialDefinition ||
+                method.PartialImplementationPart != null || parameter.RefKind != RefKind.None || scope.Runs(parameter))
+            {
+                return null;
+            }
+            var calls = _callsOf.TryGetValue(method, out var known) ? known : _callsOf[method] = CallsOf(method);
+            var callers = new Scope { Member = parameter, Within = scope };
+            var given = calls?.Select(c => c.Arguments.FirstOrDefault(a => SymbolEqualityComparer.Default.Equals(a.Parameter?.OriginalDefinition, parameter))?.Value).ToList();
+            return given == null || given.Count == 0 || given.Contains(null) ? null : given.Select(v => (v, callers)).ToList();
+        }
+
+        private readonly Dictionary<IMethodSymbol, List<IInvocationOperation>> _callsOf = new Dictionary<IMethodSymbol, List<IInvocationOperation>>(SymbolEqualityComparer.Default);
+
+        /// <summary>Each call of a private method; null where it is named other than to call it.</summary>
+        private List<IInvocationOperation> CallsOf(IMethodSymbol method)
+        {
+            var calls = new List<IInvocationOperation>();
+            foreach (var part in method.ContainingType.DeclaringSyntaxReferences.Select(r => r.GetSyntax()))
+            {
+                var model = _engine.ModelOf(part.SyntaxTree);
+                foreach (var name in part.DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.SimpleNameSyntax>().Where(n => n.Identifier.ValueText == method.Name))
+                {
+                    var symbols = model.GetSymbolInfo(name) is var info && info.Symbol != null ? new[] { info.Symbol } : info.CandidateSymbols.ToArray();
+                    if (!symbols.OfType<IMethodSymbol>().Any(s => SymbolEqualityComparer.Default.Equals((s.ReducedFrom ?? s).OriginalDefinition, method)))
+                    {
+                        continue;
+                    }
+                    SyntaxNode called = name.Parent is Microsoft.CodeAnalysis.CSharp.Syntax.MemberAccessExpressionSyntax access && access.Name == name ? access : name;
+                    if (called.Parent is not Microsoft.CodeAnalysis.CSharp.Syntax.InvocationExpressionSyntax invocation || invocation.Expression != called || model.GetOperation(invocation) is not IInvocationOperation call)
+                    {
+                        return null;
+                    }
+                    calls.Add(call);
+                }
+            }
+            return calls;
         }
 
         /// <summary>The scope a call of a member runs its code in; null where that code isn't known, or is running already.</summary>
@@ -362,6 +408,122 @@ namespace CsVerify.Verifier
                                   !field.ContainingType.IsRecord && field.ContainingType.TypeKind == TypeKind.Class && UsesOf(field).All(u => u);
         }
 
+        /// <summary>
+        /// The fields whose collection no sequence from elsewhere reads, in a loop of this method: the kept ones, and in a
+        /// constructor that hands its object to nothing, those it makes. Not one a sequence of the method's own may be, or read.
+        /// </summary>
+        public IEnumerable<IFieldSymbol> OwnFields(IMethodSymbol method)
+        {
+            var type = method.ContainingType;
+            var made = method.MethodKind == MethodKind.Constructor ? MadeIn(method.OriginalDefinition) : new HashSet<IFieldSymbol>(SymbolEqualityComparer.Default);
+            return type.GetMembers().OfType<IFieldSymbol>().Where(f => !f.IsStatic && (Kept(f) || made.Contains(f.OriginalDefinition)) && !NamedAgain(f.OriginalDefinition, method.OriginalDefinition));
+        }
+
+        /// <summary>Does a local that is a sequence hold the field's collection, or read it?</summary>
+        private bool NamedAgain(IFieldSymbol field, IMethodSymbol method)
+        {
+            var locals = BodyOf(method).SelectMany(b => b.DescendantsAndSelf()).OfType<IVariableDeclaratorOperation>().ToList();
+            var names = new HashSet<ISymbol>(SymbolEqualityComparer.Default) { field };
+            bool more = true;
+            while (more)
+            {
+                more = false;
+                foreach (var l in locals.Where(l => !names.Contains(l.Symbol) && (l.Initializer ?? (l.Parent as IVariableDeclarationOperation)?.Initializer) is { } made &&
+                                                    made.Descendants().Any(o => o is IFieldReferenceOperation f && names.Contains(f.Field.OriginalDefinition) || o is ILocalReferenceOperation other && names.Contains(other.Local))))
+                {
+                    if (Reads(l.Symbol.Type))
+                    {
+                        return true;
+                    }
+                    more = names.Add(l.Symbol) || more;
+                }
+            }
+            return false;
+        }
+
+        private readonly Dictionary<IMethodSymbol, HashSet<IFieldSymbol>> _madeIn = new Dictionary<IMethodSymbol, HashSet<IFieldSymbol>>(SymbolEqualityComparer.Default);
+
+        /// <summary>
+        /// The fields a constructor gives new collections that nothing else reaches while it runs: it, and the members of its
+        /// object it calls, hand neither the object nor the collection to anything. None where they may.
+        /// </summary>
+        private HashSet<IFieldSymbol> MadeIn(IMethodSymbol constructor)
+        {
+            if (_madeIn.TryGetValue(constructor, out var known))
+            {
+                return known;
+            }
+            var type = constructor.ContainingType;
+            var made = _madeIn[constructor] = new HashSet<IFieldSymbol>(SymbolEqualityComparer.Default);
+            if (type.TypeKind != TypeKind.Class || type.BaseType?.SpecialType != SpecialType.System_Object ||
+                constructor.DeclaringSyntaxReferences.Any(r => r.GetSyntax() is not Microsoft.CodeAnalysis.CSharp.Syntax.ConstructorDeclarationSyntax { Initializer: null }))
+            {
+                return made;
+            }
+            var bodies = new List<IOperation>();
+            var seen = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+            var next = new Stack<IMethodSymbol>(new[] { constructor });
+            while (next.Count > 0)
+            {
+                var member = next.Pop();
+                if (!seen.Add(member))
+                {
+                    continue;
+                }
+                if (member.DeclaringSyntaxReferences.Length == 0 || member.IsAsync || member.IsIterator || Engine.IsOverridable(member))
+                {
+                    return made;
+                }
+                var body = BodyOf(member);
+                bodies.AddRange(body);
+                foreach (var self in body.SelectMany(b => b.DescendantsAndSelf()).OfType<IInstanceReferenceOperation>()
+                             .Where(o => o.ReferenceKind == InstanceReferenceKind.ContainingTypeInstance && SpecSymbols.EnclosingSpecCall(o.Syntax, o.SemanticModel) == null))
+                {
+                    if (Within<IAnonymousFunctionOperation>(self) || Within<ILocalFunctionOperation>(self))
+                    {
+                        return made;
+                    }
+                    switch (self.Parent)
+                    {
+                        case IFieldReferenceOperation:
+                            break;
+                        case IPropertyReferenceOperation { Property.OriginalDefinition: var p }:
+                            if (!IsAuto(p))
+                            {
+                                new[] { p.GetMethod, p.SetMethod }.Where(a => a != null).ToList().ForEach(next.Push);
+                            }
+                            break;
+                        // (object's own constructor)
+                        case IInvocationOperation { TargetMethod: { MethodKind: MethodKind.Constructor, ContainingType.SpecialType: SpecialType.System_Object } }:
+                            break;
+                        case IInvocationOperation call when call.Instance == self:
+                            next.Push(call.TargetMethod.OriginalDefinition);
+                            break;
+                        default:
+                            return made;
+                    }
+                }
+            }
+            var uses = bodies.SelectMany(b => b.DescendantsAndSelf()).OfType<IFieldReferenceOperation>().Where(f => SpecSymbols.EnclosingSpecCall(f.Syntax, f.SemanticModel) == null)
+                .ToLookup(f => f.Field.OriginalDefinition, SymbolEqualityComparer.Default);
+            made.UnionWith(type.GetMembers().OfType<IFieldSymbol>().Where(f => !f.IsStatic && f.AssociatedSymbol == null && KernelTypes.IsCollection(f.Type) && uses[f].All(StaysHere) &&
+                f.DeclaringSyntaxReferences.Select(r => r.GetSyntax()).OfType<Microsoft.CodeAnalysis.CSharp.Syntax.VariableDeclaratorSyntax>()
+                    .All(d => d.Initializer == null || IsNew(_engine.ModelOf(d.SyntaxTree).GetOperation(d.Initializer.Value)))));
+            return made;
+        }
+
+        private static bool Within<T>(IOperation at) where T : IOperation
+        {
+            for (var up = at.Parent; up != null; up = up.Parent)
+            {
+                if (up is T)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         private IEnumerable<bool> UsesOf(IFieldSymbol field)
         {
             foreach (var part in field.ContainingType.DeclaringSyntaxReferences.Select(r => r.GetSyntax()))
@@ -444,20 +606,31 @@ namespace CsVerify.Verifier
 
         /// <summary>
         /// May calling this member change a collection of one of these types that isn't a kept field's, nor made in the call?
+        /// Called on the object a constructor (from) makes, nor a field's that it made.
         /// </summary>
-        public bool ChangesOthers(IMethodSymbol m, System.Func<ITypeSymbol, bool> mayBe)
+        public bool ChangesOthers(IMethodSymbol m, System.Func<ITypeSymbol, bool> mayBe, IMethodSymbol from = null)
         {
             var member = (m.ReducedFrom ?? m).OriginalDefinition;
             if (!_changed.TryGetValue(member, out var changed))
             {
                 _changed[member] = changed = ChangedBy(member);
             }
-            return changed == null || changed.Any(mayBe);
+            var made = from == null ? null : OwnFields(from).Select(f => f.OriginalDefinition).ToHashSet<ISymbol>(SymbolEqualityComparer.Default);
+            return changed == null || changed.Any(c => !(c.own != null && made?.Contains(c.own) == true) && mayBe(c.type));
         }
 
-        private List<ITypeSymbol> ChangedBy(IMethodSymbol m)
+        /// <summary>The types of the collections a call may change; of one that is a field's of the object it is called on, the field.</summary>
+        private List<(ITypeSymbol type, IFieldSymbol own)> ChangedBy(IMethodSymbol m)
         {
-            var types = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
+            var types = new List<(ITypeSymbol type, IFieldSymbol own)>();
+            // (does what it runs call another object of its class? that one's fields are others)
+            bool another = _engine.Fields.Runs(m).SelectMany(BodyOf).SelectMany(b => b.DescendantsAndSelf()).Any(op => op switch
+            {
+                IObjectCreationOperation made => SymbolEqualityComparer.Default.Equals(made.Type?.OriginalDefinition, m.ContainingType),
+                IMemberReferenceOperation { Instance: { } on, Member: { } member } => on is not IInstanceReferenceOperation && SymbolEqualityComparer.Default.Equals(member.ContainingType?.OriginalDefinition, m.ContainingType),
+                IInvocationOperation { Instance: { } on } call => on is not IInstanceReferenceOperation && SymbolEqualityComparer.Default.Equals(call.TargetMethod.ContainingType?.OriginalDefinition, m.ContainingType),
+                _ => false,
+            });
             foreach (var run in _engine.Fields.Runs(m))
             {
                 if (_engine.Fields.CallsOf(run).unknown || Engine.IsOverridable(run) || run.IsAsync)
@@ -483,11 +656,12 @@ namespace CsVerify.Verifier
                     }
                     if (!(instance is IInstanceReferenceOperation || Unwrapped(instance) is IFieldReferenceOperation { Field: var f } && Kept(f)))
                     {
-                        types.Add(instance.Type);
+                        types.Add((instance.Type, !another && Unwrapped(instance) is IFieldReferenceOperation { Instance: IInstanceReferenceOperation, Field: var mine } &&
+                                                  SymbolEqualityComparer.Default.Equals(mine.OriginalDefinition.ContainingType, m.ContainingType) ? mine.OriginalDefinition : null));
                     }
                 }
             }
-            return types.ToList();
+            return types;
         }
 
         /// <summary>May a library's member change a collection it is of, or is handed: what its contract says; without one, unless LINQ's.</summary>
