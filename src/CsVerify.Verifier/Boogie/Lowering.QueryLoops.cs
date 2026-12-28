@@ -308,20 +308,33 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         private void OtherCollections(KCall call)
         {
-            if (call.At == null || _forEachAt.Values.All(f => f.Collections.Count == 0))
+            if (call.At == null || _forEachAt.Count == 0)
             {
                 return;
             }
             var given = call.Callee.Parameters.Select((p, k) => (value: k < call.Args.Length ? call.Args[k] : null, p.Type)).Append((value: call.Receiver, Type: call.Callee.ContainingType))
                 .Where(x => x.value != null && (IsCollection(x.Type) || IsCollectionInterface(x.Type))).ToList();
-            foreach (var fe in _forEachAt.Values.Where(f => f.At.SyntaxTree == call.At.SyntaxTree && f.At.Parent.Span.Contains(call.At.Span)))
+            foreach (var (collection, types) in EnumeratedAround(call.At))
             {
+                foreach (var (value, type) in given.Where(g => types.All(t => !MayBeOne(g.Type, t))))
+                {
+                    Emit(KSpecStmt.AssumedFree(Ne(value, collection), call.At));
+                }
+            }
+        }
+
+        /// <summary>The collections the loops around some code enumerate, each with the types it may be of; not one that may be of any.</summary>
+        private IEnumerable<(KExpr collection, List<ITypeSymbol> types)> EnumeratedAround(SyntaxNode at)
+        {
+            foreach (var fe in _forEachAt.Values.Where(f => f.At.SyntaxTree == at.SyntaxTree && f.At.Parent.Span.Contains(at.Span)))
+            {
+                if (fe.Version != null && fe.Collection != null && fe.View == null)
+                {
+                    yield return (new KVar(fe.Array), new List<ITypeSymbol> { fe.Collection });
+                }
                 foreach (var c in fe.Collections.Where(c => c.Of != null))
                 {
-                    foreach (var (value, type) in given.Where(g => c.Of.All(t => !MayBeOne(g.Type, t))))
-                    {
-                        Emit(KSpecStmt.AssumedFree(Ne(value, c.Object), call.At));
-                    }
+                    yield return (c.Object, c.Of);
                 }
             }
         }

@@ -563,6 +563,11 @@ namespace CsVerify.Verifier.Boogie
                 {
                     Emit(KSpecStmt.AssumedFree(Not(Sel(mayBe, new KVar(Local(own)))), at, argumentAt: at));
                 }
+                // (nor is what a loop around enumerates, where it can't be of the navigation's type)
+                foreach (var (enumerated, _) in EnumeratedAround(at).Where(e => e.types.All(t => !MayBeOne(t, nav.Type) && !MayBeOne(t, made))))
+                {
+                    Emit(KSpecStmt.AssumedFree(Not(Sel(mayBe, enumerated)), at, argumentAt: at));
+                }
                 var size = ModelOf("Size", made);
                 var sizes = "t$" + _temps++;
                 _p.Models[size.Name] = size;

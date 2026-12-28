@@ -4008,8 +4008,8 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>
         /// The assignments of fields at every object, from this one on, that are one simultaneous assignment: of distinct
-        /// fields, none of whose values reads a field given a value before it. Between them only what doesn't read the
-        /// heap (a variable forgotten, a fact of it), and which none of the values before it reads: it can go first. One
+        /// fields, none of whose values reads a field given a value before it. Between them only what reads no
+        /// field given a value yet (a variable forgotten, a fact of it), and which none of the values before it reads: it can go first. One
         /// step of the heap for all, where a fact of any other field would have to be carried over each (an Add's foreign
         /// keys: one for each relationship of the model).
         /// </summary>
@@ -4017,7 +4017,8 @@ namespace CsVerify.Verifier.Boogie
         {
             var together = new List<MAssign>();
             var given = new HashSet<string>(StringComparer.Ordinal);
-            bool ReadsHeap(MExpr e) => e.Subterms().Any(x => x is MFnApp || x is MVar v && (v.Name == HeapVar || InHeap(v.Name)));
+            // (a field not given a value yet is the same in the heap before)
+            bool ReadsGiven(MExpr e) => e.Subterms().Any(x => x is MFnApp || x is MVar v && (v.Name == HeapVar || given.Contains(v.Name)));
             for (int k = from; k < stmts.Count; k++)
             {
                 switch (stmts[k])
@@ -4027,7 +4028,7 @@ namespace CsVerify.Verifier.Boogie
                         given.Add(a.Var);
                         continue;
                     case MHavoc h when together.Count > 0 && !InHeap(h.Var) && h.Var != HeapVar && !together.Any(a => a.Value.Mentions(new HashSet<string> { h.Var })):
-                    case MAssume u when together.Count > 0 && !ReadsHeap(u.Cond):
+                    case MAssume u when together.Count > 0 && !ReadsGiven(u.Cond):
                         continue;
                 }
                 break;

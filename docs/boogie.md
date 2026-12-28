@@ -1604,7 +1604,8 @@ its caller does to them then, the caller's own loop is checked for), and across 
 changes only kept fields' collections, or those of other types (`EnumeratedCollections.ChangesOthers`). So does the
 version of a collection only the method reaches, across any call: a new one the loop enumerates (`foreach (var x in
 xs.ToList())`), or a confined local's, in a statement that doesn't name the local (`Lowering.OutOfReach`). A call that is handed a collection of a type the enumerated one can't have is told that they are
-two objects. A `MoveNext` that may run a throwing lambda has an exceptional edge.
+two objects. So is a navigation's list, which EF puts entities in, where the enumerated one can't be of the navigation's type (`Lowering.EnumeratedAround`).
+A `MoveNext` that may run a throwing lambda has an exceptional edge.
 
 A sequence known to be a modeled collection (`$coll`) or an array (`$arr`) reads itself alone, so the check of the
 collections it may be read from is under `!($coll(xs) || $arr(xs))`. `xs is List<T>` says so: `$isa.List_T_(xs)`, a
