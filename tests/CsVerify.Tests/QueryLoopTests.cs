@@ -391,6 +391,22 @@ public sealed class Shown { private readonly List<Item> list = new(); public IRe
         [InlineData("public static class Casts { public static void Add(IReadOnlyList<Ev> v, Ev e) { if (v is List<Ev> l) { l.Add(e); } } }", true)]
         [InlineData("public static class Casts { public static void Add(object v, Ev e) { ((ICollection<Ev>)v).Add(e); } }", true)]
         [InlineData("public static class Casts { public static int Count(object v) { return v is List<string> l ? l.Count : 0; } }", false)]
+        [InlineData("public static class Casts { public static T To<T>(object v) where T : class { return (T)v; } public static string A(object v) { return To<string>(v); } }", false)]
+        [InlineData("public static class Casts { public static T To<T>(object v) where T : Ev { return (T)v; } }", false)]
+        [InlineData("public static class Casts { public static T To<T>(object v) { return (T)v; } public static T Via<T>(object v) { return To<T>(v); } public static Moved A(object v) { return Via<Moved>(v); } }", false)]
+        [InlineData("public static class Casts { public static T To<T>(object v) where T : class { return (T)v; } }", false)]
+        [InlineData("public static class Casts { public static string A(object v) { dynamic d = v; int n = (int)d.N; d.N = 3; return d.ToString(); } }", false)]
+        [InlineData("public static class Casts { public static T To<T>(object v) where T : class { return (T)v; } public static List<Ev> A(object v) { return To<List<Ev>>(v); } }", true)]
+        [InlineData("public static class Casts { public static T To<T>(object v) { return (T)v; } public static T Via<T>(object v) { return To<T>(v); } public static ICollection<Ev> A(object v) { return Via<ICollection<Ev>>(v); } }", true)]
+        [InlineData("public static class Casts { public static T To<T>(object v, T like) { return (T)v; } public static void A(object v, List<Ev> l) { To(v, l).Clear(); } }", true)]
+        [InlineData("public static class Casts { public static T To<T>(this object v) { return (T)v; } public static void A(object v) { v.To<List<Ev>>().Clear(); } }", true)]
+        [InlineData("public static class Casts { public static void A(object v, Ev e) { dynamic d = v; d.Add(e); } }", true)]
+        [InlineData("public static class Casts { public static List<Ev> A(object v) { dynamic d = v; return d; } }", true)]
+        [InlineData("public static class Casts { public static void A(object v) { dynamic d = v; World.Fill(d); } }", true)]
+        [InlineData("public static class Casts { public static void A(object v, Ev e) { dynamic d = v; d[0] = e; } }", true)]
+        [InlineData("public sealed class Box<T> { public T To(object v) { return (T)v; } } public static class Casts { public static void A(object v) { new Box<List<Ev>>().To(v).Clear(); } }", true)]
+        [InlineData("public interface ITo { T To<T>(object v); } public sealed class Tos : ITo { public T To<T>(object v) { return (T)v; } } public static class Casts { public static void A(ITo t, object v) { t.To<List<Ev>>(v).Clear(); } }", true)]
+        [InlineData("public static class Lib { public static dynamic Any(object v) { return v; } } public static class Casts { public static void A(object v, Ev e) { var d = Lib.Any(v); d.Add(e); } }", true)]
         public void AListACallBuilt_IsChangedByNobody(string more, bool cast)
         {
             var r = Harness.Verify(@"using System.Collections.Generic; using System.Linq;
@@ -500,6 +516,25 @@ public sealed class A
             {
                 Assert.Equal(new[] { "CSV1004" }, r.Errors(name).Distinct().ToArray());
             }
+        }
+
+        /// <summary>A lambda's local is followed as a method's is: to all it is given, by a lambda within it too.</summary>
+        [Fact]
+        public void ALambdasLocal_IsFollowed()
+        {
+            var r = Harness.Verify(@"using System; using System.Collections.Generic;
+public sealed class Doc
+{
+    private readonly List<int> unsaved = new(); public IReadOnlyList<int> Unsaved => unsaved;
+    private static IReadOnlyList<int> Built(int k) { var l = new List<int> { k }; return l; }
+    public Action OkBuilt(int k) { return () => { var v = Built(k); foreach (var e in v) { unsaved.Add(e); } }; }
+    public Action BadEither(int k) { return () => { var v = Built(k); if (k > 3) { v = unsaved; } foreach (var e in v) { unsaved.Add(e); } }; }
+    public Action BadWithin(int k) { return () => { var v = Built(k); Action other = () => { v = unsaved; }; other(); foreach (var e in v) { unsaved.Add(e); } }; }
+    public Action BadCaptured(int k) { var v = Built(k); Action a = () => { foreach (var e in v) { unsaved.Add(e); } }; v = unsaved; return a; }
+}");
+            string[] Of(string name) => r.Methods.Where(m => m.Name.StartsWith("Doc." + name)).SelectMany(m => m.Diagnostics).Where(d => d.IsError).Select(d => d.Id).Distinct().ToArray();
+            Assert.Empty(Of("OkBuilt"));
+            Assert.Equal(new string[0], new[] { "BadEither", "BadWithin", "BadCaptured" }.Where(n => Of(n).Length == 0).ToArray());
         }
 
         /// <summary>A list is kept in its class only if nothing gives it away: each of these does, so a sequence from elsewhere may be it.</summary>
