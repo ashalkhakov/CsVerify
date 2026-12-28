@@ -61,6 +61,10 @@ namespace CsVerify.Verifier
             }
             if (KernelTypes.IsCollection(value.Type))
             {
+                if (Finished(value, scope))
+                {
+                    return true;
+                }
                 types.Add(value.Type);
                 return !OfTypeParameter(value.Type);
             }
@@ -86,6 +90,106 @@ namespace CsVerify.Verifier
                     return From(value, scope) is { } values && values.All(v => Reads(v.value, v.of, types));
             }
         }
+
+        /// <summary>
+        /// A collection that a call, done by now, made and only filled before it handed it out as a read-only interface:
+        /// whoever has it can't change it. (A cast back could: none where the program has one.)
+        /// </summary>
+        private bool Finished(IOperation value, Scope scope) => scope.Member is IMethodSymbol && AsReadOnly(value) && !CastBack(value.Type) && Built(value, scope, false);
+
+        /// <summary>A new collection, that a local only fills or a call returns: nothing but this expression has it (or, returned, the call's).</summary>
+        private bool Built(IOperation value, Scope scope, bool returned)
+        {
+            value = Unwrapped(value);
+            if (++_steps > MostSteps || IsNew(value))
+            {
+                return _steps <= MostSteps;
+            }
+            if (value is IInvocationOperation { TargetMethod: { IsAsync: false, IsIterator: false } made } call && !IsLinq(made))
+            {
+                return Entered(made, call.Arguments, call.Instance, scope) is { } run && Results(made, run) is { } results && results.All(r => KernelTypes.IsCollection(Unwrapped(r.Item1)?.Type) && Built(r.Item1, run, true));
+            }
+            return value is ILocalReferenceOperation { Local: var local } && GivenTo(local) is { Count: > 0 } given && given.All(g => Unwrapped(g) is not ILocalReferenceOperation && Built(g, scope, false)) && BodyOf(((IMethodSymbol)local.ContainingSymbol).OriginalDefinition).SelectMany(b => b.DescendantsAndSelf())
+                .OfType<ILocalReferenceOperation>().Where(r => SymbolEqualityComparer.Default.Equals(r.Local, local) && SpecSymbols.EnclosingSpecCall(r.Syntax, r.SemanticModel) == null)
+                .All(r => !Within<IAnonymousFunctionOperation>(r) && !Within<ILocalFunctionOperation>(r) && (AsReadOnly(r) || returned && r.Parent is IReturnOperation || r.Parent switch
+                {
+                    IInvocationOperation call => call.Instance == r && KernelTypes.IsCollection(call.TargetMethod.ContainingType),
+                    IPropertyReferenceOperation p => p.Instance == r,
+                    IForEachLoopOperation loop => loop.Collection == r,
+                    ISimpleAssignmentOperation set => set.Target == r,
+                    IBinaryOperation { OperatorMethod: null, Type.SpecialType: SpecialType.System_Boolean } => true,
+                    _ => false,
+                }));
+        }
+
+        private static bool AsReadOnly(IOperation value)
+        {
+            var use = value.Parent;
+            while (use is IParenthesizedOperation)
+            {
+                use = use.Parent;
+            }
+            return use is IConversionOperation { OperatorMethod: null, Type: INamedTypeSymbol { TypeKind: TypeKind.Interface, Name: "IEnumerable" or "IReadOnlyCollection" or "IReadOnlyList" or "IReadOnlySet" or "IReadOnlyDictionary" } };
+        }
+
+        private List<ITypeSymbol> _castTo;
+
+        /// <summary>Does the program cast (or test, or match) something to a type that lets it change a collection of this type?</summary>
+        private bool CastBack(ITypeSymbol collection)
+        {
+            _castTo ??= _engine.UserTrees.SelectMany(CastsIn).Where(t => t != null).Distinct<ITypeSymbol>(SymbolEqualityComparer.Default).ToList();
+            return _castTo.Any(t => t is ITypeParameterSymbol or IDynamicTypeSymbol || t is INamedTypeSymbol n &&
+                (SymbolEqualityComparer.Default.Equals(n.OriginalDefinition, collection.OriginalDefinition) || n.TypeKind == TypeKind.Interface && Changing(n)) &&
+                (OfTypeParameter(n) || OfTypeParameter(collection) || n.TypeArguments.AsEnumerable().SequenceEqual<ITypeSymbol>(((INamedTypeSymbol)collection).TypeArguments.Take(n.TypeArguments.Length), SymbolEqualityComparer.Default) || n.Name == "ICollection" || !n.IsGenericType));
+        }
+
+        private static bool Changing(INamedTypeSymbol t) => t.Name is "IList" or "ICollection" or "ISet" or "IDictionary" && t.ContainingNamespace?.ToDisplayString() is "System.Collections" or "System.Collections.Generic";
+
+        private IEnumerable<ITypeSymbol> CastsIn(SyntaxTree tree)
+        {
+            var model = _engine.ModelOf(tree);
+            foreach (var node in tree.GetRoot().DescendantNodes())
+            {
+                switch (node)
+                {
+                    case Microsoft.CodeAnalysis.CSharp.Syntax.CastExpressionSyntax cast:
+                        if (!KernelTypes.IsCollection(model.GetTypeInfo(cast.Expression).Type))
+                        {
+                            yield return Held(model.GetTypeInfo(cast.Type).Type, model.GetTypeInfo(cast.Expression).Type);
+                        }
+                        break;
+                    case Microsoft.CodeAnalysis.CSharp.Syntax.BinaryExpressionSyntax test when test.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.AsExpression) || test.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.IsExpression):
+                        yield return Held(model.GetTypeInfo(test.Right).Type, model.GetTypeInfo(test.Left).Type);
+                        break;
+                    case Microsoft.CodeAnalysis.CSharp.Syntax.PatternSyntax pattern:
+                        yield return model.GetOperation(pattern) switch
+                        {
+                            IDeclarationPatternOperation d when !d.MatchesNull => Held(d.MatchedType, d.InputType),
+                            ITypePatternOperation t => Held(t.MatchedType, t.InputType),
+                            IRecursivePatternOperation r => Held(r.MatchedType, r.InputType),
+                            _ => null,
+                        };
+                        break;
+                    // (OfType, Cast, Unsafe.As)
+                    case Microsoft.CodeAnalysis.CSharp.Syntax.GenericNameSyntax { Identifier.ValueText: "OfType" or "Cast" or "As" } named:
+                        foreach (var t in named.TypeArgumentList.Arguments)
+                        {
+                            yield return Held(model.GetTypeInfo(t).Type, null);
+                        }
+                        break;
+                    case Microsoft.CodeAnalysis.CSharp.Syntax.IdentifierNameSyntax { Identifier.ValueText: "dynamic" } d:
+                        yield return model.GetTypeInfo(d).Type as IDynamicTypeSymbol;
+                        break;
+                    case Microsoft.CodeAnalysis.CSharp.Syntax.ForEachStatementSyntax loop when Microsoft.CodeAnalysis.CSharp.CSharpExtensions.GetForEachStatementInfo(model, loop) is { ElementConversion: { IsExplicit: true } } info:
+                        yield return Held(model.GetTypeInfo(loop.Type).Type, info.ElementType);
+                        break;
+                }
+            }
+        }
+
+        /// <summary>The type cast to, where what is cast may be a collection held as something else.</summary>
+        private static ITypeSymbol Held(ITypeSymbol to, ITypeSymbol from) =>
+            from == null || from.SpecialType == SpecialType.System_Object || from is ITypeParameterSymbol or IDynamicTypeSymbol || IsEnumerable(from) && !KernelTypes.IsString(from) ? to : null;
 
         private bool MentionedReads(IMethodSymbol iterator, Scope scope, HashSet<ITypeSymbol> types) =>
             BodyOf(iterator.OriginalDefinition) is { Count: > 0 } body &&
