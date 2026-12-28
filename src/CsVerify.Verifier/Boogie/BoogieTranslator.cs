@@ -89,9 +89,10 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>The procedures translated, written when all are (their modifies need what each calls).</summary>
         private readonly List<HProcedure> _pending = new List<HProcedure>();
 
-        public BoogieTranslator(bool checkOverflow)
+        public BoogieTranslator(bool checkOverflow, Func<string, bool> asserted)
         {
             _checkOverflow = checkOverflow;
+            _printer.Asserted = asserted;
         }
 
         public string Text => _printer.Text;

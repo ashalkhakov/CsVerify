@@ -2654,7 +2654,7 @@ namespace CsVerify.Verifier.Boogie
             SavedValid(null, at, $"'{callee.Name}' may save");
         }
 
-        private void TrackerCallEffects(IMethodSymbol callee)
+        private void TrackerCallEffects(IMethodSymbol callee, SyntaxNode at)
         {
             if (_failed == null || callee == null || callee.DeclaringSyntaxReferences.Length == 0)
             {
@@ -2666,6 +2666,12 @@ namespace CsVerify.Verifier.Boogie
             if (e.Operates)
             {
                 KeysMayFollow(null, _decl);
+                // (the callee takes the navigations it is given to be detected: what it says of them isn't so where this
+                // method left a change of one)
+                if ((LinksBefore(at) & (Links.References | Links.Collections)) != 0)
+                {
+                    NavigationsMayChange(null, _decl, (_, _) => KLit.True, _ => KLit.True, null, linksOnly: false);
+                }
             }
             if (e.Breaks)
             {

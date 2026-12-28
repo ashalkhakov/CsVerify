@@ -723,6 +723,13 @@ namespace CsVerify.Verifier.Boogie
             {
                 OtherCollections(call);
             }
+            // (code that isn't known can't reach what only this method has, as other code can't at an await)
+            var own = s is KHavocAll { Callers: false } or KInvoke && !_opaque ? Unreached().ToList() : new List<string>();
+            int keep = own.Count > 0 ? _keeps++ : 0;
+            if (own.Count > 0)
+            {
+                _block.AddStmt(new KKeep { Id = keep, Keep = own });
+            }
             var known = _p.Cells.Count > 0 && RunsOtherCode(s) ? StillKnown().Select(c => (c.variable, c.same, was: Kept(c.variable, c.type))).ToList() : null;
             if (s is KHavocAll { Callers: false } or KInvoke)
             {
@@ -733,6 +740,10 @@ namespace CsVerify.Verifier.Boogie
                 _block.AddStmt(s);
             }
             Track(s);
+            if (own.Count > 0)
+            {
+                _block.AddStmt(new KKeep { Id = keep, Keep = own, After = true });
+            }
             foreach (var (variable, same, was) in known ?? Enumerable.Empty<(string, bool, KVar)>().ToList())
             {
                 _block.AddStmt(KAssume.Of(Still(variable, was, same), Why.Unchanged));

@@ -95,6 +95,9 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         private const string Asked = "";
 
+        /// <summary>Is a check with this id proved (the profile), or assumed?</summary>
+        public Func<string, bool> Asserted = _ => true;
+
         /// <summary>The line the next one printed will be.</summary>
         public int NextLine => _line;
 
@@ -157,6 +160,16 @@ namespace CsVerify.Verifier.Boogie
                     if (d - 1 < lines.Length)
                     {
                         lines[d - 1] = "    assert true;";
+                    }
+                }
+                // (a check outside the profile: assumed where it stands, the solver isn't asked it; one not assumed after
+                // it says nothing)
+                foreach (var (line, check) in Lines)
+                {
+                    const string asserted = "    assert ", unassumed = asserted + "{:subsumption 0} ";
+                    if (!Asserted(check.Id) && !Disabled.Contains(line) && lines[line - 1].StartsWith(asserted, StringComparison.Ordinal))
+                    {
+                        lines[line - 1] = lines[line - 1].StartsWith(unassumed, StringComparison.Ordinal) ? "    assume true;" : "    assume " + lines[line - 1].Substring(asserted.Length);
                     }
                 }
                 // (each loop's frame of the heap, known once every procedure it calls has its header)
@@ -4194,11 +4207,12 @@ namespace CsVerify.Verifier.Boogie
                         Line($"    k${keep.Id}{m.Name} := {m.Name};");
                     }
                     return;
+                // (of a local that is null still, nothing: null's row is the static fields')
                 case MKeep keep:
                     foreach (var m in _stateMaps)
                     {
                         Names(m.Name);
-                        Line($"    assume (forall o: Ref :: ({string.Join(" || ", keep.Keep.Select(x => $"o == {E(new MVar(x), cx)}"))}) ==> {RowOf(m, m.Name, "o")} == {RowOf(m, $"k${keep.Id}{m.Name}", "o")});");
+                        Line($"    assume {string.Join(" && ", keep.Keep.Select(x => E(new MVar(x), cx)).Select(o => $"({o} != null ==> {RowOf(m, m.Name, o)} == {RowOf(m, $"k${keep.Id}{m.Name}", o)})"))};");
                     }
                     return;
                 case MLoopReads _:
@@ -4219,7 +4233,7 @@ namespace CsVerify.Verifier.Boogie
                     return;
                 case MAwait aw:
                 {
-                    var k = $"(lambda r$: Ref :: {(aw.Keep.Count == 0 ? "false" : string.Join(" || ", aw.Keep.Select(x => $"r$ == {E(new MVar(x), cx)}")))})";
+                    var k = $"(lambda r$: Ref :: {(aw.Keep.Count == 0 ? "false" : "r$ != null && (" + string.Join(" || ", aw.Keep.Select(x => $"r$ == {E(new MVar(x), cx)}")) + ")")})";
                     // (what its permissions cover, kept too: cells it holds, objects whose views it holds)
                     var held = aw.Cells || aw.Perm ? $", {(aw.Cells ? "cells" : "(lambda a: Ref :: (lambda i: int :: 0.0))")}, {(aw.Perm ? "perm" : "(lambda o: Ref :: false)")}" : "";
                     var suffix = held.Length > 0 ? "Held" : "";

@@ -304,7 +304,7 @@ member or a lemma, a checked overflow, `MinValue / -1` and `Math.Abs(MinValue)` 
 `Remove`, `RemoveAt`, `Clear` and indexer writes go by what the object is: an array's are of a fixed size (the first
 five throw `NotSupportedException`, the indexer writes its cell), a `List`'s are the `List`'s stubs, any other's a
 library call that says nothing of what it then holds. With a check profile
-(`--checks`), the failures of the other kinds are left out, assumed. Warnings
+(`--checks`), a check of another kind is an `assume` in place of the `assert` (`BoogiePrinter.Text`). Warnings
 (CSV1900: races, recursion without measures, an enumerator's `Current`) are a procedure's own, reported where Boogie
 verifies it. `Spec.Invariant` is an
 `assert` at the start of its loop's head, which Boogie takes as the loop's invariant: checked on entry (CSV1005) and
@@ -1946,7 +1946,8 @@ its own, which changes every map but the class fields its proof can't tell apart
 callees' contracts and the functions it calls don't name, whose values it never reads (a method that invokes a
 delegate, or names a predicate, has the whole frame). Its callers still see every field changed. Where
 exceptions are seen, a library's await may throw (a fork, as a call's). A call of an async method keeps the caller's
-confined objects as they were (no code can reach them).
+confined objects as they were (no code can reach them), and so does code that isn't known: a delegate invoked, a
+lambda LINQ calls that may write.
 - **Tasks awaited later.** `var t = F(...)` checks `F`'s precondition there; its result is the task's, given by `await
   t`, `await Task.WhenAll(t, ...)` and, once awaited, `t.Result` (before: CSV1026, it blocks). A ghost `aw$`*n* says
   whether it has been awaited: each return asserts it (CSV1026, "might not be awaited on every path"), and while one

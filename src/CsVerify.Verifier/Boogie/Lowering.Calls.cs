@@ -1313,7 +1313,7 @@ namespace CsVerify.Verifier.Boogie
             // (a call of the program's: what it may have done to a context, in this method's record)
             if (call.TargetMethod.DeclaringSyntaxReferences.Length > 0)
             {
-                TrackerCallEffects(call.TargetMethod);
+                TrackerCallEffects(call.TargetMethod, call.Syntax);
             }
             return value;
         }

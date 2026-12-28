@@ -416,6 +416,31 @@ public static class P
         }
 
         [Fact]
+        public void Checks_OutsideTheProfile_ArentAskedOfTheSolver()
+        {
+            const string source = "using System; using CsVerify;\npublic static class P { public static int F(string? s) { int n = s.Length; Spec.Assert(n >= 0); Spec.Assert(s != null); return n; } }";
+            string Program(string checks, out VerificationResult r)
+            {
+                var file = System.IO.Path.GetTempFileName();
+                try
+                {
+                    r = Engine.VerifySources(new[] { ("Test.cs", source) }, new VerifierOptions { CheckKinds = checks == null ? null : Checks.Parse(checks), BoogieOut = file });
+                    return System.IO.File.ReadAllText(file);
+                }
+                finally
+                {
+                    System.IO.File.Delete(file);
+                }
+            }
+            Assert.Contains("    assert (p$s != null);", Program(null, out var all));
+            Assert.Equal(new[] { "CSV1013" }, all.Errors("F"));
+            // (assumed where it stands: what follows is proved with it)
+            Assert.Contains("    assume (p$s != null);", Program("contracts", out var some));
+            Assert.Empty(some.Errors("F"));
+            Assert.Equal(1, some["F"].AssumedObligations);
+        }
+
+        [Fact]
         public void Checks_TurnUnsupportedConstructs_IntoUnknownValues()
         {
             const string source = @"

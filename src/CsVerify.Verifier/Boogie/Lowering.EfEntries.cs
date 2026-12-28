@@ -630,7 +630,7 @@ namespace CsVerify.Verifier.Boogie
         /// EF may change the navigations of these entity types, and those that lead to them (types null: any): a reference
         /// of an entity <paramref name="of"/> holds of, and where <paramref name="lists"/>, the collections of those the
         /// context tracks (each given the type the navigation leads to). Only linking what matches (linksOnly), or
-        /// taking out too.
+        /// taking out too. (c null: tracked by any context, one a call may have reached.)
         /// </summary>
         private void NavigationsMayChange(List<EfModel.Entity> types, SyntaxNode at, System.Func<KExpr, ITypeSymbol, KExpr> of, System.Func<ITypeSymbol, KExpr> lists, KExpr c, bool linksOnly)
         {
@@ -654,7 +654,7 @@ namespace CsVerify.Verifier.Boogie
                 }
                 Emit(KRow.Of(map, null, MapLambda("y$", "Ref", Ite(of(y, nav.Type), Sel(other, y), Sel(map, y)))));
             }
-            KExpr Tracked(IPropertySymbol nav) => AndAlso(lists(EfModel.NavigationTarget(nav.Type, out _)), Ne(State(c, y), I(EfDetached)));
+            KExpr Tracked(IPropertySymbol nav) => AndAlso(lists(EfModel.NavigationTarget(nav.Type, out _)), c == null ? KLit.True : Ne(State(c, y), I(EfDetached)));
             var collections = Each(x => x.Collections).ToList();
             foreach (var (nav, field) in collections.SelectMany(n => KeptIn(n).Select(f => (n, f))))
             {
@@ -685,9 +685,9 @@ namespace CsVerify.Verifier.Boogie
                 Emit(KSpecStmt.AssumedFree(Implies(new KVar(any), KQuant.Exists("y$", "Ref", OrAny(group.Select(Holds)))), at, argumentAt: at));
                 Emit(KSpecStmt.AssumedFree(Said(l, Implies(Sel(mayBe, l), new KVar(any)), Sel(mayBe, l)), at, argumentAt: at));
                 // (a list only the method holds is no entity's)
-                foreach (var own in ListsOfItsOwn())
+                foreach (var own in ListsOfItsOwn().Select(Local).Union(_opaque ? Enumerable.Empty<string>() : Unreached()))
                 {
-                    Emit(KSpecStmt.AssumedFree(Not(Sel(mayBe, new KVar(Local(own)))), at, argumentAt: at));
+                    Emit(KSpecStmt.AssumedFree(Not(Sel(mayBe, new KVar(own))), at, argumentAt: at));
                 }
                 foreach (var copy in _opaque ? Enumerable.Empty<string>() : LoopCopies())
                 {

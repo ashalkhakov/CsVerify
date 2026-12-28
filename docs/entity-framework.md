@@ -458,7 +458,10 @@ its principal is removed. So in a method that assigns a reference, changes a col
 itself or by what it calls, a key isn't known after one of these, unless the reference is null or holds an entity of that
 key and no collection of such entities is changed. A method that does none of these keeps every key: a row read, edited
 and saved has the one it had. It takes the entities it is given to have their navigations detected already: a caller that
-assigns `c.Owner` and leaves the save to another method is the one that forgets `c.OwnerId`, after the call.
+assigns `c.Owner` and leaves the save to another method is the one that forgets `c.OwnerId`, after the call. So with the
+navigations: a caller that has moved a line from one order to another, itself or by a method it called, and then calls one
+that detects changes, knows nothing of a navigation after it, whatever that one ensures. What such a method ensures of
+two values it read, one before the changes were detected and one after, is still taken as it is said.
 
 **Raw SQL is rejected** (`FromSql`, `SqlQuery`, `ExecuteSql` and their forms: CSV1902): the verifier doesn't read SQL.
 Write it in LINQ, or as `ExecuteUpdate` or `ExecuteDelete`; or keep it in a `[Trusted]` method whose contract says what it

@@ -62,7 +62,9 @@ terminate ([Limitations](limitations.md)).
   [Entity Framework Core](entity-framework.md) describe the library: tested against it, not proved (N3). Library code
   writes only what it is handed and runs user code only through what it is handed. (To Entity Framework an expression
   tree is data: `EF.CompileQuery` doesn't run it.) A collection without a model changes only by a method handed it.
-  `Guid.NewGuid()` never repeats a value.
+  `Guid.NewGuid()` never repeats a value. A method is proved as if EF had detected the navigations changed before it is
+  called; a caller that left one to detect forgets the navigations after the call ([What EF
+  links](entity-framework.md)).
 - **A9. Sequences from code that isn't verified.** Enumerating a sequence writes nothing. Of every sequence the
   program makes this is checked where it is made (CSV1037); of one from elsewhere it is assumed.
 

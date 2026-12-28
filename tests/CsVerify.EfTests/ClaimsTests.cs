@@ -704,6 +704,75 @@ public static class R
 }
 ");
 
+        [Fact]
+        public void AListOnlyTheMethodHas_IsKept_OverCodeThatIsntKnown() => Claims(@"public class Tag { public int Id { get; set; } public int DocId { get; set; } public Doc? Doc { get; set; } }
+public class Doc { public int Id { get; set; } public int N { get; set; } public List<Tag> Tags { get; set; } = new(); }
+public class Db : DbContext { public DbSet<Doc> Docs => Set<Doc>(); public DbSet<Tag> Tags => Set<Tag>(); }
+public static class R
+{
+    static List<int>? Shared;
+    public static void Good(List<int> xs, Action f) { Spec.Requires(xs != null && f != null && xs.Count == 2 && Spec.Pre(f)); var l = xs.ToList(); f(); Spec.Assert(l.Count == 2); }
+    public static void GoodSelect(Db c, List<Doc> xs, List<int> n) { Spec.Requires(c != null && n.Count == 2 && Spec.Forall(0, xs.Count, i => xs[i] != null)); var l = n.ToList(); var m = xs.Select(d => c.Entry(d).State).ToList(); Spec.Assert(l.Count == 2); }
+    public static void BadGiven(List<int> xs, Action f) { Spec.Requires(xs != null && f != null && xs.Count == 2 && Spec.Pre(f)); f(); Spec.Assert(xs.Count == 2); }
+    public static void BadShared(List<int> xs, Action f) { Spec.Requires(xs != null && f != null && xs.Count == 2 && Spec.Pre(f)); var l = xs.ToList(); Shared = l; f(); Spec.Assert(l.Count == 2); }
+    public static void BadCaptured(List<int> xs) { Spec.Requires(xs != null && xs.Count == 2); var l = xs.ToList(); Action f = () => l.Add(1); f(); Spec.Assert(l.Count == 2); }
+    public static void BadAlias(List<int> xs, Action<List<int>> f) { Spec.Requires(xs != null && f != null && xs.Count == 2 && Spec.Pre(f, xs)); var l = xs.ToList(); Spec.Assume(Spec.Pre(f, l)); f(l); Spec.Assert(l.Count == 2); }
+    public static void BadHeld(List<int> xs, Action f, List<List<int>> all) { Spec.Requires(xs != null && f != null && all != null && xs.Count == 2 && Spec.Pre(f)); var l = xs.ToList(); all.Add(l); f(); Spec.Assert(l.Count == 2); }
+    public static void BadElement(List<Doc> xs, Action f) { Spec.Requires(xs != null && f != null && xs.Count == 2 && xs[0] != null && xs[0].N == 1 && Spec.Pre(f)); var l = xs.ToList(); f(); Spec.Assert(l[0].N == 1); }
+    public static void BadThen(Doc d, Action f) { Spec.Requires(d != null && f != null && Spec.Pre(f)); var l = d.Tags; var n = l.Count; f(); Spec.Assert(l.Count == n); }
+    public static void BadCond(List<int> xs, bool b, Action f) { Spec.Requires(xs != null && f != null && xs.Count == 2 && Spec.Pre(f)); var l = b ? xs : xs.ToList(); f(); Spec.Assert(l.Count == 2); }
+    public static void BadFalse(List<int> xs, Action f) { Spec.Requires(xs != null && f != null && Spec.Pre(f)); var l = xs.ToList(); var k = new List<int>(); f(); k.Add(1); f(); Spec.Assert(false); }
+}
+");
+
+        [Fact]
+        public void ANavigationLeftToDetect_IsForgotten_AfterACallThatDetectsIt() => Claims(@"public class Tag { public int Id { get; set; } public int DocId { get; set; } public Doc? Doc { get; set; } }
+public class Doc { public int Id { get; set; } public int N { get; set; } public List<Tag> Tags { get; set; } = new(); }
+public class Db : DbContext { public DbSet<Doc> Docs => Set<Doc>(); public DbSet<Tag> Tags => Set<Tag>(); }
+public static class R
+{
+    static void Look(Db c, Doc d, Doc e) { Spec.Ensures(e.Tags.Count == Spec.Old(e.Tags.Count)); var s = c.Entry(d).State; }
+    static void LookAll(Db c, List<Doc> xs, Doc e) { Spec.Requires(Spec.Forall(0, xs.Count, i => xs[i] != null)); Spec.Ensures(e.Tags.Count == Spec.Old(e.Tags.Count)); var m = xs.Select(d => c.Entry(d).State).ToList(); }
+    static void LookPlain(Db c, Doc d) { var s = c.Entry(d).State; }
+    public static async Task BadMoved(Db c, int a, int b, Tag t) { var d = await c.Docs.Include(x => x.Tags).FirstOrDefaultAsync(x => x.Id == a); var e = await c.Docs.Include(x => x.Tags).FirstOrDefaultAsync(x => x.Id == b); if (d == null || e == null || e.Tags.Count == 0) { return; } d.Tags.Add(e.Tags[0]); var n = e.Tags.Count; Look(c, d, e); Spec.Assert(e.Tags.Count == n); }
+    public static async Task BadMovedAll(Db c, int a, int b, Tag t) { var d = await c.Docs.Include(x => x.Tags).FirstOrDefaultAsync(x => x.Id == a); var e = await c.Docs.Include(x => x.Tags).FirstOrDefaultAsync(x => x.Id == b); if (d == null || e == null || e.Tags.Count == 0) { return; } d.Tags.Add(e.Tags[0]); var n = e.Tags.Count; LookAll(c, new List<Doc> { d }, e); Spec.Assert(e.Tags.Count == n); }
+    static int LookRes(Db c, Doc d, Doc e) { Spec.Ensures(Spec.Result<int>() == Spec.Old(e.Tags.Count)); var s = c.Entry(d).State; return e.Tags.Count; }
+    static void Move(Doc d, Doc e) { Spec.Requires(e.Tags.Count > 0); d.Tags.Add(e.Tags[0]); }
+    public static async Task BadMovedBy(Db c, int a, int b) { var d = await c.Docs.Include(x => x.Tags).FirstOrDefaultAsync(x => x.Id == a); var e = await c.Docs.Include(x => x.Tags).FirstOrDefaultAsync(x => x.Id == b); if (d == null || e == null || e.Tags.Count == 0) { return; } Move(d, e); var n = e.Tags.Count; Look(c, d, e); Spec.Assert(e.Tags.Count == n); }
+    public static async Task BadTwice(Db c, int a, int b) { var d = await c.Docs.Include(x => x.Tags).FirstOrDefaultAsync(x => x.Id == a); var e = await c.Docs.Include(x => x.Tags).FirstOrDefaultAsync(x => x.Id == b); if (d == null || e == null || e.Tags.Count == 0) { return; } var n = e.Tags.Count; for (int i = 0; i < 2; i++) { Spec.Invariant(e.Tags.Count == n && n > 0); Look(c, d, e); Move(d, e); } }
+    public static async Task BadRes(Db c, int a, int b) { var d = await c.Docs.Include(x => x.Tags).FirstOrDefaultAsync(x => x.Id == a); var e = await c.Docs.Include(x => x.Tags).FirstOrDefaultAsync(x => x.Id == b); if (d == null || e == null || e.Tags.Count == 0) { return; } d.Tags.Add(e.Tags[0]); var n = LookRes(c, d, e); Spec.Assert(e.Tags.Count == n); }
+    public static async Task GoodUnmoved(Db c, int a, int b) { var d = await c.Docs.Include(x => x.Tags).FirstOrDefaultAsync(x => x.Id == a); var e = await c.Docs.Include(x => x.Tags).FirstOrDefaultAsync(x => x.Id == b); if (d == null || e == null || e.Tags.Count == 0) { return; } var n = e.Tags.Count; Look(c, d, e); Spec.Assert(e.Tags.Count == n); }
+    public static void GoodEntry(Db c, Doc d, Tag t, List<int> xs) { var l = xs.ToList(); var k = l.Count; d.Tags.Add(t); var s = c.Entry(d).State; Spec.Assert(l.Count == k); }
+}
+");
+
+        [Fact]
+        public void AStaticField_IsntKept_WithALocalThatIsNullStill() => Claims(@"public class Tag { public int Id { get; set; } public int DocId { get; set; } public Doc? Doc { get; set; } }
+public class Doc { public int Id { get; set; } public int N { get; set; } public List<Tag> Tags { get; set; } = new(); }
+public class Db : DbContext { public DbSet<Doc> Docs => Set<Doc>(); public DbSet<Tag> Tags => Set<Tag>(); }
+public static class St { public static int N; public static List<int> L = new(); public static Doc? D; }
+public static class R
+{
+    static async Task BadBump() { await Task.Yield(); St.N++; }
+    public static async Task BadAwait(List<int> xs) { int n = St.N; await Task.Yield(); var l = xs.ToList(); Spec.Assert(St.N == n); }
+    public static async Task BadAwaitNew(List<int> xs) { int n = St.N; await Task.Yield(); var l = new List<int>(); l.Add(1); Spec.Assert(St.N == n); }
+    public static async Task BadAwaitCall(List<int> xs) { int n = St.N; await BadBump(); var l = new List<int>(); l.Add(1); Spec.Assert(St.N == n); }
+    public static async Task BadLater() { int n = St.N; var t = BadBump(); var l = new List<int>(); await t; l.Add(1); Spec.Assert(St.N == n); }
+    public static void BadCode(List<int> xs, Action f) { Spec.Requires(Spec.Pre(f)); int n = St.N; f(); var l = xs.ToList(); Spec.Assert(St.N == n); }
+    public static void BadCodeL(List<int> xs, Action f) { Spec.Requires(Spec.Pre(f)); var n = St.L; f(); var l = xs.ToList(); Spec.Assert(St.L == n); }
+    public static async Task GoodAwait(List<int> xs) { var l = new List<int>(); l.Add(1); await Task.Yield(); Spec.Assert(l.Count == 1); }
+    static void Raise() { St.N++; }
+    public static async Task BadLoopAwait(List<int> xs) { int n = St.N; for (int i = 0; i < 3; i++) { await Task.Yield(); } var l = new List<int>(); l.Add(1); Spec.Assert(St.N == n); }
+    public static void BadLoopCall(int k) { int n = St.N; for (int i = 0; i < k; i++) { Raise(); } var l = new List<int>(); l.Add(1); Spec.Assert(St.N == n); }
+    public static void BadLoopCode(int k, Action f) { Spec.Requires(Spec.Pre(f)); int n = St.N; for (int i = 0; i < k; i++) { Spec.Assume(Spec.Pre(f)); f(); } var l = new List<int>(); l.Add(1); Spec.Assert(St.N == n); }
+    public static void BadInLoop(int k, int[] ys) { Spec.Requires(ys != null); int n = St.N; foreach (var y in ys) { Raise(); var l = new List<int>(); l.Add(1); } Spec.Assert(St.N == n); }
+    public static void BadCopy(List<int> xs, Action f) { int n = St.N; foreach (var x in xs.ToList()) { Spec.Assume(Spec.Pre(f)); f(); } Spec.Assert(St.N == n); }
+    public static async Task BadCopyAwait(List<int> xs) { int n = St.N; foreach (var x in xs.ToList()) { await Task.Yield(); } Spec.Assert(St.N == n); }
+    public static async Task BadBeforeCopy(List<int> xs) { int n = St.N; await Task.Yield(); foreach (var x in xs.ToList()) { } Spec.Assert(St.N == n); }
+    public static async Task BadRefAwait() { var d = St.D; await Task.Yield(); var l = new Doc { N = 1 }; Spec.Assert(St.D == d && l.N == 1); }
+}
+");
+
         private static void Claims(string source)
         {
             var lines = source.Split('\n');
