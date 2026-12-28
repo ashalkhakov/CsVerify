@@ -752,6 +752,10 @@ namespace CsVerify.Verifier.Boogie
                     {
                         return new KOp("set.all", new KVar("$Alloc"));
                     }
+                    if (type is ITypeParameterSymbol parameter && _p.TypeInputs.FirstOrDefault(t => SymbolEqualityComparer.Default.Equals(t, parameter)) is { } given)
+                    {
+                        return new KOp("set.any", new KVar("$Alloc"), new KVar(TypeInput(given)));
+                    }
                     if (!HasInstances(type))
                     {
                         throw new NotTranslated($"ObjSet.Any of {type}, which is no class or interface of its own (a generic type, an array, a string or a type parameter)");
@@ -850,7 +854,14 @@ namespace CsVerify.Verifier.Boogie
                         case "Total":
                         {
                             var ps = ((INamedTypeSymbol)f.Type).DelegateInvokeMethod.Parameters.Select((p, k) => ("x$tot" + k, TypeOf(p.Type))).ToList();
-                            return Forall(ps, new KOp(DelegateFunction(FunctionKind.DelegatePreIn, key), new[] { args[0], new KOp("$state") }.Concat(ps.Select(p => (KExpr)new KVar(p.Item1))).ToArray()));
+                            // (one the method gives: whoever has it calls it later, so in every state)
+                            KExpr state = new KOp("$state");
+                            if (f is IParameterReferenceOperation { Parameter.ContainingSymbol: IMethodSymbol { MethodKind: MethodKind.AnonymousFunction } })
+                            {
+                                ps.Insert(0, ("s$tot", "St"));
+                                state = new KVar("s$tot");
+                            }
+                            return Forall(ps, new KOp(DelegateFunction(FunctionKind.DelegatePreIn, key), new[] { args[0], state }.Concat(ps.Where(p => p.Item2 != "St").Select(p => (KExpr)new KVar(p.Item1))).ToArray()));
                         }
                         default: return new KOp("$nochange", args[0]);
                     }
@@ -862,6 +873,12 @@ namespace CsVerify.Verifier.Boogie
                     var key = FuncKey(f.Type);
                     _p.AddDelegateKey(key);
                     var given = Unconverted(inv.Arguments[1].Value);
+                    // (every object there is, ObjSet.Any<object>(): it reads and changes no other)
+                    if (given is IDelegateCreationOperation all && LambdaOf(all.Target) is { Body.Operations: [IReturnOperation { ReturnedValue: { } every }] } &&
+                        Unconverted(every) is IInvocationOperation { TargetMethod: { Name: "Any", TypeArguments: [{ SpecialType: SpecialType.System_Object }] } any } && IsObjSet(any.ContainingType))
+                    {
+                        return KLit.True;
+                    }
                     var ps = new List<(string name, string type)>();
                     KExpr within;
                     if (given is IDelegateCreationOperation gd && LambdaOf(gd.Target) is IAnonymousFunctionOperation gf &&

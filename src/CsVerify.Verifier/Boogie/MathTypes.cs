@@ -77,7 +77,8 @@ namespace CsVerify.Verifier.Boogie
         /// <param name="held">Of a value put in a collection, a sequence or a delegate's hands: a type parameter's is what its argument says too (OfArgument).</param>
         public static IEnumerable<MExpr> NotNullParts(MExpr v, ITypeSymbol t, int depth = 0, bool held = false)
         {
-            if (t == null || depth > 8)
+            // (dynamic: C# checks no nulls of it)
+            if (t is null or IDynamicTypeSymbol || depth > 8)
             {
                 yield break;
             }

@@ -72,6 +72,12 @@ namespace CsVerify.Verifier.Boogie
                 // (a function's domain: a specification's, whatever reads it)
                 case KOp { Op: "$domain" }:
                     return Spec(e, out _);
+                // (what a part needs is asked where that part is the one read)
+                case KOp { Op: "ite" } ite:
+                {
+                    var c = Code(ite.Args[0]);
+                    return MOp.Ite(c, Guarded(c, () => Code(ite.Args[1])), Guarded(Not(c), () => Code(ite.Args[2])));
+                }
                 case KOp op: return new MOp(op.Op, op.Args.Select(Code).ToArray());
                 case KIfc ic:
                 {

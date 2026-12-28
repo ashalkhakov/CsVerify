@@ -216,7 +216,35 @@ namespace CsVerify.Verifier.Boogie
                 var proved = stillOpen.Where(m => !whole.Any(f => f.method == m)).ToHashSet();
                 undecidedAgain = undecidedAgain.Where(u => !proved.Contains(u.Item1)).ToList();
             }
-            return failures.Where(f => !redone.Contains(f.method)).Concat(decidedSplit).Concat(undecidedAgain).ToList();
+            var said = failures.Where(f => !redone.Contains(f.method)).Concat(decidedSplit).Concat(undecidedAgain).ToList();
+            // (an inferred fact of a method for its callers alone, its result's or its frame, may be what wasn't decided:
+            // left out, with what assumes it, and the method and those callers verified again)
+            var open = undecidedAgain.Select(u => u.Item1).Where(names.ContainsKey).ToHashSet();
+            var unsure = program.Lines.Where(l => l.Value.Id == Checks.Candidate && l.Value.Key != null && open.Contains(l.Value.Method) && !program.Disabled.Contains(l.Key)).Select(l => l.Key).ToList();
+            if (unsure.Count == 0)
+            {
+                return said;
+            }
+            var afresh = new HashSet<MethodResult>();
+            var without = program.Disabled.ToHashSet();
+            foreach (var line in unsure)
+            {
+                program.AddDisabled(line);
+            }
+            program.LeaveOutUses();
+            // (that run may refute a further fact, one a method it doesn't verify again was proved by: then that one too)
+            while (true)
+            {
+                var uses = program.Disabled.Where(l => !without.Contains(l) && program.Lines.TryGetValue(l, out var c) && c.Method != null)
+                    .Select(l => program.Lines[l].Method).Where(m => !afresh.Contains(m)).ToHashSet();
+                if (uses.Count == 0)
+                {
+                    return said;
+                }
+                afresh.UnionWith(uses);
+                var of = afresh.SelectMany(m => program.Procedures.TryGetValue(m, out var ps) ? ps : new List<string>()).Where(p => only == null || only.Contains(p)).Distinct().ToList();
+                said = said.Where(f => !afresh.Contains(f.method)).Concat(VerifyProcedures(program, z3Path, given, cores, of, times)).ToList();
+            }
         }
 
         /// <summary>

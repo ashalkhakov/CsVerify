@@ -1530,6 +1530,7 @@ namespace CsVerify.Verifier.Boogie
                         case "dtype": return $"dtype({a[0]})";
                         case "sub": return $"sub({a[0]}, {a[1]})";
                         case "streq": return $"({a[0]} == {a[1]})";
+                        case "$ckey": return Apply("$ckey", a[0]);
                         case "$collate": return $"({Apply("$ckey", a[0])} == {Apply("$ckey", a[1])})";
                         case "inst": return $"{a[0]}({string.Join(", ", a.Skip(1))})";
                         case var f when FunctionOf(f) is TypeFunction made:
@@ -3141,6 +3142,11 @@ namespace CsVerify.Verifier.Boogie
 
         private void Print(HProcedure p, ISet<string> modifies, ISet<string> anyWrites, List<string> functionFields, bool header)
         {
+            // (a field only its object's construction writes: no other code writes it, whatever that code's frame is)
+            if (!p.Source.IsCtor && p.Source.Method is not { MethodKind: MethodKind.Constructor } and not { IsInitOnly: true })
+            {
+                anyWrites = new HashSet<string>(anyWrites.Where(x => !_fixedMaps.Contains(x)), System.StringComparer.Ordinal);
+            }
             var m = p.Source.Method;
             _ofDelegates = p.Source.DelegateKeys.Count > 0;
             _references = (m.IsStatic || TypeOf(m.ContainingType) != "Ref" ? new string[0] : new[] { "this" })
@@ -3159,12 +3165,14 @@ namespace CsVerify.Verifier.Boogie
                 Ins = ins,
                 AtEntry = true,
             };
+            _typeInputs = p.Source.TypeInputs;
             // (a ref parameter comes in as p$x$in and goes out as p$x; an out one only goes out; a struct's this that its
             // method writes, too)
             var ps = string.Join(", ", (p.Source.HasThis ? new[] { p.Source.StructRefThis ? "this$in: Ref" : "this: Ref" } : new string[0])
                 .Concat(m.Parameters.Where(x => x.RefKind != RefKind.Out).Select(x => $"{Local(x)}{(x.RefKind == RefKind.Ref ? "$in" : "")}: {TypeOf(x.Type)}"))
                 // (what a lambda or a local function captures: inputs of its own)
-                .Concat(p.Source.Captured.Select(c => $"{c.input}: {TypeOf(c.type)}")));
+                .Concat(p.Source.Captured.Select(c => $"{c.input}: {TypeOf(c.type)}"))
+                .Concat(p.Source.TypeInputs.Select(t => $"{Lowering.TypeInput(t)}: Ty")));
             var outs = (p.Source.ListCtor ? new[] { "result: Ref" } : p.Source.StructThis && !p.Source.StructRefThis ? new[] { "this: Ref" } : Returns(m) == null ? new string[0] : new[] { $"result: {TypeOf(Returns(m))}" })
                 .Concat(p.Source.StructRefThis ? new[] { "this: Ref" } : new string[0])
                 .Concat(m.Parameters.Where(x => x.RefKind is RefKind.Ref or RefKind.Out).Select(x => $"{Local(x)}: {TypeOf(x.Type)}")).ToList();
@@ -3634,6 +3642,7 @@ namespace CsVerify.Verifier.Boogie
         public void Contradiction(HProcedure p)
         {
             var name = p.Source.Name + "$guards";
+            _typeInputs = p.Source.TypeInputs;
             var m = p.Source.Method;
             var atEntry = new Context
             {
@@ -3646,7 +3655,8 @@ namespace CsVerify.Verifier.Boogie
             HeapWrites(name, new string[0]);
             var ps = (p.Source.HasThis ? new[] { p.Source.StructRefThis ? "this$in: Ref" : "this: Ref" } : new string[0])
                 .Concat(m.Parameters.Where(x => x.RefKind != RefKind.Out).Select(x => $"{Local(x)}{(x.RefKind == RefKind.Ref ? "$in" : "")}: {TypeOf(x.Type)}"))
-                .Concat(p.Source.Captured.Select(c => $"{c.input}: {TypeOf(c.type)}"));
+                .Concat(p.Source.Captured.Select(c => $"{c.input}: {TypeOf(c.type)}"))
+                .Concat(p.Source.TypeInputs.Select(t => $"{Lowering.TypeInput(t)}: Ty"));
             Line($"procedure {name}({string.Join(", ", ps)})");
             Given(p, atEntry);
             foreach (var r in p.Requires.Where(r => !Snapshots(r.Expr)))
@@ -3932,8 +3942,15 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>The classes and interfaces a value was said to be an instance of (MathTypes.OfClass): named in the type table.</summary>
         public readonly HashSet<ITypeSymbol> StaticTypes = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
 
+        /// <summary>The types the procedure being printed is given (KProcedure.TypeInputs).</summary>
+        private List<ITypeParameterSymbol> _typeInputs = new List<ITypeParameterSymbol>();
+
         private MExpr StaticType(MExpr v, ITypeSymbol type)
         {
+            if (type is ITypeParameterSymbol parameter && _typeInputs.FirstOrDefault(t => SymbolEqualityComparer.Default.Equals(t, parameter)) is { } given && KernelTypes.TypeOf(type) == "Ref")
+            {
+                return OrElse(IsNull(v), new MOp("sub", new MOp("dtype", v), new MVar(Lowering.TypeInput(given))));
+            }
             var instance = MathTypes.OfClass(v, type);
             if (instance != null)
             {

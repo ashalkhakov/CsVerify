@@ -421,7 +421,7 @@ namespace CsVerify.Verifier
         private bool WritesArrays(IMethodSymbol key, Action<IMethodSymbol> calls)
         {
             var c = ContractOf(key.OriginalDefinition);
-            if (c.IsPure || c.IsLemma)
+            if (c.IsPure || c.IsLemma || Boogie.Lowering.IsValueOrDefault(key))
             {
                 return false;
             }

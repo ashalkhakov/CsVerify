@@ -582,9 +582,9 @@ namespace CsVerify.Verifier.Boogie
             var keep = new KAwait();
             if (!_opaque)
             {
-                foreach (var l in Confined())
+                foreach (var own in Unreached())
                 {
-                    keep.AddKeep(Declare(l, l.Type));
+                    keep.AddKeep(own);
                 }
                 // (a new object the awaited call is handed, made before it: nobody else has it yet, #130)
                 var called = aw.Operation;
@@ -1332,9 +1332,9 @@ namespace CsVerify.Verifier.Boogie
             var k = new KAwait { When = running };
             if (!_opaque)
             {
-                foreach (var l in Confined())
+                foreach (var own in Unreached())
                 {
-                    k.AddKeep(Declare(l, l.Type));
+                    k.AddKeep(own);
                 }
             }
             Emit(k);
@@ -1362,6 +1362,19 @@ namespace CsVerify.Verifier.Boogie
                 message: $"the task of '{task.Method?.Name ?? "Run"}' might not have finished: reading Result blocks until it does, and that can deadlock (await it first)"));
             return task.Result == null ? throw new NotTranslated("the Result of a task of nothing") : new KVar(task.Result);
         }
+
+        /// <summary>
+        /// The variables whose objects no other code can reach: the confined locals, and the loops' own copies. Each null
+        /// until it is given one.
+        /// </summary>
+        private IEnumerable<string> Unreached() => Confined().Select(l => Declare(l, l.Type)).Concat(LoopCopies()).ToList();
+
+        /// <summary>
+        /// What a foreach goes through where LINQ made it for that (in xs.ToArray(), xs.ToList()): nothing but its
+        /// enumerator has it, so nothing writes it.
+        /// </summary>
+        private IEnumerable<string> LoopCopies() =>
+            _forEachAt.Values.Where(fe => fe.View == null && !fe.String && fe.Array != null && fe.Source != null && EnumeratedCollections.IsCopy(fe.Source)).Select(fe => fe.Array);
 
         private List<ILocalSymbol> _confined;
 

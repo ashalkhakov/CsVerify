@@ -480,9 +480,9 @@ namespace CsVerify.Verifier.Boogie
             var jk = new KAwait();
             if (!_opaque)
             {
-                foreach (var l in Confined())
+                foreach (var own in Unreached())
                 {
-                    jk.AddKeep(Declare(l, l.Type));
+                    jk.AddKeep(own);
                 }
             }
             _p.Awaits = true;
@@ -744,6 +744,9 @@ namespace CsVerify.Verifier.Boogie
                 case IFlowCaptureOperation qe when _forEach.TryGetValue(qe.Id, out var qf) && (qf.Query != null || qf.GroupOf != null):
                     StartQueryLoop(qf);
                     return;
+                case IFlowCaptureOperation { Value: IConversionOperation } di when EnumeratorOf(di.Value) is IFlowCaptureReferenceOperation es && _forEach.TryGetValue(es.Id, out var ef) && ef.Opaque:
+                    _asDisposable[di.Id] = es;
+                    return;
                 case IFlowCaptureOperation ae when _asyncEach.ContainsKey(ae.Id):
                     AsyncStream((IInvocationOperation)ae.Value);
                     return;
@@ -773,6 +776,11 @@ namespace CsVerify.Verifier.Boogie
                 // evaluate; it is this where it is read, CapturedThis)
                 case IFlowCaptureOperation ft when ft.Value is IInstanceReferenceOperation { ReferenceKind: InstanceReferenceKind.ContainingTypeInstance } && !_branched.Contains(ft.Id):
                     _captured[ft.Id] = ft.Value;
+                    return;
+                // (an entry's values, Entry(o).CurrentValues: the entry they are of)
+                case IFlowCaptureOperation ev when KernelTypes.Ef != null && !_branched.Contains(ev.Id) && EntryValues(ev.Value) is var (entry, _):
+                    _captured[ev.Id] = ev.Value;
+                    Emit(KAssign.Of(Capture(ev.Id, ev.Value.Type), EntryTerm(entry, null, spec: false)));
                     return;
                 case IFlowCaptureOperation fc:
                 {

@@ -166,8 +166,12 @@ namespace CsVerify.Verifier.Boogie
         /// value: its getter writes nothing and requires nothing, so it gives some value of each element.
         /// </summary>
         private bool QuietGetter(IPropertyReferenceOperation p) =>
-            IsComputed(p.Property) && !DataTypes.IsDataField(p.Property.OriginalDefinition) && p.Arguments.Length == 0 && p.Property.GetMethod?.OriginalDefinition is { DeclaringSyntaxReferences.Length: > 0 } getter && InSubset(p.Type) &&
+            IsComputed(p.Property) && !IsAuto(p.Property.OriginalDefinition) && !DataTypes.IsDataField(p.Property.OriginalDefinition) && p.Arguments.Length == 0 && p.Property.GetMethod?.OriginalDefinition is { DeclaringSyntaxReferences.Length: > 0 } getter && InSubset(p.Type) &&
             !_isFunction(getter) && !(_contractOf?.Invoke(getter) is { IsPure: true }) && (p.Instance == null || PlainRead(p.Instance)) && NeedsAndWritesNothing(getter);
+
+        /// <summary>An auto-property, a struct's too: a part of the value, which no code computes.</summary>
+        private static bool IsAuto(IPropertySymbol p) =>
+            p.ContainingType.GetMembers().OfType<IFieldSymbol>().Any(f => SymbolEqualityComparer.Default.Equals(f.AssociatedSymbol, p));
 
         /// <summary>
         /// The program's code a part of an expression tree runs that isn't read: what is of no row, evaluated here; what

@@ -83,6 +83,17 @@ namespace CsVerify.Verifier.Boogie
             /// <summary>Of a projection whose value is a column or the row: that; else null.</summary>
             public ColumnPath ProjectedValue;
             public bool Projected;
+            /// <summary>Of a projection to a column or an anonymous type: every part of it is a column, in Projection or ProjectedValue.</summary>
+            public bool OfColumns;
+
+            /// <summary>
+            /// All its rows are alike: each part of the projection is a value of one row, a key of which is fixed. So
+            /// which of them is first doesn't matter.
+            /// </summary>
+            public bool Alike => OfColumns && Closure() is var known &&
+                (ProjectedValue != null ? new[] { ProjectedValue } : Projection.Values.AsEnumerable()).All(c => ColumnAt(Table, c) is { Scalar: true } &&
+                    ColumnPath.Row.Then(c.Names.Take(c.Names.Count - 1)) is var row && EntityAt(Table, row.Names) is { } entity &&
+                    KeysOf(entity, row, OwnKeysOnly, false, filtered: false).Any(k => k.Among.Count == 0 && k.Columns.IsSubsetOf(known)));
 
             public bool AtMostOne => Closure() is var known && Keys.Any(k => k.Among.Count == 0 && k.Columns.IsSubsetOf(known));
 
@@ -130,6 +141,7 @@ namespace CsVerify.Verifier.Boogie
                 Projection = Projection,
                 ProjectedValue = ProjectedValue,
                 Projected = Projected,
+                OfColumns = OfColumns,
             };
         }
 
@@ -597,6 +609,7 @@ namespace CsVerify.Verifier.Boogie
                 }
             }
             r.Projected = true;
+            r.OfColumns = value != null || LambdaBody(selector) is var (made1, _) && Unconverted(made1) is IAnonymousObjectCreationOperation all && all.Initializers.Length == projection.Count;
             r.Projection = projection;
             r.ProjectedValue = value;
             return r;

@@ -189,6 +189,12 @@ namespace CsVerify.Verifier.Boogie
                     given[captured[k].input] = args[callee.Parameters.Length + k];
                 }
             }
+            // (the types its contract speaks of: after its arguments)
+            var types = callee.IsGenericMethod ? _program.Signature(callee)?.TypeInputs : null;
+            for (int k = 0; k < types?.Count && callee.Parameters.Length + k < args.Length; k++)
+            {
+                given[Lowering.TypeInput(types[k])] = args[callee.Parameters.Length + k];
+            }
             return given;
         }
 

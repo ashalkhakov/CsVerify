@@ -920,6 +920,11 @@ namespace CsVerify.Verifier.Boogie
                 {
                     return (false, null);
                 }
+                // (a ValueTask is a value, of which nothing is known)
+                if (inv.Type.IsValueType)
+                {
+                    return (true, Unknown(inv.Type));
+                }
                 var task = "t$" + _temps++;
                 _p.AddLocal(KLocal.Of(task, "Ref"));
                 Emit(KHavoc.Of(task));
@@ -986,7 +991,7 @@ namespace CsVerify.Verifier.Boogie
             // (the values in a new object of the entity's class, which nothing tracks)
             if (name == "ToObject" && EntryValues(inv.Instance) is var (valuesOf, _))
             {
-                var (vc, vo, _) = EntryParts(valuesOf, null, spec: false);
+                var (vc, vo) = EntryPartsOfValues(inv.Instance, valuesOf);
                 var of = RefOnce(vo);
                 UsableContext(RefOnce(vc), at);
                 var made = LibraryObject();
@@ -1357,7 +1362,9 @@ namespace CsVerify.Verifier.Boogie
             TracksAllocated(others, at);
             var before = StatesNow(c);
             SetStates(c, Store(Ite(new KVar(empty), States(c), others), o, next));
-            TouchedWhere(y => Ne(State(c, y), Sel(before, y)), Changed(how, e), handedTo: c);
+            // (one made right here that holds no other entity brings no graph along: EF links it alone)
+            var graph = how == "Add" && MadeAlone(at) ? new List<EfModel.Entity> { e } : null;
+            TouchedWhere(y => Ne(State(c, y), Sel(before, y)), graph ?? Changed(how, e), handedTo: c);
             SetUnsaved(c, how == "Attach" ? OrElse(OrElse(Unsaved(c), new KVar(unsetNow)), Not(new KVar(empty))) : KLit.True);
             KeysMayFollow(c, at);
             // (EF links what it came to track with the rest; of what is deleted, it clears the links)
@@ -1367,9 +1374,46 @@ namespace CsVerify.Verifier.Boogie
             }
             else
             {
-                NavigationsMayLink(c, Reached(new[] { e }), at, when: OrElse(Eq(Sel(before, o), I(EfDetached)), Not(new KVar(empty))));
+                NavigationsMayLink(c, graph ?? Reached(new[] { e }), at, when: OrElse(Eq(Sel(before, o), I(EfDetached)), Not(new KVar(empty))));
             }
             Generate(c, before, Graph(e), at);
+        }
+
+        /// <summary>
+        /// Is what a call is given an object made in it (<c>rows.Add(new Row { ... })</c>) that holds no other entity: its
+        /// classes have no constructor of their own, and what they and the call set are plain values, or empty collections?
+        /// </summary>
+        private bool MadeAlone(SyntaxNode at)
+        {
+            if (at is not Microsoft.CodeAnalysis.CSharp.Syntax.InvocationExpressionSyntax { ArgumentList.Arguments: { Count: 1 } given } ||
+                given[0].Expression is not Microsoft.CodeAnalysis.CSharp.Syntax.BaseObjectCreationExpressionSyntax made ||
+                !KernelTypes.Compilation.HoldsTree(at.SyntaxTree) || ModelAt(at).GetTypeInfo(made).Type is not INamedTypeSymbol type)
+            {
+                return false;
+            }
+            static bool Plain(ITypeSymbol t) => t is { IsUnmanagedType: true } or { SpecialType: SpecialType.System_String };
+            foreach (var set in made.Initializer?.Expressions ?? default)
+            {
+                if (set is not Microsoft.CodeAnalysis.CSharp.Syntax.AssignmentExpressionSyntax { Left: Microsoft.CodeAnalysis.CSharp.Syntax.IdentifierNameSyntax name } ||
+                    ModelAt(at).GetSymbolInfo(name).Symbol is not ISymbol member || !IsField(member.OriginalDefinition) || !Plain(FieldType(member)))
+                {
+                    return false;
+                }
+            }
+            for (var b = type; b.SpecialType != SpecialType.System_Object; b = b.BaseType)
+            {
+                if (b.DeclaringSyntaxReferences.Length == 0 || b.InstanceConstructors.Any(k => !k.IsImplicitlyDeclared) ||
+                    b.GetMembers().Any(x => !x.IsStatic && x switch
+                    {
+                        IPropertySymbol p => !Plain(p.Type) && EmptyListInitializer(p) == null,
+                        IFieldSymbol { IsImplicitlyDeclared: false } f => !Plain(f.Type),
+                        _ => false,
+                    }))
+                {
+                    return false;
+                }
+            }
+            return true;
         }
 
         /// <summary>
@@ -1861,6 +1905,13 @@ namespace CsVerify.Verifier.Boogie
             }
             var match = AndAll(e.Key.Select((p, j) => IsString(p.Type) ? new KOp("streq", ColumnOf(p, rv), ks[j]) : (KExpr)Eq(ColumnOf(p, rv), ks[j])));
             Emit(KAssume.Of(OrElse(Eq(rv, Null), AndAlso(Isa(rv, e), match)), Why.Library));
+            // (null: it looked among the tracked first, so the context tracks none with the key)
+            if (Compared(e.Key))
+            {
+                var y = new KVar("y$");
+                var same = AndAll(e.Key.Select((p, j) => ValuesEqual(Column(p, y), ks[j], p.Type, _decl, 0)));
+                ShapeFact(KQuant.ForAll("y$", "Ref", Not(AndAll(new[] { Eq(rv, Null), Ne(State(c, y), I(EfDetached)), Isa(y, e), same }))), inv.Syntax);
+            }
             EntityThere(rv, e);
             // (the tracked one as the program left it, or the row the database gave)
             RowValid(rv, e, Eq(State(c, rv), I(EfDetached)), inv.Syntax);
@@ -2111,6 +2162,11 @@ namespace CsVerify.Verifier.Boogie
                     Emit(KCheck.Of(NotNull(value), "CSV1014", target.Syntax, $"'{target.Syntax}' is set to a value that might be null, and the column {name} isn't nullable"));
                 }
                 ColumnWritten(row, new[] { hidden.e });
+                return true;
+            }
+            if (pr.Property.Name == "CurrentValue" && value != null && ColumnOfParameter(held) is var (column1, type1) && SymbolEqualityComparer.Default.Equals(pr.Type, type1))
+            {
+                WriteColumnOfAny(column1, type1, RefOnce(EntryParts(held, null, spec: false).o), value, target.Syntax);
                 return true;
             }
             if (pr.Property.Name != "State" || IsPropertyEntry(held.Type))

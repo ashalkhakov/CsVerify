@@ -598,12 +598,30 @@ namespace CsVerify.Verifier.Boogie
 
         private KExpr IsInstance(KExpr o, ITypeSymbol t)
         {
+            // (an array of a class's objects, or of those of a type the caller gives: one function of the array and the type)
+            if (t is IArrayTypeSymbol { IsSZArray: true, ElementType: var element })
+            {
+                KExpr of = element is ITypeParameterSymbol && _p.TypeInputs.FirstOrDefault(x => SymbolEqualityComparer.Default.Equals(x, element)) is { } given ? new KVar(TypeInput(given))
+                         : HasInstances(element) ? new KLit(TypeConst(element)) : null;
+                if (of != null)
+                {
+                    if (of is KLit)
+                    {
+                        _p.AddClassType(((INamedTypeSymbol)element).OriginalDefinition);
+                    }
+                    _p.AddFunction("function $isa.array(o: Ref, t: Ty): bool;");
+                    _p.AddFunction("axiom (forall t: Ty :: { $isa.array(null, t) } !$isa.array(null, t));");
+                    _p.AddFunction("axiom (forall o: Ref, t: Ty :: { $isa.array(o, t) } $isa.array(o, t) ==> $arr(o));", "$arr", "$coll");
+                    return new KOp("$isa.array", o, of);
+                }
+            }
             var name = "$isa." + Ident(t.ToDisplayString(Unannotated));
             _p.AddFunction($"function {name}(o: Ref): bool;");
             _p.AddFunction($"axiom !{name}(null);");
-            if (IsArray(t) || IsCollection(t))
+            // (an array of a type parameter's too)
+            if (t is IArrayTypeSymbol || IsCollection(t))
             {
-                _p.AddFunction($"axiom (forall o: Ref :: {{ {name}(o) }} {name}(o) ==> {(IsArray(t) ? "$arr" : "$coll")}(o));", "$arr", "$coll");
+                _p.AddFunction($"axiom (forall o: Ref :: {{ {name}(o) }} {name}(o) ==> {(t is IArrayTypeSymbol ? "$arr" : "$coll")}(o));", "$arr", "$coll");
             }
             return new KOp(name, o);
         }

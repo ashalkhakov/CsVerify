@@ -827,7 +827,8 @@ returns, as a loop's inferred fact is at its back edge (Houdini), and assumed af
 (`Items.Count == lines.Count`, at that moment); where it doesn't (a `Where` keeps fewer), nothing is said, and no one
 is the worse. So is what a returned list interface is: where each expression a member returns is a list by its type (or
 each an array), `public IReadOnlyList<Part> Parts => parts;`, that its result is a modeled collection (an array) is
-such a candidate, and a caller's `Parts[0]` and `Parts.Count` read the list.
+such a candidate, and a caller's `Parts[0]` and `Parts.Count` read the list. A candidate the solver doesn't decide in
+time is left out too, where the method is otherwise undecided: it and the callers that assumed one are verified again.
 
 **Entity Framework.** EF Core is read with a model of it (`EfModel`: entities, keys, unique indexes,
 query filters, navigations, tokens; Lowering.Ef, Lowering.EfTracker):
@@ -837,7 +838,8 @@ query filters, navigations, tokens; Lowering.Ef, Lowering.EfTracker):
   object, no two with the same key or the same value of a unique index, each through the entity's query filters
   unless ignored. Its lambdas are the database's: strings compare by its collation (as having the same `$ckey`: an
   equivalence, which equal strings are in, with no axioms for the solver to go round) unless the only providers are
-  ones that compare them exactly. `First` and `Last` keep a row by
+  ones that compare them exactly. That no two rows have a key is a map from a key's values to a row's index
+  (`of[key(rows[i])] == i`), one fact a row where a fact of each two would be one a pair. `First` and `Last` keep a row by
   its place: unless the query is ordered by a key (or a unique index), at most one row may match (CSV1031). A `Join`
   on keys the database and .NET compare alike is LINQ's, in no order.
 - Rows read without tracking are new objects (allocated where read); a reference navigation not included is null
@@ -1270,7 +1272,9 @@ nothing, the arrays a library's member may write are ours, and code of which not
 A sequence that is enumerated is no such code: one handed on writes nothing then (CSV1037). It ensures every field and cell of an object allocated before the call, and not in `old(W)`, is as it
 was; but not the maps EF's operations write (`Lowering.WrittenByEf`), where it may run one: those are held to no frame.
 `[Owned]` classes are framed by their views instead. `ObjSet.Any<T>()` is `r != null && $Alloc[r] && sub(dtype(r), T)`,
-every object allocated in the state it is read in (so a set stored in a field holds none made later). No array and no
+every object allocated in the state it is read in (so a set stored in a field holds none made later). Of a type parameter `T`,
+it is of a type the procedure takes as an input (`$ty$T: Ty`, given by each call from its type argument), of which each
+parameter and element of type `T` is. No array and no
 modeled collection is an instance of a class with no such base (`KernelTypes.IsNoCollection`), which an axiom of `T` says.
 `ObjSet.Any<object>()` is every object allocated. Code of which nothing is known is within a frame that holds every
 object there was at entry (`Checks.AnythingInFrame`).
@@ -1284,7 +1288,9 @@ other have their frames together or not at all (the greatest fixpoint), which is
 calls. A delegate made of a lambda or a method group has its code's inferred frame (`$frame.K(d, args)` empty, assumed
 where it is made), unless the lambda is checked only where it is applied. `BoogieTranslator.InferredFrames` keeps only the candidates some framed method needs, and leaves out at once those
 refuted whatever the state, and what holds only by them; the solver decides the rest. A spec assembly is written without
-a proof, so it gives no inferred frame: a library's helper needs its `Spec.Modifies`.
+a proof, so it gives no inferred frame: a library's helper needs its `Spec.Modifies`. An iterator has none (its body runs
+where its sequence is enumerated): calling one that the effects analysis finds to write nothing is within any frame. So is
+building an expression tree or a query with the framework's own methods, which only make a value.
 
 A ghost `ObjSet` field (`Ghost<ObjSet> Repr`, the Dafny tutorial's representation set) is a field map of `[Ref]bool`
 values, empty by default; `ObjSet`'s members and `==` are mathematics in ghost code too, and `Spec.Fresh(s)` says every
@@ -1605,6 +1611,8 @@ changes only kept fields' collections, or those of other types (`EnumeratedColle
 version of a collection only the method reaches, across any call: a new one the loop enumerates (`foreach (var x in
 xs.ToList())`), or a confined local's, in a statement that doesn't name the local (`Lowering.OutOfReach`). A call that is handed a collection of a type the enumerated one can't have is told that they are
 two objects. So is a navigation's list, which EF puts entities in, where the enumerated one can't be of the navigation's type (`Lowering.EnumeratedAround`).
+A list or an array LINQ makes for the loop (`foreach (var x in xs.ToArray())`) is only its enumerator's
+(`Lowering.LoopCopies`): it is as it was at each head and after each `await`, whatever may write any list or array.
 A `MoveNext` that may run a throwing lambda has an exceptional edge.
 
 A sequence known to be a modeled collection (`$coll`) or an array (`$arr`) reads itself alone, so the check of the

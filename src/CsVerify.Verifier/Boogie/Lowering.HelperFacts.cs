@@ -76,6 +76,8 @@ namespace CsVerify.Verifier.Boogie
             }
             bool isNew = Unconverted(returned) is ILocalReferenceOperation l && Confined().Contains(l.Local, SymbolEqualityComparer.Default) ||
                          returned.Syntax is ExpressionSyntax made && Fresh(made);
+            // (of a list, its own count: through the interface it is given as, it is the same, but a value of the whole state)
+            t = Unconverted(returned).Type is ITypeSymbol made0 && IsList(made0) ? made0 : t;
             foreach (var p in _m.Parameters.Where(p => IsQueryHandle(p.Type)))
             {
                 KExpr fact = isNew ? Implies(new KVar(OneRow(p)), AndAlso(NotNull(new KVar("result")), Le(CountOf(new KVar("result"), t), KLit.One))) : KLit.False;

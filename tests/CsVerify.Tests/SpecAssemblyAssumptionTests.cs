@@ -67,6 +67,11 @@ public static class Pump { public static int Run(Step s) { Spec.Ensures<int>(r =
 public static class Reads { public static int Of(Positive p) { Spec.Ensures<int>(r => r > 0); return p.Value; } }",
              @"public static class C { static void F() { var n = Reads.Of(new Positive(-1)); Spec.Assert(n > 0); } }"),
 
+            ("a struct's precondition, of its constructor",
+             @"public readonly struct Level { public readonly int Value; public Level(int v) { Spec.Requires(v >= 0); Value = v; } }
+public static class Reads { public static int Of(Level p) { Spec.Requires(p.Value >= 0); Spec.Ensures<int>(r => r >= 0); return p.Value; } }",
+             @"public static class C { static void F() { var n = Reads.Of(new Level(-1)); Spec.Assert(n >= 0); } }"),
+
             ("a class's invariant, set from outside",
              @"public sealed class Level { public int Value { get; set; } [Invariant] [Pure] private bool Inv() => Value >= 0; public Level() { Value = 0; } }
 public static class Reads { [Trusted] public static int Of(Level p) { Spec.Ensures<int>(r => r >= 0); return p.Value; } }",

@@ -70,6 +70,9 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>The loops whose enumerator's Current was reported as not modeled.</summary>
         private readonly HashSet<SyntaxNode> _currentUnknownAt = new HashSet<SyntaxNode>();
         private readonly Dictionary<CaptureId, ForEach> _forEach = new Dictionary<CaptureId, ForEach>();
+
+        /// <summary>An enumerator as IDisposable, where its type doesn't say it is one (a non-generic IEnumerator): which it is.</summary>
+        private readonly Dictionary<CaptureId, IOperation> _asDisposable = new Dictionary<CaptureId, IOperation>();
         private readonly Dictionary<int, ForEach> _forEachAt = new Dictionary<int, ForEach>();
         private readonly Dictionary<ILocalSymbol, ForEach> _forEachOf = new Dictionary<ILocalSymbol, ForEach>(SymbolEqualityComparer.Default);
         /// <summary>The try/finally regions of those loops' enumerators: C# emits neither.</summary>
@@ -105,7 +108,7 @@ namespace CsVerify.Verifier.Boogie
                 }
                 // (any other IEnumerable<T>, an iterator's say: an enumerator whose MoveNext may run the program's code,
                 // whose contract (the library interface's) says nothing)
-                if (!IsArray(collection.Type) && !isString && !isCollection && IsSequence(collection.Type))
+                if (!IsArray(collection.Type) && !isString && !isCollection && (IsSequence(collection.Type) || IsSomeArray(collection.Type) || IsArrayOfParameter(collection.Type) || IsSequenceOfParameter(collection.Type)))
                 {
                     OpaqueForEach(fs, fo, cfg, collection);
                     continue;
@@ -195,8 +198,13 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         private void OpaqueForEach(CommonForEachStatementSyntax fs, IForEachLoopOperation fo, ControlFlowGraph cfg, IOperation collection)
         {
-            var element = ((INamedTypeSymbol)collection.Type).TypeArguments[0];
+            // (of a System.Array: an object, of whatever type)
+            var element = IsSomeArray(collection.Type) ? _model.Compilation.GetSpecialType(SpecialType.System_Object).WithNullableAnnotation(NullableAnnotation.Annotated) : collection.Type is IArrayTypeSymbol ofParameter ? ofParameter.ElementType : ((INamedTypeSymbol)collection.Type).TypeArguments[0];
             var target = fo.Locals.FirstOrDefault()?.Type;
+            if (target is IDynamicTypeSymbol && element.SpecialType == SpecialType.System_Object)
+            {
+                target = element;
+            }
             // (foreach (var (a, b) in xs): each element taken apart in the body)
             if (fs is ForEachStatementSyntax && target != null && !SymbolEqualityComparer.Default.Equals(target, element))
             {

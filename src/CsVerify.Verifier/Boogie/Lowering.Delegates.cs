@@ -39,6 +39,17 @@ namespace CsVerify.Verifier.Boogie
         private bool Contracted(ITypeSymbol t) =>
             t is INamedTypeSymbol { TypeKind: TypeKind.Delegate } d && d.DelegateInvokeMethod != null && IsDelegate(d) && _contractOf?.Invoke(d.DelegateInvokeMethod) is Contract c && c.OfDelegate;
 
+        /// <summary>A library's own delegate type, which has no contract: neither one read here, nor one its assembly was proved with.</summary>
+        private bool IsLibraryDelegate(ITypeSymbol t) =>
+            t is INamedTypeSymbol { DeclaringSyntaxReferences.Length: 0 } d && !IsFunc(d) && IsDelegate(d) && !Contracted(d) && !ContractedInItsAssembly(d);
+
+        private static bool ContractedInItsAssembly(INamedTypeSymbol d)
+        {
+            bool In(INamespaceOrTypeSymbol outer) => outer.GetMembers().OfType<INamespaceOrTypeSymbol>().Any(t =>
+                t is INamedTypeSymbol c && SymbolEqualityComparer.Default.Equals(SpecSymbols.ContractClassTarget(c)?.OriginalDefinition, d.OriginalDefinition) || In(t));
+            return d.ContainingAssembly.Modules.Any(m => m.ReferencedAssemblies.Any(a => a.Name.StartsWith("CsVerify"))) && In(d.ContainingAssembly.GlobalNamespace);
+        }
+
         private void DelegatesHere(string what)
         {
             // (under Spec.Modifies, its frame is checked as for any write: a call of one that may change anything breaks it)
@@ -56,7 +67,7 @@ namespace CsVerify.Verifier.Boogie
 
         private KExpr DelegateCall(IInvocationOperation call)
         {
-            if (!IsFunc(call.Instance?.Type) && !(IsDelegate(call.Instance?.Type) && call.Instance.Type.DeclaringSyntaxReferences.Length == 0))
+            if (!IsFunc(call.Instance?.Type) && !IsLibraryDelegate(call.Instance?.Type))
             {
                 throw new NotTranslated("a call of a delegate of " + call.Instance?.Type);
             }
@@ -86,6 +97,7 @@ namespace CsVerify.Verifier.Boogie
                 Delegate = values[0],
                 Args = values.Skip(1).ToArray(),
                 Key = key,
+                AcceptsAny = !IsFunc(call.Instance.Type) && !Contracted(call.Instance.Type),
                 At = call.Syntax,
                 DelegateAt = call.Instance.Syntax,
             });
@@ -496,7 +508,7 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         private bool WritesNothing(IMethodSymbol m)
         {
-            if (_contractOf?.Invoke(m) is Contract { IsPure: true })
+            if (_contractOf?.Invoke(m) is Contract { IsPure: true } || IsValueOrDefault(m))
             {
                 return true;
             }
@@ -506,6 +518,12 @@ namespace CsVerify.Verifier.Boogie
                 // (a struct of the program's isn't: the library may call its CompareTo)
                 static bool Plain(ITypeSymbol t) => t.SpecialType == SpecialType.System_String || t.TypeKind == TypeKind.Enum ||
                     t is INamedTypeSymbol { IsUnmanagedType: true, IsRefLikeType: false } n && n.DeclaringSyntaxReferences.Length == 0 && n.TypeArguments.All(Plain);
+                // (one that makes a value of others that never change, expression trees: it has no way to write)
+                if (m.IsStatic && m.MethodKind == MethodKind.Ordinary && IsExpressionTree(m.ReturnType) && _contractOf?.Invoke(m)?.Modifies == null && KernelTypes.RunsUserCode?.Invoke(m) == false &&
+                    m.Parameters.All(p => p.RefKind == RefKind.None && (Plain(p.Type) || IsExpressionTree(p.Type))))
+                {
+                    return true;
+                }
                 // (given nothing at all, it may make something: Guid.NewGuid)
                 return (!m.IsStatic || m.Parameters.Length > 0) && _contractOf?.Invoke(m)?.Modifies == null && !m.ReturnsVoid && Plain(m.ReturnType) && (m.IsStatic || m.ContainingType.IsReadOnly || m.IsReadOnly || m.ContainingType.SpecialType != SpecialType.None) &&
                     (m.IsStatic || Plain(m.ContainingType)) && m.TypeArguments.All(Plain) && m.Parameters.All(p => p.RefKind == RefKind.None && Plain(p.Type));
@@ -522,6 +540,19 @@ namespace CsVerify.Verifier.Boogie
                 KernelTypes.Fields?.WritesOf(of) is ({ Count: 0 }, false) && declared is BaseMethodDeclarationSyntax && OperationAt(declared) is IOperation body && CodeWritesNothing(body);
         }
 
+        /// <summary>An expression tree: an object of the framework's that never changes.</summary>
+        private static bool IsExpressionTree(ITypeSymbol t)
+        {
+            for (var b = t; b != null && b.DeclaringSyntaxReferences.Length == 0; b = b.BaseType)
+            {
+                if (b is INamedTypeSymbol { Name: "Expression", Arity: 0 } && b.ContainingNamespace?.ToDisplayString() == "System.Linq.Expressions")
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         private bool CodeWritesNothing(IOperation code)
         {
             foreach (var op in code.DescendantsAndSelf())
@@ -535,8 +566,10 @@ namespace CsVerify.Verifier.Boogie
                     case IAssignmentOperation a when !(a.Target is ILocalReferenceOperation || a.Target is IParameterReferenceOperation { Parameter.RefKind: RefKind.None }):
                     case IIncrementOrDecrementOperation i when !(i.Target is ILocalReferenceOperation || i.Target is IParameterReferenceOperation):
                     case IDeconstructionAssignmentOperation _:
-                    case IObjectCreationOperation _:
                     case IArrayCreationOperation _:
+                        return false;
+                    // (a data value, a record's: no object)
+                    case IObjectCreationOperation made when !(IsData(made.Type) && made.Constructor != null && made.Initializer == null):
                         return false;
                     case IArgumentOperation arg when arg.Parameter?.RefKind != RefKind.None && arg.Parameter?.RefKind != RefKind.In:
                         return false;

@@ -214,7 +214,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 return call.Arguments.Any(a => IsFunc(a.Parameter.Type) && GivenLambda(a.Value) is { } lambda && PureLambda(a.Value) == null && MadeSelector(a.Value) == null &&
                                                // (one with a precondition is proved of each element it is given)
-                                               _contractOf?.Invoke(lambda.Symbol) is not { OwnRequires.Count: > 0 });
+                                               !(KernelTypes.Compilation.HoldsTree(lambda.Syntax.SyntaxTree) && _contractOf?.Invoke(lambda.Symbol) is { OwnRequires.Count: > 0 }));
             }
             finally
             {
@@ -276,12 +276,29 @@ namespace CsVerify.Verifier.Boogie
                     continue;
                 }
                 Emit(KCheck.Of(
-                    new KOp(DelegateFunction(FunctionKind.DelegateTotal, key), d),
+                    AcceptsAll(d, a.Value),
                     "CSV1029",
                     a.Syntax,
                     made ? $"'{m.Name}' may call this with any arguments, but its precondition might not hold for them all"
                                        : $"'{m.Name}' may call '{a.Value.Syntax}' with any arguments, but it isn't known to accept them all: say so with Spec.Requires(Spec.Total({a.Value.Syntax}))"));
             }
+        }
+
+        /// <summary>
+        /// A delegate accepts every argument, whenever it is called: one whose contract reads no state ($total), or one
+        /// known to in every state (what Spec.Total says of a delegate a method gives).
+        /// </summary>
+        private KExpr AcceptsAll(KExpr d, IOperation value)
+        {
+            var type = (INamedTypeSymbol)Unconverted(value).Type;
+            var key = FuncKey(type);
+            var always = new KOp(DelegateFunction(FunctionKind.DelegateTotal, key), d);
+            if (Unconverted(value) is IDelegateCreationOperation or IAnonymousFunctionOperation or IFlowAnonymousFunctionOperation || type.DelegateInvokeMethod == null)
+            {
+                return always;
+            }
+            var ps = type.DelegateInvokeMethod.Parameters.Select((p, k) => (name: "x$tot" + k, type: TypeOf(p.Type))).Prepend((name: "s$tot", type: "St")).ToList();
+            return OrElse(always, Forall(ps, new KOp(DelegateFunction(FunctionKind.DelegatePreIn, key), ps.Select(p => (KExpr)new KVar(p.name)).Prepend(d).ToArray())));
         }
 
         /// <summary>
@@ -407,7 +424,7 @@ namespace CsVerify.Verifier.Boogie
                 else
                 {
                     Emit(KCheck.Of(
-                        new KOp(DelegateFunction(FunctionKind.DelegateTotal, key), d),
+                        AcceptsAll(d, da.Value),
                         "CSV1029",
                         da.Syntax,
                         lambda != null ? $"'{m.Name}' may call this with anything (it may change what it is called with), but its precondition might not hold for them all"
@@ -501,7 +518,7 @@ namespace CsVerify.Verifier.Boogie
             else
             {
                 Emit(KCheck.Of(
-                    new KOp(DelegateFunction(FunctionKind.DelegateTotal, key), d),
+                    AcceptsAll(d, x.Value),
                     "CSV1029",
                     x.Syntax,
                     $"'{ctor.ContainingType.Name}' may call '{x.Value.Syntax}' with anything, but it isn't known to accept them all"));
@@ -619,6 +636,25 @@ namespace CsVerify.Verifier.Boogie
                                                                                             Eq(Sel(row, i), Sel(old, Minus(Minus(Length(a), KLit.One), i))))),
                     call.Syntax,
                     argumentAt: call.Syntax));
+                return (true, null);
+            }
+            // (of a System.Array, whose elements' map isn't known: any array may be the one written)
+            if (m.Name == "Copy" && m.ContainingType.SpecialType == SpecialType.System_Array &&
+                ordered.Any(a => a.Parameter.Type.SpecialType == SpecialType.System_Array && !IsArray(Unconverted(a.Value).Type)))
+            {
+                foreach (var a in ordered)
+                {
+                    var given = Expr(Unconverted(a.Value));
+                    if (a.Parameter.Type.SpecialType == SpecialType.System_Array)
+                    {
+                        CheckNotNull(a, given, m);
+                    }
+                }
+                _p.AddWarning(new VerificationDiagnostic("CSV1900", false, $"'{call.Syntax}': whether the elements copied are there isn't checked, as the arrays' type isn't known", call.Syntax.GetLocation().GetLineSpan()));
+                _p.HavocsAll = true;
+                _p.CallsDelegates = true;
+                Emit(new KHavocAll { At = call.Syntax });
+                MayThrow();
                 return (true, null);
             }
             if (m.Name == "Copy" && ordered.Count is 3 or 5 && ordered.All(a => a.Parameter.RefKind == RefKind.None) &&
@@ -921,7 +957,7 @@ namespace CsVerify.Verifier.Boogie
                 if (!free)
                 {
                     Emit(KCheck.Of(
-                        new KOp(DelegateFunction(FunctionKind.DelegateTotal, key), dv),
+                        AcceptsAll(dv, da.Value),
                         "CSV1029",
                         da.Syntax,
                         lambda != null ? $"'{m.Name}' may call this with any arguments, but its precondition might not hold for them all"
@@ -944,7 +980,9 @@ namespace CsVerify.Verifier.Boogie
                 ThrownBy(lambda, quiet);
             }
             ReentryUnderLock(m, call.Syntax);
-            bool arrays = KernelTypes.MayWriteHeap(m), fields = KernelTypes.WritesFieldsAt(call);
+            // (an operator of LINQ to Objects changes nothing itself: only what it is handed may)
+            bool silent = IsEnumerableCall(m) && handed.All(a => Handed(a).quiet) && KernelTypes.Fields?.RunsOtherCodeAt(call, _ => true) == false;
+            bool arrays = !silent && KernelTypes.MayWriteHeap(m), fields = !silent && KernelTypes.WritesFieldsAt(call);
             if (fields)
             {
                 _p.HavocsAll = true;
@@ -1228,6 +1266,11 @@ namespace CsVerify.Verifier.Boogie
             if (tracker)
             {
                 return trackerValue;
+            }
+            // (one of the tracker's that isn't read here, whatever its form: it may change what it is called on)
+            if (_failed != null && KernelTypes.Ef != null && call.Instance != null && IsEfMethod(call.TargetMethod) && EfTrackerOp(call) is string unread)
+            {
+                throw new NotTranslated(unread);
             }
             // (an EF query operator's ...Async form, not awaited where it's called (a method that returns its task): the
             // query read here, as the tracker's operations are, and its task; what the task gives is its awaiter's)
@@ -2072,6 +2115,13 @@ namespace CsVerify.Verifier.Boogie
             {
                 args = args.Concat(localCaptures).ToArray();
                 argsAt = argsAt.Concat(localCaptures.Select(_ => at)).ToArray();
+            }
+            // (which types its contract speaks of every object of)
+            var typeInputs = _contractOf?.Invoke(callee) is Contract its ? TypeInputs(callee, its).ToList() : new List<ITypeParameterSymbol>();
+            if (typeInputs.Count > 0)
+            {
+                args = args.Concat(typeInputs.Select(t => TypeArgument(t, constructed.TypeArguments[t.Ordinal], _contractOf(callee)))).ToArray();
+                argsAt = argsAt.Concat(typeInputs.Select(_ => at)).ToArray();
             }
             // (a T that the call's type arguments say is never null: its argument isn't, as what the member gives of T isn't)
             // (the callee's own types say the rest: Checks.Arguments)

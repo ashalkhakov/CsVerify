@@ -113,7 +113,7 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>A collection the loop enumerates (or a sequence that may be one).</summary>
         private void Enumerates(KExpr source, ITypeSymbol type, IOperation of = null, ForEach fe = null)
         {
-            if (_enumerating == null || IsArray(type) || IsString(type) || IsLinqGroup(type) || IsQueryHandle(type))
+            if (_enumerating == null || IsArray(type) || IsSomeArray(type) || IsArrayOfParameter(type) || IsString(type) || IsLinqGroup(type) || IsQueryHandle(type))
             {
                 return;
             }

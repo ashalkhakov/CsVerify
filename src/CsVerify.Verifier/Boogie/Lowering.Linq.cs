@@ -578,6 +578,9 @@ namespace CsVerify.Verifier.Boogie
                     case IAssignmentOperation _: case IIncrementOrDecrementOperation _: case IObjectCreationOperation _: case IArrayCreationOperation _:
                     case ICollectionExpressionOperation _: case IAnonymousFunctionOperation _: case IAwaitOperation _:
                         return false;
+                    // (bound as the program runs: code that isn't known)
+                    case var unbound when IsDynamicOperation(unbound):
+                        return false;
                     case IInvocationOperation defined when _nestedReads > 0 && DefinitionOf(defined.TargetMethod) is IMethodSymbol definition && Readable(definition):
                         _nestedReads++;
                         break;
@@ -1164,12 +1167,15 @@ namespace CsVerify.Verifier.Boogie
                     ShapeFact(Over(KLit.Zero, n, d, Eq(new KField { Field = f, Instance = Sel(objs, d), OnThis = false, At = _decl, InstanceAt = _decl }, Default(FieldType(f)))), at);
                 }
             }
-            // (allocated: these, and no other)
+            // (allocated: these, and what was. That nothing else is isn't said: asked of any object, the one at its index
+            // would be one more, whose fields hold others, asked the same, without end)
             _p.AddModifies("$Alloc");
             _p.AddAnyWrite("$Alloc");
             var r = new KVar("r$");
             var after = LinqMapTerm("bool", "Ref");
-            ShapeFact(KQuant.ForAll("r$", "Ref", Eq(Sel(after, r), OrElse(Sel("$Alloc", r), AndAlso(AndAlso(Ne(r, KLit.Null), Between(KLit.Zero, Sel(index, r), n)), Eq(Sel(objs, Sel(index, r)), r))))), at);
+            ShapeFact(KQuant.ForAll("r$", "Ref", Implies(Sel("$Alloc", r), Sel(after, r))), at);
+            var now = Atom();
+            ShapeFact(Over(KLit.Zero, n, now, Sel(after, Sel(objs, now))), at);
             Emit(KRow.Of("$Alloc", null, after));
             var e = Atom();
             return new LSeq
@@ -1344,7 +1350,7 @@ namespace CsVerify.Verifier.Boogie
             captured = Unconverted(captured);
             return captured.Type is ITypeSymbol t && InSubset(t) && (IsArray(t) || IsCollection(t) || IsSequence(t)) && !IsLinqGroup(t) && SourceHelper(captured) == null &&
                    TableOf(captured) == null && !(KernelTypes.Ef != null && IsLocalView(captured)) &&
-                   (IsArray(t) || IsCollection(t) || !(captured is ITranslatedQueryOperation || captured is ILocalReferenceOperation l && _lazyQueries.ContainsKey(l.Local) ||
+                   (IsArray(t) || IsCollection(t) || !(captured is ILocalReferenceOperation l && _lazyQueries.ContainsKey(l.Local) ||
                        captured is IInvocationOperation q && (IsEnumerableCall(q.TargetMethod) || IsQueryableMethod(q.TargetMethod) || IsEfMethod(q.TargetMethod) || DefinitionOf(q.TargetMethod) != null)));
         }
 
@@ -1353,13 +1359,11 @@ namespace CsVerify.Verifier.Boogie
         {
             var src = Unconverted(op);
             // (a query the control flow graph captured: what it captured)
-            // (and query syntax: the calls it is)
-            while (src is IFlowCaptureReferenceOperation r && _captured.TryGetValue(r.Id, out var v) && !MadeAlready(v) || src is ITranslatedQueryOperation ||
+            while (src is IFlowCaptureReferenceOperation r && _captured.TryGetValue(r.Id, out var v) && !MadeAlready(v) ||
                    src is ILocalReferenceOperation lq && _lazyQueries.ContainsKey(lq.Local) ||
                    HelperSource(src) != null)
             {
                 src = HelperSource(src) is IOperation helped ? helped
-                    : src is ITranslatedQueryOperation tq ? Unconverted(tq.Operation)
                     : src is ILocalReferenceOperation lazy ? Unconverted(_lazyQueries[lazy.Local])
                     : Unconverted(_captured[((IFlowCaptureReferenceOperation)src).Id]);
             }
@@ -1408,7 +1412,17 @@ namespace CsVerify.Verifier.Boogie
             if (TableOf(src) is DbTable table)
             {
                 table = Deferred(src, table);
-                return table.Kept != null ? ReadKept(table) : ReadTable(table);
+                if (table.Kept == null)
+                {
+                    return ReadTable(table);
+                }
+                // (a query kept in a local, past an operator of the whole query: its own filters still fix a key)
+                var kept = ReadKept(table);
+                if (RelOf(src) is { AtMostOne: true })
+                {
+                    ShapeFact(Le(kept.Length, KLit.One), src.Syntax);
+                }
+                return kept;
             }
             // (a context's local view: what it tracks of a type)
             if (KernelTypes.Ef != null && IsLocalView(src))
@@ -1863,7 +1877,7 @@ namespace CsVerify.Verifier.Boogie
                 if (!free)
                 {
                     Emit(KCheck.Of(
-                        new KOp(DelegateFunction(FunctionKind.DelegateTotal, key), d),
+                        AcceptsAll(d, args[1].Value),
                         "CSV1029",
                         args[1].Syntax,
                         $"'{m.Name}' may call this with anything (its query runs later), but its precondition might not hold for them all"));
@@ -2189,7 +2203,9 @@ namespace CsVerify.Verifier.Boogie
                         if (!(Unconverted(SourceOf(at)) is IInvocationOperation inner && (IsEnumerableCall(inner.TargetMethod) || IsQueryableMethod(inner.TargetMethod)) &&
                               inner.TargetMethod.Name is "OrderBy" or "OrderByDescending" or "ThenBy" or "ThenByDescending"))
                         {
-                            throw new NotTranslated("a ThenBy of an order not made here");
+                            // (an order not made here, by keys not known: a permutation, of which nothing more is said)
+                            keys.Insert(0, (default, null, false));
+                            return Sort(Sequence(SourceOf(at)), keys, q.Syntax);
                         }
                         at = inner;
                     }

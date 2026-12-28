@@ -896,9 +896,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                 case IInvocationOperation own when SpecSymbols.IsCsVerifyType(own.TargetMethod.ContainingType, "Own"):
                     return Own(own);
                 // (a dictionary's value of a key, or a default: of its models, as its TryGetValue's contract has them)
-                case IInvocationOperation { TargetMethod: { Name: "GetValueOrDefault", IsStatic: true, ContainingType.Name: "CollectionExtensions" } } gv
-                    when gv.Arguments.Length is 2 or 3 && Unconverted(gv.Arguments.OrderBy(a => a.Parameter.Ordinal).First().Value).Type is INamedTypeSymbol held &&
-                         CollectionKind(held) == "Dictionary" && IsCollection(held):
+                case IInvocationOperation gv when IsValueOrDefault(gv, out var held):
                     return ValueOrDefault(gv, held);
                 // (what a delegate accepts, in a [Pure] function's body, an invariant's: mathematics, as a specification reads it)
                 case IInvocationOperation dp when SpecSymbols.IsSpecClass(dp.TargetMethod.ContainingType) && dp.TargetMethod.Name is "Total" && dp.Arguments.Length == 1 &&
@@ -1446,7 +1444,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                 case IDelegateCreationOperation cd when Contracted(cd.Type) && LambdaOf(cd.Target) != null:
                     return LambdaOfContractType(cd);
                 // (a library's delegate type, which says nothing of what it is given: a lambda that needs nothing of it)
-                case IDelegateCreationOperation ld when !IsFunc(ld.Type) && IsDelegate(ld.Type) && LambdaOf(ld.Target) is { } lf && _contractOf?.Invoke(lf.Symbol) is not { OwnRequires.Count: > 0 }:
+                case IDelegateCreationOperation ld when IsLibraryDelegate(ld.Type) && LambdaOf(ld.Target) is { } lf && _contractOf?.Invoke(lf.Symbol) is not { OwnRequires.Count: > 0 }:
                     return LambdaOfContractType(ld);
                 case IDelegateCreationOperation dc when IsFunc(dc.Type) && LambdaOf(dc.Target) is IAnonymousFunctionOperation af:
                     return Lambda(dc, af);
@@ -2108,6 +2106,18 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             return otherComparer ? new KVar(t) : ComparesByDefault(new KVar(t));
         }
 
+        /// <summary>A dictionary's GetValueOrDefault: a query of it, as its TryGetValue is, which writes nothing.</summary>
+        internal static bool IsValueOrDefault(IMethodSymbol m) =>
+            (m.ReducedFrom ?? m) is { Name: "GetValueOrDefault", IsStatic: true, ContainingType.Name: "CollectionExtensions" } of && of.ContainingNamespace?.ToDisplayString() == "System.Collections.Generic";
+
+        /// <summary>One of a dictionary the kernel has a model of.</summary>
+        private static bool IsValueOrDefault(IInvocationOperation call, out INamedTypeSymbol dictionary)
+        {
+            dictionary = IsValueOrDefault(call.TargetMethod) && call.Arguments.Length is 2 or 3
+                ? Unconverted(call.Arguments.OrderBy(a => a.Parameter.Ordinal).First().Value).Type as INamedTypeSymbol : null;
+            return dictionary != null && CollectionKind(dictionary) == "Dictionary" && IsCollection(dictionary);
+        }
+
         /// <summary>d.GetValueOrDefault(key) and d.GetValueOrDefault(key, otherwise): the dictionary's value of the key where it has it.</summary>
         private KExpr ValueOrDefault(IInvocationOperation call, INamedTypeSymbol dictionary)
         {
@@ -2383,18 +2393,32 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
         }
 
         /// <summary>A loop's enumerator, where its finally casts it to IDisposable.</summary>
-        private static IOperation EnumeratorOf(IOperation op)
+        private IOperation EnumeratorOf(IOperation op)
         {
-            while (op is IConversionOperation { OperatorMethod: null } c)
+            for (;;)
             {
-                op = c.Operand;
+                switch (op)
+                {
+                    case IConversionOperation { OperatorMethod: null } c:
+                        op = c.Operand;
+                        break;
+                    case IFlowCaptureReferenceOperation r when _asDisposable.TryGetValue(r.Id, out var enumerator):
+                        op = enumerator;
+                        break;
+                    default:
+                        return op;
+                }
             }
-            return op;
         }
 
         /// <summary>The sequence's code runs, called from here: it may change anything code called may.</summary>
         private void CodeOfAnyEnumerable(SyntaxNode at, ForEach fe)
         {
+            // (an array's enumerator is .NET's own, which runs none)
+            if (IsSomeArray(fe.Type) || IsArrayOfParameter(fe.Type))
+            {
+                return;
+            }
             _p.HavocsAll = true;
             _p.CallsDelegates = true;
             // (a sequence handed on writes nothing: the collections the loops around enumerate are as they were)

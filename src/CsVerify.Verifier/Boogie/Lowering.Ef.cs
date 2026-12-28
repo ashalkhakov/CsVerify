@@ -201,6 +201,12 @@ namespace CsVerify.Verifier.Boogie
                     if (nav == null)
                     {
                         src.UnknownInclude = true;
+                        // (a filtered one, of a collection: EF makes it, IncludedAreMade)
+                        if (ef.TargetMethod.Name == "Include" && lambda != null && LambdaOf(Unconverted(lambda)) is { Symbol.Parameters: [var of] } filtered &&
+                            filtered.Descendants().OfType<IPropertyReferenceOperation>().FirstOrDefault(p => p.Instance is IParameterReferenceOperation r && SymbolEqualityComparer.Default.Equals(r.Parameter, of)) is { } among)
+                        {
+                            src.AddInclude((IPropertySymbol)among.Property.OriginalDefinition);
+                        }
                         return src;
                     }
                     if (ef.TargetMethod.Name == "Include")
@@ -308,11 +314,8 @@ namespace CsVerify.Verifier.Boogie
             ShapeFact(Le(KLit.Zero, len), at);
             var i2 = Atom();
             ShapeFact(Over(KLit.Zero, len, i2, NotNull(Sel(rows, i2))), at);
-            // (a different object at each index)
-            var i3 = Atom();
-            var j2 = Atom();
-            LinqFact(Over(KLit.Zero, len, i3, Over(KLit.Zero, len, j2, OrElse(Eq(i3, j2), Ne(Sel(rows, i3), Sel(rows, j2))))), at);
-            // no two rows share a key, or a unique index's value
+            // no two rows share a key, or a unique index's value: the index of a row is a function of its key's values (said
+            // of each two rows, the solver would ask it of every two)
             foreach (var key in e.Identifying.Where(k => k.All(IsField)))
             {
                 foreach (var p in key)
@@ -320,6 +323,13 @@ namespace CsVerify.Verifier.Boogie
                     _p.AddField(p.OriginalDefinition);
                 }
                 var i = Atom();
+                if (key.All(p => !IsString(p.Type) || !KernelTypes.Ef.ExactStrings))
+                {
+                    var of = new KVar(LinqMap(string.Concat(key.Select(p => "[" + (IsString(p.Type) ? "int" : TypeOf(p.Type)) + "]")) + "int"));
+                    var values = key.Select(p => Column(p, Sel(rows, i)) is var v && IsString(p.Type) ? new KOp("$ckey", v) : v);
+                    LinqFact(Over(KLit.Zero, len, i, Eq(values.Aggregate((KExpr)of, (map, v) => Sel(map, v)), i), trigger: new KExpr[] { Sel(rows, i) }), at);
+                    continue;
+                }
                 var j = Atom();
                 LinqFact(Over(KLit.Zero, len, i, Over(KLit.Zero, len, j, OrElse(Eq(i, j),
                     Not(AndAll(key.Select(p => SameColumn(p, Column(p, Sel(rows, i)), Column(p, Sel(rows, j))))))))), at);
@@ -561,6 +571,7 @@ namespace CsVerify.Verifier.Boogie
             LinqFact(Over(Zero, len, i2, Not(Sel("$Alloc", Sel(rows, i2)))), at);
             var top = RowsMade(e, rows, len, isRow);
             var made = new List<Made> { top };
+            IncludedAreMade(t, top, at);
             var loadedTypes = new HashSet<ITypeSymbol>(t.IncludePaths.SelectMany(x => x).Select(nav => EfModel.NavigationTarget(nav.Type, out _)?.OriginalDefinition)
                 .Where(x => x != null), SymbolEqualityComparer.Default);
             if (!t.IdentityResolution && !t.UnknownInclude)
@@ -648,6 +659,17 @@ namespace CsVerify.Verifier.Boogie
 
         private KExpr IsNew(KExpr x, string before) => AndAlso(Sel("$Alloc", x), Not(Sel(before, x)));
 
+        /// <summary>EF makes each collection a query includes, where the row's class doesn't: it isn't null.</summary>
+        private void IncludedAreMade(DbTable t, Made rows, SyntaxNode at)
+        {
+            foreach (var nav in t.Entity.Collections.Where(c => t.Includes.Contains(c.OriginalDefinition) && IsField(c)))
+            {
+                _p.AddField(nav.OriginalDefinition);
+                var x = Atom();
+                LinqFact(All(rows, x, Ne(Column(nav, x), KLit.Null)), at);
+            }
+        }
+
         /// <summary>
         /// What a tracked query's Include loads: where the context tracked no entity of the
         /// rows' type before (<paramref name="known"/>), an included reference is null or the row its foreign key names;
@@ -657,6 +679,7 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         private void TrackedIncludes(DbTable t, KVar rows, KVar len, KVar isRow, SyntaxNode at, KExpr known)
         {
+            IncludedAreMade(t, RowsMade(t.Entity, rows, len, isRow), at);
             if (t.UnknownInclude || t.IncludePaths.Count == 0)
             {
                 return;
@@ -1493,7 +1516,7 @@ namespace CsVerify.Verifier.Boogie
         }
 
         /// <summary>A navigation's initializer: true for an empty new collection, false for none (or null), null for anything else (or a constructor of the type's own).</summary>
-        private static bool? EmptyListInitializer(IPropertySymbol nav)
+        internal static bool? EmptyListInitializer(IPropertySymbol nav)
         {
             if (nav.ContainingType.InstanceConstructors.Any(c => !c.IsImplicitlyDeclared))
             {
@@ -1753,11 +1776,11 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>
         /// First or Last of a database query (CSV1031): the database gives its rows in no order but the one the query
-        /// sorts them by, so unless that is by a key (or a unique index), at most one row may match.
+        /// sorts them by, so unless that is by a key (or a unique index), at most one row may match, or rows all alike.
         /// </summary>
         private void DatabaseOrder(IInvocationOperation call, IOperation source, KExpr count)
         {
-            if (KernelTypes.Ef == null || DatabaseRoot(call, out _) == null || RelOf(source) is { Ordered: true })
+            if (KernelTypes.Ef == null || DatabaseRoot(call, out _) == null || RelOf(source) is { Ordered: true } or { Alike: true })
             {
                 return;
             }

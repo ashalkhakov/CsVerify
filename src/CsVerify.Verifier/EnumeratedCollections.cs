@@ -299,6 +299,7 @@ namespace CsVerify.Verifier
             model.GetSymbolInfo(call).Symbol is IMethodSymbol m && SpecSymbols.IsSpecClass(m.ContainingType);
 
         private HashSet<string> _tested;
+        private const string ArrayOfAny = "[]";
 
         /// <summary>Does the program, its specifications too, test whether something is of this type?</summary>
         public bool IsTested(ITypeSymbol type)
@@ -310,8 +311,10 @@ namespace CsVerify.Verifier
                 Microsoft.CodeAnalysis.CSharp.Syntax.TypePatternSyntax p => p.Type,
                 Microsoft.CodeAnalysis.CSharp.Syntax.RecursivePatternSyntax { Type: { } r } => r,
                 _ => null,
-            }).Where(n => n != null).Select(n => _engine.ModelOf(t).GetTypeInfo(n).Type?.ToDisplayString(KernelTypes.Unannotated))).Where(n => n != null).ToHashSet();
-            return _tested.Contains(type.ToDisplayString(KernelTypes.Unannotated));
+            }).Where(n => n != null).Select(n => _engine.ModelOf(t).GetTypeInfo(n).Type)
+                // (an array of a type parameter's: of whatever type it is given)
+                .Select(x => x is IArrayTypeSymbol { ElementType: ITypeParameterSymbol } ? ArrayOfAny : x?.ToDisplayString(KernelTypes.Unannotated))).Where(n => n != null).ToHashSet();
+            return _tested.Contains(type.ToDisplayString(KernelTypes.Unannotated)) || type is IArrayTypeSymbol && _tested.Contains(ArrayOfAny);
         }
 
         /// <summary>The type cast to, where what is cast may be a collection held as something else. (As dynamic, it is what it is used as.)</summary>
@@ -838,6 +841,11 @@ namespace CsVerify.Verifier
             return value is IObjectCreationOperation or ICollectionExpressionOperation or IDefaultValueOperation or ILiteralOperation ||
                    value is IInvocationOperation call && IsLinq(call.TargetMethod) && KernelTypes.IsCollection(call.TargetMethod.OriginalDefinition.ReturnType);
         }
+
+        /// <summary>A list or an array LINQ makes of a sequence: ToList, ToArray.</summary>
+        internal static bool IsCopy(IOperation value) =>
+            Unwrapped(value) is IInvocationOperation { TargetMethod: { } made } && IsLinq(made) &&
+            (KernelTypes.IsCollection(made.OriginalDefinition.ReturnType) || KernelTypes.IsArray(made.OriginalDefinition.ReturnType));
 
         // ------------------------------------------------------------------ what a call changes
 

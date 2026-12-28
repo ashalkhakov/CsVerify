@@ -395,7 +395,7 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>Objects: arrays (and spans of them), classes and interfaces of the program's, object, strings, exceptions, delegates.</summary>
         private static bool IsObjectType(ITypeSymbol t) =>
-            IsArray(t) || IsMultiArray(t) || IsSpan(t) || IsClass(t) || IsInterface(t) || t?.SpecialType == SpecialType.System_Object || t is IDynamicTypeSymbol || IsString(t) || IsException(t) || IsDelegate(t);
+            IsArray(t) || IsMultiArray(t) || IsSpan(t) || IsClass(t) || IsInterface(t) || t?.SpecialType is SpecialType.System_Object or SpecialType.System_Array || t is IDynamicTypeSymbol || IsString(t) || IsException(t) || IsDelegate(t);
 
         /// <summary>Collections, as their models: the BCL's, their interfaces, a dictionary's pairs, sequences, LINQ's groups and queries.</summary>
         private static bool IsCollectionType(ITypeSymbol t) =>
@@ -1427,7 +1427,17 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>The locks of the program (LockGuards: what guards what, the locks' invariants), for the run this thread is in.</summary>
         [System.ThreadStatic] public static LockGuards Locks;
 
-        public static bool IsRef(ITypeSymbol t) => t is IDynamicTypeSymbol || IsArray(t) || IsMultiArray(t) || IsClass(t) || IsSealedValue(t) || IsInterface(t) || IsRefParameter(t) || IsCollection(t) || IsCollectionInterface(t) || IsLibraryObject(t) || IsLibraryInterface(t) || IsSequence(t) || IsGenericCollection(t) || t?.SpecialType == SpecialType.System_Object;
+        /// <summary>System.Array: an array, whose elements' type isn't known here. It is an object, of which nothing is known but that it is one.</summary>
+        public static bool IsSomeArray(ITypeSymbol t) => t?.SpecialType == SpecialType.System_Array;
+
+        /// <summary>An IEnumerable&lt;T&gt; of a type parameter whose values are references.</summary>
+        public static bool IsSequenceOfParameter(ITypeSymbol t) =>
+            t is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Collections_Generic_IEnumerable_T } n && IsRefParameter(n.TypeArguments[0]);
+
+        /// <summary>An array of such a type parameter.</summary>
+        public static bool IsArrayOfParameter(ITypeSymbol t) => t is IArrayTypeSymbol { IsSZArray: true } a && IsRefParameter(a.ElementType);
+
+        public static bool IsRef(ITypeSymbol t) => t is IDynamicTypeSymbol || IsArray(t) || IsMultiArray(t) || IsClass(t) || IsSealedValue(t) || IsInterface(t) || IsRefParameter(t) || IsCollection(t) || IsCollectionInterface(t) || IsLibraryObject(t) || IsLibraryInterface(t) || IsSequence(t) || IsGenericCollection(t) || t?.SpecialType is SpecialType.System_Object or SpecialType.System_Array;
 
         /// <summary>
         /// An array, a sequence or a collection interface of a type parameter (a params T[], an IReadOnlyList&lt;T&gt;
@@ -2446,7 +2456,7 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>A non-nullable reference type, in an enabled nullable context (an oblivious one promises nothing).</summary>
         /// (Not a type parameter's: where T : class may be instantiated with K?.)
-        public static bool NotNullable(ITypeSymbol t) => IsGhost(t) ? NotNullable(GhostOf(t)) : t.IsReferenceType && t.NullableAnnotation == NullableAnnotation.NotAnnotated && !(t is ITypeParameterSymbol);
+        public static bool NotNullable(ITypeSymbol t) => IsGhost(t) ? NotNullable(GhostOf(t)) : t is not IDynamicTypeSymbol && t.IsReferenceType && t.NullableAnnotation == NullableAnnotation.NotAnnotated && !(t is ITypeParameterSymbol);
 
         /// <summary>A member whose result is never null: by its type, or a type parameter's by its type argument (Dictionary&lt;string, Item&gt;'s GetOrAdd gives an Item).</summary>
         public static bool NotNullResult(IMethodSymbol m) =>

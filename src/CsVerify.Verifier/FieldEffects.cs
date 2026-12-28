@@ -794,7 +794,7 @@ namespace CsVerify.Verifier
         /// The delegates a call hands a library member that is judged by what this call hands it: one no class
         /// overrides, every delegate it is handed a lambda or a method's (else null).
         /// </summary>
-        private static List<IOperation> DelegatesHanded(IInvocationOperation call)
+        private List<IOperation> DelegatesHanded(IInvocationOperation call)
         {
             var m = call.TargetMethod;
             // (a specification's call is no code)
@@ -833,7 +833,7 @@ namespace CsVerify.Verifier
         /// <summary>Model state a library member changes or reads: what its stub says (Spec.Modifies, or nothing); without one, anything it reaches.</summary>
         private void LibraryModels(Direct d, IMethodSymbol m, Contract c)
         {
-            if (!c.IsStub && !Guards.BuiltIn(m) && MayTouchModels(m))
+            if (!c.IsStub && !Guards.BuiltIn(m) && !Boogie.Lowering.IsValueOrDefault(m) && MayTouchModels(m))
             {
                 d.AddWrites(MutableModels());
             }
@@ -956,13 +956,16 @@ namespace CsVerify.Verifier
             m.Parameters.Any(p => HandsOver(p.Type)) ||
             (!m.IsStatic && HandsOver(m.ContainingType) && !(m.MethodKind == MethodKind.Constructor && (m.ContainingType.SpecialType == SpecialType.System_Object || m.ContainingType.IsGenericType && m.ContainingType.DeclaringSyntaxReferences.Length == 0))) ||
             // (making an empty collection of records calls none of their methods; what it's given to fill it, above, may)
-            (m.MethodKind != MethodKind.Constructor || m.Parameters.Length > 0 && !m.Parameters.All(p => p.Type.SpecialType != SpecialType.None)) && m.ContainingType.TypeArguments.Concat(m.TypeArguments).Any(HandsOver));
+            (m.MethodKind != MethodKind.Constructor || m.Parameters.Length > 0 && !m.Parameters.All(p => p.Type.SpecialType != SpecialType.None)) && m.ContainingType.TypeArguments.Concat(m.TypeArguments.Where(t => t.TypeKind != TypeKind.Delegate)).Any(HandsOver));
 
         /// <summary>
         /// A static member of EF that is given only expression trees (EF.CompileQuery): it has no object to run code of, and
         /// to EF a tree is data, a query to translate when it is first executed. (Another library may compile one and run it.)
+        /// So is an operator of Queryable's that gives a query, which runs where it is read; its provider is a library's.
         /// </summary>
-        private static bool KeepsQueries(IMethodSymbol m) =>
+        private bool KeepsQueries(IMethodSymbol m) =>
+            m.ContainingType?.ToDisplayString() == "System.Linq.Queryable" && m.ReturnType.Name is "IQueryable" or "IOrderedQueryable" && m.Name != "AsQueryable" &&
+            !_engine.SourceTypes.Any(s => s.AllInterfaces.Any(i => i.Name is "IQueryable" or "IQueryProvider" && i.ContainingNamespace?.ToDisplayString() == "System.Linq")) ||
             m is { IsStatic: true, Parameters.Length: > 0 } && StaticChecks.IsEfMethod(m) &&
             m.Parameters.All(p => p.Type is INamedTypeSymbol { Name: "Expression", Arity: 1 } t && t.ContainingNamespace?.ToDisplayString() == "System.Linq.Expressions");
 
@@ -987,13 +990,14 @@ namespace CsVerify.Verifier
                 return header.WritesHidden || WritesOf(m) is not ({ Count: 0 }, false);
             }
             // (GetType runs nothing of the object's)
-            if (MakesDoneTask(m) || m is { Name: "GetType", IsStatic: false, IsVirtual: false, IsOverride: false, Parameters.Length: 0 } && m.ReturnType is { Name: "Type", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } && m.DeclaringSyntaxReferences.Length == 0)
+            if (MakesDoneTask(m) || KeepsQueries(m) || m is { Name: "GetType", IsStatic: false, IsVirtual: false, IsOverride: false, Parameters.Length: 0 } && m.ReturnType is { Name: "Type", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } && m.DeclaringSyntaxReferences.Length == 0)
             {
                 return false;
             }
             if ((m.MethodKind != MethodKind.Constructor || m.Parameters.Length > 0 && !m.Parameters.All(p => p.Type.SpecialType != SpecialType.None)) &&
-                m.ContainingType.TypeArguments.Concat(m.TypeArguments).Any(t => HandsOver(t) || ReachesModels(t)))
+                m.ContainingType.TypeArguments.Concat(m.TypeArguments.Where(t => t.TypeKind != TypeKind.Delegate)).Any(t => HandsOver(t) || ReachesModels(t)))
             {
+                // (a method's type argument that is a delegate type is no delegate: one it runs is one it is given, below)
                 return true;
             }
             if (!m.IsStatic && m.MethodKind != MethodKind.Constructor && May(m.ContainingType, inv.Instance))
@@ -1101,7 +1105,7 @@ namespace CsVerify.Verifier
             switch (t)
             {
                 case null: return false;
-                case IDynamicTypeSymbol: return true;
+                case IDynamicTypeSymbol or { SpecialType: SpecialType.System_Array }: return true;
                 case IArrayTypeSymbol a: return HandsOver(a.ElementType, libraries);
                 case ITypeParameterSymbol p: return !Boogie.KernelTypes.IsQuiet(p);
             }

@@ -401,6 +401,11 @@ namespace CsVerify.Verifier.Boogie
                         Var = n.Var,
                         Rows = n.Rows.Select(r => (r.map, Spec(r.value, out _))).ToArray(),
                     });
+                    // (so it is none of the objects whose class no collection is of)
+                    if (n.Collection)
+                    {
+                        Assume(Code(new KOp("$coll", new KVar(n.Var))), Why.Typed);
+                    }
                     return;
                 case KCall c:
                     Call(c, decreases);
@@ -647,8 +652,11 @@ namespace CsVerify.Verifier.Boogie
             var d = Code(iv.Delegate);
             var args = iv.Args.Select(Code).ToArray();
             Assert(NotNull(d), NullAt(iv.At, iv.DelegateAt, $"'{iv.DelegateAt}' might be null in '{iv.At}'"));
-            Assert(new MOp(DelegateFunction(FunctionKind.DelegatePreIn, iv.Key), new[] { d, new MOp("$state") }.Concat(args).ToArray()),
-                At("CSV1001", iv.At, $"'{iv.DelegateAt}' might not accept these arguments: say what it accepts with Spec.Requires(Spec.Pre({iv.DelegateAt}, ...))"));
+            if (!iv.AcceptsAny)
+            {
+                Assert(new MOp(DelegateFunction(FunctionKind.DelegatePreIn, iv.Key), new[] { d, new MOp("$state") }.Concat(args).ToArray()),
+                    At("CSV1001", iv.At, $"'{iv.DelegateAt}' might not accept these arguments: say what it accepts with Spec.Requires(Spec.Pre({iv.DelegateAt}, ...))"));
+            }
             UnknownWithinFrame(d, iv.Key, args, iv.At);
             Emit(MInvoke.Of(iv, d, args));
             return;
