@@ -137,10 +137,107 @@ namespace CsVerify.Verifier
         /// <summary>Does the program cast (or test, or match) something to a type that lets it change a collection of this type?</summary>
         private bool CastBack(ITypeSymbol collection)
         {
-            _castTo ??= _engine.UserTrees.SelectMany(CastsIn).Where(t => t != null).Distinct<ITypeSymbol>(SymbolEqualityComparer.Default).ToList();
+            _castTo ??= _engine.UserTrees.SelectMany(t => CastsIn(t).Concat(DynamicIn(t))).Where(t => t != null).Distinct<ITypeSymbol>(SymbolEqualityComparer.Default)
+                .SelectMany(t => t is ITypeParameterSymbol p ? GivenFor(p) ?? new List<ITypeSymbol> { p } : new List<ITypeSymbol> { t }).Distinct<ITypeSymbol>(SymbolEqualityComparer.Default).ToList();
             return _castTo.Any(t => t is ITypeParameterSymbol or IDynamicTypeSymbol || t is INamedTypeSymbol n &&
                 (SymbolEqualityComparer.Default.Equals(n.OriginalDefinition, collection.OriginalDefinition) || n.TypeKind == TypeKind.Interface && Changing(n)) &&
                 (OfTypeParameter(n) || OfTypeParameter(collection) || n.TypeArguments.AsEnumerable().SequenceEqual<ITypeSymbol>(((INamedTypeSymbol)collection).TypeArguments.Take(n.TypeArguments.Length), SymbolEqualityComparer.Default) || n.Name == "ICollection" || !n.IsGenericType));
+        }
+
+        /// <summary>
+        /// The types a type parameter of the program's stands for, wherever its method or class is used; null: not known (its
+        /// method is called through another, one it overrides or an interface's). One no code of the program uses stands for none.
+        /// </summary>
+        private List<ITypeSymbol> GivenFor(ITypeParameterSymbol parameter)
+        {
+            var found = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
+            var seen = new HashSet<ITypeParameterSymbol>(SymbolEqualityComparer.Default);
+            var next = new Stack<ITypeParameterSymbol>(new[] { parameter });
+            while (next.Count > 0)
+            {
+                var p = next.Pop().OriginalDefinition as ITypeParameterSymbol;
+                if (!seen.Add(p) || p.HasValueTypeConstraint || p.ConstraintTypes.Any(c => c.TypeKind == TypeKind.Class && c.SpecialType == SpecialType.None && !IsEnumerable(c)))
+                {
+                    continue;
+                }
+                ISymbol owner = p.ContainingSymbol;
+                if (owner is IMethodSymbol m && (m.IsVirtual || m.IsAbstract || m.IsOverride || m.ExplicitInterfaceImplementations.Length > 0 ||
+                                                 m.ContainingType.AllInterfaces.SelectMany(i => i.GetMembers(m.Name)).Any(i => SymbolEqualityComparer.Default.Equals(m.ContainingType.FindImplementationForInterfaceMember(i), m))))
+                {
+                    return null;
+                }
+                foreach (var tree in _engine.UserTrees)
+                {
+                    foreach (var name in tree.GetRoot().DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.SimpleNameSyntax>().Where(n => n.Identifier.ValueText == owner.Name))
+                    {
+                        var info = _engine.ModelOf(tree).GetSymbolInfo(name);
+                        foreach (var symbol in info.Symbol != null ? new[] { info.Symbol } : info.CandidateSymbols.ToArray())
+                        {
+                            var of = symbol is IMethodSymbol { MethodKind: MethodKind.Constructor } made ? made.ContainingType : symbol;
+                            if (!SymbolEqualityComparer.Default.Equals(((of as IMethodSymbol)?.ReducedFrom ?? of).OriginalDefinition, owner))
+                            {
+                                continue;
+                            }
+                            if (info.Symbol == null)
+                            {
+                                return null;
+                            }
+                            var given = of is IMethodSymbol { ReducedFrom: { } } reduced ? reduced.GetTypeInferredDuringReduction(reduced.ReducedFrom.TypeParameters[p.Ordinal]) ?? reduced.TypeArguments.ElementAtOrDefault(p.Ordinal - (reduced.ReducedFrom.TypeParameters.Length - reduced.TypeArguments.Length))
+                                : of is IMethodSymbol called ? called.TypeArguments[p.Ordinal] : ((INamedTypeSymbol)of).TypeArguments[p.Ordinal];
+                            if (given is null or IErrorTypeSymbol)
+                            {
+                                return null;
+                            }
+                            if (given is ITypeParameterSymbol outer)
+                            {
+                                next.Push(outer);
+                            }
+                            else
+                            {
+                                found.Add(given);
+                            }
+                        }
+                    }
+                }
+            }
+            return found.ToList();
+        }
+
+        /// <summary>
+        /// What a dynamic value is used as: the types it is converted to; itself, where a member is called on it (but
+        /// object's own), it is indexed, or handed to what is chosen as it runs.
+        /// </summary>
+        private IEnumerable<ITypeSymbol> DynamicIn(SyntaxTree tree)
+        {
+            var model = _engine.ModelOf(tree);
+            var any = KernelTypes.Compilation.DynamicType;
+            var next = new Stack<SyntaxNode>(new[] { tree.GetRoot() });
+            while (next.Count > 0)
+            {
+                var node = next.Pop();
+                if (model.GetOperation(node) is not { } body)
+                {
+                    foreach (var child in node.ChildNodes())
+                    {
+                        next.Push(child);
+                    }
+                    continue;
+                }
+                foreach (var op in body.DescendantsAndSelf())
+                {
+                    switch (op)
+                    {
+                        case IDynamicInvocationOperation { Arguments.Length: 0, Operation: IDynamicMemberReferenceOperation { MemberName: var called } } when KernelTypes.Compilation.ObjectType.GetMembers(called).Length > 0:
+                            break;
+                        case IDynamicInvocationOperation or IDynamicIndexerAccessOperation or IDynamicObjectCreationOperation:
+                            yield return any;
+                            break;
+                        case IConversionOperation { Operand.Type.TypeKind: TypeKind.Dynamic } to when to.Type?.TypeKind != TypeKind.Dynamic:
+                            yield return to.Type;
+                            break;
+                    }
+                }
+            }
         }
 
         private static bool Changing(INamedTypeSymbol t) => t.Name is "IList" or "ICollection" or "ISet" or "IDictionary" && t.ContainingNamespace?.ToDisplayString() is "System.Collections" or "System.Collections.Generic";
@@ -177,9 +274,6 @@ namespace CsVerify.Verifier
                             yield return Held(model.GetTypeInfo(t).Type, null);
                         }
                         break;
-                    case Microsoft.CodeAnalysis.CSharp.Syntax.IdentifierNameSyntax { Identifier.ValueText: "dynamic" } d:
-                        yield return model.GetTypeInfo(d).Type as IDynamicTypeSymbol;
-                        break;
                     case Microsoft.CodeAnalysis.CSharp.Syntax.ForEachStatementSyntax loop when Microsoft.CodeAnalysis.CSharp.CSharpExtensions.GetForEachStatementInfo(model, loop) is { ElementConversion: { IsExplicit: true } } info:
                         yield return Held(model.GetTypeInfo(loop.Type).Type, info.ElementType);
                         break;
@@ -187,9 +281,9 @@ namespace CsVerify.Verifier
             }
         }
 
-        /// <summary>The type cast to, where what is cast may be a collection held as something else.</summary>
+        /// <summary>The type cast to, where what is cast may be a collection held as something else. (As dynamic, it is what it is used as.)</summary>
         private static ITypeSymbol Held(ITypeSymbol to, ITypeSymbol from) =>
-            from == null || from.SpecialType == SpecialType.System_Object || from is ITypeParameterSymbol or IDynamicTypeSymbol || IsEnumerable(from) && !KernelTypes.IsString(from) ? to : null;
+            to is IDynamicTypeSymbol ? null : from == null || from.SpecialType == SpecialType.System_Object || from is ITypeParameterSymbol or IDynamicTypeSymbol || IsEnumerable(from) && !KernelTypes.IsString(from) ? to : null;
 
         private bool MentionedReads(IMethodSymbol iterator, Scope scope, HashSet<ITypeSymbol> types) =>
             BodyOf(iterator.OriginalDefinition) is { Count: > 0 } body &&
@@ -420,7 +514,13 @@ namespace CsVerify.Verifier
             {
                 return known;
             }
-            return _givenTo[local] = local.IsRef || local.ContainingSymbol is not IMethodSymbol { MethodKind: MethodKind.Ordinary or MethodKind.PropertyGet or MethodKind.Constructor } m ? null : Find();
+            // (a lambda's, or a local function's: its code is in the member's)
+            var within = local.ContainingSymbol;
+            while (within is IMethodSymbol { MethodKind: MethodKind.AnonymousFunction or MethodKind.LocalFunction })
+            {
+                within = within.ContainingSymbol;
+            }
+            return _givenTo[local] = local.IsRef || within is not IMethodSymbol { MethodKind: MethodKind.Ordinary or MethodKind.PropertyGet or MethodKind.Constructor } m ? null : Find();
 
             List<IOperation> Find()
             {

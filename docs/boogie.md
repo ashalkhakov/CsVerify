@@ -1593,7 +1593,8 @@ follows a sequence to where it is made: through locals, patterns and conditional
 can't be overridden, and the init-only properties of objects made in view (`decision.Events`, where `Decide` made the
 decision of an array). A private method's parameter is what its callers give it, all of them in its class. It gives the
 types of the collections found, none for an array, nor for a list that a call made, filled and handed out only as a
-read-only interface (nobody can change that one, unless the program casts one back: then it counts); of one handed in, or
+read-only interface (nobody can change that one, unless the program casts one back: then it counts;
+a cast to a type parameter is to what the program gives it, and a `dynamic` value is what it is used as); of one handed in, or
 that goes through anything else, they are any its type allows. The arbitrary collection is none that is confined, nor one of `EnumeratedCollections.OwnFields`: a private
 field whose collection is made in its class, and which nothing in the class hands on, itself or in a lazy sequence; or, in a
 constructor that hands its object to nothing, a field it gives a new collection. Not so a field that a local sequence of the

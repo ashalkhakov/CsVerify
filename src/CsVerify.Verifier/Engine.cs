@@ -2029,8 +2029,9 @@ namespace CsVerify.Verifier
                         x.result.Cached = cache.Proved(keys[x.result]);
                     }
                 }
+                // (a procedure may prove several methods, a lambda applied in its caller's: left out only when all are proved)
                 only = (only ?? named.SelectMany(x => translator.Procedures[x.result]).Distinct().ToList())
-                    .Where(p => !named.Any(x => x.result.Cached && translator.Procedures[x.result].Contains(p))).ToList();
+                    .Where(p => named.Where(x => translator.Procedures[x.result].Contains(p)).Any(x => !x.result.Cached)).ToList();
             }
             // (--only: a fact a selected method assumes is proved in this run too, so the helper that proves it is
             // verified with it, and what that helper assumes in turn; a selected method is proved as a run of every
