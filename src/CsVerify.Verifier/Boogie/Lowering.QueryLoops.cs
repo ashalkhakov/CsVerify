@@ -122,6 +122,11 @@ namespace CsVerify.Verifier.Boogie
             if ((IsSequence(type) || IsCollectionInterface(type)) && Unconverted(of) is IInvocationOperation or IPropertyReferenceOperation or ILocalReferenceOperation && KernelTypes.Enumerated.ReadBy(of) is { } read)
             {
                 fe.InnerOf.AddRange(read);
+                // (an array, wherever it was made: what changes a list doesn't change it)
+                if (read.Count == 0 && !IsArray(type) && KernelTypes.Enumerated.IsArray(of))
+                {
+                    Emit(KAssume.Of(OrElse(IsNull(source), new KOp("$arr", source)), Why.Made));
+                }
                 if (read.Count > 0)
                 {
                     // (it reads collections, so QueryLoops.Changed asks whether the loop changes any)
@@ -147,6 +152,7 @@ namespace CsVerify.Verifier.Boogie
             if (!IsCollection(type))
             {
                 fe.InnerOf.Add(type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Collections_Generic_IEnumerable_T } ? KernelTypes.Compilation.GetSpecialType(SpecialType.System_Object) : type);
+                fe.Views.Add(source);
             }
             var seen = new Enumerated { Object = source, Type = type, Of = new List<ITypeSymbol> { type }, Only = isHanded, Version = Declare("fe$v" + _temps++, _model.Compilation.GetSpecialType(SpecialType.System_Int32)) };
             Versioned();
@@ -217,6 +223,11 @@ namespace CsVerify.Verifier.Boogie
                 if (c.Only != null)
                 {
                     same = Implies(new KVar(c.Only), same);
+                }
+                // (a list or an array reads itself alone: where each sequence is one, there is no other)
+                if (c.Type == null && fe.Views.Count == fe.InnerOf.Count)
+                {
+                    same = Implies(Not(AndAll(fe.Views.Select(v => (KExpr)OrElse(new KOp("$coll", v), new KOp("$arr", v))))), same);
                 }
                 edge.AddStmt(KCheck.Of(
                     IsCollection(c.Type) ? same : Implies(new KOp("$coll", c.Object), same),

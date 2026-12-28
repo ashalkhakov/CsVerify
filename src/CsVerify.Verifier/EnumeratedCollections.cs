@@ -33,6 +33,19 @@ namespace CsVerify.Verifier
             return Reads(sequence, Scope.None, types) ? types.ToList() : null;
         }
 
+        /// <summary>Is a sequence an array (or null), whichever of the expressions it may be of made it?</summary>
+        public bool IsArray(IOperation sequence)
+        {
+            _steps = 0;
+            return Arrays(sequence, Scope.None);
+        }
+
+        private bool Arrays(IOperation value, Scope scope)
+        {
+            value = Unwrapped(value);
+            return value?.Type != null && (KernelTypes.IsArray(value.Type) || !KernelTypes.IsCollection(value.Type) && From(value, scope) is { } values && values.All(v => Arrays(v.value, v.of)));
+        }
+
         /// <summary>What a member's code is run with: its parameters' arguments and its receiver, each with the scope it is of.</summary>
         private sealed class Scope
         {
@@ -245,7 +258,8 @@ namespace CsVerify.Verifier
         private IEnumerable<ITypeSymbol> CastsIn(SyntaxTree tree)
         {
             var model = _engine.ModelOf(tree);
-            foreach (var node in tree.GetRoot().DescendantNodes())
+            // (a specification's isn't run)
+            foreach (var node in tree.GetRoot().DescendantNodes(n => !(n is Microsoft.CodeAnalysis.CSharp.Syntax.InvocationExpressionSyntax call && IsSpecCall(call, model))))
             {
                 switch (node)
                 {
@@ -279,6 +293,25 @@ namespace CsVerify.Verifier
                         break;
                 }
             }
+        }
+
+        private static bool IsSpecCall(Microsoft.CodeAnalysis.CSharp.Syntax.InvocationExpressionSyntax call, SemanticModel model) =>
+            model.GetSymbolInfo(call).Symbol is IMethodSymbol m && SpecSymbols.IsSpecClass(m.ContainingType);
+
+        private HashSet<string> _tested;
+
+        /// <summary>Does the program, its specifications too, test whether something is of this type?</summary>
+        public bool IsTested(ITypeSymbol type)
+        {
+            _tested ??= _engine.UserTrees.SelectMany(t => t.GetRoot().DescendantNodes().Select(n => n switch
+            {
+                Microsoft.CodeAnalysis.CSharp.Syntax.BinaryExpressionSyntax b when b.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.IsExpression) => b.Right,
+                Microsoft.CodeAnalysis.CSharp.Syntax.DeclarationPatternSyntax d => d.Type,
+                Microsoft.CodeAnalysis.CSharp.Syntax.TypePatternSyntax p => p.Type,
+                Microsoft.CodeAnalysis.CSharp.Syntax.RecursivePatternSyntax { Type: { } r } => r,
+                _ => null,
+            }).Where(n => n != null).Select(n => _engine.ModelOf(t).GetTypeInfo(n).Type?.ToDisplayString(KernelTypes.Unannotated))).Where(n => n != null).ToHashSet();
+            return _tested.Contains(type.ToDisplayString(KernelTypes.Unannotated));
         }
 
         /// <summary>The type cast to, where what is cast may be a collection held as something else. (As dynamic, it is what it is used as.)</summary>

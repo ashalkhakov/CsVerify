@@ -31,7 +31,7 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         private KExpr InstanceOf(KExpr o, ITypeSymbol of, ITypeSymbol tested)
         {
-            if (of != null && of.IsReferenceType && Microsoft.CodeAnalysis.CSharp.CSharpExtensions.ClassifyConversion(_model.Compilation, of, tested) is { } up &&
+            if (of != null && of.IsReferenceType && Microsoft.CodeAnalysis.CSharp.CSharpExtensions.ClassifyConversion(KernelTypes.Compilation, of, tested) is { } up &&
                 (up.IsIdentity || up.IsImplicit && up.IsReference))
             {
                 return NotNull(o);
@@ -159,9 +159,9 @@ namespace CsVerify.Verifier.Boogie
                     }
                     return d.MatchesNull ? KLit.True : IsData(d.MatchedType) ? TypeTest(d.MatchedType, type, v) :
                            IsModeledClass(d.MatchedType) && !SymbolEqualityComparer.Default.Equals(d.MatchedType.OriginalDefinition, type.OriginalDefinition) ? ClassTest(v, d.MatchedType) :
-                           IsNullable(type) ? NotNull(v) : KLit.True;
+                           TestOfReference(v, type, d.MatchedType) ?? (IsNullable(type) ? NotNull(v) : KLit.True);
                 }
-                case ITypePatternOperation tp: return TypeTest(tp.MatchedType, type, v);
+                case ITypePatternOperation tp: return TestOfReference(v, type, tp.MatchedType) ?? TypeTest(tp.MatchedType, type, v);
                 case IConstantPatternOperation sc when IsString(type) && sc.Value.ConstantValue is { HasValue: true, Value: string }:
                     return AndAlso(NotNull(v), new KOp("streq", v, Lower(sc.Value, mode)));
                 case IConstantPatternOperation cp: return Eq(v, Lower(cp.Value, mode));
@@ -487,6 +487,20 @@ namespace CsVerify.Verifier.Boogie
             IRecursivePatternOperation r => r.MatchedType is { IsValueType: true },
             _ => false,
         };
+
+        /// <summary>A pattern's test of a reference for a type that has no dynamic type here (a collection, an array, a library's), or that its own is; null: another's.</summary>
+        private KExpr TestOfReference(KExpr v, ITypeSymbol of, ITypeSymbol tested)
+        {
+            if (tested == null || IsData(tested) || IsModeledClass(tested) && !(of is ITypeParameterSymbol))
+            {
+                return null;
+            }
+            if (of is ITypeParameterSymbol && !SymbolEqualityComparer.Default.Equals(of.WithNullableAnnotation(NullableAnnotation.None), tested.WithNullableAnnotation(NullableAnnotation.None)))
+            {
+                throw new NotTranslated("a type test of a value of the type parameter " + of);
+            }
+            return of is { IsReferenceType: true } && !(of is ITypeParameterSymbol) && !IsData(of) ? InstanceOf(v, of, tested) : null;
+        }
 
         private KExpr TypeTest(ITypeSymbol t, ITypeSymbol type, KExpr v)
         {

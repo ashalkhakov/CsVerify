@@ -598,16 +598,20 @@ namespace CsVerify.Verifier.Boogie
 
         private KExpr IsInstance(KExpr o, ITypeSymbol t)
         {
-            var name = "$isa." + Ident(t.ToDisplayString());
+            var name = "$isa." + Ident(t.ToDisplayString(Unannotated));
             _p.AddFunction($"function {name}(o: Ref): bool;");
             _p.AddFunction($"axiom !{name}(null);");
+            if (IsArray(t) || IsCollection(t))
+            {
+                _p.AddFunction($"axiom (forall o: Ref :: {{ {name}(o) }} {name}(o) ==> {(IsArray(t) ? "$arr" : "$coll")}(o));", "$arr", "$coll");
+            }
             return new KOp(name, o);
         }
 
         /// <summary>A reference seen as an object or an interface: it is an instance of the type it was of, which a cast back asks.</summary>
         private KExpr Upcast(IConversionOperation up, KExpr v, bool inSpec)
         {
-            if (v != null && !inSpec && _cfgBlock != null && up.Conversion.IsReference && up.Conversion.IsImplicit && IsTestedByName(up.Operand.Type) && !IsTestedByName(up.Type) && CastTo(up.Operand.Type))
+            if (v != null && !inSpec && _cfgBlock != null && up.Conversion.IsReference && up.Conversion.IsImplicit && IsTestedByName(up.Operand.Type) && (CastTo(up.Operand.Type) || KernelTypes.Enumerated.IsTested(up.Operand.Type)))
             {
                 var o = Declare("t$" + _temps++, up.Type);
                 Emit(KAssign.Of(o, v));
@@ -875,6 +879,11 @@ namespace CsVerify.Verifier.Boogie
                 case IIsTypeOperation it when IsData(it.TypeOperand) && !it.IsNegated:
                     Data(it.TypeOperand);
                     return IsCase(Operand(it.ValueOperand, mode), it.TypeOperand);
+                case IIsTypeOperation rt when IsTestedByName(rt.TypeOperand) && Unconverted(rt.ValueOperand).Type is { IsReferenceType: true } of && !(of is ITypeParameterSymbol) && !IsData(of):
+                {
+                    var test = InstanceOf(Operand(rt.ValueOperand, mode), of, rt.TypeOperand);
+                    return rt.IsNegated ? Not(test) : test;
+                }
                 default: return DataExprCoreOther(e, mode);
             }
         }
@@ -1282,6 +1291,13 @@ namespace CsVerify.Verifier.Boogie
                 var nn = Hoisted(read, dp.Type);
                 Emit(KAssume.Of(NoNulls(nn, dp.Type), Why.Invariant));
                 read = nn;
+            }
+            // (an object a value holds is there: one made later is another)
+            if (!mode.InSpec && IsRef(dp.Type))
+            {
+                var held = Hoisted(read, dp.Type);
+                Emit(KAssume.Of(OrElse(IsNull(held), Sel(AllocMap, held)), Why.Typed));
+                read = held;
             }
             if (mode.InSpec || !HasInvariants(dp.Type))
             {

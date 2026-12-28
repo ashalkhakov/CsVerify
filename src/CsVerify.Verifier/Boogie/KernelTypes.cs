@@ -879,7 +879,7 @@ namespace CsVerify.Verifier.Boogie
         /// anonymous type with a member of either is one type too, though its symbol where it is made and where a
         /// lambda takes it show the member differently.
         /// </summary>
-        private static readonly SymbolDisplayFormat Unannotated = SymbolDisplayFormat.CSharpErrorMessageFormat.WithMiscellaneousOptions(
+        internal static readonly SymbolDisplayFormat Unannotated = SymbolDisplayFormat.CSharpErrorMessageFormat.WithMiscellaneousOptions(
             SymbolDisplayFormat.CSharpErrorMessageFormat.MiscellaneousOptions & ~SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
 
         /// <summary>What may be null: a reference or a string.</summary>

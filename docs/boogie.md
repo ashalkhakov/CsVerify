@@ -1606,6 +1606,12 @@ version of a collection only the method reaches, across any call: a new one the 
 xs.ToList())`), or a confined local's, in a statement that doesn't name the local (`Lowering.OutOfReach`). A call that is handed a collection of a type the enumerated one can't have is told that they are
 two objects. A `MoveNext` that may run a throwing lambda has an exceptional edge.
 
+A sequence known to be a modeled collection (`$coll`) or an array (`$arr`) reads itself alone, so the check of the
+collections it may be read from is under `!($coll(xs) || $arr(xs))`. `xs is List<T>` says so: `$isa.List_T_(xs)`, a
+function of the object with `$isa.List_T_(o) ==> $coll(o)`, known of what is converted from a `List<T>`. The same
+function is what `is`, `as` and patterns test, for each type whose objects have no dynamic type here. A sequence
+that every expression it may be of makes as an array is known to be one (`EnumeratedCollections.IsArray`).
+
 **Collections.** A `List<T>`, `Dictionary<K, V>`, `HashSet<T>`, `Stack<T>` or `Queue<T>` of the subset's values is an object whose contents
 are CsVerify.Bcl's models: maps as fields are, `$F.$M.Size: [Ref]int` (an `int`'s, never negative), `$F.$M.Version: [Ref]int`, and
 per kind of value `$F.$M.Items.`*T*`: [Ref][int]`*T* (a list's, stack's or queue's), `$F.$M.Members.`*T*`: [Ref][T]bool`

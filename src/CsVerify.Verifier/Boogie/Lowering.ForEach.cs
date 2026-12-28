@@ -57,6 +57,8 @@ namespace CsVerify.Verifier.Boogie
             /// whether there is one element for each of the source's; the types of the collections its lambdas give, which it enumerates.</summary>
             public bool Stepped, OneEach;
             public readonly List<ITypeSymbol> InnerOf = new List<ITypeSymbol>();
+            /// <summary>The sequences enumerated that read another collection unless they are one: each gives InnerOf its type.</summary>
+            public readonly List<KExpr> Views = new List<KExpr>();
             public Qry Steps;
             /// <summary>The collections it enumerates, which mustn't change while it does.</summary>
             public readonly List<Enumerated> Collections = new List<Enumerated>();

@@ -556,5 +556,114 @@ public sealed class Doc
                 " public void Take(IEnumerable<int> given) { foreach (var x in given) { kept.Add(x); } } }");
             Assert.Contains("CSV1001", r.Errors("Take"));
         }
+
+        private const string Shelf = @"using System; using System.Collections.Generic; using System.Linq;
+public sealed class Item { public int Units; }
+public abstract record Ev;
+public sealed record Added(IReadOnlyList<Item> Items) : Ev;
+public sealed record Queued(IEnumerable<Item> Items) : Ev;
+public sealed class Shelf
+{
+    private readonly List<Item> items = new();
+    public IReadOnlyList<Item> Items => items;
+    internal void Apply(Ev ev)
+    {
+        Spec.Requires(ev != null && (!(ev is Added g) || g.Items is List<Item> && g.Items != items));
+        switch (ev) { case Added e: foreach (var i in e.Items) { items.Add(i); } break; }
+    }
+    MEMBER
+}";
+
+        /// <summary>A list another object holds, shown to be a List and not this object's own: the loop that adds to its own doesn't change it.</summary>
+        [Theory]
+        [InlineData("private Ev Decide(IReadOnlyList<Item> told) { Spec.Requires(told != null); Spec.Ensures<Ev>(r => r != null && (!(r is Added g) || g.Items is List<Item> && g.Items != items)); return new Added(told.Where(i => i.Units > 0).ToList()); } public void M(IReadOnlyList<Item> told) { Spec.Requires(told != null); Apply(Decide(told)); }", true)]
+        [InlineData("internal void M(Queued e) { Spec.Requires(e != null && e.Items is List<Item> && e.Items != items); foreach (var i in e.Items) { items.Add(i); } }", true)]
+        [InlineData("internal void M(IReadOnlyList<Item> a) { Spec.Requires(a is Item[]); foreach (var i in a) { if (i != null) { items.Add(i); } } }", true)]
+        [InlineData("public void M() { Apply(new Added(items)); }", false)]
+        [InlineData("public void M() { Apply(new Added(items.AsReadOnly())); }", false)]
+        [InlineData("public void M(IReadOnlyList<Item> given) { Spec.Requires(given != null); Apply(new Added(given)); }", false)]
+        [InlineData("internal void M(Added e) { Spec.Requires(e != null && e.Items != null && e.Items != items); foreach (var i in e.Items) { items.Add(i); } }", false)]
+        [InlineData("internal void M(Added e) { Spec.Requires(e != null && e.Items is List<Item>); foreach (var i in e.Items) { items.Add(i); } }", false)]
+        [InlineData("internal void M(Added e) { Spec.Requires(e != null && e.Items is List<Item> && e.Items != items); foreach (var i in e.Items.Concat(Items)) { items.Add(i); } }", false)]
+        [InlineData("internal void M(IReadOnlyList<Item> a, IReadOnlyList<Item> b) { Spec.Requires(a is List<Item> && a != items && b != null); foreach (var i in a.Concat(b)) { items.Add(i); } }", false)]
+        public void AListShownApart_IsNotChanged(string member, bool verified)
+        {
+            var r = Harness.Verify(Shelf.Replace("MEMBER", member));
+            Assert.True(r.Errors("Shelf.Apply").Length == 0, r.Explain("Shelf.Apply"));
+            Assert.True(verified == (r.Errors("Shelf.M").Length == 0), r.Explain("Shelf.M"));
+            if (!verified)
+            {
+                Assert.Contains("CSV1001", r.Errors("Shelf.M"));
+            }
+        }
+
+        /// <summary>A test for a collection, an array, an interface of the library's or a delegate may fail: it is no test for null.</summary>
+        [Theory]
+        [InlineData("IReadOnlyList<int> a", "if (a is List<int> l) { return 1; } return z[5];")]
+        [InlineData("IEnumerable<int> a", "if (a is List<int>) { return 1; } return z[5];")]
+        [InlineData("IEnumerable<int> a", "if (a is not List<int> l) { return z[5]; } return 1;")]
+        [InlineData("IReadOnlyList<int> a", "if (a is int[] l) { return 1; } return z[5];")]
+        [InlineData("IReadOnlyList<int> a", "switch (a) { case List<int> l: return 1; default: return z[5]; }")]
+        [InlineData("IReadOnlyList<int> a", "return a switch { List<int> l => 1, _ => z[5] };")]
+        [InlineData("IReadOnlyList<int> a", "return a switch { List<int> => 1, _ => z[5] };")]
+        [InlineData("IEnumerable<int> a", "if (a is ICollection<int> l) { return 1; } return z[5];")]
+        [InlineData("IEnumerable<int> a", "if (a is IReadOnlyList<int> l) { return 1; } return z[5];")]
+        [InlineData("object a", "if (a is List<int> l) { return 1; } return z[5];")]
+        [InlineData("object a", "if (a is Action f) { return 1; } return z[5];")]
+        public void ATestForACollection_MayFail(string given, string body)
+        {
+            var r = Harness.Verify("using System; using System.Collections.Generic; public static class T { public static int M(" + given + ", int[] z) { Spec.Requires(a != null && z != null); " + body + " } }");
+            Assert.Equal(new[] { "CSV1003" }, r.Errors("T.M"));
+        }
+
+        [Fact]
+        public void ATestForACollection_SaysNothingFalse()
+        {
+            const string source = @"using System; using System.Collections.Generic;
+public sealed record Box(List<int> L);
+public static class T
+{
+    public static void Both(object a) { if (a is List<int> && a is IReadOnlyList<int>) { Spec.Assert(false); } }
+    public static void Made() { var l = new List<int>(); object o = l; IReadOnlyList<int> r = l; if (o is List<int> && r is List<int>) { Spec.Assert(false); } }
+    public static void Held(Box b) { Spec.Requires(b != null); var l = b.L; Spec.Assert(false); }
+    public static void Later(Box b) { Spec.Requires(b != null); var l = b.L; var m = new List<int>(); Spec.Assert(l != m); }
+    public static int Count(IReadOnlyList<int> a) { Spec.Requires(a != null); if (a is List<int> l) { Spec.Assert(l.Count == a.Count); } return 0; }
+}";
+            var r = Harness.Verify(source);
+            foreach (var wrong in new[] { "T.Both", "T.Made", "T.Held" })
+            {
+                Assert.Equal(new[] { "CSV1004" }, r.Errors(wrong));
+            }
+            Assert.True(r.Errors("T.Later").Length == 0, r.Explain("T.Later"));
+            Assert.True(r.Errors("T.Count").Length == 0, r.Explain("T.Count"));
+        }
+
+        /// <summary>A sequence that is an array wherever it was made keeps its elements while the loop changes lists; one that may be a list is not taken for one.</summary>
+        [Fact]
+        public void ASequenceMadeAsAnArray_IsOne()
+        {
+            const string source = @"using System; using System.Collections.Generic;
+public sealed record Plan(IReadOnlyList<string> Steps) { public IReadOnlyList<string> Extra { get; init; } = Array.Empty<string>(); }
+public sealed class Log
+{
+    private readonly List<string> lines = new();
+    public IReadOnlyList<string> Lines => lines;
+    private static Plan Made(params string[] steps) { Spec.Ensures<Plan>(r => r.Steps == steps); return new Plan(steps); }
+    private static IReadOnlyList<string> Either(bool b) { if (b) { return new List<string> { ""a"" }; } return new string[1]; }
+    private static void Set(out IReadOnlyList<string> x) { x = new List<string> { ""a"" }; }
+    public void Ok(string a) { var p = Made(a); foreach (var s in p.Steps) { Spec.Invariant(p.Steps.Count == 1 && p.Steps[0] == a); lines.Add(s); } }
+    public void BadEither(bool b) { var x = Either(b); foreach (var s in x) { Spec.Assert(x is string[]); } }
+    public void BadOut() { Set(out var x); foreach (var s in x) { Spec.Assert(x is string[]); } }
+    public void BadWith() { var p = Made() with { Extra = new List<string> { ""a"" } }; var x = p.Extra; foreach (var s in x) { Spec.Assert(x is string[]); } }
+    public void BadLater() { IReadOnlyList<string> x = new string[1]; for (int k = 0; k < 2; k++) { foreach (var s in x) { Spec.Assert(x is string[]); } x = new List<string> { ""a"" }; } }
+    public void BadGiven(Plan p) { Spec.Requires(p != null && p.Extra != null); var x = p.Extra; foreach (var s in x) { Spec.Assert(x is string[]); } }
+}";
+            var r = Harness.Verify(source);
+            Assert.True(r.Errors("Log.Ok").Length == 0, r.Explain("Log.Ok"));
+            foreach (var wrong in new[] { "Log.BadEither", "Log.BadOut", "Log.BadWith", "Log.BadLater", "Log.BadGiven" })
+            {
+                Assert.Contains("CSV1004", r.Errors(wrong));
+            }
+        }
     }
 }
