@@ -26,6 +26,7 @@ public static class Q
     public static async Task Twice(Db db, int a, int b) { var x = await Over(db, a).Select(c => c.N).ToListAsync(); var y = await Over(db, b).Select(c => c.N).ToListAsync(); if (y.Count > 0) Spec.Assert(y[0] > a); }
     public static async Task Written(Db db, int k) { var q = Over(db, k); k = 9; var l = await q.Select(c => c.N).ToListAsync(); if (l.Count > 0) Spec.Assert(l[0] > 9); }
     public static async Task Loops() { var l = await Loop(1).ToListAsync(); }
+    public static async Task LoopsFalse() { var l = await Loop(1).ToListAsync(); Spec.Assert(l.Count == 0); }
 }", overflow: false);
             Assert.Empty(r.Errors("Q.Ok"));
             Assert.Empty(r.Errors("Q.Const"));
@@ -33,8 +34,10 @@ public static class Q
             // (an argument written after the call: some rows of the table, not which)
             Assert.Equal(new[] { "CSV1004" }, r.Errors("Q.Written"));
             // (another at a second call: not read)
-            foreach (var m in new[] { "Q.Twice", "Q.Loops" })
-                Assert.Equal(new[] { "CSV1902" }, r.Errors(m));
+            Assert.Equal(new[] { "CSV1902" }, r.Errors("Q.Twice"));
+            // (one that only calls itself: some rows, nothing known of them)
+            Assert.Empty(r.Errors("Q.Loops"));
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("Q.LoopsFalse"));
         }
 
         [Fact]

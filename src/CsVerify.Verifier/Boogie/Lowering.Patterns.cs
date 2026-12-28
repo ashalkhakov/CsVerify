@@ -329,20 +329,44 @@ namespace CsVerify.Verifier.Boogie
                     return cond;
                 }
                 // (a tuple's positional pattern, (0, var y): each item as its pattern says; a tuple is never null)
-                case IRecursivePatternOperation tup when IsTuple(type) && tup.PropertySubpatterns.Length == 0 && tup.DeconstructionSubpatterns.Length == PartsOf(type).Count():
+                case IRecursivePatternOperation tup when IsTuple(type) && (tup.DeconstructionSubpatterns.Length == 0 || tup.DeconstructionSubpatterns.Length == PartsOf(type).Count()):
                 {
                     if (tup.DeclaredSymbol is ILocalSymbol tl)
                     {
                         Bind(tl, v, mode);
                     }
-                    KExpr cond = KLit.True;
+                    // (an anonymous object is a reference: not null)
+                    KExpr cond = type.IsValueType ? KLit.True : NotNull(v);
                     var parts = PartsOf(type).ToList();
-                    for (int k = 0; k < parts.Count; k++)
+                    for (int k = 0; k < tup.DeconstructionSubpatterns.Length; k++)
                     {
                         // (a part that is a nullable value, (int?, Guid?): its pattern is of its value where it has one)
                         cond = AndAlso(cond, PartPattern(tup.DeconstructionSubpatterns[k], TupleItem(v, type, k), parts[k], mode));
                     }
+                    // (and by its members' names)
+                    foreach (var mp in tup.PropertySubpatterns)
+                    {
+                        var member = mp.Member switch { IFieldReferenceOperation f => (ISymbol)f.Field, IPropertyReferenceOperation pr => pr.Property, _ => null };
+                        var k = member == null ? -1 : type.IsAnonymousType ? PartIndex(type, member.Name)
+                            : ((INamedTypeSymbol)type).TupleElements.ToList().FindIndex(e => e.Name == member.Name || e.CorrespondingTupleField?.Name == member.Name);
+                        if (k < 0)
+                        {
+                            throw new NotTranslated("a property pattern of " + mp.Member.Syntax);
+                        }
+                        cond = AndAlso(cond, PartPattern(mp.Pattern, TupleItem(v, type, k), parts[k], mode));
+                    }
                     return cond;
+                }
+                // (an EF entry's state, entry is { State: EntityState.Modified })
+                case IRecursivePatternOperation ep when IsEntryType(type) && !IsPropertyEntry(type) && ep.DeconstructionSubpatterns.Length == 0 &&
+                                                        ep.PropertySubpatterns.All(sp => sp.Member is IPropertyReferenceOperation { Property.Name: "State" }):
+                {
+                    if (ep.DeclaredSymbol is ILocalSymbol el)
+                    {
+                        Bind(el, v, mode);
+                    }
+                    return ep.PropertySubpatterns.Aggregate(NotNull(v), (cond, sp) =>
+                        AndAlso(cond, Pattern(sp.Pattern, State(new KOp("$ectx", v), new KOp("$eobj", v)), ((IPropertyReferenceOperation)sp.Member).Property.Type, mode)));
                 }
                 case IRecursivePatternOperation rp when rp.MatchedType == null || IsData(rp.MatchedType):
                 {

@@ -395,7 +395,7 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>Objects: arrays (and spans of them), classes and interfaces of the program's, object, strings, exceptions, delegates.</summary>
         private static bool IsObjectType(ITypeSymbol t) =>
-            IsArray(t) || IsMultiArray(t) || IsSpan(t) || IsClass(t) || IsInterface(t) || t?.SpecialType == SpecialType.System_Object || IsString(t) || IsException(t) || IsDelegate(t);
+            IsArray(t) || IsMultiArray(t) || IsSpan(t) || IsClass(t) || IsInterface(t) || t?.SpecialType == SpecialType.System_Object || t is IDynamicTypeSymbol || IsString(t) || IsException(t) || IsDelegate(t);
 
         /// <summary>Collections, as their models: the BCL's, their interfaces, a dictionary's pairs, sequences, LINQ's groups and queries.</summary>
         private static bool IsCollectionType(ITypeSymbol t) =>
@@ -560,7 +560,7 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>A task one is given (Task, Task&lt;T&gt; of any value): a reference to work running elsewhere.</summary>
         public static bool IsGivenTask(ITypeSymbol t) =>
             t is INamedTypeSymbol n && n.ContainingNamespace?.ToDisplayString() == "System.Threading.Tasks" && n.Name == "Task" &&
-            (n.Arity == 0 || n.Arity == 1 && IsAnyValue(n.TypeArguments[0]));
+            (n.Arity == 0 || n.Arity == 1 && (IsAnyValue(n.TypeArguments[0]) || IsEfTransaction(n.TypeArguments[0])));
 
         /// <summary>
         /// ATS's manual memory: a pointer (Ptr&lt;T&gt;), a view (PointsTo, ArrayView, ArrayHole) or a token (FreeGc) of
@@ -789,9 +789,9 @@ namespace CsVerify.Verifier.Boogie
 
         private static string Ranged(ITypeSymbol t) => IsDecimal(t) || t?.ToDisplayString() is "System.DateTime" or "System.TimeSpan" ? t.Name : null;
 
-        /// <summary>A delegate of the subset's values: a Func or an Action, or a non-generic delegate type of the program's.</summary>
+        /// <summary>A delegate of the subset's values: a Func or an Action, or a non-generic delegate type.</summary>
         public static bool IsDelegate(ITypeSymbol t) =>
-            IsFunc(t) || t is INamedTypeSymbol { TypeKind: TypeKind.Delegate, Arity: 0 } d && d.DeclaringSyntaxReferences.Length > 0 &&
+            IsFunc(t) || t is INamedTypeSymbol { TypeKind: TypeKind.Delegate, Arity: 0 } d &&
             d.DelegateInvokeMethod is IMethodSymbol inv && inv.Parameters.All(p => p.RefKind == RefKind.None && DelegateValue(p.Type)) && (inv.ReturnsVoid || DelegateValue(inv.ReturnType));
 
         /// <summary>
@@ -1006,7 +1006,11 @@ namespace CsVerify.Verifier.Boogie
         public static bool IsQueryHandle(ITypeSymbol t) =>
             Ef != null && t is INamedTypeSymbol n && n.Arity == 1 &&
             (n.Name == "DbSet" && n.ContainingNamespace?.ToDisplayString() == "Microsoft.EntityFrameworkCore" ||
-             n.Name is "IQueryable" or "IOrderedQueryable" && n.ContainingNamespace?.ToDisplayString() == "System.Linq");
+             n.Name is "IQueryable" or "IOrderedQueryable" && n.ContainingNamespace?.ToDisplayString() == "System.Linq") || IsIncluding(t);
+
+        /// <summary>A query with an Include last, which ThenInclude continues: of the rows of its first type argument.</summary>
+        public static bool IsIncluding(ITypeSymbol t) =>
+            Ef != null && t is INamedTypeSymbol { Name: "IIncludableQueryable", Arity: 2 } n && n.ContainingNamespace?.ToDisplayString() == "Microsoft.EntityFrameworkCore.Query";
 
         /// <summary>
         /// A value of the library's the kernel keeps but doesn't compute with (DateTime, a Guid): an int, its ticks' or its
@@ -1124,14 +1128,19 @@ namespace CsVerify.Verifier.Boogie
         [System.ThreadStatic] public static System.Func<INamedTypeSymbol, bool> StubbedStruct;
 
         /// <summary>
-        /// A struct of a library's that the program has a stub class for: a value of which the kernel knows what the stubs
-        /// say. Its members are the library's, whose stubs are functions of the value (its models), of it and the state
+        /// A struct of a library's that the program has a stub class for, or one not generic: a value of which the kernel
+        /// knows what the stubs say, if anything (EventId, TransactionOptions). Its members are the library's, whose stubs are functions of the value (its models), of it and the state
         /// (a [Pure] member, as it may hold an object's reference), or calls, which give a new value where @this is by ref.
         /// </summary>
         public static bool IsLibraryStruct(ITypeSymbol t) =>
-            t is INamedTypeSymbol { TypeKind: TypeKind.Struct } n && n.DeclaringSyntaxReferences.Length == 0 && StubbedStruct?.Invoke(n) == true &&
+            t is INamedTypeSymbol { TypeKind: TypeKind.Struct } n && n.DeclaringSyntaxReferences.Length == 0 && (StubbedStruct?.Invoke(n) == true || UnstubbedStruct(n)) &&
             !IsOpaqueValue(n) && !IsToken(n) && !IsPair(n) && !IsMemValue(n) && !IsGivenTask(n) && !IsCollection(n) && n.ContainingNamespace?.ToDisplayString().StartsWith("CsVerify") != true &&
             n.OriginalDefinition.TypeParameters.Zip(n.TypeArguments).All(x => Instantiates(x.First, x.Second) || IsQuiet(x.Second));
+
+        /// <summary>A library's struct on its own: not a number or another of C#'s own, not generic, not on the stack alone, not an enumerator or an awaiter.</summary>
+        private static bool UnstubbedStruct(INamedTypeSymbol n) =>
+            n.SpecialType == SpecialType.None && n.Arity == 0 && n.ContainingType == null && !n.IsRefLikeType && !n.IsTupleType && !Scalar(n) && !IsFloating(n) && !IsDecimal(n) &&
+            n.ContainingNamespace?.ToDisplayString() is not ("System.Threading" or "System.Threading.Tasks" or "System.Runtime.CompilerServices");
 
         /// <summary>
         /// The constructor of a library object, called for the object it makes by its stub's contract: a procedure that
@@ -1150,7 +1159,16 @@ namespace CsVerify.Verifier.Boogie
             n.ContainingNamespace?.ToDisplayString() is string ns && !ns.StartsWith("CsVerify") && !ns.StartsWith("System.Collections") && !ns.StartsWith("System.Linq") &&
             // (a generic one of a library outside System, ILogger<T>: its type arguments say nothing of what it is)
             (!n.IsGenericType || ns != "System" && !ns.StartsWith("System.") && !ns.StartsWith("Microsoft.EntityFrameworkCore")) &&
-            !IsEfTransaction(n) || IsReadOnlyDictionary(t);
+            !IsEfTransaction(n) || IsDictionaryInterface(t);
+
+        /// <summary>
+        /// IReadOnlyDictionary, or IDictionary, of the subset's keys and values. A call on an IDictionary may change what
+        /// is behind it, a dictionary the kernel models: it may write anything (FieldEffects.HandsOver).
+        /// </summary>
+        public static bool IsDictionaryInterface(ITypeSymbol t) =>
+            IsReadOnlyDictionary(t) ||
+            t is INamedTypeSymbol { TypeKind: TypeKind.Interface, Arity: 2, Name: "IDictionary" } d && d.ContainingNamespace?.ToDisplayString() == "System.Collections.Generic" &&
+            d.TypeArguments.All(InSubset);
 
         /// <summary>
         /// IReadOnlyDictionary of the subset's keys and values: a reference to something that maps keys, which its members
@@ -1409,7 +1427,7 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>The locks of the program (LockGuards: what guards what, the locks' invariants), for the run this thread is in.</summary>
         [System.ThreadStatic] public static LockGuards Locks;
 
-        public static bool IsRef(ITypeSymbol t) => IsArray(t) || IsMultiArray(t) || IsClass(t) || IsSealedValue(t) || IsInterface(t) || IsRefParameter(t) || IsCollection(t) || IsCollectionInterface(t) || IsLibraryObject(t) || IsLibraryInterface(t) || IsSequence(t) || IsGenericCollection(t) || t?.SpecialType == SpecialType.System_Object;
+        public static bool IsRef(ITypeSymbol t) => t is IDynamicTypeSymbol || IsArray(t) || IsMultiArray(t) || IsClass(t) || IsSealedValue(t) || IsInterface(t) || IsRefParameter(t) || IsCollection(t) || IsCollectionInterface(t) || IsLibraryObject(t) || IsLibraryInterface(t) || IsSequence(t) || IsGenericCollection(t) || t?.SpecialType == SpecialType.System_Object;
 
         /// <summary>
         /// An array, a sequence or a collection interface of a type parameter (a params T[], an IReadOnlyList&lt;T&gt;
@@ -1606,7 +1624,7 @@ namespace CsVerify.Verifier.Boogie
         /// an object; a library's class or interface, which says nothing of its Equals (a Uri's compares what it is of).
         /// </summary>
         public static bool CustomEquality(ITypeSymbol t) =>
-            t != null && (ProgramEquality(t) || t.SpecialType == SpecialType.System_Object || IsLibraryObject(t) || IsLibraryInterface(t) || t.TypeKind == TypeKind.Interface && t.DeclaringSyntaxReferences.Length == 0);
+            t != null && (ProgramEquality(t) || t.SpecialType == SpecialType.System_Object || t is IDynamicTypeSymbol || IsLibraryObject(t) || IsLibraryInterface(t) || t.TypeKind == TypeKind.Interface && t.DeclaringSyntaxReferences.Length == 0);
 
         /// <summary>Is an object of this type maybe one of a type of the program's that has an Equals of its own (or a value's: a record's, a struct's)?</summary>
         public static bool ProgramEquality(ITypeSymbol t) =>

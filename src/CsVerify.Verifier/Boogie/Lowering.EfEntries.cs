@@ -47,7 +47,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 case IInvocationOperation { TargetMethod.Name: "Entry", Instance: { } ctx, Arguments: [var arg] } entry when KernelTypes.Ef.IsContextType(ctx.Type):
                 {
-                    if (KernelTypes.Ef.EntityOf(Unconverted(arg.Value).Type) == null)
+                    if (KernelTypes.Ef.EntityOf(Unconverted(arg.Value).Type) == null && !IsRefParameter(Unconverted(arg.Value).Type))
                     {
                         throw new NotTranslated("EF's Entry of what isn't an entity");
                     }
@@ -402,15 +402,33 @@ namespace CsVerify.Verifier.Boogie
             NotNullHere(x, from, at);
             // (every value is read, then each is set)
             var values = new List<(IPropertySymbol column, KExpr value)>();
+            // (a column with accessors of its own: what they keep it in, some field that is no column, isn't known after)
+            bool computed = false;
             foreach (var column in columns)
             {
                 var q = given[column.Name];
+                if (!IsField(column))
+                {
+                    computed = true;
+                    continue;
+                }
                 if (!IsField(column) || !IsField(q) || !SymbolEqualityComparer.Default.Equals(q.Type, column.Type))
                 {
                     throw new NotTranslated($"EF's SetValues of {column.Name}, of {column.Type}, from {source.Name}'s {q.Name}, of {q.Type}");
                 }
                 _p.AddField(q.OriginalDefinition);
                 values.Add((column, Once(Column(q, x), q.Type)));
+            }
+            if (computed)
+            {
+                foreach (var kept in WholeFields(e.Type).Where(f => f is not IPropertySymbol p || !Mapped(p, e)))
+                {
+                    _p.AddField(kept.OriginalDefinition);
+                    Emit(new KFieldStore { Field = kept.OriginalDefinition, Instance = o, Value = Unknown(FieldType(kept)), At = at, InstanceAt = at });
+                }
+                // (a write of a tracked entity: not saved yet, Lowering.EfTracker's TrackerFieldWrite)
+                SetUnsaved(c, OrElse(Unsaved(c), Ne(State(c, o), I(EfDetached))));
+                MayThrow();
             }
             foreach (var (column, value) in values)
             {
@@ -495,6 +513,37 @@ namespace CsVerify.Verifier.Boogie
                 At = at,
                 InstanceAt = at,
             });
+            MayThrow();
+        }
+
+        /// <summary>
+        /// Entry(o).Collection(...).Load() or .Reference(...).Load(), or LoadAsync(): the entry's operation and the entity
+        /// the navigation leads to; null for anything else.
+        /// </summary>
+        private static (IOperation entry, EfModel.Entity of)? NavigationLoaded(IInvocationOperation load) =>
+            load.TargetMethod.Name is "Load" or "LoadAsync" && load.Arguments.All(a => IsToken(a.Parameter.Type)) && load.Instance != null &&
+            Unconverted(load.Instance) is IInvocationOperation { TargetMethod.Name: "Collection" or "Reference", Instance: { } entry } nav && IsEntryType(entry.Type) &&
+            nav.Type is INamedTypeSymbol { Name: "CollectionEntry" or "ReferenceEntry", TypeArguments: [_, var row] } && KernelTypes.Ef.EntityOf(row) is EfModel.Entity of ? (entry, of) : null;
+
+        /// <summary>
+        /// Loads a navigation not known as a field (LoadReference's): rows of the entity it leads to are tracked from here
+        /// on, unchanged, and EF links them; which ones isn't known.
+        /// </summary>
+        private void LoadNavigation((IOperation entry, EfModel.Entity of) load, SyntaxNode at)
+        {
+            var (ec, eo, _) = EntryParts(load.entry, null, spec: false);
+            var (c, o) = (RefOnce(ec), RefOnce(eo));
+            UsableContext(c, at);
+            if (!KernelTypes.Ef.LoadsUntracked)
+            {
+                TrackerCheck(Ne(State(c, o), I(EfDetached)), "CSV1001", at,
+                    $"'{at}' may load a navigation of an entity the context doesn't track, and EF throws: load one it read with tracking, or attach it first");
+            }
+            var next = new KVar(LinqMap("[Ref]int"));
+            var y = new KVar("y$");
+            ShapeFact(KQuant.ForAll("y$", "Ref", OrElse(Eq(Sel(next, y), State(c, y)), AndAlso(Isa(y, load.of), AndAlso(Eq(State(c, y), I(EfDetached)), Eq(Sel(next, y), I(Unchanged)))))), at);
+            SetStates(c, next);
+            NavigationsMayLink(c, new[] { load.of }, at);
             MayThrow();
         }
 

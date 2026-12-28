@@ -197,7 +197,8 @@ namespace CsVerify.Verifier.Boogie
         {
             var element = ((INamedTypeSymbol)collection.Type).TypeArguments[0];
             var target = fo.Locals.FirstOrDefault()?.Type;
-            if (target != null && !SymbolEqualityComparer.Default.Equals(target, element))
+            // (foreach (var (a, b) in xs): each element taken apart in the body)
+            if (fs is ForEachStatementSyntax && target != null && !SymbolEqualityComparer.Default.Equals(target, element))
             {
                 throw new NotTranslated("a foreach's conversion of its elements");
             }

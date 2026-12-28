@@ -19,6 +19,26 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>A specification: mathematics, its array reads, lengths, divisions and functions' calls kept for Checks' well-definedness.</summary>
         private KExpr Spec(IOperation e, IParameterSymbol result)
         {
+            if (_treeValues.TryGetValue(e, out var tree))
+            {
+                return ValueOf(tree.ReturnType, tree.Parameters.Select(p => ((KExpr)new KVar("q$" + p.Name), p.Type)).ToList());
+            }
+            if (KernelTypes.Ef == null || e.Type == null || !InSubset(e.Type) || !InTree(e))
+            {
+                return SpecTerm(e, result);
+            }
+            try
+            {
+                return SpecTerm(e, result);
+            }
+            catch (NotTranslated why)
+            {
+                return TreeTerm(e, result, why);
+            }
+        }
+
+        private KExpr SpecTerm(IOperation e, IParameterSymbol result)
+        {
             // (a throw expression, a ?? throw ..., c ? a : throw ...: the value of what it stands in for, defined nowhere)
             if (e is IThrowOperation || e is IConversionOperation { Operand: IThrowOperation })
             {
@@ -111,7 +131,11 @@ namespace CsVerify.Verifier.Boogie
             }
             if (_applying > 0 && _applyIndex != null && e is IInvocationOperation qc && qc.TargetMethod.DeclaringSyntaxReferences.Length == 0 && QuietLibraryCall(qc))
             {
-                return QuietValue(qc, result);
+                return QuietValue(qc, qc.TargetMethod, new[] { qc.Instance }.Concat(qc.Arguments.Select(a => a.Value)), result);
+            }
+            if (_applying > 0 && _applyIndex != null && _inDatabase == 0 && e is IPropertyReferenceOperation qp && QuietGetter(qp))
+            {
+                return QuietValue(qp, qp.Property.GetMethod, new[] { qp.Instance }, result);
             }
             // (in a lambda the reader of definitions applies: a call of a member with a definition, by its definition;
             // a group's key, the key it was made with)
@@ -962,8 +986,7 @@ namespace CsVerify.Verifier.Boogie
             switch (e)
             {
                 // (a?.m: null where a is, else m of it; of a value, that value as a nullable one)
-                case IConditionalAccessOperation ca when IsNullable(ca.Operation.Type) && !IsNullableValue(ca.Operation.Type) && InSubset(ca.Type) &&
-                                                         (IsNullable(ca.Type) && !IsNullableValue(ca.WhenNotNull.Type) || IsNullableValue(ca.Type) && Scalar(ca.WhenNotNull.Type)):
+                case IConditionalAccessOperation ca when (IsNullable(ca.Operation.Type) || IsNullableValue(ca.Operation.Type)) && InSubset(ca.Type) && (IsNullable(ca.Type) || IsNullableValue(ca.Type)):
                     return SpecConditionalAccess(ca, result);
                 default: return SpecOther(e, result);
             }
@@ -1159,7 +1182,8 @@ namespace CsVerify.Verifier.Boogie
         private KExpr SpecConditionalAccess(IConditionalAccessOperation ca, IParameterSymbol result)
         {
             var r = Spec(ca.Operation, result);
-            _conditionalInstances.Push(r);
+            // (of a nullable value: its value)
+            _conditionalInstances.Push(IsNullableValue(ca.Operation.Type) ? NullableValue(r, ca.Operation.Type) : r);
             KExpr then;
             try
             {

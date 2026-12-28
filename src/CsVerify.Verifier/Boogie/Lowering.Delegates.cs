@@ -56,7 +56,7 @@ namespace CsVerify.Verifier.Boogie
 
         private KExpr DelegateCall(IInvocationOperation call)
         {
-            if (!IsFunc(call.Instance?.Type))
+            if (!IsFunc(call.Instance?.Type) && !(IsDelegate(call.Instance?.Type) && call.Instance.Type.DeclaringSyntaxReferences.Length == 0))
             {
                 throw new NotTranslated("a call of a delegate of " + call.Instance?.Type);
             }

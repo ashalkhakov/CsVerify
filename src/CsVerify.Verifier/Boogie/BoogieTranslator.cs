@@ -381,7 +381,7 @@ namespace CsVerify.Verifier.Boogie
                 _fieldsRead[m.OriginalDefinition] = new HashSet<ISymbol>(named.Where(IsField).Select(x => x.OriginalDefinition), SymbolEqualityComparer.Default);
                 // (one that names a collection behind an interface, or a sequence: what it reads of it is of whatever is
                 // behind it, the whole state)
-                if (named.Select(TypeNamed).Any(t => t != null && (IsCollectionInterface(t) || IsSequence(t) || IsReadOnlyDictionary(t))))
+                if (named.Select(TypeNamed).Any(t => t != null && (IsCollectionInterface(t) || IsSequence(t) || IsDictionaryInterface(t))))
                 {
                     _wholeState.Add(m.OriginalDefinition);
                 }

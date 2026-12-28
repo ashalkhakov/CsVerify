@@ -25,7 +25,7 @@ namespace CsVerify.Verifier.Boogie
         {
             public KExpr Context;
             public EfModel.Entity Entity;
-            public bool NoTracking, IdentityResolution, IgnoreFilters, UnknownInclude;
+            public bool NoTracking, IdentityResolution, IgnoreFilters, UnknownInclude, IgnoreAutoIncludes;
             public SyntaxNode At;
             /// <summary>The query kept as a value that this is some rows of the table of (Lowering.QueryValues); else null.</summary>
             public IOperation Kept;
@@ -76,7 +76,7 @@ namespace CsVerify.Verifier.Boogie
             }
             op = Unconverted(op);
             while (op is IFlowCaptureReferenceOperation r && _captured.TryGetValue(r.Id, out var v) ||
-                   SourceHelper(op) != null)
+                   HelperSource(op) != null)
             {
                 op = Unconverted(op is IFlowCaptureReferenceOperation fc ? _captured[fc.Id] : HelperSource(op));
             }
@@ -188,6 +188,9 @@ namespace CsVerify.Verifier.Boogie
                 case "IgnoreQueryFilters":
                     src.IgnoreFilters = true;
                     return src;
+                case "IgnoreAutoIncludes":
+                    src.IgnoreAutoIncludes = true;
+                    return src;
                 case "AsSplitQuery": case "AsSingleQuery": case "TagWith": case "TagWithCallSite": return src;
                 case "Include": case "ThenInclude":
                 {
@@ -258,6 +261,7 @@ namespace CsVerify.Verifier.Boogie
         private LSeq ReadTable(DbTable t)
         {
             _tableReads ??= new Dictionary<string, LSeq>();
+            t.UnknownInclude |= !t.IgnoreAutoIncludes && t.Entity.AutoIncluded.Count > 0 || !t.IncludePaths.All(path => ReadsPath(t, path));
             var read = t.Key;
             if (_tableReads.TryGetValue(read, out var known))
             {
@@ -845,6 +849,23 @@ namespace CsVerify.Verifier.Boogie
             IsNullableValue(fk.Type)
                 ? AndAlso(NotNull(Column(fk, dependent)), Eq(NullableValue(Column(fk, dependent), fk.Type), Column(key, principal)))
                 : Eq(Column(fk, dependent), Column(key, principal));
+
+        /// <summary>Is what an Include path loads read here (Loaded, TrackedIncludes)? If not, nothing is said of the rows' navigations.</summary>
+        private bool ReadsPath(DbTable t, List<IPropertySymbol> path)
+        {
+            var e = t.Entity;
+            foreach (var nav in path)
+            {
+                if (e == null || !IsField(nav) || KernelTypes.Ef.EntityOf(EfModel.NavigationTarget(nav.Type, out _)) is not EfModel.Entity to ||
+                    !(e.References.Contains(nav) ? !e.ForeignKeys.TryGetValue(nav, out var fk) || to.Key.Count == 1 && KeyMatches(fk, to.Key[0])
+                      : (MadeAsList(nav) ?? MadeAsSet(nav)) != null && e.CollectionKeys.TryGetValue(nav, out var cfk) && e.Key.Count == 1 && KeyMatches(cfk, e.Key[0])))
+                {
+                    return false;
+                }
+                e = to;
+            }
+            return true;
+        }
 
         /// <summary>A new List, not yet allocated.</summary>
         private static KExpr ListMade(KExpr l) =>
@@ -1856,6 +1877,11 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>A source helper's query (SourceHelper), its parameters read as the call's arguments from here on; else null.</summary>
         private IOperation HelperSource(IOperation op)
         {
+            // (within one: the query it is given)
+            if (op is IParameterReferenceOperation given && IsQueryHandle(given.Type) && _helperArguments.TryGetValue(given.Parameter.OriginalDefinition, out var query))
+            {
+                return Unconverted(query);
+            }
             if (SourceHelper(op) is not IOperation source)
             {
                 return null;
@@ -1876,9 +1902,9 @@ namespace CsVerify.Verifier.Boogie
         private static bool SameArgument(IOperation a, IOperation b)
         {
             var (x, y) = (Unconverted(a), Unconverted(b));
-            return a.ConstantValue.HasValue && b.ConstantValue.HasValue ? Equals(a.ConstantValue.Value, b.ConstantValue.Value)
+            return a.Syntax == b.Syntax || (a.ConstantValue.HasValue && b.ConstantValue.HasValue ? Equals(a.ConstantValue.Value, b.ConstantValue.Value)
                 : x is IParameterReferenceOperation p && y is IParameterReferenceOperation q ? SymbolEqualityComparer.Default.Equals(p.Parameter, q.Parameter)
-                : x is ILocalReferenceOperation l && y is ILocalReferenceOperation m && SymbolEqualityComparer.Default.Equals(l.Local, m.Local);
+                : x is ILocalReferenceOperation l && y is ILocalReferenceOperation m && SymbolEqualityComparer.Default.Equals(l.Local, m.Local));
         }
 
         /// <summary>An argument that is the same whenever it is read: a constant, or a method's parameter or a local that nothing writes once it has its value.</summary>
@@ -1899,18 +1925,25 @@ namespace CsVerify.Verifier.Boogie
                    m.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is SyntaxNode owner && NeverWrittenIn(owner, s);
         }
 
+        /// <summary>A query written as a helper's argument, the only one its caller gives that helper (a parameter is read as one argument).</summary>
+        private static bool QueryArgument(IArgumentOperation a) =>
+            IsQueryHandle(a.Parameter.Type) && QueryChain(a.Value) && a.Parent is IInvocationOperation call &&
+            call.Syntax.FirstAncestorOrSelf<Microsoft.CodeAnalysis.CSharp.Syntax.MemberDeclarationSyntax>() is { } caller &&
+            caller.DescendantNodes().OfType<InvocationExpressionSyntax>().Count(i =>
+                (i.Expression is MemberAccessExpressionSyntax by ? by.Name : i.Expression) is SimpleNameSyntax name && name.Identifier.Text == call.TargetMethod.Name) == 1;
+
         /// <summary>The helpers being read by this thread: one that calls itself is none.</summary>
         [System.ThreadStatic] private static HashSet<IMethodSymbol> _readingHelpers;
 
         /// <summary>
-        /// A private source helper's call (#129: a repository's table, written once with its includes): a method of the
-        /// same type, given only constants and what its caller doesn't write (SteadyArgument), returning a query in one expression made of Queryable's and EF's operators on a
-        /// context's set. What it returns; else null.
+        /// A source helper's call: a private method of the same type or a static one, given only constants, what its caller
+        /// doesn't write (SteadyArgument) and a query (QueryArgument), returning a query in one expression made of
+        /// Queryable's and EF's operators on a context's set or on the query given. What it returns; else null.
         /// </summary>
         private static IOperation SourceHelper(IOperation op)
         {
-            if (op is not IInvocationOperation call || !call.Arguments.All(SteadyArgument) || call.TargetMethod is not { } m || m.Parameters.Any(p => p.RefKind != RefKind.None) || !IsQueryHandle(m.ReturnType) ||
-                m.DeclaredAccessibility != Accessibility.Private || m.MethodKind != MethodKind.Ordinary || m.IsVirtual || m.IsAbstract || m.IsOverride || m.IsGenericMethod ||
+            if (op is not IInvocationOperation call || !call.Arguments.All(a => SteadyArgument(a) || QueryArgument(a)) || call.TargetMethod is not { } m || m.Parameters.Any(p => p.RefKind != RefKind.None) || !IsQueryHandle(m.ReturnType) ||
+                !(m.DeclaredAccessibility == Accessibility.Private || m.IsStatic) || m.MethodKind != MethodKind.Ordinary || m.IsVirtual || m.IsAbstract || m.IsOverride || m.IsGenericMethod ||
                 m.IsAsync || !(m.IsStatic || call.Instance is IInstanceReferenceOperation) || m.DeclaringSyntaxReferences.Length != 1 ||
                 m.DeclaringSyntaxReferences[0].GetSyntax() is not Microsoft.CodeAnalysis.CSharp.Syntax.MethodDeclarationSyntax decl ||
                 KernelTypes.Compilation.ModelOf(decl.SyntaxTree).GetOperation(decl) is not IMethodBodyOperation body ||
@@ -2033,6 +2066,9 @@ namespace CsVerify.Verifier.Boogie
                 case "Database" or "ChangeTracker" when KernelTypes.Ef.IsContextType(pr.Instance.Type):
                     return pr.Parent is IInvocationOperation inv && inv.Instance == pr && EfTrackerOp(inv) == null ||
                            pr.Parent is IPropertyReferenceOperation { Property.Name: "CurrentTransaction" };
+                // (EF's own model, an object of the library's: its members are library calls)
+                case "Model" when KernelTypes.Ef.IsContextType(pr.Instance.Type):
+                    return true;
                 case "CurrentTransaction":
                     return Unconverted(pr.Instance) is IPropertyReferenceOperation { Property.Name: "Database", Instance: { } db } && KernelTypes.Ef.IsContextType(db.Type);
                 // (an entry's: Lowering.EfEntries')
@@ -2073,6 +2109,9 @@ namespace CsVerify.Verifier.Boogie
             {
                 case IInvocationOperation sh when SourceHelper(sh) != null:
                     return true;
+                // (the query a helper being read is given)
+                case IParameterReferenceOperation { Parameter: { ContainingSymbol: IMethodSymbol helper } given } when IsQueryHandle(given.Type):
+                    return _readingHelpers?.Contains(helper.OriginalDefinition) == true && NeverWrittenIn(helper.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(), given);
                 case IPropertyReferenceOperation pr when DbSetEntity(pr.Type) != null:
                     return pr.Instance is IInstanceReferenceOperation or IParameterReferenceOperation or ILocalReferenceOperation or IFieldReferenceOperation;
                 case IInvocationOperation set when set.TargetMethod.Name == "Set" && DbSetEntity(set.Type) != null:
@@ -2187,7 +2226,7 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>A context, or what EF's tracker hangs on one: a DbSet, its Database, ChangeTracker, an entry, a transaction, a factory.</summary>
         private static bool TrackerReceiver(ITypeSymbol t) =>
-            t != null && (KernelTypes.Ef.IsContextType(t) || t is INamedTypeSymbol { Name: "DbSet" or "DatabaseFacade" or "ChangeTracker" or "PropertyValues" or "ReferenceEntry" or "EntityEntry" or "PropertyEntry" or "IDbContextTransaction" or "IDbContextFactory" } ||
+            t != null && (KernelTypes.Ef.IsContextType(t) || t is INamedTypeSymbol { Name: "DbSet" or "DatabaseFacade" or "ChangeTracker" or "PropertyValues" or "ReferenceEntry" or "CollectionEntry" or "EntityEntry" or "PropertyEntry" or "IDbContextTransaction" or "IDbContextFactory" } ||
                           t.AllInterfaces.Any(i => i.Name is "IDbContextTransaction" or "IDbContextFactory"));
 
         /// <summary>Why an EF call isn't translated yet, or null: a query's (Lowering.Linq), ctx.Set&lt;T&gt;(), a context's disposal, the model's configuration.</summary>
@@ -2243,15 +2282,15 @@ namespace CsVerify.Verifier.Boogie
             {
                 return null;
             }
-            var r = Unconverted(receiverOp);
-            bool onContext = KernelTypes.Ef.IsContextType(receiver) ||
+            var r = SetKept(Unconverted(receiverOp));
+            bool onContext = KernelTypes.Ef.IsContextType(receiver) || AnySet(r) != null && name != "Find" ||
                              receiver is INamedTypeSymbol { Name: "DbSet" } && TableOf(r) is DbTable t && !t.NoTracking && !t.IgnoreFilters && (r is IPropertyReferenceOperation || r is IInvocationOperation { TargetMethod.Name: "Set" });
             switch (name)
             {
                 // (the set itself, as a query)
                 case "AsQueryable" when receiver is INamedTypeSymbol { Name: "DbSet" } && given == 0:
-                case "Add" or "Attach" or "Update" or "Remove" when onContext && given == 1 && Discarded(inv):
-                case "AddRange" when onContext && given == 1 && Discarded(inv):
+                case "Add" or "Attach" or "Update" or "Remove" when onContext && given == 1:
+                case "AddRange" or "RemoveRange" when onContext && given == 1 && Discarded(inv):
                 case "SaveChanges" when onContext && (given == 0 || given == 1 && m.Parameters[0].Type.SpecialType == SpecialType.System_Boolean):
                 case "Find" when onContext && receiver is INamedTypeSymbol { Name: "DbSet" } && (!m.Name.EndsWith("Async") || AwaitedHere(inv)):
                     return null;
@@ -2262,15 +2301,21 @@ namespace CsVerify.Verifier.Boogie
                     return null;
                 // (a reference loaded, its task given on too)
                 case "Reference" when inv.Parent is IInvocationOperation load && ReferenceLoaded(load) != null:
+                case "Collection" or "Reference" when inv.Parent is IInvocationOperation loads && NavigationLoaded(loads) != null:
+                case "Load" when NavigationLoaded(inv) != null && (m.Name == "LoadAsync" || Discarded(inv)):
                 case "Load" when ReferenceLoaded(inv) != null && (m.Name == "LoadAsync" || Discarded(inv)):
                 case "GetValue" when NamedValue(inv) != null:
+                case "ToObject" when given == 0 && EntryValues(inv.Instance) != null:
                 case "SetValues" when given == 1 && Discarded(inv) && EntryValues(inv.Instance) is (_, true) && m.Parameters[0].Type.SpecialType == SpecialType.System_Object:
                     return null;
                 case "HasChanges" when NothingUnsaved(inv.Parent) != null:
                 case "BeginTransaction" when r is IPropertyReferenceOperation { Property.Name: "Database", Instance: { } db } && KernelTypes.Ef.IsContextType(db.Type) && given == 0:
                 case "Clear" when r is IPropertyReferenceOperation { Property.Name: "ChangeTracker", Instance: { } db2 } && KernelTypes.Ef.IsContextType(db2.Type) && given == 0:
                     return null;
-                case "Commit" or "Rollback" or "Dispose" when r is ILocalReferenceOperation txl && IsTransactionType(txl.Type) && given == 0 && TransactionContext(txl.Local) != null:
+                case "Commit" or "Rollback" or "Dispose" when IsTransactionType(receiver) && given == 0:
+                // (the rows of an entry's navigation, a query: Entry(o).Collection(...).Query())
+                case "Query" when NavigationQuery(inv) != null:
+                case "Collection" or "Reference" when inv.Parent is IInvocationOperation ofNavigation && NavigationQuery(ofNavigation) != null:
                 case "CreateDbContext" when IsEfFactory(receiver) && given == 0:
                     return null;
             }

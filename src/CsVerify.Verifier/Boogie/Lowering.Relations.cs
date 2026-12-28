@@ -84,7 +84,38 @@ namespace CsVerify.Verifier.Boogie
             public ColumnPath ProjectedValue;
             public bool Projected;
 
-            public bool AtMostOne => Keys.Any(k => k.Among.Count == 0 && k.Columns.IsSubsetOf(Constant));
+            public bool AtMostOne => Closure() is var known && Keys.Any(k => k.Among.Count == 0 && k.Columns.IsSubsetOf(known));
+
+            /// <summary>
+            /// The columns fixed, and those they fix: a key of the row a reference navigation leads to, fixed, fixes the
+            /// foreign key that names that row (the closure of the columns under those functional dependencies).
+            /// </summary>
+            private HashSet<ColumnPath> Closure()
+            {
+                var known = new HashSet<ColumnPath>(Constant);
+                for (bool grown = true; grown;)
+                {
+                    grown = false;
+                    foreach (var row in known.SelectMany(c => Enumerable.Range(0, c.Names.Count).Select(n => ColumnPath.Row.Then(c.Names.Take(n)))).Distinct().ToList())
+                    {
+                        if (EntityAt(Table, row.Names) is not { } entity)
+                        {
+                            continue;
+                        }
+                        foreach (var (nav, columns) in ReferencesOf(entity))
+                        {
+                            var foreign = columns.Select(row.Then).ToList();
+                            if (!foreign.All(known.Contains) && KernelTypes.Ef.EntityOf(nav.Type) is { } to &&
+                                KeysOf(to, row.Then(nav.Name), OwnKeysOnly, false, filtered: false).Any(k => k.Among.Count == 0 && k.Columns.IsSubsetOf(known)))
+                            {
+                                known.UnionWith(foreign);
+                                grown = true;
+                            }
+                        }
+                    }
+                }
+                return known;
+            }
             public bool Ordered => Order != null && Keys.Any(k => k.Among.Count == 0 && k.Total && k.Columns.IsSubsetOf(Order));
 
             public Rel Copy() => new Rel
@@ -123,8 +154,8 @@ namespace CsVerify.Verifier.Boogie
                     case IFlowCaptureReferenceOperation c when _captured.TryGetValue(c.Id, out var cv):
                         op = cv;
                         continue;
-                    case IInvocationOperation sh when SourceHelper(sh) is IOperation shv:
-                        op = shv;
+                    case IInvocationOperation or IParameterReferenceOperation when HelperSource(op) is IOperation helped:
+                        op = helped;
                         continue;
                     case IInvocationOperation c when (IsQueryableMethod(c.TargetMethod) || IsEfMethod(c.TargetMethod)) && c.Arguments.Length > 0:
                         return Step(c);
@@ -160,14 +191,11 @@ namespace CsVerify.Verifier.Boogie
             {
                 yield return new RelKey { Columns = columns.Select(c => prefix.Then(c)).ToHashSet(), Total = false, Among = among.Select(u => (prefix.Then(u.column), u.value, u.holds)).ToList() };
             }
-            if (depth >= 3)
+            if (depth >= OwnKeysOnly)
             {
                 yield break;
             }
-            var references = e.KeyColumns != null
-                ? e.ReferenceColumns.Select(x => (nav: x.Key, columns: x.Value)).ToList()
-                : e.ForeignKeys.Select(x => (nav: x.Key, columns: new List<string> { x.Value.Name })).ToList();
-            foreach (var (nav, columns) in references)
+            foreach (var (nav, columns) in ReferencesOf(e))
             {
                 if (KernelTypes.Ef.EntityOf(nav.Type) is not EfModel.Entity to || ReferenceEquals(to, e))
                 {
@@ -192,6 +220,65 @@ namespace CsVerify.Verifier.Boogie
                     }
                 }
             }
+        }
+
+        /// <summary>The depth of navigations at which an entity's keys are its own alone (KeysOf).</summary>
+        private const int OwnKeysOnly = 3;
+
+        /// <summary>An entity's reference navigations, each with its foreign key's columns.</summary>
+        private static List<(IPropertySymbol nav, List<string> columns)> ReferencesOf(EfModel.Entity e) =>
+            e.KeyColumns != null
+                ? e.ReferenceColumns.Select(x => (nav: x.Key, columns: x.Value)).ToList()
+                : e.ForeignKeys.Select(x => (nav: x.Key, columns: new List<string> { x.Value.Name })).ToList();
+
+        /// <summary>The entity these reference navigations lead to, from a table's row; null where one isn't a reference.</summary>
+        private static EfModel.Entity EntityAt(EfModel.Entity table, IEnumerable<string> navigations)
+        {
+            var at = table;
+            foreach (var name in navigations)
+            {
+                at = at?.References.FirstOrDefault(x => x.Name == name) is { } nav ? KernelTypes.Ef.EntityOf(nav.Type) : null;
+            }
+            return at;
+        }
+
+        /// <summary>
+        /// A join on a key of the inner rows: each outer row once at most, so the outer rows' keys are keys of what it
+        /// gives. Where the outer key is that key of the row a navigation leads to (or the foreign key that names it), the
+        /// inner row is that row, and its columns are the outer row's through the navigation. Null for any other join.
+        /// </summary>
+        private Rel Joined(Rel outer, IReadOnlyList<IArgumentOperation> args)
+        {
+            if (RelOf(args[1].Value) is not { Projected: false } inner || LambdaBody(args[2].Value) is not var (outerKey, o) || o == null ||
+                LambdaBody(args[3].Value) is not var (innerKey, i) || i == null || PathOf(innerKey, i, inner) is not { Names.Count: 1 } column ||
+                !inner.Keys.Any(k => k.Among.Count == 0 && k.Columns.SetEquals(new[] { column })))
+            {
+                return null;
+            }
+            ColumnPath through = null;
+            if (PathOf(outerKey, o, outer) is { IsRow: false } path)
+            {
+                var row = ColumnPath.Row.Then(path.Names.Take(path.Names.Count - 1));
+                var name = path.Names[^1];
+                if (name == column.Names[0] && !row.IsRow && ReferenceEquals(EntityAt(outer.Table, row.Names), inner.Table))
+                {
+                    through = row;
+                }
+                else if (EntityAt(outer.Table, row.Names) is { } holder && inner.Table.Key is [var only] && only.Name == column.Names[0])
+                {
+                    through = ReferencesOf(holder).Where(x => x.columns is [var foreign] && foreign == name && ReferenceEquals(KernelTypes.Ef.EntityOf(x.nav.Type), inner.Table) &&
+                                                              holder.ForeignKeys.TryGetValue(x.nav, out var fk) && KeyMatches(fk, only)).Select(x => row.Then(x.nav.Name)).FirstOrDefault();
+                }
+            }
+            var joined = outer.Copy();
+            // (the order of a join's rows is the database's)
+            joined.Order = null;
+            if (through != null)
+            {
+                joined.Constant.UnionWith(inner.Constant.Select(c => through.Then(c.Names)));
+            }
+            var second = LambdaGiven(args[4].Value)?.Symbol.Parameters.ElementAtOrDefault(1);
+            return Projected(joined, args[4].Value, (e, p) => PathOf(e, p, outer) ?? (through != null && second != null && PathOf(e, second, inner) is { } of ? through.Then(of.Names) : null));
         }
 
         /// <summary>A column of the model: a property of the class or a shadow column; its type and what the model says of it.</summary>
@@ -260,6 +347,8 @@ namespace CsVerify.Verifier.Boogie
                 }
                 case "Select" when args.Count == 2:
                     return Projected(r, args[1].Value);
+                case "Join" when args.Count == 5:
+                    return Joined(r, args);
                 case "Distinct" when args.Count == 1:
                     r.Order = null;
                     return r;
@@ -298,6 +387,11 @@ namespace CsVerify.Verifier.Boogie
                     r.Constant.Add(truth);
                     r.Truth[truth] = ReferenceEquals(flag, c);
                 }
+                // (a navigation's rows, one of which is the one a key names: that is of one row at most, which is fixed)
+                else if (c is IInvocationOperation { TargetMethod.Name: "Any", Arguments: { Length: 2 } held } && HolderOf(held, p, r) is { } holder)
+                {
+                    r.Constant.UnionWith(holder);
+                }
                 // (a column that isn't a value: the rows left are among those an index's filter [C] <> v keeps)
                 else if (c is IBinaryOperation { OperatorKind: BinaryOperatorKind.NotEquals } ne)
                 {
@@ -312,6 +406,25 @@ namespace CsVerify.Verifier.Boogie
                 }
             }
             return r;
+        }
+
+        /// <summary>
+        /// Of row.Nav.Any(x => P(x)), Nav a one-to-many navigation and P a filter that fixes a key of what it holds, by
+        /// values not of the row: the key of the row whose Nav it is, as each row there is of one row at most. Else null.
+        /// </summary>
+        private IEnumerable<ColumnPath> HolderOf(IReadOnlyList<IArgumentOperation> any, IParameterSymbol p, Rel r)
+        {
+            var args = any.OrderBy(a => a.Parameter.Ordinal).ToList();
+            if (Unconverted(args[0].Value) is not IPropertyReferenceOperation { Instance: { } of } nav || PathOf(of, p, r) is not { } row ||
+                EntityAt(r.Table, row.Names) is not { } entity || !entity.OneToMany.Contains(nav.Property.OriginalDefinition) || entity.Key.Count == 0 ||
+                KernelTypes.Ef.EntityOf(EfModel.NavigationTarget(nav.Property.Type, out _)) is not EfModel.Entity held ||
+                PureLambda(args[1].Value) is not var (body, inner, _) || inner == null ||
+                body.DescendantsAndSelf().OfType<IParameterReferenceOperation>().Any(x => SymbolEqualityComparer.Default.Equals(x.Parameter, p)))
+            {
+                return null;
+            }
+            var rows = new Rel { Table = held, Keys = KeysOf(held, ColumnPath.Row, 0, true, filtered: false).ToList() };
+            return Filtered(rows, args[1].Value).AtMostOne ? entity.Key.Select(k => row.Then(k.Name)) : null;
         }
 
         /// <summary>
@@ -445,8 +558,9 @@ namespace CsVerify.Verifier.Boogie
         }
 
         /// <summary>A projection: the rows, one to one, in their order; its members read back to the columns they are.</summary>
-        private Rel Projected(Rel r, IOperation selector)
+        private Rel Projected(Rel r, IOperation selector, System.Func<IOperation, IParameterSymbol, ColumnPath> read = null)
         {
+            read ??= (e, p) => PathOf(e, p, r);
             // (its members' columns, of the rows it maps)
             var projection = new Dictionary<string, ColumnPath>();
             ColumnPath value = null;
@@ -461,7 +575,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     foreach (var init in inits.OfType<ISimpleAssignmentOperation>())
                     {
-                        if (init.Target is IPropertyReferenceOperation member && PathOf(init.Value, p, r) is ColumnPath path)
+                        if (init.Target is IPropertyReferenceOperation member && read(init.Value, p) is ColumnPath path)
                         {
                             projection[member.Property.Name] = path;
                         }
@@ -470,7 +584,7 @@ namespace CsVerify.Verifier.Boogie
                     {
                         foreach (var a in made.Arguments)
                         {
-                            if (PathOf(a.Value, p, r) is ColumnPath path)
+                            if (read(a.Value, p) is ColumnPath path)
                             {
                                 projection[a.Parameter.Name] = path;
                             }
@@ -479,7 +593,7 @@ namespace CsVerify.Verifier.Boogie
                 }
                 else
                 {
-                    value = PathOf(b, p, r);
+                    value = read(b, p);
                 }
             }
             r.Projected = true;
@@ -488,12 +602,19 @@ namespace CsVerify.Verifier.Boogie
             return r;
         }
 
+        /// <summary>The lambda written as an argument, a delegate or an expression tree; else null.</summary>
+        private IAnonymousFunctionOperation LambdaGiven(IOperation arg) => Unconverted(arg) switch
+        {
+            IDelegateCreationOperation dc => dc.Target as IAnonymousFunctionOperation ?? LambdaOf(dc.Target) ?? LambdaBySymbol(dc.Target),
+            IAnonymousFunctionOperation quoted => quoted,
+            IFlowAnonymousFunctionOperation fq => LambdaBySymbol(fq),
+            _ => null,
+        };
+
         /// <summary>A lambda's one expression and its first parameter, whatever the expression does; else null.</summary>
         private (IOperation body, IParameterSymbol p)? LambdaBody(IOperation arg)
         {
-            var fn = Unconverted(arg) is IDelegateCreationOperation dc ? dc.Target as IAnonymousFunctionOperation ?? LambdaOf(dc.Target) ?? LambdaBySymbol(dc.Target)
-                   : Unconverted(arg) is IAnonymousFunctionOperation quoted ? quoted
-                   : Unconverted(arg) is IFlowAnonymousFunctionOperation fq ? LambdaBySymbol(fq) : null;
+            var fn = LambdaGiven(arg);
             return fn != null && fn.Body.Operations.Length == 1 && fn.Body.Operations[0] is IReturnOperation { ReturnedValue: { } body }
                 ? (body, fn.Symbol.Parameters.ElementAtOrDefault(0)) : null;
         }

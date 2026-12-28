@@ -197,7 +197,30 @@ namespace CsVerify.Verifier.Boogie
             CollectionOf(p.Instance?.Type) != null || IsCollection(p.Property.ContainingType) || IsCollectionInterface(p.Property.ContainingType) || GenericCount(p) ||
             IsPair(p.Instance?.Type) || IsMemValue(p.Instance?.Type) || IsGivenTask(p.Instance?.Type) || IsNullableValue(p.Instance?.Type) ||
             IsSpan(p.Instance?.Type) || IsMultiArray(p.Instance?.Type) || IsArray(p.Instance?.Type) || IsData(p.Property.ContainingType) || IsTuple(p.Instance?.Type) ||
-            KernelTypes.Ef != null && (KernelTypes.Ef.IsContextType(p.Property.ContainingType) || IsQueryHandle(p.Type) || IsEfTransaction(p.Instance?.Type) || IsEfTransaction(p.Type));
+            KernelTypes.Ef != null && (KernelTypes.Ef.IsContextType(p.Property.ContainingType) && p.Property.Name != "Model" || DbSetEntity(p.Type) != null || IsEfTransaction(p.Instance?.Type) || IsEfTransaction(p.Type));
+
+        /// <summary>
+        /// LINQ to Objects' First, Any, Sum..., enumerated here, given a lambda that calls the library's code of what isn't
+        /// plain values: which may run the program's.
+        /// </summary>
+        private bool RunsUnreadLambda(IInvocationOperation call)
+        {
+            if (!IsEnumerableCall(call.TargetMethod) || _inDatabase > 0 || IsSequence(call.Type) || ElementOf(call.Type) != null || IsLinqGroup(call.Type) || !InSubset(call.Type))
+            {
+                return false;
+            }
+            _quietCalls++;
+            try
+            {
+                return call.Arguments.Any(a => IsFunc(a.Parameter.Type) && GivenLambda(a.Value) is { } lambda && PureLambda(a.Value) == null && MadeSelector(a.Value) == null &&
+                                               // (one with a precondition is proved of each element it is given)
+                                               _contractOf?.Invoke(lambda.Symbol) is not { OwnRequires.Count: > 0 });
+            }
+            finally
+            {
+                _quietCalls--;
+            }
+        }
 
         /// <summary>
         /// A delegate handed to a library member: the member's call of it must be allowed. A
@@ -768,7 +791,8 @@ namespace CsVerify.Verifier.Boogie
                                          : new List<IArgumentOperation>();
             handed = handed.Except(alongLambdas).ToList();
             // (a Func or an Action run alongside, Task.Run's: a task's, not a library call's)
-            if (alongside && handed.Count > 0)
+            // (awaited at once, and not one of the framework's, which run several at once: it is done with them by then)
+            if (alongside && handed.Count > 0 && (!_awaiting || m.ContainingNamespace?.ToDisplayString() is string space && (space == "System" || space.StartsWith("System.", StringComparison.Ordinal))))
             {
                 return (false, null);
             }
@@ -1413,6 +1437,11 @@ namespace CsVerify.Verifier.Boogie
             if (IsEnumerableCall(call.TargetMethod) || IsQueryableMethod(call.TargetMethod) && call.Type is ITypeSymbol qt && !IsQueryHandle(qt))
             {
                 _tableReads = null;
+                // (one that gives no sequence, of a lambda that runs code not read: a library call, of a delegate)
+                if (RunsUnreadLambda(call) && LibraryCall(call) is (true, var some))
+                {
+                    return some;
+                }
                 return Linq(call);
             }
             // (a list's predicate methods, of a pure lambda: as LINQ's)

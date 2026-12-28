@@ -671,6 +671,12 @@ namespace CsVerify.Verifier
         /// <summary>The call an operation stands for, where it is one nobody wrote as a call.</summary>
         private void Implied(Direct d, IOperation op)
         {
+            // (found as the program runs: any)
+            if (Boogie.Lowering.IsDynamicOperation(op))
+            {
+                d.All = d.AllItself = true;
+                return;
+            }
             switch (op)
             {
                 case IBinaryOperation b:
@@ -1095,6 +1101,7 @@ namespace CsVerify.Verifier
             switch (t)
             {
                 case null: return false;
+                case IDynamicTypeSymbol: return true;
                 case IArrayTypeSymbol a: return HandsOver(a.ElementType, libraries);
                 case ITypeParameterSymbol p: return !Boogie.KernelTypes.IsQuiet(p);
             }
@@ -1278,8 +1285,17 @@ namespace CsVerify.Verifier
                    !lambda.Syntax.DescendantNodes().OfType<ExpressionSyntax>().Any(e => model.GetSymbolInfo(e).Symbol is IMethodSymbol { MethodKind: not MethodKind.BuiltinOperator } called &&
                        called.ContainingType?.DeclaringSyntaxReferences.Length == 0 && _engine.MayWriteHeap(called)) &&
                    !lambda.Syntax.DescendantNodes().OfType<ExpressionSyntax>().Any(e => e is ElementAccessExpressionSyntax or ElementBindingExpressionSyntax && Verifier.Writes.At(e, model)) &&
-                   d.Callees.Concat(d.Starts.Where(_engine.Statics.ReachesOthers)).All(c => WritesOf(c) is ({ Count: 0 }, false) && !_engine.MayWriteHeap(c));
+                   d.Callees.Concat(d.Starts.Where(_engine.Statics.ReachesOthers)).All(c => WritesOf(c) is ({ Count: 0 }, false) && !_engine.MayWriteHeap(c) || KeepsByItsFrame(c));
         }
+
+        /// <summary>
+        /// Does a method's frame, Spec.Modifies(ObjSet.Empty), say that what was there is as it was? What a frame isn't of
+        /// is asked of its code: static fields (a model is of its object), and what a context tracks. (Code that may write anything is reported
+        /// against the frame where the method is verified.)
+        /// </summary>
+        private bool KeepsByItsFrame(IMethodSymbol m) =>
+            m.DeclaringSyntaxReferences.Length > 0 && !m.IsVirtual && !m.IsAbstract && !m.IsOverride && !m.IsExtern && m.MethodKind == MethodKind.Ordinary &&
+            _engine.ContractOf(m) is { ModifiesNothing: true } && !WritesOf(m).fields.Any(f => f is IMethodSymbol model ? model.Parameters.Length == 0 : f.IsStatic) && (Boogie.KernelTypes.Ef == null || Boogie.Lowering.OnlyWritesColumns(m));
 
         /// <summary>What a member's code calls, written as a call or not; and whether it runs code that isn't known.</summary>
         public (IReadOnlyCollection<IMethodSymbol> callees, bool unknown) CallsOf(IMethodSymbol m) => (DirectOf(m).Callees, DirectOf(m).All);

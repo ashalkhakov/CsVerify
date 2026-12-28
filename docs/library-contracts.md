@@ -120,11 +120,11 @@ public static class ListContracts<T>
   ([Object-oriented code](objects.md#object-oriented-code)). The library's own overrides (`StreamWriter.Write`) keep
   the contract of the member they override: trusted, like the rest.
 - **A library's class as a base.** Your class may derive from one (`class B : Abs`). Its overrides inherit the contracts
-  of the members they override, as above. Its constructor calls the base's, which must be known to run no code of yours:
-  a constructor that calls a virtual member runs your override before your constructor's body does. The library's
-  [spec assembly](#a-librarys-own-contracts-spec-assemblies) says whether it may. Where it may, or there is no spec assembly, a
-  constructor of your class is not verified (CSV1902), nor is a method that makes an object of a class whose
-  constructor you didn't write.
+  of the members they override, as above. Its constructor calls the base's, which may run code of yours: a constructor
+  that calls a virtual member runs your override before your constructor's body does. The library's
+  [spec assembly](#a-librarys-own-contracts-spec-assemblies) says whether it may. Where it may, or there is no spec
+  assembly, the base's constructor is taken to change anything, your new object too, unless your class overrides
+  nothing and implements nothing that changes state and the constructor is handed nothing that does.
 - **Async stubs.** A stub declared `async` (`public static async Task<int> ReadAsync(Stream @this, ...)`) specifies
   what awaiting the member gives: `Spec.Ensures<int>(r => r <= count)` is of the awaited value. A call of the member
   that is not awaited at once gets no contract. The conformance tests wait for the task.

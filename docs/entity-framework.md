@@ -202,6 +202,11 @@ a row there is of one principal: that table's keys and unique indexes hold of th
 fixes an order and a `SingleOrDefault` by its key is one row at most. Which of its rows, those of the principals the
 query keeps, isn't said.
 
+A `Join` on a key of its inner rows gives each outer row once at most, so the outer table's keys are keys of what it
+gives. Where the outer key is a navigation's key, or the foreign key that names it (`on h.PurseId equals p.Id`), the
+inner row is the one the navigation leads to: `where h.FundId == fund && p.Number == number` is one row at most, where
+`(PurseId, FundId)` is a unique index and `Number` one of purses.
+
 **Tracking.** Read with `AsNoTracking()`, the rows are new objects, and so are what EF makes with them:
 - a reference navigation not `Include`d is null; a collection not included is as the entity's constructor left it,
   empty where its initializer is an empty list (`= new List<Order>()`), null where there is none;
@@ -764,6 +769,8 @@ the caller's `await` of it gives is only its type's.
   SQLite and on SQL Server (`tests/CsVerify.EfTests`, `EfConformanceTests`): each rule above is run there, and where
   the two differ (collation, overflow in a query, overlapping operations), the model claims only what both do. Joins,
   groups and set operators are checked there against LINQ to Objects.
+- An entity whose type is a type parameter (`Set<T>().Add(e)`, `Entry(e)`) is tracked as one of an unknown table: what
+  is checked of a table's keys isn't checked of it (CSV1900).
 - Raw SQL (`FromSql`, `SqlQuery`, `ExecuteSql`) is rejected (CSV1902).
 - An `ICollection` navigation EF makes a `HashSet` (one without an initializer) has no claim: what is read through
   `ICollection` isn't followed to the set it is. Declare it `HashSet<T>` to have one.

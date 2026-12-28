@@ -462,6 +462,12 @@ namespace Acme
 using Acme;
 public class C1 : Calls { public int N = 1; public override void Hook() { Spec.Modifies(ObjSet.Of(this)); N = 5; } }
 public class C2 : Calls { public int N; public C2() { Spec.Ensures(N == 0); } public override void Hook() { Spec.Modifies(ObjSet.Of(this)); N = 5; } }
+public class Mid : Calls { public int N = 1; public Mid() { Spec.Ensures(N == 1); } }
+public class Counts : Calls { public static int Made; public override void Hook() { Spec.Modifies(ObjSet.Of(this)); Made = 5; } }
+public class Counts2 : Calls { public int K; public Counts2() { K = 1; } public override void Hook() { Spec.Modifies(ObjSet.Of(this)); Counts.Made = 5; } }
+public class Low : Mid { public override void Hook() { Spec.Modifies(ObjSet.Of(this)); N = 5; } }
+public class Low2 : Mid2 { public override void Hook() { Spec.Modifies(ObjSet.Of(this)); N = 5; } }
+public class Mid2 : Calls { public int N = 1; }
 public class Q1 : Quiet { public int N = 1; public override int V() => N; }
 public class Q2 : Quiet { public int N; public Q2() { Spec.Ensures(N == 2); N = 2; } }
 public class Q3 : Quiet { public int N = 3; public Q3(int n) { Spec.Ensures(N == 3); } }
@@ -477,11 +483,17 @@ public static class P
 {
     public static void One() { var c = new C1(); Spec.Assert(c.N == 1); }
     public static void Two() { var c = new C2(); Spec.Assert(c.N == 0); }
+    public static void Lower() { var c = new Low2(); Spec.Assert(c.N == 1); }
+    static void Makes() { new Counts(); }
+    static void Makes2() { new Counts2(); }
+    public static void Helped() { Counts.Made = 0; Makes(); Spec.Assert(Counts.Made == 0); }
+    public static void Helped2() { Counts.Made = 0; Makes2(); Spec.Assert(Counts.Made == 0); }
+    public static void Elsewhere(C1 other) { other.N = 3; var c = new C1(); Spec.Assert(other.N == 3); }
     public static void Quiet1() { var q = new Q1(); Spec.Assert(q.N == 1); }
     public static void Quiet2() { var q = new Q2(); Spec.Assert(q.N == 2); }
     public static void Made(int[] a) { Spec.Requires(a.Length > 0 && a[0] == 7); new Asks(a); Spec.Assert(a[0] == 7); }
 }");
-            Check(r, ("C2..ctor", "CSV1902"), ("P.One", "CSV1902"), ("Q1.V", ""), ("Q2..ctor", ""), ("Q3..ctor", ""), ("A1..ctor", "CSV1001"), ("A2..ctor", "CSV1002"), ("A3..ctor", "CSV1001"),
+            Check(r, ("C2..ctor", "CSV1002"), ("P.One", "CSV1004"), ("Mid..ctor", "CSV1002"), ("P.Lower", "CSV1004"), ("P.Elsewhere", "CSV1004"), ("P.Helped", "CSV1004"), ("P.Helped2", "CSV1004"), ("Q1.V", ""), ("Q2..ctor", ""), ("Q3..ctor", ""), ("A1..ctor", "CSV1001"), ("A2..ctor", "CSV1002"), ("A3..ctor", "CSV1001"),
                 ("G1..ctor", ""), ("G2..ctor", ""), ("P.Quiet1", ""), ("P.Quiet2", ""), ("P.Made", "CSV1004"));
         }
 

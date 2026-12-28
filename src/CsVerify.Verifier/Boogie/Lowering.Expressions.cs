@@ -499,6 +499,10 @@ namespace CsVerify.Verifier.Boogie
             }
             Starts(e);
             _lastStarted = e;
+            if (IsDynamicOperation(e))
+            {
+                return DynamicValue(e);
+            }
             // (a data value's, a span's: Lowering.Data's and Lowering.Spans')
             // (is a transaction open?)
             if (e is IIsPatternOperation && _failed != null && OpenTransaction(e) is var (ofContext, open))
@@ -1046,10 +1050,10 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                     return Boxed(bx);
                 // (a new one of values the kernel has no collection of: a library's object, of contents not known)
                 case IConversionOperation { Operand: IObjectCreationOperation { Initializer: null, Arguments.Length: 0 } made } rn
-                    when rn.IsImplicit && IsReadOnlyDictionary(rn.Type) && made.Type.Name == "Dictionary" && made.Type.DeclaringSyntaxReferences.Length == 0 && !IsCollection(made.Type):
+                    when rn.IsImplicit && IsDictionaryInterface(rn.Type) && made.Type.Name == "Dictionary" && made.Type.DeclaringSyntaxReferences.Length == 0 && !IsCollection(made.Type):
                     return LibraryObject();
                 // (a dictionary read through IReadOnlyDictionary: the same reference, whose contents its members don't say)
-                case IConversionOperation ro when ro.IsImplicit && ro.Conversion.IsReference && IsReadOnlyDictionary(ro.Type) && IsCollection(ro.Operand.Type):
+                case IConversionOperation ro when ro.IsImplicit && ro.Conversion.IsReference && IsDictionaryInterface(ro.Type) && IsCollection(ro.Operand.Type):
                     return Expr(ro.Operand);
                 // (a task, or a library's object, as object or an interface it has: the same reference)
                 case IConversionOperation tr when tr.IsImplicit && tr.Conversion.IsReference && (IsGivenTask(tr.Operand.Type) || IsLibraryObject(tr.Operand.Type) ||
@@ -1065,6 +1069,14 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                         Emit(KAssume.Of(NotNull(box), Why.Typed));
                     }
                     return box;
+                }
+                // (a cast to a type parameter: the object, where it is one; which type the parameter is isn't known here)
+                case IConversionOperation tp when !tp.IsImplicit && tp.OperatorMethod == null && IsRefParameter(tp.Type) && tp.Operand.Type != null && InSubset(tp.Operand.Type) && TypeOf(tp.Operand.Type) == "Ref":
+                {
+                    var given = Expr(tp.Operand);
+                    _p.AddWarning(new VerificationDiagnostic("CSV1900", false, $"'{tp.Syntax}': whether it is a {tp.Type.Name}, or throws InvalidCastException, isn't checked", tp.Syntax.GetLocation().GetLineSpan()));
+                    MayThrow();
+                    return given;
                 }
                 // (a library's own conversion of a value, which the kernel has no model of: DateTime to DateTimeOffset)
                 case IConversionOperation { OperatorMethod: { } library, Conversion.IsNullable: false } lc when LibraryOperatorOfValues(library, lc.Operand):
@@ -1433,6 +1445,9 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
                     return MethodGroupOfContractType(cg, cgm);
                 case IDelegateCreationOperation cd when Contracted(cd.Type) && LambdaOf(cd.Target) != null:
                     return LambdaOfContractType(cd);
+                // (a library's delegate type, which says nothing of what it is given: a lambda that needs nothing of it)
+                case IDelegateCreationOperation ld when !IsFunc(ld.Type) && IsDelegate(ld.Type) && LambdaOf(ld.Target) is { } lf && _contractOf?.Invoke(lf.Symbol) is not { OwnRequires.Count: > 0 }:
+                    return LambdaOfContractType(ld);
                 case IDelegateCreationOperation dc when IsFunc(dc.Type) && LambdaOf(dc.Target) is IAnonymousFunctionOperation af:
                     return Lambda(dc, af);
                 case IDelegateCreationOperation mg when IsFunc(mg.Type) && mg.Target is IMethodReferenceOperation mr &&
@@ -1469,7 +1484,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
         /// <summary>Expr of an operation none of the forms above is.</summary>
         private KExpr ExprOther(IOperation e)
         {
-            if (e.ConstantValue.HasValue && e.ConstantValue.Value == null && IsNullable(e.Type))
+            if (e.ConstantValue.HasValue && e.ConstantValue.Value == null && (e.Type == null || IsNullable(e.Type) || IsRefParameter(e.Type)))
             {
                 return KLit.Null;
             }
@@ -1478,12 +1493,45 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             {
                 return query;
             }
+            // (a ?? [], a?.B ?? [], where nothing is run to make the other: what is there, else the other, new)
+            if (e is ICoalesceOperation { Value: var maybe, WhenNull: var otherwise } && MakesNew(otherwise))
+            {
+                var there = Hoisted(MaybeNull(maybe), maybe.Type);
+                return Ite(NotNull(there), there, Hoisted(Expr(otherwise), e.Type));
+            }
             // (a library's own operator of a value, which the kernel has no model of: -TimeSpan)
             if (e is IUnaryOperation { IsLifted: false, OperatorMethod: { } unary } lu && LibraryOperatorOfValues(unary, lu.Operand))
             {
                 return LibraryOperator(unary, lu.Operand);
             }
             throw new NotTranslated(e.Kind + " '" + e.Syntax + "'");
+        }
+
+        /// <summary>An empty collection made on the spot: making it where it isn't needed changes nothing.</summary>
+        private static bool MakesNew(IOperation e) => Unconverted(e) is ICollectionExpressionOperation { Elements.Length: 0 };
+
+        /// <summary>The value of a, or of a?.B: null where a is, whose member is read by place.</summary>
+        private KExpr MaybeNull(IOperation e)
+        {
+            if (Unconverted(e) is not IConditionalAccessOperation ca)
+            {
+                return Expr(e);
+            }
+            if (ca.WhenNotNull is not IPropertyReferenceOperation { Instance: IConditionalAccessInstanceOperation } and not IFieldReferenceOperation { Instance: IConditionalAccessInstanceOperation } ||
+                !IsNullable(ca.Operation.Type) || !IsNullable(ca.Type))
+            {
+                throw new NotTranslated(ca.Kind + " '" + ca.Syntax + "'");
+            }
+            var of = Hoisted(MaybeNull(ca.Operation), ca.Operation.Type);
+            _conditionalInstances.Push(of);
+            try
+            {
+                return Ite(NotNull(of), Spec(ca.WhenNotNull, null), Null);
+            }
+            finally
+            {
+                _conditionalInstances.Pop();
+            }
         }
 
         /// <summary>A library's operator given values and strings only, which gives one: it reaches none of the program's objects.</summary>
@@ -1952,7 +2000,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             bool isImplicit = ctor.IsImplicitlyDeclared;
             if (!isImplicit && !_isProcedure(ctor))
             {
-                throw new NotTranslated("a call of " + oc.Type.Name + "'s constructor");
+                throw new NotTranslated("a call of " + oc.Type.Name + "'s constructor" + (_contractOf?.Invoke(ctor) is Contract c && BoogieTranslator.WhyNot(ctor, c) is string why ? ": " + why : ""));
             }
             if (!isImplicit)
             {
@@ -2019,7 +2067,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
 
         /// <summary>What a collection's constructor copies: a collection, an array, a sequence or a dictionary behind its interface; else null.</summary>
         private static IOperation Copied(IOperation argument) =>
-            Unconverted(argument) is { Type: { } t } source && (IsCollection(t) || IsArray(t) || IsCollectionInterface(t) || IsSequence(t) || IsReadOnlyDictionary(t)) ? source : null;
+            Unconverted(argument) is { Type: { } t } source && (IsCollection(t) || IsArray(t) || IsCollectionInterface(t) || IsSequence(t) || IsDictionaryInterface(t)) ? source : null;
 
         /// <summary>
         /// A collection made of another's elements (new Dictionary&lt;K, V&gt;(other), new HashSet&lt;T&gt;(xs)): a new one. Of a

@@ -227,7 +227,7 @@ namespace CsVerify.Verifier.Boogie
                 }
                 else if (FieldEffects.ImplicitBase(_m.ContainingType) is { } referenced && IsReferencedBase(referenced.ContainingType))
                 {
-                    ReferencedConstructor(referenced, ImmutableArray<IArgumentOperation>.Empty, _decl);
+                    ReferencedConstructor(referenced, ImmutableArray<IArgumentOperation>.Empty, _decl, _m.ContainingType);
                 }
                 else if (FieldEffects.ImplicitBase(_m.ContainingType)?.OriginalDefinition is { } next && next.ContainingType.DeclaringSyntaxReferences.Length > 0)
                 {
@@ -274,11 +274,31 @@ namespace CsVerify.Verifier.Boogie
         /// an object of its own, whose contract and writes are those (what it makes of this one isn't known). Where its
         /// library says that it runs no code of others: one that calls a virtual member runs the program's override.
         /// </summary>
-        private void ReferencedConstructor(IMethodSymbol ctor, IReadOnlyList<IArgumentOperation> arguments, SyntaxNode at)
+        private void ReferencedConstructor(IMethodSymbol ctor, IReadOnlyList<IArgumentOperation> arguments, SyntaxNode at, INamedTypeSymbol made)
         {
             if (_contractOf?.Invoke(ctor.OriginalDefinition) is not Contract { Header.WritesAnything: false } || ctor.Parameters.Length != arguments.Count)
             {
-                throw new NotTranslated($"the constructor of {ctor.ContainingType.Name}, its base, which may run an override of its members: nothing says it doesn't");
+                foreach (var a in arguments.OrderBy(a => a.Parameter.Ordinal))
+                {
+                    if (!InSubset(a.Value.Type))
+                    {
+                        throw new NotTranslated($"the constructor of {ctor.ContainingType.Name}, its base, given a {a.Value.Type}");
+                    }
+                    var v = Once(Expr(a.Value), a.Value.Type);
+                    if (IsNullable(a.Value.Type) && StaticChecks.IsNonNullable(a.Parameter))
+                    {
+                        Emit(KCheck.Of(NotNull(v), "CSV1014", a.Syntax, $"'{a.Value.Syntax}' might be null, but parameter '{a.Parameter.Name}' of '{ctor.ContainingType.Name}' is not nullable"));
+                    }
+                }
+                // (it may run an override, or what it is given: code that may do anything, on this object too)
+                if (KernelTypes.HandsOver?.Invoke(made) != false || ctor.Parameters.Any(p => KernelTypes.HandsOver(p.Type)))
+                {
+                    _p.HavocsAll = true;
+                    _p.CallsDelegates = true;
+                    Emit(new KHavocAll { At = at });
+                }
+                MayThrow();
+                return;
             }
             Invoke(ctor, null, arguments, at, null);
         }
@@ -310,6 +330,11 @@ namespace CsVerify.Verifier.Boogie
             }
             if (op is IFlowCaptureOperation spec && InSpec(spec.Value.Syntax))
             {
+                return;
+            }
+            if (IsDynamicOperation(op))
+            {
+                DynamicValue(op);
                 return;
             }
             switch (op)
@@ -941,7 +966,7 @@ namespace CsVerify.Verifier.Boogie
             }
             if (IsReferencedBase(ctor.ContainingType))
             {
-                ReferencedConstructor(chain.TargetMethod, chain.Arguments, chain.Syntax);
+                ReferencedConstructor(chain.TargetMethod, chain.Arguments, chain.Syntax, _m.ContainingType);
                 return;
             }
             if (!_isProcedure(ctor))
@@ -1019,7 +1044,7 @@ namespace CsVerify.Verifier.Boogie
                 }
                 if (FieldEffects.ImplicitBase(own) is { } referenced && IsReferencedBase(referenced.ContainingType))
                 {
-                    ReferencedConstructor(referenced, ImmutableArray<IArgumentOperation>.Empty, at);
+                    ReferencedConstructor(referenced, ImmutableArray<IArgumentOperation>.Empty, at, type);
                     return;
                 }
                 var next = FieldEffects.ImplicitBase(t)?.OriginalDefinition;
@@ -1375,6 +1400,11 @@ namespace CsVerify.Verifier.Boogie
 
         private void Assign(IOperation target, KExpr value)
         {
+            if (IsDynamicOperation(target))
+            {
+                DynamicAssign(target);
+                return;
+            }
             if (StructMember(target) is (IOperation sw, int sk))
             {
                 StructWrite(sw, sk, value);
@@ -1453,6 +1483,32 @@ namespace CsVerify.Verifier.Boogie
                     {
                         Evaluate(a.Value);
                     }
+                    return;
+                }
+                // (a library struct's property: the struct is another value after)
+                case IPropertyReferenceOperation lsp when lsp.Property.DeclaringSyntaxReferences.Length == 0 && lsp.Property.SetMethod != null && lsp.Instance != null && IsLibraryStruct(lsp.Instance.Type) &&
+                                                         KernelTypes.HandsOver?.Invoke(lsp.Property.Type) == false && lsp.Arguments.Length == 0:
+                    MayThrow();
+                    Assign(lsp.Instance, Unknown(lsp.Instance.Type));
+                    return;
+                case IFlowCaptureReferenceOperation made when IsLibraryStruct(made.Type):
+                    Emit(KAssign.Of(Capture(made.Id, made.Type), value));
+                    return;
+                // (a library's property whose setter may run code of the program's, an interface's: a call of it)
+                case IPropertyReferenceOperation lip when lip.Property.DeclaringSyntaxReferences.Length == 0 && lip.Property.SetMethod != null && lip.Instance != null &&
+                                                         (IsLibraryObject(lip.Instance.Type) || IsLibraryInterface(lip.Instance.Type)) && InSubset(lip.Instance.Type) &&
+                                                         _contractOf?.Invoke(lip.Property.SetMethod) is not ({ IsStub: true } or { Header: not null }) && lip.Arguments.All(a => InSubset(a.Value.Type)):
+                {
+                    var on = Expr(Unconverted(lip.Instance));
+                    Emit(KCheck.Of(NotNull(on), "CSV1013", lip.Instance.Syntax, $"'{lip.Instance.Syntax}' might be null in '{lip.Syntax}'"));
+                    foreach (var a in lip.Arguments.OrderBy(a => a.Parameter.Ordinal))
+                    {
+                        Evaluate(a.Value);
+                    }
+                    _p.HavocsAll = true;
+                    _p.CallsDelegates = true;
+                    Emit(new KHavocAll { At = lip.Syntax });
+                    MayThrow();
                     return;
                 }
                 // (a data value's field set by an object initializer or a with expression, on the value it makes: that value

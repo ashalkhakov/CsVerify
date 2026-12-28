@@ -381,6 +381,25 @@ namespace CsVerify.Verifier.Boogie
                     }
                     return Nothing;
                 }
+                // (one handed a delegate, which it is done with when the await is: a library call, and what it gives)
+                case IInvocationOperation ld when ld.TargetMethod.DeclaringSyntaxReferences.Length == 0 && IsTaskLike(ld.Type) && ld.Arguments.Any(a => IsFunc(a.Parameter.Type)):
+                {
+                    bool handled;
+                    _awaiting = true;
+                    try
+                    {
+                        (handled, _) = LibraryCall(ld);
+                    }
+                    finally
+                    {
+                        _awaiting = false;
+                    }
+                    if (!handled || ld.Type is INamedTypeSymbol { Arity: 1 } of && !InSubset(of.TypeArguments[0]))
+                    {
+                        throw new NotTranslated("an await of " + op.Syntax);
+                    }
+                    return ld.Type is INamedTypeSymbol { Arity: 1 } given ? new Awaited { Value = Unknown(null, given.TypeArguments[0], notNull: true) } : Nothing;
+                }
                 default: throw new NotTranslated("an await of " + op.Syntax);
             }
         }

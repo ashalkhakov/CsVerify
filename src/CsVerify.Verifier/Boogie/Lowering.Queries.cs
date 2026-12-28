@@ -462,7 +462,7 @@ namespace CsVerify.Verifier.Boogie
                 }
                 if (quiet is not { } lambda || lambda.p2 != null && HasQuietCalls(lambda.body, 0))
                 {
-                    return null;
+                    return !nested && starting == null && sequence && definition.Name == "GroupBy" && given.Count == 2 ? GroupedOnce(call, given[0]) : null;
                 }
                 lambdas[k] = lambda;
             }
@@ -560,6 +560,45 @@ namespace CsVerify.Verifier.Boogie
                 return sequence ? DefinedAtEachStep(definition, values, lambdas, call) : null;
             }
             return RunDefinition(definition, values, call.TargetMethod.ReducedFrom ?? call.TargetMethod, call.Syntax, called: true);
+        }
+
+        /// <summary>Functions of an element's index a definition is given for its lambdas (GroupedOnce), by their terms' names.</summary>
+        private readonly Dictionary<string, KAbs> _ofIndex = new Dictionary<string, KAbs>();
+
+        /// <summary>
+        /// GroupBy by a key that isn't a function of the element (a library's call, whose value nothing is known of, nor
+        /// that it is the same again): .NET asks for each element's key once, so there is one key of each index. The
+        /// groups of the indices by those keys, each index then the element at it: GroupBy(indices, i => keys[i], i => source[i]).
+        /// </summary>
+        private KExpr GroupedOnce(IInvocationOperation call, IOperation source)
+        {
+            var called = call.TargetMethod.ReducedFrom ?? call.TargetMethod;
+            var withElements = called.ContainingType.GetMembers("GroupBy").OfType<IMethodSymbol>()
+                .FirstOrDefault(m => m.Arity == 3 && m.Parameters.Length == 3 && m.Parameters[2].Type is INamedTypeSymbol { Name: "Func" } f && SymbolEqualityComparer.Default.Equals(f.TypeArguments[1], m.TypeParameters[2]) &&
+                                     SymbolEqualityComparer.Default.Equals(f.TypeArguments[0], m.TypeParameters[0]));
+            if (withElements == null || DefinitionOf(withElements) is not { } definition || !Readable(definition))
+            {
+                return null;
+            }
+            var integer = KernelTypes.Compilation.GetSpecialType(SpecialType.System_Int32);
+            var constructed = withElements.Construct(integer, called.TypeArguments[1], called.TypeArguments[0]);
+            var elements = Sequence(source);
+            var key = LambdaArg(call, 1);
+            KExpr Function(KAbs of)
+            {
+                var name = "lam$" + _queryIds++;
+                _ofIndex[name] = of;
+                return new KVar(name);
+            }
+            var (i, j, k) = (Atom(), Atom(), Atom());
+            var values = new List<KExpr>
+            {
+                QueryTerm(new QSeq { Make = () => new LSeq { Length = elements.Length, Elem = KAbs.Of(k, k), Type = integer }, ElementType = integer }),
+                Function(KAbs.Of(i, Apply(key, elements.Elem.At(i), i))),
+                Function(KAbs.Of(j, elements.Elem.At(j))),
+            };
+            MayThrow();
+            return RunDefinition(definition, values, constructed, call.Syntax, called: true);
         }
 
         /// <summary>
@@ -1039,6 +1078,11 @@ namespace CsVerify.Verifier.Boogie
             {
                 var a = inv.Arguments.OrderBy(x => x.Parameter.Ordinal).Select(x => Spec(x.Value, result)).ToList();
                 return ApplyGiven(lambda, a);
+            }
+            if (m.MethodKind == MethodKind.DelegateInvoke && inv.Arguments.Length == 1 && inv.Instance != null && Unconverted(inv.Instance) is IParameterReferenceOperation once &&
+                _boundParams.TryGetValue(once.Parameter.OriginalDefinition, out var function) && function is KVar indexed && _ofIndex.TryGetValue(indexed.Name, out var valueAt))
+            {
+                return valueAt.At(Spec(inv.Arguments[0].Value, result));
             }
             // (Spec.Equal(Ghost.Of(a), Ghost.Of(b)): the same value, as the type the call has for them compares its values)
             if (m.Name == "Equal" && SpecSymbols.IsSpecClass(m.ContainingType) && inv.Arguments.Length == 2 &&
