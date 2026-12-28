@@ -2351,7 +2351,14 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             _p.CallsDelegates = true;
             // (a sequence handed on writes nothing: the collections the loops around enumerate are as they were)
             bool quiet = Unconverted(fe.Sequence) is IParameterReferenceOperation or IMemberReferenceOperation or IInvocationOperation && KernelTypes.WritesAsEnumerated?.Invoke(_contract, fe.Sequence) == false;
+            // (a list, an array and an empty sequence run none)
+            var runs = fe.Views.Count > 0 && fe.Views.Count == fe.InnerOf.Count ? If(Not(AndAll(fe.Views))) : null;
             KeepingVersions(quiet ? _forEachAt.Values : Enumerable.Empty<ForEach>(), () => Emit(new KHavocAll { At = at, Enumerates = true }));
+            if (runs != null)
+            {
+                Else(runs);
+                EndIf(runs);
+            }
         }
 
         private KExpr IntegerMathCall(IInvocationOperation im)

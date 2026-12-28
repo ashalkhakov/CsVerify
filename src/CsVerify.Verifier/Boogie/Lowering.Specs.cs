@@ -225,6 +225,16 @@ namespace CsVerify.Verifier.Boogie
             }
         }
 
+        /// <summary>An object of a class that no array and no modeled collection is of is neither: a frame that names it names no list.</summary>
+        private void NoCollection(ITypeSymbol type)
+        {
+            if (type != null && HasInstances(type) && IsNoCollection(type))
+            {
+                _p.AddClassType(type.OriginalDefinition);
+                _p.AddFunction($"axiom (forall r: Ref :: {{ sub(dtype(r), {TypeConst(type)}) }} r != null && sub(dtype(r), {TypeConst(type)}) ==> !$arr(r) && !$coll(r));", "$arr", "$coll");
+            }
+        }
+
         /// <summary>Spec of a delegate creation: its forms, in order; any other as SpecOther.</summary>
         private KExpr SpecOfDelegateCreation(IOperation e, IParameterSymbol result)
         {
@@ -703,6 +713,7 @@ namespace CsVerify.Verifier.Boogie
                     return KernelTypes.Trees ? new KOp("$tree", Spec(Unconverted(ot.Arguments[0].Value), result)) : new KOp("set.of", Spec(Unconverted(ot.Arguments[0].Value), result));
                 case IInvocationOperation of when IsObjSet(of.TargetMethod.ContainingType) && of.TargetMethod.Name == "Of" && of.Arguments.Length == 1 &&
                                                   (IsRef(Unconverted(of.Arguments[0].Value).Type) || CollectionOf(Unconverted(of.Arguments[0].Value).Type) != null || Unconverted(of.Arguments[0].Value) is IInstanceReferenceOperation):
+                    NoCollection(Unconverted(of.Arguments[0].Value).Type);
                     return new KOp("set.of", Spec(Unconverted(of.Arguments[0].Value), result));
                 // (of a type parameter's value: the object it is, where it is one; a box of anything else is of no object)
                 case IInvocationOperation of when IsObjSet(of.TargetMethod.ContainingType) && of.TargetMethod.Name == "Of" && of.Arguments.Length == 1 &&
@@ -722,14 +733,11 @@ namespace CsVerify.Verifier.Boogie
                         throw new NotTranslated($"ObjSet.Any of {type}, which is no class or interface of its own (a generic type, an array, a string or a type parameter)");
                     }
                     _p.AddClassType(type.OriginalDefinition);
-                    // (so an array and a list aren't in it, where the class says so)
-                    if (IsNoCollection(type))
-                    {
-                        _p.AddFunction($"axiom (forall r: Ref :: {{ sub(dtype(r), {TypeConst(type)}) }} r != null && sub(dtype(r), {TypeConst(type)}) ==> !$arr(r) && !$coll(r));", "$arr", "$coll");
-                    }
+                    NoCollection(type);
                     return new KOp("set.any", new KVar("$Alloc"), new KLit(TypeConst(type)));
                 }
                 case IInvocationOperation add when IsObjSet(add.TargetMethod.ContainingType) && add.TargetMethod.Name == "Add" && add.Instance != null && IsRef(Unconverted(add.Arguments[0].Value).Type):
+                    NoCollection(Unconverted(add.Arguments[0].Value).Type);
                     return new KOp("set.add", Spec(add.Instance, result), Spec(Unconverted(add.Arguments[0].Value), result));
                 case IInvocationOperation has when IsObjSet(has.TargetMethod.ContainingType) && has.TargetMethod.Name == "Contains" && has.Instance != null && IsRef(Unconverted(has.Arguments[0].Value).Type):
                     return Sel(Spec(has.Instance, result), Spec(Unconverted(has.Arguments[0].Value), result));

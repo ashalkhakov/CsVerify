@@ -57,7 +57,7 @@ namespace CsVerify.Verifier.Boogie
             /// whether there is one element for each of the source's; the types of the collections its lambdas give, which it enumerates.</summary>
             public bool Stepped, OneEach;
             public readonly List<ITypeSymbol> InnerOf = new List<ITypeSymbol>();
-            /// <summary>The sequences enumerated that read another collection unless they are one: each gives InnerOf its type.</summary>
+            /// <summary>For each sequence enumerated that may be any (each gives InnerOf its type): the condition under which it runs no code and reads no other collection.</summary>
             public readonly List<KExpr> Views = new List<KExpr>();
             public Qry Steps;
             /// <summary>The collections it enumerates, which mustn't change while it does.</summary>
@@ -343,7 +343,21 @@ namespace CsVerify.Verifier.Boogie
             throw new NotTranslated("an await foreach over " + op?.Syntax);
         }
 
+        /// <summary>The element a loop is at: a data value is valid, as every one is (not in what its invariant is made of).</summary>
         private KExpr Current(ForEach fe)
+        {
+            var current = CurrentHeld(fe);
+            if (current == null || !HasInvariants(fe.Element) || UnderInvariant?.Invoke(_m) == true)
+            {
+                return current;
+            }
+            var e = Declare("t$" + _temps++, fe.Element);
+            Emit(KAssign.Of(e, current));
+            AssumeValid(new KVar(e), fe.Element);
+            return new KVar(e);
+        }
+
+        private KExpr CurrentHeld(ForEach fe)
         {
             var current = CurrentCore(fe);
             // (an element of a collection (not an array's, which the heap has) of a non-nullable reference type isn't null, as

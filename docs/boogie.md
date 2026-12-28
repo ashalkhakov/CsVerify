@@ -1611,6 +1611,9 @@ collections it may be read from is under `!($coll(xs) || $arr(xs))`. `xs is List
 function of the object with `$isa.List_T_(o) ==> $coll(o)`, known of what is converted from a `List<T>`. The same
 function is what `is`, `as` and patterns test, for each type whose objects have no dynamic type here. A sequence
 that every expression it may be of makes as an array is known to be one (`EnumeratedCollections.IsArray`).
+Nor does such a sequence run code: the havoc of an `IEnumerable`'s `MoveNext` is under the same condition. The empty
+sequence of `xs ?? Enumerable.Empty<T>()` meets it too (`ForEach.Views`). An object that a frame names
+(`ObjSet.Of(o)`, `s.Add(o)`) is neither where its class is no collection, so a list is out of a frame of such objects.
 
 **Collections.** A `List<T>`, `Dictionary<K, V>`, `HashSet<T>`, `Stack<T>` or `Queue<T>` of the subset's values is an object whose contents
 are CsVerify.Bcl's models: maps as fields are, `$F.$M.Size: [Ref]int` (an `int`'s, never negative), `$F.$M.Version: [Ref]int`, and
@@ -1630,7 +1633,9 @@ CSV1012), `d[k]` is `Entries[d][k]` (where `Domain[d][k]`), `d.ContainsKey(k)` i
 is `Members[s][x]`. A `StringBuilder` is a collection of one model, its length (`Size`), and a `TextWriter` one of
 none: their members are their stubs', as a list's are, and a stub without `Spec.Modifies` changes nothing (unless it
 may run the program's code). `Array.Fill(a, v)` is its stub: `a`'s row a map that is `v`
-everywhere, the rest as it was; `Array.Sort(a)` a new row of `a` (its order the comparer's), and `Array.IndexOf(a, v)`
+everywhere, the rest as it was; `Array.Sort(a)` a new row of `a` (its order the comparer's). `Sort(f)` and `RemoveAll(f)` with an `f` that writes nothing
+are new rows of the list's models or of the array, of the same size after `Sort` and no greater after `RemoveAll`; with
+any other `f`, what a call of it may change changes too. And `Array.IndexOf(a, v)`
 `-1` or an index of `a`. Under cell permissions, a write of `a`'s whole row needs all its cells (CSV1016). A list stub's `T[]` (`ToArray`'s) is an array of the list's element type. A `Map<K, V>` is a Boogie map (`m[k]`, `Update`, `Map.Const`, `==`), and a `Ghost<T>`'s `Value`
 the value.
 
@@ -1775,7 +1780,9 @@ functions of it and the arguments, per signature (`Int32.Int32` for `Func<int, i
 - A lambda made one is a reference, new or made before (the compiler keeps the delegate of a static method, or of a
   lambda that captures nothing), with, for every argument,
   `$pre` its `Spec.Requires` (or `true`), `$post` (with `$pre`) implying its postconditions and an expression's value,
-  and `$nochange` if it writes no field, cell or object and calls only what's `[Pure]`. They count only as far as they
+  and `$nochange` if it writes no field, cell or object and calls only what writes nothing (`Lowering.WritesNothing`: a
+  `[Pure]` method, a method of the program's whose code doesn't either, or a library's member handed only values of its own,
+  such as `DateTime.CompareTo`); a method group's the same. They count only as far as they
   depend on its parameters, constants, `this`, and variables never written after they're declared (the rest is left
   out); a precondition that depends on more is of the state it's made in where the lambda says what it reads
   (`Spec.Reads`, below), and CSV1029 where it doesn't. Its body is verified on its own.
@@ -1829,7 +1836,7 @@ is in it (`Spec.Changes`), doesn't. A default frame is one.
 
 In a method that holds permissions (views, `Spec.Acc`), a delegate without a contract is given none, so a call of one,
 by the method or by a library member it's handed to, must be of one that changes nothing (`Spec.ChangesNothing`, a
-lambda that writes nothing, a `[Pure]` method's group), CSV1016 otherwise; a lambda made there may not capture a view, a
+lambda that writes nothing, the group of a method that writes nothing), CSV1016 otherwise; a lambda made there may not capture a view, a
 share or a package (it would hold their permissions twice), nor a method group be an `[Owned]` object's.
 
 **Data types.** A data record (a closed hierarchy of positional records) is Dafny's
@@ -1884,7 +1891,7 @@ and a record's `==` (where its fields compare as values: integers, booleans, enu
 - Instance members of a data record are procedures (and functions) on `this`, a value.
 - A record's `[Invariant]`s (of its fields, and of functions of values: static ones whose parameters are data or
   scalars, `Math.Max`, `Min` and `Abs`) hold of its values. Each construction checks them (CSV1015). A value that
-  comes in (a parameter, `this`, a call's result, a field read in code, a constructed one, one a pattern binds) is
+  comes in (a parameter, `this`, a call's result, a field read in code, a constructed one, one a pattern binds, the element a loop is at) is
   `$valid.`*T*, which gives its invariants. Where a case is tested, it also gives its parts' validity, and a base
   type's validity is its cases' (`$valid.Ins(d) && $is.Viol(d) ==> $valid.Viol(d)`). The functions an invariant calls
   read no arrays, so its axiom names no memory. An invariant that reads mutable state is reported from its

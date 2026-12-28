@@ -333,7 +333,7 @@ namespace CsVerify.Verifier.Boogie
                 Var = t,
                 Key = key,
                 ResultType = invoke.ReturnsVoid ? null : TypeOf(invoke.ReturnType),
-                NoChange = c.IsPure,
+                NoChange = !Engine.IsOverridable(fn) && WritesNothing(fn),
                 Code = def,
                 At = dc.Syntax,
                 Steady = true,
@@ -485,14 +485,46 @@ namespace CsVerify.Verifier.Boogie
             return true;
         }
 
-        /// <summary>A lambda that writes no field, array cell or captured variable, makes no object and calls only what's [Pure].</summary>
-        private bool WritesNothing(IAnonymousFunctionOperation af)
+        /// <summary>A lambda that writes no field, array cell or captured variable, makes no object and calls only what writes nothing.</summary>
+        private bool WritesNothing(IAnonymousFunctionOperation af) => KernelTypes.ChangesNothing?.Invoke(af) != false && CodeWritesNothing(af.Body);
+
+        private readonly Dictionary<IMethodSymbol, bool> _writesNothing = new Dictionary<IMethodSymbol, bool>(SymbolEqualityComparer.Default);
+
+        /// <summary>
+        /// A method that writes nothing: a [Pure] one; one of the program's whose code doesn't; a library's handed only
+        /// plain values (DateTime.CompareTo), through which it reaches no object of the program's.
+        /// </summary>
+        private bool WritesNothing(IMethodSymbol m)
         {
-            if (KernelTypes.ChangesNothing?.Invoke(af) == false)
+            if (_contractOf?.Invoke(m) is Contract { IsPure: true })
             {
-                return false;
+                return true;
             }
-            foreach (var op in af.Body.DescendantsAndSelf())
+            var of = (m.ReducedFrom ?? m).OriginalDefinition;
+            if (of.DeclaringSyntaxReferences.Length == 0)
+            {
+                // (a struct of the program's isn't: the library may call its CompareTo)
+                static bool Plain(ITypeSymbol t) => t.SpecialType == SpecialType.System_String || t.TypeKind == TypeKind.Enum ||
+                    t is INamedTypeSymbol { IsUnmanagedType: true, IsRefLikeType: false } n && n.DeclaringSyntaxReferences.Length == 0 && n.TypeArguments.All(Plain);
+                // (given nothing at all, it may make something: Guid.NewGuid)
+                return (!m.IsStatic || m.Parameters.Length > 0) && _contractOf?.Invoke(m)?.Modifies == null && !m.ReturnsVoid && Plain(m.ReturnType) && (m.IsStatic || m.ContainingType.IsReadOnly || m.IsReadOnly || m.ContainingType.SpecialType != SpecialType.None) &&
+                    (m.IsStatic || Plain(m.ContainingType)) && m.TypeArguments.All(Plain) && m.Parameters.All(p => p.RefKind == RefKind.None && Plain(p.Type));
+            }
+            if (_writesNothing.TryGetValue(of, out var known))
+            {
+                return known;
+            }
+            // (one that calls itself: not looked into)
+            _writesNothing[of] = false;
+            var declared = of.DeclaringSyntaxReferences.Length == 1 ? of.DeclaringSyntaxReferences[0].GetSyntax() : null;
+            return _writesNothing[of] = of.MethodKind == MethodKind.Ordinary && !of.IsAsync && !of.IsIterator && !of.IsExtern && of.PartialImplementationPart == null && !Engine.IsOverridable(of) &&
+                _contractOf?.Invoke(of) is Contract { IsStub: false, IsTrusted: false, Modifies: null } && KernelTypes.MayWriteHeap?.Invoke(of) == false &&
+                KernelTypes.Fields?.WritesOf(of) is ({ Count: 0 }, false) && declared is BaseMethodDeclarationSyntax && OperationAt(declared) is IOperation body && CodeWritesNothing(body);
+        }
+
+        private bool CodeWritesNothing(IOperation code)
+        {
+            foreach (var op in code.DescendantsAndSelf())
             {
                 if (InSpec(op.Syntax))
                 {
@@ -508,7 +540,7 @@ namespace CsVerify.Verifier.Boogie
                         return false;
                     case IArgumentOperation arg when arg.Parameter?.RefKind != RefKind.None && arg.Parameter?.RefKind != RefKind.In:
                         return false;
-                    case IInvocationOperation inv when !(SpecSymbols.IsSpecClass(inv.TargetMethod.ContainingType) || _contractOf?.Invoke(inv.TargetMethod) is Contract ic && ic.IsPure):
+                    case IInvocationOperation inv when !(SpecSymbols.IsSpecClass(inv.TargetMethod.ContainingType) || WritesNothing(inv.TargetMethod)):
                         return false;
                 }
             }

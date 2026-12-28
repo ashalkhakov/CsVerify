@@ -152,7 +152,8 @@ namespace CsVerify.Verifier.Boogie
             if (!IsCollection(type))
             {
                 fe.InnerOf.Add(type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Collections_Generic_IEnumerable_T } ? KernelTypes.Compilation.GetSpecialType(SpecialType.System_Object) : type);
-                fe.Views.Add(source);
+                KExpr alone = OrElse(new KOp("$coll", source), new KOp("$arr", source));
+                fe.Views.Add(isHanded == null ? alone : OrElse(Not(new KVar(isHanded)), alone));
             }
             var seen = new Enumerated { Object = source, Type = type, Of = new List<ITypeSymbol> { type }, Only = isHanded, Version = Declare("fe$v" + _temps++, _model.Compilation.GetSpecialType(SpecialType.System_Int32)) };
             Versioned();
@@ -227,7 +228,7 @@ namespace CsVerify.Verifier.Boogie
                 // (a list or an array reads itself alone: where each sequence is one, there is no other)
                 if (c.Type == null && fe.Views.Count == fe.InnerOf.Count)
                 {
-                    same = Implies(Not(AndAll(fe.Views.Select(v => (KExpr)OrElse(new KOp("$coll", v), new KOp("$arr", v))))), same);
+                    same = Implies(Not(AndAll(fe.Views)), same);
                 }
                 edge.AddStmt(KCheck.Of(
                     IsCollection(c.Type) ? same : Implies(new KOp("$coll", c.Object), same),

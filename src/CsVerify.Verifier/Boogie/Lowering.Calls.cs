@@ -408,6 +408,11 @@ namespace CsVerify.Verifier.Boogie
                     da.Syntax,
                     $"'{m.Name}' calls '{da.Value.Syntax}', which may write anything, which this method's permissions don't allow (say it changes nothing with Spec.ChangesNothing)"));
             }
+            // (one that changes nothing: the sequence is all that changes)
+            else if (kind == "write" && quiet)
+            {
+                SequenceWritten(src, srcOp.Type, m.Name == "Sort", call.Syntax);
+            }
             else if (kind == "write")
             {
                 _p.HavocsAll = true;
@@ -509,6 +514,28 @@ namespace CsVerify.Verifier.Boogie
             var r = Declare("t$" + _temps++, callee.ReturnType);
             Emit(KHavoc.Of(r));
             return new KVar(r);
+        }
+
+        /// <summary>A list's or an array's elements are others now, and nothing else changes: as many as there were (Sort), or no more (RemoveAll).</summary>
+        private void SequenceWritten(KExpr sequence, ITypeSymbol type, bool asMany, SyntaxNode at)
+        {
+            if (IsArray(type))
+            {
+                Emit(KRow.Of(Elements(type), sequence, new KVar(LinqMap("[int]" + ElementValue(Elements(type)))), at: at));
+                return;
+            }
+            var were = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Int32));
+            foreach (var model in ModelsOf((INamedTypeSymbol)type))
+            {
+                _p.Models[model.Name] = model;
+            }
+            Emit(KAssign.Of(were, Sel(SizeMap, sequence)));
+            foreach (var model in ModelsOf((INamedTypeSymbol)type))
+            {
+                Emit(KRow.Of(model.Name, sequence, new KVar(LinqMap(model.Row)), at: at));
+            }
+            var size = Sel(SizeMap, sequence);
+            Emit(KAssume.Of(asMany ? Eq(size, new KVar(were)) : AndAlso(Le(KLit.Zero, size), Le(size, new KVar(were))), Why.Library));
         }
 
         private string SizeModelOf(IMethodSymbol m) => ModelsOf((INamedTypeSymbol)m.ContainingType).Any(x => x.Name == SizeMap) ? SizeMap : null;
@@ -641,7 +668,8 @@ namespace CsVerify.Verifier.Boogie
         {
             var value = Unconverted(da.Value);
             var lambda = value is IDelegateCreationOperation dc ? LambdaOf(dc.Target) ?? LambdaBySymbol(dc.Target) : null;
-            bool quiet = lambda != null && WritesNothing(lambda);
+            // (a method named, as where it is made a delegate)
+            bool quiet = lambda != null ? WritesNothing(lambda) : value is IDelegateCreationOperation { Target: IMethodReferenceOperation { Method: var named } } && !Engine.IsOverridable(named) && WritesNothing(named);
             bool free = lambda != null && _contractOf?.Invoke(lambda.Symbol) is Contract lc && lc.OwnRequires.Count == 0;
             return (lambda, quiet, free);
         }
