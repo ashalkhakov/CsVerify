@@ -260,6 +260,39 @@ public static class Caller
         }
 
         [Fact]
+        public void Cache_AMethodThatFailed_FailsAgain_ThoughItsLambdaIsProved()
+        {
+            // (the lambda is proved in its caller's procedure: kept as proved, it doesn't leave that procedure out)
+            const string source = @"using System.Collections.Generic; using System.Linq;
+public static class Shelf
+{
+    public static int First(int[] a, List<int> xs)
+    {
+        Spec.Requires(a != null && xs != null);
+        var big = xs.Where(x => x > 3).ToList();
+        return a[0];
+    }
+    public static int Big(List<int> xs) { Spec.Requires(xs != null); return xs.Where(x => x > 3).ToList().Count; }
+}";
+            var cache = Path.Combine(Path.GetTempPath(), "csverify-cache-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                for (int run = 0; run < 3; run++)
+                {
+                    var r = Run(source, cache);
+                    Assert.Contains("CSV1003", r.Errors("Shelf.First"));
+                    Assert.False(r["Shelf.First"].Cached);
+                    Assert.True(r["Shelf.Big"].Verified);
+                    Assert.Equal(run > 0, r["Shelf.Big"].Cached);
+                }
+            }
+            finally
+            {
+                File.Delete(cache);
+            }
+        }
+
+        [Fact]
         public void Cache_ProvesAgainOnlyWhatChanged()
         {
             var cache = Path.GetTempFileName();
