@@ -421,7 +421,7 @@ namespace CsVerify.Verifier
         private bool WritesArrays(IMethodSymbol key, Action<IMethodSymbol> calls)
         {
             var c = ContractOf(key.OriginalDefinition);
-            if (c.IsPure || c.IsLemma)
+            if (c.IsPure || c.IsLemma || Boogie.Lowering.IsValueOrDefault(key))
             {
                 return false;
             }
@@ -1867,7 +1867,7 @@ namespace CsVerify.Verifier
             // (a method that doesn't translate leaves out those that call it: until none is left out)
             while (true)
             {
-                translator = new Boogie.BoogieTranslator(engine.Options.CheckOverflow);
+                translator = new Boogie.BoogieTranslator(engine.Options.CheckOverflow, engine.Options.Checked);
                 translator.Prelude();
                 translator.ContractOf = engine.ContractOf;
                 // (and memory views hold cells, as Spec.Acc of an array's does)
@@ -2114,7 +2114,7 @@ namespace CsVerify.Verifier
                 x.result.AddAssumptions(assumed);
                 // (a failed check of a warning's: the warning, CSV1900, not an error)
                 mine = mine.Select(d => d.Id == Boogie.Lowering.Warning ? new VerificationDiagnostic("CSV1900", false, d.Message.Replace(" (boogie)", ""), d.Span) : d).ToList();
-                // (outside the check profile: assumed, not proved; Boogie assumes what it asserts, so it is)
+                // (outside the check profile: assumed, not proved: BoogiePrinter.Text)
                 if (engine.Options.CheckKinds != null)
                 {
                     x.result.AssumedObligations += translator.Lines.Values.Distinct().Count(c => c.Method == x.result && Checks.KindOf(c.Id) != null && !engine.Options.Checked(c.Id));

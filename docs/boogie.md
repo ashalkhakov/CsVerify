@@ -304,7 +304,7 @@ member or a lemma, a checked overflow, `MinValue / -1` and `Math.Abs(MinValue)` 
 `Remove`, `RemoveAt`, `Clear` and indexer writes go by what the object is: an array's are of a fixed size (the first
 five throw `NotSupportedException`, the indexer writes its cell), a `List`'s are the `List`'s stubs, any other's a
 library call that says nothing of what it then holds. With a check profile
-(`--checks`), the failures of the other kinds are left out, assumed. Warnings
+(`--checks`), a check of another kind is an `assume` in place of the `assert` (`BoogiePrinter.Text`). Warnings
 (CSV1900: races, recursion without measures, an enumerator's `Current`) are a procedure's own, reported where Boogie
 verifies it. `Spec.Invariant` is an
 `assert` at the start of its loop's head, which Boogie takes as the loop's invariant: checked on entry (CSV1005) and
@@ -318,7 +318,7 @@ and an `out` or `ref` parameter by a `free ensures`, a local by a `where` clause
 havocs it too). The same holds of every type with a range (a `decimal`, a `DateTime`'s or a `TimeSpan`'s ticks), and
 of each part of a struct or a tuple at any depth: one definition (`MathTypes.Within`) says what the range is, and
 each of those places states it, as a record's member's function does of its value and its parts, and an axiom of
-each static readonly field's constant (a nullable struct's parts are its value's, where it has one). A record's
+each static readonly field's constant and of each `[Pure]` function's result (a nullable struct's parts are its value's, where it has one). A record's
 constructor function is defined on values of its members' types, so a record made of a value whose range weren't
 known wouldn't be known to exist (CSV1014 where it is returned). A float cast to an integer in a specification must fit (CSV1012), as a divisor mustn't be zero. As
 [the semantics](semantics.md#bounded-integers) says, `+ - *`, `++`, compound assignments, unary minus and explicit
@@ -827,7 +827,8 @@ returns, as a loop's inferred fact is at its back edge (Houdini), and assumed af
 (`Items.Count == lines.Count`, at that moment); where it doesn't (a `Where` keeps fewer), nothing is said, and no one
 is the worse. So is what a returned list interface is: where each expression a member returns is a list by its type (or
 each an array), `public IReadOnlyList<Part> Parts => parts;`, that its result is a modeled collection (an array) is
-such a candidate, and a caller's `Parts[0]` and `Parts.Count` read the list.
+such a candidate, and a caller's `Parts[0]` and `Parts.Count` read the list. A candidate the solver doesn't decide in
+time is left out too, where the method is otherwise undecided: it and the callers that assumed one are verified again.
 
 **Entity Framework.** EF Core is read with a model of it (`EfModel`: entities, keys, unique indexes,
 query filters, navigations, tokens; Lowering.Ef, Lowering.EfTracker):
@@ -837,7 +838,8 @@ query filters, navigations, tokens; Lowering.Ef, Lowering.EfTracker):
   object, no two with the same key or the same value of a unique index, each through the entity's query filters
   unless ignored. Its lambdas are the database's: strings compare by its collation (as having the same `$ckey`: an
   equivalence, which equal strings are in, with no axioms for the solver to go round) unless the only providers are
-  ones that compare them exactly. `First` and `Last` keep a row by
+  ones that compare them exactly. That no two rows have a key is a map from a key's values to a row's index
+  (`of[key(rows[i])] == i`), one fact a row where a fact of each two would be one a pair. `First` and `Last` keep a row by
   its place: unless the query is ordered by a key (or a unique index), at most one row may match (CSV1031). A `Join`
   on keys the database and .NET compare alike is LINQ's, in no order.
 - Rows read without tracking are new objects (allocated where read); a reference navigation not included is null
@@ -944,7 +946,14 @@ depends on the exact result alone, and within `decimal`'s range where the exact 
 integer is within its type's. A sum or a difference that isn't zero doesn't round to zero (a whole number of
 units under 2^96 is representable), so `total - fee > 0m` where `total > fee`; `(total - fee) + fee == total` isn't
 known, as either may round. Past `MaxValue` they throw an `OverflowException`. `%` is exact (`cs#remI` of the
-units), and `/` or `%` by zero is CSV1009, as for integers. An integer converts exactly.
+units), and `/` or `%` by zero is CSV1009, as for integers. An integer converts exactly. `Math.Max`, `Min` and `Abs`
+are the integers' (`Abs` can't overflow: the range is symmetric).
+
+**Static lists of constants.** A `static readonly` field or get-only property of type `IReadOnlyList<T>` or
+`IReadOnlyCollection<T>`, whose initializer makes an array of at most 32 constants of an integer type or an enum,
+holds them for good, if nothing else assigns it and no code in the program casts, tests or matches anything to a type
+that could change it (an array of integers or enums, `List<T>`, `IList<T>`). Each read then assumes its count and its
+elements, so `Early.Contains(state)` says which states those are.
 
 **Record structs.** A positional `record struct` of the subset (`readonly record struct OrderId(Guid Value)`) is a
 struct: its primary constructor gives the struct of its arguments, and its `==` compares its fields, each as
@@ -1270,7 +1279,9 @@ nothing, the arrays a library's member may write are ours, and code of which not
 A sequence that is enumerated is no such code: one handed on writes nothing then (CSV1037). It ensures every field and cell of an object allocated before the call, and not in `old(W)`, is as it
 was; but not the maps EF's operations write (`Lowering.WrittenByEf`), where it may run one: those are held to no frame.
 `[Owned]` classes are framed by their views instead. `ObjSet.Any<T>()` is `r != null && $Alloc[r] && sub(dtype(r), T)`,
-every object allocated in the state it is read in (so a set stored in a field holds none made later). No array and no
+every object allocated in the state it is read in (so a set stored in a field holds none made later). Of a type parameter `T`,
+it is of a type the procedure takes as an input (`$ty$T: Ty`, given by each call from its type argument), of which each
+parameter and element of type `T` is. No array and no
 modeled collection is an instance of a class with no such base (`KernelTypes.IsNoCollection`), which an axiom of `T` says.
 `ObjSet.Any<object>()` is every object allocated. Code of which nothing is known is within a frame that holds every
 object there was at entry (`Checks.AnythingInFrame`).
@@ -1284,7 +1295,9 @@ other have their frames together or not at all (the greatest fixpoint), which is
 calls. A delegate made of a lambda or a method group has its code's inferred frame (`$frame.K(d, args)` empty, assumed
 where it is made), unless the lambda is checked only where it is applied. `BoogieTranslator.InferredFrames` keeps only the candidates some framed method needs, and leaves out at once those
 refuted whatever the state, and what holds only by them; the solver decides the rest. A spec assembly is written without
-a proof, so it gives no inferred frame: a library's helper needs its `Spec.Modifies`.
+a proof, so it gives no inferred frame: a library's helper needs its `Spec.Modifies`. An iterator has none (its body runs
+where its sequence is enumerated): calling one that the effects analysis finds to write nothing is within any frame. So is
+building an expression tree or a query with the framework's own methods, which only make a value.
 
 A ghost `ObjSet` field (`Ghost<ObjSet> Repr`, the Dafny tutorial's representation set) is a field map of `[Ref]bool`
 values, empty by default; `ObjSet`'s members and `==` are mathematics in ghost code too, and `Spec.Fresh(s)` says every
@@ -1604,7 +1617,19 @@ its caller does to them then, the caller's own loop is checked for), and across 
 changes only kept fields' collections, or those of other types (`EnumeratedCollections.ChangesOthers`). So does the
 version of a collection only the method reaches, across any call: a new one the loop enumerates (`foreach (var x in
 xs.ToList())`), or a confined local's, in a statement that doesn't name the local (`Lowering.OutOfReach`). A call that is handed a collection of a type the enumerated one can't have is told that they are
-two objects. A `MoveNext` that may run a throwing lambda has an exceptional edge.
+two objects. So is a navigation's list, which EF puts entities in, where the enumerated one can't be of the navigation's type (`Lowering.EnumeratedAround`).
+A list or an array LINQ makes for the loop (`foreach (var x in xs.ToArray())`) is only its enumerator's
+(`Lowering.LoopCopies`): it is as it was at each head and after each `await`, whatever may write any list or array.
+A `MoveNext` that may run a throwing lambda has an exceptional edge.
+
+A sequence known to be a modeled collection (`$coll`) or an array (`$arr`) reads itself alone, so the check of the
+collections it may be read from is under `!($coll(xs) || $arr(xs))`. `xs is List<T>` says so: `$isa.List_T_(xs)`, a
+function of the object with `$isa.List_T_(o) ==> $coll(o)`, known of what is converted from a `List<T>`. The same
+function is what `is`, `as` and patterns test, for each type whose objects have no dynamic type here. A sequence
+that every expression it may be of makes as an array is known to be one (`EnumeratedCollections.IsArray`).
+Nor does such a sequence run code: the havoc of an `IEnumerable`'s `MoveNext` is under the same condition. The empty
+sequence of `xs ?? Enumerable.Empty<T>()` meets it too (`ForEach.Views`). An object that a frame names
+(`ObjSet.Of(o)`, `s.Add(o)`) is neither where its class is no collection, so a list is out of a frame of such objects.
 
 **Collections.** A `List<T>`, `Dictionary<K, V>`, `HashSet<T>`, `Stack<T>` or `Queue<T>` of the subset's values is an object whose contents
 are CsVerify.Bcl's models: maps as fields are, `$F.$M.Size: [Ref]int` (an `int`'s, never negative), `$F.$M.Version: [Ref]int`, and
@@ -1624,7 +1649,9 @@ CSV1012), `d[k]` is `Entries[d][k]` (where `Domain[d][k]`), `d.ContainsKey(k)` i
 is `Members[s][x]`. A `StringBuilder` is a collection of one model, its length (`Size`), and a `TextWriter` one of
 none: their members are their stubs', as a list's are, and a stub without `Spec.Modifies` changes nothing (unless it
 may run the program's code). `Array.Fill(a, v)` is its stub: `a`'s row a map that is `v`
-everywhere, the rest as it was; `Array.Sort(a)` a new row of `a` (its order the comparer's), and `Array.IndexOf(a, v)`
+everywhere, the rest as it was; `Array.Sort(a)` a new row of `a` (its order the comparer's). `Sort(f)` and `RemoveAll(f)` with an `f` that writes nothing
+are new rows of the list's models or of the array, of the same size after `Sort` and no greater after `RemoveAll`; with
+any other `f`, what a call of it may change changes too. And `Array.IndexOf(a, v)`
 `-1` or an index of `a`. Under cell permissions, a write of `a`'s whole row needs all its cells (CSV1016). A list stub's `T[]` (`ToArray`'s) is an array of the list's element type. A `Map<K, V>` is a Boogie map (`m[k]`, `Update`, `Map.Const`, `==`), and a `Ghost<T>`'s `Value`
 the value.
 
@@ -1645,7 +1672,8 @@ a reference of one of three kinds: an array (`$arr`), a modeled collection (`$co
 or a modeled collection's type is one wherever it comes from: one made, a parameter, a result, a field (its map's
 `where`), so a getter that gives a list field as `IReadOnlyList<T>` reads that list in a specification too. `Count` is
 `if $arr(x) then len(x) else if $coll(x) then Size[x] else $ocount(x, $st(...))`, and `x[i]` the array's cell, the
-list's `Items`, or `$oitem(x, i, $st(...))`: a value of the whole state, so the same until something changes (an
+`Items` of one that enumerates them in their order (`$seq`, a `List` or a `Queue`: `$seq(x) ==> $coll(x)`), or
+`$oitem(x, i, $st(...))`, a `Stack`'s, a set's and a dictionary's too: a value of the whole state, so the same until something changes (an
 `l.Clear()` of a list that `x` may be changes `x.Count`). A collection of the library's that has no model
 (`Collection<T>`, `ObservableCollection<T>`) is "anything else" too, and a method of the library's that is handed one,
 as its object or an argument, may change it: its `Version`, a map of the state, is another after, so every such value
@@ -1769,7 +1797,9 @@ functions of it and the arguments, per signature (`Int32.Int32` for `Func<int, i
 - A lambda made one is a reference, new or made before (the compiler keeps the delegate of a static method, or of a
   lambda that captures nothing), with, for every argument,
   `$pre` its `Spec.Requires` (or `true`), `$post` (with `$pre`) implying its postconditions and an expression's value,
-  and `$nochange` if it writes no field, cell or object and calls only what's `[Pure]`. They count only as far as they
+  and `$nochange` if it writes no field, cell or object and calls only what writes nothing (`Lowering.WritesNothing`: a
+  `[Pure]` method, a method of the program's whose code doesn't either, or a library's member handed only values of its own,
+  such as `DateTime.CompareTo`); a method group's the same. They count only as far as they
   depend on its parameters, constants, `this`, and variables never written after they're declared (the rest is left
   out); a precondition that depends on more is of the state it's made in where the lambda says what it reads
   (`Spec.Reads`, below), and CSV1029 where it doesn't. Its body is verified on its own.
@@ -1823,7 +1853,7 @@ is in it (`Spec.Changes`), doesn't. A default frame is one.
 
 In a method that holds permissions (views, `Spec.Acc`), a delegate without a contract is given none, so a call of one,
 by the method or by a library member it's handed to, must be of one that changes nothing (`Spec.ChangesNothing`, a
-lambda that writes nothing, a `[Pure]` method's group), CSV1016 otherwise; a lambda made there may not capture a view, a
+lambda that writes nothing, the group of a method that writes nothing), CSV1016 otherwise; a lambda made there may not capture a view, a
 share or a package (it would hold their permissions twice), nor a method group be an `[Owned]` object's.
 
 **Data types.** A data record (a closed hierarchy of positional records) is Dafny's
@@ -1878,7 +1908,7 @@ and a record's `==` (where its fields compare as values: integers, booleans, enu
 - Instance members of a data record are procedures (and functions) on `this`, a value.
 - A record's `[Invariant]`s (of its fields, and of functions of values: static ones whose parameters are data or
   scalars, `Math.Max`, `Min` and `Abs`) hold of its values. Each construction checks them (CSV1015). A value that
-  comes in (a parameter, `this`, a call's result, a field read in code, a constructed one, one a pattern binds) is
+  comes in (a parameter, `this`, a call's result, a field read in code, a constructed one, one a pattern binds, the element a loop is at) is
   `$valid.`*T*, which gives its invariants. Where a case is tested, it also gives its parts' validity, and a base
   type's validity is its cases' (`$valid.Ins(d) && $is.Viol(d) ==> $valid.Viol(d)`). The functions an invariant calls
   read no arrays, so its axiom names no memory. An invariant that reads mutable state is reported from its
@@ -1924,7 +1954,8 @@ its own, which changes every map but the class fields its proof can't tell apart
 callees' contracts and the functions it calls don't name, whose values it never reads (a method that invokes a
 delegate, or names a predicate, has the whole frame). Its callers still see every field changed. Where
 exceptions are seen, a library's await may throw (a fork, as a call's). A call of an async method keeps the caller's
-confined objects as they were (no code can reach them).
+confined objects as they were (no code can reach them), and so does code that isn't known: a delegate invoked, a
+lambda LINQ calls that may write.
 - **Tasks awaited later.** `var t = F(...)` checks `F`'s precondition there; its result is the task's, given by `await
   t`, `await Task.WhenAll(t, ...)` and, once awaited, `t.Result` (before: CSV1026, it blocks). A ghost `aw$`*n* says
   whether it has been awaited: each return asserts it (CSV1026, "might not be awaited on every path"), and while one

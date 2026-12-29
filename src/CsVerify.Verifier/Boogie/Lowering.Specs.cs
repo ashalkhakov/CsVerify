@@ -19,6 +19,26 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>A specification: mathematics, its array reads, lengths, divisions and functions' calls kept for Checks' well-definedness.</summary>
         private KExpr Spec(IOperation e, IParameterSymbol result)
         {
+            if (_treeValues.TryGetValue(e, out var tree))
+            {
+                return ValueOf(tree.ReturnType, tree.Parameters.Select(p => ((KExpr)new KVar("q$" + p.Name), p.Type)).ToList());
+            }
+            if (KernelTypes.Ef == null || e.Type == null || !InSubset(e.Type) || !InTree(e))
+            {
+                return SpecTerm(e, result);
+            }
+            try
+            {
+                return SpecTerm(e, result);
+            }
+            catch (NotTranslated why)
+            {
+                return TreeTerm(e, result, why);
+            }
+        }
+
+        private KExpr SpecTerm(IOperation e, IParameterSymbol result)
+        {
             // (a throw expression, a ?? throw ..., c ? a : throw ...: the value of what it stands in for, defined nowhere)
             if (e is IThrowOperation || e is IConversionOperation { Operand: IThrowOperation })
             {
@@ -111,7 +131,11 @@ namespace CsVerify.Verifier.Boogie
             }
             if (_applying > 0 && _applyIndex != null && e is IInvocationOperation qc && qc.TargetMethod.DeclaringSyntaxReferences.Length == 0 && QuietLibraryCall(qc))
             {
-                return QuietValue(qc, result);
+                return QuietValue(qc, qc.TargetMethod, new[] { qc.Instance }.Concat(qc.Arguments.Select(a => a.Value)), result);
+            }
+            if (_applying > 0 && _applyIndex != null && _inDatabase == 0 && e is IPropertyReferenceOperation qp && QuietGetter(qp))
+            {
+                return QuietValue(qp, qp.Property.GetMethod, new[] { qp.Instance }, result);
             }
             // (in a lambda the reader of definitions applies: a call of a member with a definition, by its definition;
             // a group's key, the key it was made with)
@@ -209,7 +233,7 @@ namespace CsVerify.Verifier.Boogie
                 case IParameterReferenceOperation: return SpecOfParameterReference(e, result);
                 case ILocalReferenceOperation: return SpecOfLocalReference(e, result);
                 case IInstanceReferenceOperation: return SpecOfInstanceReference(e, result);
-                case IPropertyReferenceOperation: return SpecOfPropertyReference(e, result);
+                case IPropertyReferenceOperation pr: return DatabaseNavigation(pr, x => Spec(x, result)) ?? SpecOfPropertyReference(e, result);
                 case IFieldReferenceOperation: return SpecOfFieldReference(e, result);
                 case IParenthesizedOperation: return SpecOfParenthesized(e, result);
                 case IConversionOperation: return SpecOfConversion(e, result);
@@ -222,6 +246,16 @@ namespace CsVerify.Verifier.Boogie
                 case IConditionalAccessOperation: return SpecOfConditionalAccess(e, result);
                 case IConditionalAccessInstanceOperation: return SpecOfConditionalAccessInstance(e, result);
                 default: return SpecOther(e, result);
+            }
+        }
+
+        /// <summary>An object of a class that no array and no modeled collection is of is neither: a frame that names it names no list.</summary>
+        private void NoCollection(ITypeSymbol type)
+        {
+            if (type != null && HasInstances(type) && IsNoCollection(type))
+            {
+                _p.AddClassType(type.OriginalDefinition);
+                _p.AddFunction($"axiom (forall r: Ref :: {{ sub(dtype(r), {TypeConst(type)}) }} r != null && sub(dtype(r), {TypeConst(type)}) ==> !$arr(r) && !$coll(r));", "$arr", "$coll");
             }
         }
 
@@ -541,6 +575,11 @@ namespace CsVerify.Verifier.Boogie
         {
             switch (e)
             {
+                case IBinaryOperation en when ComparedByKey(Operator.Of(en)) is { } entity:
+                {
+                    var same = SameByKey(Spec(en.LeftOperand, result), Spec(en.RightOperand, result), entity);
+                    return en.OperatorKind == BinaryOperatorKind.Equals ? same : Not(same);
+                }
                 // (a type parameter's value and null: is it the box of a null reference?)
                 case IBinaryOperation nt when nt.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals && nt.OperatorMethod == null && ComparedToNull(nt) is IOperation compared &&
                                               IsTypeParameter(Unconverted(compared).Type):
@@ -703,6 +742,7 @@ namespace CsVerify.Verifier.Boogie
                     return KernelTypes.Trees ? new KOp("$tree", Spec(Unconverted(ot.Arguments[0].Value), result)) : new KOp("set.of", Spec(Unconverted(ot.Arguments[0].Value), result));
                 case IInvocationOperation of when IsObjSet(of.TargetMethod.ContainingType) && of.TargetMethod.Name == "Of" && of.Arguments.Length == 1 &&
                                                   (IsRef(Unconverted(of.Arguments[0].Value).Type) || CollectionOf(Unconverted(of.Arguments[0].Value).Type) != null || Unconverted(of.Arguments[0].Value) is IInstanceReferenceOperation):
+                    NoCollection(Unconverted(of.Arguments[0].Value).Type);
                     return new KOp("set.of", Spec(Unconverted(of.Arguments[0].Value), result));
                 // (of a type parameter's value: the object it is, where it is one; a box of anything else is of no object)
                 case IInvocationOperation of when IsObjSet(of.TargetMethod.ContainingType) && of.TargetMethod.Name == "Of" && of.Arguments.Length == 1 &&
@@ -717,19 +757,20 @@ namespace CsVerify.Verifier.Boogie
                     {
                         return new KOp("set.all", new KVar("$Alloc"));
                     }
+                    if (type is ITypeParameterSymbol parameter && _p.TypeInputs.FirstOrDefault(t => SymbolEqualityComparer.Default.Equals(t, parameter)) is { } given)
+                    {
+                        return new KOp("set.any", new KVar("$Alloc"), new KVar(TypeInput(given)));
+                    }
                     if (!HasInstances(type))
                     {
                         throw new NotTranslated($"ObjSet.Any of {type}, which is no class or interface of its own (a generic type, an array, a string or a type parameter)");
                     }
                     _p.AddClassType(type.OriginalDefinition);
-                    // (so an array and a list aren't in it, where the class says so)
-                    if (IsNoCollection(type))
-                    {
-                        _p.AddFunction($"axiom (forall r: Ref :: {{ sub(dtype(r), {TypeConst(type)}) }} r != null && sub(dtype(r), {TypeConst(type)}) ==> !$arr(r) && !$coll(r));", "$arr", "$coll");
-                    }
+                    NoCollection(type);
                     return new KOp("set.any", new KVar("$Alloc"), new KLit(TypeConst(type)));
                 }
                 case IInvocationOperation add when IsObjSet(add.TargetMethod.ContainingType) && add.TargetMethod.Name == "Add" && add.Instance != null && IsRef(Unconverted(add.Arguments[0].Value).Type):
+                    NoCollection(Unconverted(add.Arguments[0].Value).Type);
                     return new KOp("set.add", Spec(add.Instance, result), Spec(Unconverted(add.Arguments[0].Value), result));
                 case IInvocationOperation has when IsObjSet(has.TargetMethod.ContainingType) && has.TargetMethod.Name == "Contains" && has.Instance != null && IsRef(Unconverted(has.Arguments[0].Value).Type):
                     return Sel(Spec(has.Instance, result), Spec(Unconverted(has.Arguments[0].Value), result));
@@ -818,7 +859,14 @@ namespace CsVerify.Verifier.Boogie
                         case "Total":
                         {
                             var ps = ((INamedTypeSymbol)f.Type).DelegateInvokeMethod.Parameters.Select((p, k) => ("x$tot" + k, TypeOf(p.Type))).ToList();
-                            return Forall(ps, new KOp(DelegateFunction(FunctionKind.DelegatePreIn, key), new[] { args[0], new KOp("$state") }.Concat(ps.Select(p => (KExpr)new KVar(p.Item1))).ToArray()));
+                            // (one the method gives: whoever has it calls it later, so in every state)
+                            KExpr state = new KOp("$state");
+                            if (f is IParameterReferenceOperation { Parameter.ContainingSymbol: IMethodSymbol { MethodKind: MethodKind.AnonymousFunction } })
+                            {
+                                ps.Insert(0, ("s$tot", "St"));
+                                state = new KVar("s$tot");
+                            }
+                            return Forall(ps, new KOp(DelegateFunction(FunctionKind.DelegatePreIn, key), new[] { args[0], state }.Concat(ps.Where(p => p.Item2 != "St").Select(p => (KExpr)new KVar(p.Item1))).ToArray()));
                         }
                         default: return new KOp("$nochange", args[0]);
                     }
@@ -830,6 +878,12 @@ namespace CsVerify.Verifier.Boogie
                     var key = FuncKey(f.Type);
                     _p.AddDelegateKey(key);
                     var given = Unconverted(inv.Arguments[1].Value);
+                    // (every object there is, ObjSet.Any<object>(): it reads and changes no other)
+                    if (given is IDelegateCreationOperation all && LambdaOf(all.Target) is { Body.Operations: [IReturnOperation { ReturnedValue: { } every }] } &&
+                        Unconverted(every) is IInvocationOperation { TargetMethod: { Name: "Any", TypeArguments: [{ SpecialType: SpecialType.System_Object }] } any } && IsObjSet(any.ContainingType))
+                    {
+                        return KLit.True;
+                    }
                     var ps = new List<(string name, string type)>();
                     KExpr within;
                     if (given is IDelegateCreationOperation gd && LambdaOf(gd.Target) is IAnonymousFunctionOperation gf &&
@@ -954,8 +1008,7 @@ namespace CsVerify.Verifier.Boogie
             switch (e)
             {
                 // (a?.m: null where a is, else m of it; of a value, that value as a nullable one)
-                case IConditionalAccessOperation ca when IsNullable(ca.Operation.Type) && !IsNullableValue(ca.Operation.Type) && InSubset(ca.Type) &&
-                                                         (IsNullable(ca.Type) && !IsNullableValue(ca.WhenNotNull.Type) || IsNullableValue(ca.Type) && Scalar(ca.WhenNotNull.Type)):
+                case IConditionalAccessOperation ca when (IsNullable(ca.Operation.Type) || IsNullableValue(ca.Operation.Type)) && InSubset(ca.Type) && (IsNullable(ca.Type) || IsNullableValue(ca.Type)):
                     return SpecConditionalAccess(ca, result);
                 default: return SpecOther(e, result);
             }
@@ -1151,7 +1204,8 @@ namespace CsVerify.Verifier.Boogie
         private KExpr SpecConditionalAccess(IConditionalAccessOperation ca, IParameterSymbol result)
         {
             var r = Spec(ca.Operation, result);
-            _conditionalInstances.Push(r);
+            // (of a nullable value: its value)
+            _conditionalInstances.Push(IsNullableValue(ca.Operation.Type) ? NullableValue(r, ca.Operation.Type) : r);
             KExpr then;
             try
             {

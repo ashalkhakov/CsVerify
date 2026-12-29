@@ -64,6 +64,7 @@ namespace CsVerify.Verifier.Boogie
             ISymbol kept = op switch
             {
                 ILocalReferenceOperation l when IsQueryHandle(l.Type) => l.Local,
+                IInvocationOperation c when NavigationQuery(c) != null => c.TargetMethod,
                 IInvocationOperation c when IsQueryHandle(c.Type) && ReturnsQuery(c) => c.TargetMethod,
                 _ => null,
             };
@@ -72,7 +73,7 @@ namespace CsVerify.Verifier.Boogie
                 return null;
             }
             // (one given queries, or another object's: of this call)
-            if (kept is IMethodSymbol m && (m.Parameters.Any(p => IsQueryHandle(p.Type)) || op is IInvocationOperation { Instance: not (null or IInstanceReferenceOperation) }))
+            if (kept is IMethodSymbol m && (NavigationQuery(op) != null || m.Parameters.Any(p => IsQueryHandle(p.Type)) || op is IInvocationOperation { Instance: not (null or IInstanceReferenceOperation) }))
             {
                 return OriginOf(op, new Dictionary<ISymbol, QueryOrigin>(SymbolEqualityComparer.Default), new Dictionary<IParameterSymbol, IOperation>(SymbolEqualityComparer.Default)) is { Entity: not null } given ? given : null;
             }
@@ -85,9 +86,24 @@ namespace CsVerify.Verifier.Boogie
             return known.Value is { Entity: not null } o ? o : null;
         }
 
+        /// <summary>Query() of an entry's navigation (Collection, Reference): the context of the entry and the entity the navigation leads to; null for any other.</summary>
+        private static (IOperation context, EfModel.Entity entity)? NavigationQuery(IOperation op)
+        {
+            if (op is not IInvocationOperation { TargetMethod.Name: "Query", Arguments.Length: 0, Instance: { } nav } q || !IsEfMethod(q.TargetMethod) ||
+                ElementOf(q.Type) is not { } row || KernelTypes.Ef.EntityOf(row) is not { } e ||
+                Unconverted(nav) is not IInvocationOperation { TargetMethod.Name: "Collection" or "Reference", Instance: { } entry })
+            {
+                return null;
+            }
+            // (an entry kept in a local nothing assigns after: its value)
+            var of = Unconverted(entry);
+            of = of is ILocalReferenceOperation l && Initializer(l) is IOperation made ? Unconverted(made) : of;
+            return of is IInvocationOperation { TargetMethod.Name: "Entry", Instance: { } context } && KernelTypes.Ef.IsContextType(context.Type) ? (context, e) : null;
+        }
+
         /// <summary>A method of the program whose body is the one that runs, and whose value is a query it returns.</summary>
         private static bool ReturnsQuery(IInvocationOperation call) =>
-            call.TargetMethod is { MethodKind: MethodKind.Ordinary, IsAbstract: false, IsExtern: false, IsAsync: false, IsGenericMethod: false, DeclaringSyntaxReferences.Length: 1 } m &&
+            call.TargetMethod is { MethodKind: MethodKind.Ordinary, IsAbstract: false, IsExtern: false, IsAsync: false, DeclaringSyntaxReferences.Length: 1 } m &&
             (!(m.IsVirtual || m.IsOverride) || m.IsSealed || m.ContainingType.IsSealed) && m.Parameters.All(p => p.RefKind == RefKind.None) &&
             m.DeclaringSyntaxReferences[0].GetSyntax() is MethodDeclarationSyntax;
 
@@ -101,6 +117,9 @@ namespace CsVerify.Verifier.Boogie
                     return new QueryOrigin(e) { Context = SteadyContext(instance) };
                 case IInvocationOperation { TargetMethod.Name: "Set", Arguments.Length: 0, Instance: { } instance } set when DbSetEntity(set.Type) is EfModel.Entity e && KernelTypes.Ef.IsContextType(instance.Type):
                     return new QueryOrigin(e) { Context = SteadyContext(instance) };
+                // (the rows of a navigation of an entry, Entry(o).Collection(...).Query(): tracked, as a set's are)
+                case IInvocationOperation q when NavigationQuery(q) is var (of, navigated):
+                    return new QueryOrigin(navigated) { Context = SteadyContext(of) };
                 // (none: checked not null where it is read, CSV1013)
                 case { ConstantValue: { HasValue: true, Value: null } }:
                     return QueryOrigin.None;
@@ -171,7 +190,7 @@ namespace CsVerify.Verifier.Boogie
             }
             switch (c.TargetMethod.Name)
             {
-                case "Where" or "OrderBy" or "OrderByDescending" or "ThenBy" or "ThenByDescending" or "Skip" or "Take" or "AsSplitQuery" or "AsSingleQuery" or "TagWith" or "TagWithCallSite":
+                case "Where" or "OrderBy" or "OrderByDescending" or "ThenBy" or "ThenByDescending" or "Skip" or "Take" or "AsQueryable" or "IgnoreAutoIncludes" or "AsSplitQuery" or "AsSingleQuery" or "TagWith" or "TagWithCallSite":
                     return o;
                 case "AsNoTracking":
                     return ReferenceEquals(o, QueryOrigin.None) ? o : o with { Tracks = false, TracksNot = true };

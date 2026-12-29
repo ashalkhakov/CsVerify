@@ -49,7 +49,19 @@ namespace CsVerify.Verifier.Boogie
         private Links LinksChanged => _links ??= _decl == null ? Links.References | Links.Collections | Links.Removes
             : LinksOf(_decl.AncestorsAndSelf().OfType<MemberDeclarationSyntax>().FirstOrDefault(m => m is not BaseTypeDeclarationSyntax) ?? _decl);
 
-        private static Links LinksOf(SyntaxNode code)
+        /// <summary>
+        /// What the member being verified does to navigations but in this call: what may be left to detect when it is
+        /// made. (In a loop or a lambda, the call itself may have run before.)
+        /// </summary>
+        private Links LinksBefore(SyntaxNode call)
+        {
+            var member = call?.AncestorsAndSelf().OfType<MemberDeclarationSyntax>().FirstOrDefault(m => m is not BaseTypeDeclarationSyntax);
+            return _decl == null || member == null || call.Ancestors().TakeWhile(n => n != member).Any(n => n is AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax or
+                    WhileStatementSyntax or DoStatementSyntax or ForStatementSyntax or CommonForEachStatementSyntax or GotoStatementSyntax) || member.DescendantNodes().OfType<GotoStatementSyntax>().Any()
+                ? LinksChanged : LinksOf(member, LinksIn(member, call));
+        }
+
+        private static Links LinksOf(SyntaxNode code, LinkCode first = null)
         {
             var found = Links.None;
             var seen = new HashSet<SyntaxNode>();
@@ -62,7 +74,7 @@ namespace CsVerify.Verifier.Boogie
                 {
                     continue;
                 }
-                var own = LinkCodeOf(next);
+                var own = next == code && first != null ? first : LinkCodeOf(next);
                 found |= own.Own | (own.Unseen ? ProgramLinks() : Links.None);
                 foreach (var r in own.Runs.SelectMany(m => m.DeclaringSyntaxReferences))
                 {
@@ -78,13 +90,23 @@ namespace CsVerify.Verifier.Boogie
                 .Where(n => n is MemberDeclarationSyntax and not BaseTypeDeclarationSyntax and not BaseNamespaceDeclarationSyntax)
                 .Aggregate(Links.None, (all, m) => all | LinkCodeOf(m).Own));
 
-        private static LinkCode LinkCodeOf(SyntaxNode code) => _linkCode.GetValue(code, node =>
+        private static LinkCode LinkCodeOf(SyntaxNode code) => _linkCode.GetValue(code, node => LinksIn(node, null));
+
+        /// <summary>The links of a piece of code, of a call in it (if given) only its receiver and its arguments.</summary>
+        private static LinkCode LinksIn(SyntaxNode node, SyntaxNode call)
         {
             var found = new LinkCode();
+            var called = call is InvocationExpressionSyntax { Expression: var by } ? by : call;
+            var name = called switch
+            {
+                MemberAccessExpressionSyntax a => a.Name,
+                MemberBindingExpressionSyntax b => b.Name,
+                _ => called,
+            };
             var model = KernelTypes.Compilation.ModelOf(node.SyntaxTree);
             foreach (var x in node.DescendantNodesAndSelf())
             {
-                if (x is not (ExpressionSyntax or ConstructorInitializerSyntax))
+                if (x is not (ExpressionSyntax or ConstructorInitializerSyntax) || call != null && (x == call || x == called || x == name))
                 {
                     continue;
                 }
@@ -127,7 +149,7 @@ namespace CsVerify.Verifier.Boogie
                 }
             }
             return found;
-        });
+        }
 
         private static bool HoldsEntities(ITypeSymbol t) => EfModel.NavigationTarget(t, out bool many) is ITypeSymbol of && many && KernelTypes.Ef.EntityOf(of) != null;
 

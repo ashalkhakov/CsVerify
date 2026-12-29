@@ -596,10 +596,19 @@ namespace CsVerify.Conformance
 
         private static int SmallInt(Random r) => r.Next(10) < 8 ? r.Next(-2, 9) : r.Next(-3, 20);
 
+        /// <summary>A decimal of any scale, halfway between two or not, or at an end of the range.</summary>
+        private static decimal AnyDecimal(Random r) => r.Next(8) switch
+        {
+            0 => new[] { decimal.MinValue, decimal.MaxValue, 0m, 0.5m, -0.5m, 2.5m, 1.005m, -1.005m }[r.Next(8)],
+            1 => new decimal(r.Next(), r.Next(), r.Next(), r.Next(2) == 0, (byte)r.Next(29)),
+            _ => new decimal(r.Next(-100000, 100001)) / new[] { 1m, 2m, 10m, 100m, 1000m, 10000m }[r.Next(6)],
+        };
+
         private static object Input(Type t, string name, bool nullable, Random r, List<object> pool)
         {
             if (t == typeof(int)) return AnyInt.Contains(name) && r.Next(6) == 0 ? new[] { int.MinValue, int.MaxValue, -1, 0, 1 }[r.Next(5)] : SmallInt(r);
             if (t == typeof(long)) return r.Next(6) == 0 ? new[] { long.MinValue, long.MaxValue, -1L, (long)int.MaxValue + 1 }[r.Next(4)] : (long)SmallInt(r);
+            if (t == typeof(decimal)) return AnyDecimal(r);
             if (t == typeof(bool)) return r.Next(2) == 0;
             if (t == typeof(char)) return Chars[r.Next(Chars.Length)];
             if (nullable && !t.IsValueType && r.Next(8) == 0) return null;

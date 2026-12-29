@@ -65,7 +65,7 @@ namespace CsVerify.Verifier.Boogie
             var fields = InstanceFields(type).Where(ReadNonNull).Select(f =>
             {
                 _p.AddField(f);
-                return NotNull(Sel(FieldMap(f), new MVar("this")));
+                return MathTypes.NoNulls(Sel(FieldMap(f), new MVar("this")), FieldType(f));
             });
             return ConjAll(fields.Append(forInvariant ? null : Invariants(ObjectInvariants(type), new MVar("this"))).Where(x => x != null));
         }

@@ -95,6 +95,9 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         private const string Asked = "";
 
+        /// <summary>Is a check with this id proved (the profile), or assumed?</summary>
+        public Func<string, bool> Asserted = _ => true;
+
         /// <summary>The line the next one printed will be.</summary>
         public int NextLine => _line;
 
@@ -157,6 +160,16 @@ namespace CsVerify.Verifier.Boogie
                     if (d - 1 < lines.Length)
                     {
                         lines[d - 1] = "    assert true;";
+                    }
+                }
+                // (a check outside the profile: assumed where it stands, the solver isn't asked it; one not assumed after
+                // it says nothing)
+                foreach (var (line, check) in Lines)
+                {
+                    const string asserted = "    assert ", unassumed = asserted + "{:subsumption 0} ";
+                    if (!Asserted(check.Id) && !Disabled.Contains(line) && lines[line - 1].StartsWith(asserted, StringComparison.Ordinal))
+                    {
+                        lines[line - 1] = lines[line - 1].StartsWith(unassumed, StringComparison.Ordinal) ? "    assume true;" : "    assume " + lines[line - 1].Substring(asserted.Length);
                     }
                 }
                 // (each loop's frame of the heap, known once every procedure it calls has its header)
@@ -779,12 +792,15 @@ namespace CsVerify.Verifier.Boogie
             Optional(new[] { "$entry", "$ectx", "$eobj", "$pentry", "$pof" }, "function $pof(p: Ref): Ref;");
             Optional(new[] { "$entry", "$ectx", "$eobj", "$pentry", "$pof" }, "axiom (forall c: Ref, o: Ref :: { $entry(c, o) } $entry(c, o) != null && $ectx($entry(c, o)) == c && $eobj($entry(c, o)) == o);");
             Optional(new[] { "$entry", "$ectx", "$eobj", "$pentry", "$pof" }, "axiom (forall e: Ref, k: int :: { $pentry(e, k) } $pentry(e, k) != null && $pof($pentry(e, k)) == e);");
-            Optional(new[] { "$arr", "$coll", "$aempty" }, "// what a collection behind an interface is: an array, or a modeled collection (List, Dictionary, ...), never both");
-            Optional(new[] { "$arr", "$coll", "$aempty" }, "function $arr(r: Ref): bool;");
-            Optional(new[] { "$arr", "$coll", "$aempty" }, "function $coll(r: Ref): bool;");
+            Optional(new[] { "$arr", "$coll", "$seq", "$aempty" }, "// what a collection behind an interface is: an array, or a modeled collection (List, Dictionary, ...), never both");
+            Optional(new[] { "$arr", "$coll", "$seq", "$aempty" }, "function $arr(r: Ref): bool;");
+            Optional(new[] { "$arr", "$coll", "$seq", "$aempty" }, "function $coll(r: Ref): bool;");
+            Optional("$seq", "// a modeled collection whose items are its elements in the order they are enumerated (a list, a queue; not a stack, a set)");
+            Optional("$seq", "function $seq(r: Ref): bool;");
+            Optional("$seq", "axiom (forall r: Ref :: { $seq(r) } $seq(r) ==> $coll(r));");
             Optional("$ek", "// the element kind of a collection kept as boxes: collections of two kinds are two objects");
             Optional("$ek", "function $ek(r: Ref): int;");
-            Optional(new[] { "$arr", "$coll", "$aempty" }, "axiom (forall r: Ref :: { $arr(r) } { $coll(r) } !($arr(r) && $coll(r)));");
+            Optional(new[] { "$arr", "$coll", "$seq", "$aempty" }, "axiom (forall r: Ref :: { $arr(r) } { $coll(r) } !($arr(r) && $coll(r)));");
             Optional("$aempty", "// Array.Empty<T>(): an array of none");
             Optional("$aempty", "function $aempty(): Ref;");
             Optional("$aempty", "axiom $aempty() != null && $arr($aempty()) && len($aempty()) == 0;");
@@ -1530,6 +1546,7 @@ namespace CsVerify.Verifier.Boogie
                         case "dtype": return $"dtype({a[0]})";
                         case "sub": return $"sub({a[0]}, {a[1]})";
                         case "streq": return $"({a[0]} == {a[1]})";
+                        case "$ckey": return Apply("$ckey", a[0]);
                         case "$collate": return $"({Apply("$ckey", a[0])} == {Apply("$ckey", a[1])})";
                         case "inst": return $"{a[0]}({string.Join(", ", a.Skip(1))})";
                         case var f when FunctionOf(f) is TypeFunction made:
@@ -1621,14 +1638,14 @@ namespace CsVerify.Verifier.Boogie
             {
                 Line(Axiom($"{pre} ==> {E(e, cx)}", ps, bound, app));
             }
-            // (trusted for its annotations: a non-nullable result isn't null; an integer one is in its type's range)
+            // (trusted for its annotations: a non-nullable result isn't null; one of a type with a range, and each part of it, is within that)
             if (MathTypes.SaysNotNull(m.ReturnType))
             {
                 Line(Axiom(E(MathTypes.NoNulls(new MLit(app), m.ReturnType), InProcedure), ps, bound, app));
             }
-            if (IsIntegral(m.ReturnType))
+            foreach (var within in MathTypes.InTypesRange(new MLit(app), m.ReturnType))
             {
-                Line(Axiom(E(MathTypes.InRange(new MLit(app), m.ReturnType), InProcedure), ps, bound, app));
+                Line(Axiom(E(within, InProcedure), ps, bound, app));
             }
         }
 
@@ -2599,9 +2616,9 @@ namespace CsVerify.Verifier.Boogie
             Line($"function {name}(s: int{ps}): {TypeOf(m.ReturnType)};");
             Line($"function {name}{Checks.BeingProved}(s: int{ps}): {TypeOf(m.ReturnType)};");
             var app = $"{name}(s{string.Join("", m.Parameters.Select(x => ", " + Local(x)))})";
-            if (!p.Source.Ghost && IsIntegral(m.ReturnType))
+            foreach (var ranged in p.Source.Ghost ? Enumerable.Empty<MExpr>() : MathTypes.InTypesRange(new MLit(app), m.ReturnType))
             {
-                Line($"axiom (forall s: int{ps} :: {{ {app} }} {E(MathTypes.InRange(new MLit(app), m.ReturnType), InProcedure)});");
+                Line($"axiom (forall s: int{ps} :: {{ {app} }} {E(ranged, InProcedure)});");
             }
             // where it is defined: its arguments of its parameters' types, s a snapshot of the instance, its precondition
             // and (one that may throw) its domain, all read in the snapshot's state
@@ -2824,9 +2841,9 @@ namespace CsVerify.Verifier.Boogie
                 var typed = m.Parameters.Select(x => MathTypes.OfType(new MVar(Local(x)), x.Type)).Where(g => g != null).Select(g => ByTag(g, cx)).ToList();
                 Line($"axiom (forall {bound} :: {{ {FunctionAt("ly", name, memoryArgs, args)} }} {(typed.Count == 0 ? "" : string.Join(" && ", typed) + " ==> ")}{result});");
             }
-            if (!p.Source.Ghost && IsIntegral(m.ReturnType))
+            foreach (var ranged in p.Source.Ghost ? Enumerable.Empty<MExpr>() : MathTypes.InTypesRange(new MLit(FunctionAt("ly", name, memoryArgs, args)), m.ReturnType))
             {
-                Line($"axiom (forall {bound} :: {{ {FunctionAt("ly", name, memoryArgs, args)} }} {E(MathTypes.InRange(new MLit(FunctionAt("ly", name, memoryArgs, args)), m.ReturnType), cx)});");
+                Line($"axiom (forall {bound} :: {{ {FunctionAt("ly", name, memoryArgs, args)} }} {E(ranged, cx)});");
             }
         }
 
@@ -3141,6 +3158,11 @@ namespace CsVerify.Verifier.Boogie
 
         private void Print(HProcedure p, ISet<string> modifies, ISet<string> anyWrites, List<string> functionFields, bool header)
         {
+            // (a field only its object's construction writes: no other code writes it, whatever that code's frame is)
+            if (!p.Source.IsCtor && p.Source.Method is not { MethodKind: MethodKind.Constructor } and not { IsInitOnly: true })
+            {
+                anyWrites = new HashSet<string>(anyWrites.Where(x => !_fixedMaps.Contains(x)), System.StringComparer.Ordinal);
+            }
             var m = p.Source.Method;
             _ofDelegates = p.Source.DelegateKeys.Count > 0;
             _references = (m.IsStatic || TypeOf(m.ContainingType) != "Ref" ? new string[0] : new[] { "this" })
@@ -3159,12 +3181,14 @@ namespace CsVerify.Verifier.Boogie
                 Ins = ins,
                 AtEntry = true,
             };
+            _typeInputs = p.Source.TypeInputs;
             // (a ref parameter comes in as p$x$in and goes out as p$x; an out one only goes out; a struct's this that its
             // method writes, too)
             var ps = string.Join(", ", (p.Source.HasThis ? new[] { p.Source.StructRefThis ? "this$in: Ref" : "this: Ref" } : new string[0])
                 .Concat(m.Parameters.Where(x => x.RefKind != RefKind.Out).Select(x => $"{Local(x)}{(x.RefKind == RefKind.Ref ? "$in" : "")}: {TypeOf(x.Type)}"))
                 // (what a lambda or a local function captures: inputs of its own)
-                .Concat(p.Source.Captured.Select(c => $"{c.input}: {TypeOf(c.type)}")));
+                .Concat(p.Source.Captured.Select(c => $"{c.input}: {TypeOf(c.type)}"))
+                .Concat(p.Source.TypeInputs.Select(t => $"{Lowering.TypeInput(t)}: Ty")));
             var outs = (p.Source.ListCtor ? new[] { "result: Ref" } : p.Source.StructThis && !p.Source.StructRefThis ? new[] { "this: Ref" } : Returns(m) == null ? new string[0] : new[] { $"result: {TypeOf(Returns(m))}" })
                 .Concat(p.Source.StructRefThis ? new[] { "this: Ref" } : new string[0])
                 .Concat(m.Parameters.Where(x => x.RefKind is RefKind.Ref or RefKind.Out).Select(x => $"{Local(x)}: {TypeOf(x.Type)}")).ToList();
@@ -3634,6 +3658,7 @@ namespace CsVerify.Verifier.Boogie
         public void Contradiction(HProcedure p)
         {
             var name = p.Source.Name + "$guards";
+            _typeInputs = p.Source.TypeInputs;
             var m = p.Source.Method;
             var atEntry = new Context
             {
@@ -3646,7 +3671,8 @@ namespace CsVerify.Verifier.Boogie
             HeapWrites(name, new string[0]);
             var ps = (p.Source.HasThis ? new[] { p.Source.StructRefThis ? "this$in: Ref" : "this: Ref" } : new string[0])
                 .Concat(m.Parameters.Where(x => x.RefKind != RefKind.Out).Select(x => $"{Local(x)}{(x.RefKind == RefKind.Ref ? "$in" : "")}: {TypeOf(x.Type)}"))
-                .Concat(p.Source.Captured.Select(c => $"{c.input}: {TypeOf(c.type)}"));
+                .Concat(p.Source.Captured.Select(c => $"{c.input}: {TypeOf(c.type)}"))
+                .Concat(p.Source.TypeInputs.Select(t => $"{Lowering.TypeInput(t)}: Ty"));
             Line($"procedure {name}({string.Join(", ", ps)})");
             Given(p, atEntry);
             foreach (var r in p.Requires.Where(r => !Snapshots(r.Expr)))
@@ -3900,7 +3926,7 @@ namespace CsVerify.Verifier.Boogie
         /// so is each of its parts (MathTypes.PartsWithin).
         /// </summary>
         /// <summary>What an object of this type is, where a collection interface reads it: an array, a modeled collection (null: neither known).</summary>
-        private static string Kind(ITypeSymbol t) => IsArray(t) ? "$arr" : IsCollection(t) ? "$coll" : null;
+        private static string Kind(ITypeSymbol t) => KernelTypes.KindBehind(t);
 
         /// <remarks>
         /// instance: and it is an instance of its static type. Not said of a field's map: a fact of every object's
@@ -3932,8 +3958,15 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>The classes and interfaces a value was said to be an instance of (MathTypes.OfClass): named in the type table.</summary>
         public readonly HashSet<ITypeSymbol> StaticTypes = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
 
+        /// <summary>The types the procedure being printed is given (KProcedure.TypeInputs).</summary>
+        private List<ITypeParameterSymbol> _typeInputs = new List<ITypeParameterSymbol>();
+
         private MExpr StaticType(MExpr v, ITypeSymbol type)
         {
+            if (type is ITypeParameterSymbol parameter && _typeInputs.FirstOrDefault(t => SymbolEqualityComparer.Default.Equals(t, parameter)) is { } given && KernelTypes.TypeOf(type) == "Ref")
+            {
+                return OrElse(IsNull(v), new MOp("sub", new MOp("dtype", v), new MVar(Lowering.TypeInput(given))));
+            }
             var instance = MathTypes.OfClass(v, type);
             if (instance != null)
             {
@@ -4008,8 +4041,8 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>
         /// The assignments of fields at every object, from this one on, that are one simultaneous assignment: of distinct
-        /// fields, none of whose values reads a field given a value before it. Between them only what doesn't read the
-        /// heap (a variable forgotten, a fact of it), and which none of the values before it reads: it can go first. One
+        /// fields, none of whose values reads a field given a value before it. Between them only what reads no
+        /// field given a value yet (a variable forgotten, a fact of it), and which none of the values before it reads: it can go first. One
         /// step of the heap for all, where a fact of any other field would have to be carried over each (an Add's foreign
         /// keys: one for each relationship of the model).
         /// </summary>
@@ -4017,7 +4050,8 @@ namespace CsVerify.Verifier.Boogie
         {
             var together = new List<MAssign>();
             var given = new HashSet<string>(StringComparer.Ordinal);
-            bool ReadsHeap(MExpr e) => e.Subterms().Any(x => x is MFnApp || x is MVar v && (v.Name == HeapVar || InHeap(v.Name)));
+            // (a field not given a value yet is the same in the heap before)
+            bool ReadsGiven(MExpr e) => e.Subterms().Any(x => x is MFnApp || x is MVar v && (v.Name == HeapVar || given.Contains(v.Name)));
             for (int k = from; k < stmts.Count; k++)
             {
                 switch (stmts[k])
@@ -4027,7 +4061,7 @@ namespace CsVerify.Verifier.Boogie
                         given.Add(a.Var);
                         continue;
                     case MHavoc h when together.Count > 0 && !InHeap(h.Var) && h.Var != HeapVar && !together.Any(a => a.Value.Mentions(new HashSet<string> { h.Var })):
-                    case MAssume u when together.Count > 0 && !ReadsHeap(u.Cond):
+                    case MAssume u when together.Count > 0 && !ReadsGiven(u.Cond):
                         continue;
                 }
                 break;
@@ -4176,11 +4210,12 @@ namespace CsVerify.Verifier.Boogie
                         Line($"    k${keep.Id}{m.Name} := {m.Name};");
                     }
                     return;
+                // (of a local that is null still, nothing: null's row is the static fields')
                 case MKeep keep:
                     foreach (var m in _stateMaps)
                     {
                         Names(m.Name);
-                        Line($"    assume (forall o: Ref :: ({string.Join(" || ", keep.Keep.Select(x => $"o == {E(new MVar(x), cx)}"))}) ==> {RowOf(m, m.Name, "o")} == {RowOf(m, $"k${keep.Id}{m.Name}", "o")});");
+                        Line($"    assume {string.Join(" && ", keep.Keep.Select(x => E(new MVar(x), cx)).Select(o => $"({o} != null ==> {RowOf(m, m.Name, o)} == {RowOf(m, $"k${keep.Id}{m.Name}", o)})"))};");
                     }
                     return;
                 case MLoopReads _:
@@ -4201,7 +4236,7 @@ namespace CsVerify.Verifier.Boogie
                     return;
                 case MAwait aw:
                 {
-                    var k = $"(lambda r$: Ref :: {(aw.Keep.Count == 0 ? "false" : string.Join(" || ", aw.Keep.Select(x => $"r$ == {E(new MVar(x), cx)}")))})";
+                    var k = $"(lambda r$: Ref :: {(aw.Keep.Count == 0 ? "false" : "r$ != null && (" + string.Join(" || ", aw.Keep.Select(x => $"r$ == {E(new MVar(x), cx)}")) + ")")})";
                     // (what its permissions cover, kept too: cells it holds, objects whose views it holds)
                     var held = aw.Cells || aw.Perm ? $", {(aw.Cells ? "cells" : "(lambda a: Ref :: (lambda i: int :: 0.0))")}, {(aw.Perm ? "perm" : "(lambda o: Ref :: false)")}" : "";
                     var suffix = held.Length > 0 ? "Held" : "";

@@ -77,7 +77,8 @@ namespace CsVerify.Verifier.Boogie
         /// <param name="held">Of a value put in a collection, a sequence or a delegate's hands: a type parameter's is what its argument says too (OfArgument).</param>
         public static IEnumerable<MExpr> NotNullParts(MExpr v, ITypeSymbol t, int depth = 0, bool held = false)
         {
-            if (t == null || depth > 8)
+            // (dynamic: C# checks no nulls of it)
+            if (t is null or IDynamicTypeSymbol || depth > 8)
             {
                 yield break;
             }
@@ -315,7 +316,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 return Ite(new MOp("$arr", x), Length(x), Ite(new MOp("$coll", x), Sel(SizeMap, x), new MOp("$ocount", x, new MOp("$state"))));
             }
-            var other = Ite(new MOp("$coll", x), FromItem(Sel(ModelOf("Items", list).Name, x, index), element), new MOp("$oitem." + kind, x, index, new MOp("$state")));
+            var other = Ite(new MOp("$seq", x), FromItem(Sel(ModelOf("Items", list).Name, x, index), element), new MOp("$oitem." + kind, x, index, new MOp("$state")));
             // (an array of Guids has no element map: what it holds is the state's, as any other object's)
             return KernelTypes.IsOpaqueKind(kind) && !BoxStored(element) ? other : Ite(new MOp("$arr", x), FromItem(Sel(Elements((IArrayTypeSymbol)KernelTypes.Compilation.CreateArrayTypeSymbol(element)), x, index), element), other);
         }

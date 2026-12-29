@@ -717,6 +717,8 @@ namespace CsVerify.Verifier.Boogie
     {
         public string Var;
         public (string map, KExpr value)[] Rows;
+        /// <summary>A collection of the program's, not a captured variable's cell.</summary>
+        public bool Collection => Rows.Length > 0;
 
         public static KNewCollection Of(string var, params (string map, KExpr value)[] rows) => new KNewCollection
         {
@@ -783,6 +785,8 @@ namespace CsVerify.Verifier.Boogie
         public KExpr[] Args;
         /// <summary>Its signature, as Boogie's types ("int.int"): which $pre, $post and $call.</summary>
         public string Key;
+        /// <summary>Of a library's delegate type, which is only made of a lambda that needs nothing: it accepts any arguments.</summary>
+        public bool AcceptsAny;
         public SyntaxNode At, DelegateAt;
     }
 
@@ -929,7 +933,7 @@ namespace CsVerify.Verifier.Boogie
         public bool Callers;
     }
 
-    /// <summary>Around a call of an async method: the objects of these (confined) locals, which no code can reach, are as they were.</summary>
+    /// <summary>Around a call of an async method or of code that isn't known: the objects of these (confined) locals, which no code can reach, are as they were.</summary>
     internal sealed class KKeep : KStmt
     {
         public int Id;
@@ -1334,12 +1338,16 @@ namespace CsVerify.Verifier.Boogie
         public List<KLocal> Locals = new List<KLocal>();
         /// <summary>A lambda's or a local function's: the variables it captures, each some value of its type at entry.</summary>
         public readonly List<(string input, ITypeSymbol type, bool notNull)> Captured = new List<(string, ITypeSymbol, bool)>();
+        /// <summary>A generic method's whose contract names every object of a type parameter (ObjSet.Any&lt;T&gt;): which type it is, an input each (Lowering.TypeInputs).</summary>
+        public readonly List<ITypeParameterSymbol> TypeInputs = new List<ITypeParameterSymbol>();
         /// <summary>Their symbols, in the same order (a call of a local function passes their values).</summary>
         public readonly List<ISymbol> CapturedSymbols = new List<ISymbol>();
         /// <summary>The shared variables it names (Closures), each with the variable that holds its cell: gone after Closures.Run.</summary>
         public readonly Dictionary<string, (ISymbol variable, string cell)> Cells = new Dictionary<string, (ISymbol, string)>();
         /// <summary>The confined locals (their Boogie names): only ever objects the method made, never handed on.</summary>
         public List<string> Confined = new List<string>();
+        /// <summary>Those of them that are a foreach's own copy of what it goes through: written by nothing.</summary>
+        public List<string> LoopCopies = new List<string>();
         /// <summary>Each loop head's invariants and measure (by the head's ordinal).</summary>
         public Dictionary<int, List<KSpec>> Invariants = new Dictionary<int, List<KSpec>>();
         /// <summary>A loop without invariants: facts it may keep at its head (the ones that hold on entry and at every back edge).</summary>

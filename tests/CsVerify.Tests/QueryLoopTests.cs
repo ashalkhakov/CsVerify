@@ -556,5 +556,205 @@ public sealed class Doc
                 " public void Take(IEnumerable<int> given) { foreach (var x in given) { kept.Add(x); } } }");
             Assert.Contains("CSV1001", r.Errors("Take"));
         }
+
+        private const string Shelf = @"using System; using System.Collections.Generic; using System.Linq;
+public sealed class Item { public int Units; }
+public abstract record Ev;
+public sealed record Added(IReadOnlyList<Item> Items) : Ev;
+public sealed record Queued(IEnumerable<Item> Items) : Ev;
+public sealed class Shelf
+{
+    private readonly List<Item> items = new();
+    public IReadOnlyList<Item> Items => items;
+    internal void Apply(Ev ev)
+    {
+        Spec.Requires(ev != null && (!(ev is Added g) || g.Items is List<Item> && g.Items != items));
+        switch (ev) { case Added e: foreach (var i in e.Items) { items.Add(i); } break; }
+    }
+    MEMBER
+}";
+
+        /// <summary>A list another object holds, shown to be a List and not this object's own: the loop that adds to its own doesn't change it.</summary>
+        [Theory]
+        [InlineData("private Ev Decide(IReadOnlyList<Item> told) { Spec.Requires(told != null); Spec.Ensures<Ev>(r => r != null && (!(r is Added g) || g.Items is List<Item> && g.Items != items)); return new Added(told.Where(i => i.Units > 0).ToList()); } public void M(IReadOnlyList<Item> told) { Spec.Requires(told != null); Apply(Decide(told)); }", true)]
+        [InlineData("internal void M(Queued e) { Spec.Requires(e != null && e.Items is List<Item> && e.Items != items); foreach (var i in e.Items) { items.Add(i); } }", true)]
+        [InlineData("internal void M(IReadOnlyList<Item> a) { Spec.Requires(a is Item[]); foreach (var i in a) { if (i != null) { items.Add(i); } } }", true)]
+        [InlineData("public void M() { Apply(new Added(items)); }", false)]
+        [InlineData("public void M() { Apply(new Added(items.AsReadOnly())); }", false)]
+        [InlineData("public void M(IReadOnlyList<Item> given) { Spec.Requires(given != null); Apply(new Added(given)); }", false)]
+        [InlineData("internal void M(Added e) { Spec.Requires(e != null && e.Items != null && e.Items != items); foreach (var i in e.Items) { items.Add(i); } }", false)]
+        [InlineData("internal void M(Added e) { Spec.Requires(e != null && e.Items is List<Item>); foreach (var i in e.Items) { items.Add(i); } }", false)]
+        [InlineData("internal void M(Added e) { Spec.Requires(e != null && e.Items is List<Item> && e.Items != items); foreach (var i in e.Items.Concat(Items)) { items.Add(i); } }", false)]
+        [InlineData("internal void M(IReadOnlyList<Item> a, IReadOnlyList<Item> b) { Spec.Requires(a is List<Item> && a != items && b != null); foreach (var i in a.Concat(b)) { items.Add(i); } }", false)]
+        public void AListShownApart_IsNotChanged(string member, bool verified)
+        {
+            var r = Harness.Verify(Shelf.Replace("MEMBER", member));
+            Assert.True(r.Errors("Shelf.Apply").Length == 0, r.Explain("Shelf.Apply"));
+            Assert.True(verified == (r.Errors("Shelf.M").Length == 0), r.Explain("Shelf.M"));
+            if (!verified)
+            {
+                Assert.Contains("CSV1001", r.Errors("Shelf.M"));
+            }
+        }
+
+        /// <summary>A test for a collection, an array, an interface of the library's or a delegate may fail: it is no test for null.</summary>
+        [Theory]
+        [InlineData("IReadOnlyList<int> a", "if (a is List<int> l) { return 1; } return z[5];")]
+        [InlineData("IEnumerable<int> a", "if (a is List<int>) { return 1; } return z[5];")]
+        [InlineData("IEnumerable<int> a", "if (a is not List<int> l) { return z[5]; } return 1;")]
+        [InlineData("IReadOnlyList<int> a", "if (a is int[] l) { return 1; } return z[5];")]
+        [InlineData("IReadOnlyList<int> a", "switch (a) { case List<int> l: return 1; default: return z[5]; }")]
+        [InlineData("IReadOnlyList<int> a", "return a switch { List<int> l => 1, _ => z[5] };")]
+        [InlineData("IReadOnlyList<int> a", "return a switch { List<int> => 1, _ => z[5] };")]
+        [InlineData("IEnumerable<int> a", "if (a is ICollection<int> l) { return 1; } return z[5];")]
+        [InlineData("IEnumerable<int> a", "if (a is IReadOnlyList<int> l) { return 1; } return z[5];")]
+        [InlineData("object a", "if (a is List<int> l) { return 1; } return z[5];")]
+        [InlineData("object a", "if (a is Action f) { return 1; } return z[5];")]
+        public void ATestForACollection_MayFail(string given, string body)
+        {
+            var r = Harness.Verify("using System; using System.Collections.Generic; public static class T { public static int M(" + given + ", int[] z) { Spec.Requires(a != null && z != null); " + body + " } }");
+            Assert.Equal(new[] { "CSV1003" }, r.Errors("T.M"));
+        }
+
+        [Fact]
+        public void ATestForACollection_SaysNothingFalse()
+        {
+            const string source = @"using System; using System.Collections.Generic;
+public sealed record Box(List<int> L);
+public static class T
+{
+    public static void Both(object a) { if (a is List<int> && a is IReadOnlyList<int>) { Spec.Assert(false); } }
+    public static void Made() { var l = new List<int>(); object o = l; IReadOnlyList<int> r = l; if (o is List<int> && r is List<int>) { Spec.Assert(false); } }
+    public static void Held(Box b) { Spec.Requires(b != null); var l = b.L; Spec.Assert(false); }
+    public static void Later(Box b) { Spec.Requires(b != null); var l = b.L; var m = new List<int>(); Spec.Assert(l != m); }
+    public static int Count(IReadOnlyList<int> a) { Spec.Requires(a != null); if (a is List<int> l) { Spec.Assert(l.Count == a.Count); } return 0; }
+}";
+            var r = Harness.Verify(source);
+            foreach (var wrong in new[] { "T.Both", "T.Made", "T.Held" })
+            {
+                Assert.Equal(new[] { "CSV1004" }, r.Errors(wrong));
+            }
+            Assert.True(r.Errors("T.Later").Length == 0, r.Explain("T.Later"));
+            Assert.True(r.Errors("T.Count").Length == 0, r.Explain("T.Count"));
+        }
+
+        /// <summary>A sequence that is an array wherever it was made keeps its elements while the loop changes lists; one that may be a list is not taken for one.</summary>
+        [Fact]
+        public void ASequenceMadeAsAnArray_IsOne()
+        {
+            const string source = @"using System; using System.Collections.Generic;
+public sealed record Plan(IReadOnlyList<string> Steps) { public IReadOnlyList<string> Extra { get; init; } = Array.Empty<string>(); }
+public sealed class Log
+{
+    private readonly List<string> lines = new();
+    public IReadOnlyList<string> Lines => lines;
+    private static Plan Made(params string[] steps) { Spec.Ensures<Plan>(r => r.Steps == steps); return new Plan(steps); }
+    private static IReadOnlyList<string> Either(bool b) { if (b) { return new List<string> { ""a"" }; } return new string[1]; }
+    private static void Set(out IReadOnlyList<string> x) { x = new List<string> { ""a"" }; }
+    public void Ok(string a) { var p = Made(a); foreach (var s in p.Steps) { Spec.Invariant(p.Steps.Count == 1 && p.Steps[0] == a); lines.Add(s); } }
+    public void BadEither(bool b) { var x = Either(b); foreach (var s in x) { Spec.Assert(x is string[]); } }
+    public void BadOut() { Set(out var x); foreach (var s in x) { Spec.Assert(x is string[]); } }
+    public void BadWith() { var p = Made() with { Extra = new List<string> { ""a"" } }; var x = p.Extra; foreach (var s in x) { Spec.Assert(x is string[]); } }
+    public void BadLater() { IReadOnlyList<string> x = new string[1]; for (int k = 0; k < 2; k++) { foreach (var s in x) { Spec.Assert(x is string[]); } x = new List<string> { ""a"" }; } }
+    public void BadGiven(Plan p) { Spec.Requires(p != null && p.Extra != null); var x = p.Extra; foreach (var s in x) { Spec.Assert(x is string[]); } }
+}";
+            var r = Harness.Verify(source);
+            Assert.True(r.Errors("Log.Ok").Length == 0, r.Explain("Log.Ok"));
+            foreach (var wrong in new[] { "Log.BadEither", "Log.BadOut", "Log.BadWith", "Log.BadLater", "Log.BadGiven" })
+            {
+                Assert.Contains("CSV1004", r.Errors(wrong));
+            }
+        }
+
+        private static void Verdicts(string source)
+        {
+            var r = Harness.Verify(source);
+            var names = r.Methods.Select(m => m.Name).Where(n => n.Contains(".Ok") || n.Contains(".Bad")).Where(n => !n.Contains("<")).Distinct().ToList();
+            Assert.NotEmpty(names);
+            var wrong = names.Where(n => n.Contains(".Ok") != (r.Errors(n).Length == 0)).Select(n => n + ": " + r.Explain(n)).ToList();
+            Assert.True(wrong.Count == 0, string.Join("\n", wrong));
+        }
+
+        /// <summary>A list or an array runs no code as it is enumerated, and neither does Enumerable.Empty; any other sequence may.</summary>
+        [Fact]
+        public void AListShownToBeOne_RunsNoCode() => Verdicts(@"using System; using System.Collections.Generic; using System.Linq;
+public sealed class S { public static int Z; public int F; static IEnumerable<int> It() { yield return 1; Z = 5; yield return 2; }
+  void Ok1(IEnumerable<int> a) { Spec.Requires(a is List<int> or int[]); F = 1; foreach (var x in a) { Spec.Invariant(F == 1); } Spec.Assert(F == 1); }
+  void Ok2(IEnumerable<int> a) { Spec.Requires(a is null or List<int>); F = 1; foreach (var x in a ?? Enumerable.Empty<int>()) { Spec.Invariant(F == 1); } Spec.Assert(F == 1); }
+  void Bad1(IEnumerable<int> a) { Spec.Requires(a != null); F = 1; foreach (var x in a) { Spec.Invariant(F == 1); } Spec.Assert(F == 1); }
+  void Bad2(IEnumerable<int> a, IEnumerable<int> b) { Spec.Requires(a is List<int> && b != null); F = 1; foreach (var x in a) { foreach (var y in b) { } Spec.Assert(F == 1); } }
+  void Bad3(IEnumerable<int> a, bool c) { Spec.Requires(a != null && (!c || a is List<int>)); F = 1; foreach (var x in a) { Spec.Assert(F == 1); } }
+  void Bad4(IEnumerable<int> a) { F = 1; foreach (var x in a ?? Enumerable.Empty<int>()) { Spec.Assert(F == 1); } }
+  void Bad5(IEnumerable<int> a) { Spec.Requires(a is List<int>); foreach (var x in a) { Spec.Assert(false); } }
+  static void Bad6() { Z = 1; foreach (var x in It()) { Spec.Assert(Z == 1); } }
+}");
+
+        /// <summary>A loop that hands each element to a method: its frame names the element, which is no list, so the list enumerated is as it was.</summary>
+        [Fact]
+        public void AnElementInAFrame_IsNoList() => Verdicts(@"using System; using System.Collections.Generic; using System.Linq;
+public sealed class Part { public Box In; }
+public sealed class Box { private readonly List<Part> parts; public Box() { Spec.Ensures(Spec.Fresh(Parts)); parts = new List<Part>(); } public IReadOnlyList<Part> Parts => parts;
+  internal void Put(Part p) { Spec.Requires(p != null); Spec.Modifies(ObjSet.Of(this).Add(p).Add(Parts)); p.In = this; parts.Add(p); } }
+public sealed class Desk { public Box B { get; private set; }
+  private void OkFill(IEnumerable<Part> a) { Spec.Requires(a is null or List<Part> or Part[]); Spec.Requires(B == null || a != B.Parts);
+    foreach (var p in a ?? Enumerable.Empty<Part>()) { Spec.Invariant(B == null || a != B.Parts); if (p != null) { B ??= new Box(); B.Put(p); } } }
+  private void BadOwn(IEnumerable<Part> a) { Spec.Requires(a is null or List<Part> or Part[]);
+    foreach (var p in a ?? Enumerable.Empty<Part>()) { if (p != null) { B ??= new Box(); B.Put(p); } } }
+}");
+
+        /// <summary>Sort and RemoveAll given code that writes nothing change the list alone; given code that may write, what it may.</summary>
+        [Fact]
+        public void SortingByCodeThatWritesNothing_ChangesTheListAlone() => Verdicts(@"using System; using System.Collections.Generic; using System.Text;
+public struct K : IComparable<K> { public int V; public int CompareTo(K o) { T.Hits = 7; return 0; } }
+public class H { public int V; public K? K; public DateTime At; public virtual int Vr(H o) => 0; }
+public sealed class HH : H { public override int Vr(H o) { Spec.Modifies(ObjSet.Of(this)); V = 7; return 0; } }
+public static class T { public static int Hits; static int Z; static readonly List<int> L = new List<int>(); static readonly StringBuilder B = new StringBuilder(); static H Last;
+  static int Cmp(H a, H b) { if (a == null || b == null) { return 0; } var at = a.At.CompareTo(b.At); return at != 0 ? at : a.V.CompareTo(b.V); }
+  static int Deep(H x) { if (x != null) { x.V = 1; } return 1; } static int Via(H x, H y) { int k = Deep(x); return k; }
+  static int Lst(H x, H y) { L.Add(1); return 0; } static int Bld(H x, H y) { B.Append('c'); return 0; } static int Mk(H x, H y) { Last = new H(); return 0; }
+  static int Get { get { Z = 5; return 1; } } static int Prop(H x, H y) { return Get; } static int Virt(H x, H y) { return x == null ? 0 : x.Vr(y); }
+  static int Thr(H x, H y) { if (x == y) { throw new InvalidOperationException(); } return 0; }
+  static void OkSort(List<H> v, H o) { Spec.Requires(v != null && o != null); o.V = 1; int n = v.Count; v.Sort(Cmp); Spec.Assert(o.V == 1 && v.Count == n); }
+  static void OkRemove(List<H> v, H o) { Spec.Requires(v != null && o != null); o.V = 1; int n = v.Count; v.RemoveAll(x => x == null); Spec.Assert(o.V == 1 && v.Count <= n); }
+  static void OkArray(H[] v, H o) { Spec.Requires(v != null && o != null); o.V = 1; Array.Sort(v, Cmp); Spec.Assert(o.V == 1); }
+  static void OkOther(List<H> v, List<H> w) { Spec.Requires(v != null && w != null && v != w && w.Count == 2); var a = w[0]; v.Sort((x, y) => 0); Spec.Assert(w[0] == a); }
+  static void BadOrder(List<H> v) { Spec.Requires(v != null && v.Count == 2); var a = v[0]; v.Sort(Cmp); Spec.Assert(v[0] == a); }
+  static void BadCount(List<H> v) { Spec.Requires(v != null && v.Count == 2); v.RemoveAll(x => x == null); Spec.Assert(v.Count == 2); }
+  static void BadLoop(List<H> v) { Spec.Requires(v != null); foreach (var x in v) { v.Sort(Cmp); } }
+  static void BadFrame(List<H> v) { Spec.Requires(v != null); Spec.Modifies(ObjSet.Empty); v.Sort(Cmp); }
+  static void BadVia(List<H> v, H o) { Spec.Requires(v != null && o != null); o.V = 2; v.Sort(Via); Spec.Assert(o.V == 2); }
+  static void BadLst(List<H> v) { Spec.Requires(v != null && L.Count == 0); v.Sort(Lst); Spec.Assert(L.Count == 0); }
+  static void BadBld(List<H> v) { Spec.Requires(v != null && B.Length == 0); v.Sort(Bld); Spec.Assert(B.Length == 0); }
+  static void BadMk(List<H> v) { Spec.Requires(v != null); Last = null; v.Sort(Mk); Spec.Assert(Last == null); }
+  static void BadProp(List<H> v) { Spec.Requires(v != null); Z = 1; v.Sort(Prop); Spec.Assert(Z == 1); }
+  static void BadVirt(List<H> v, H o) { Spec.Requires(v != null && o != null); o.V = 1; v.Sort(Virt); Spec.Assert(o.V == 1); }
+  static void BadThrow(List<H> v) { Spec.Requires(v != null); int k = 0; try { v.Sort(Thr); k = 1; } catch (InvalidOperationException) { } Spec.Assert(k == 1); }
+  static void BadGiven(List<H> v, Comparison<H> c, H o) { Spec.Requires(v != null && o != null && Spec.Total(c)); o.V = 1; v.Sort(c); Spec.Assert(o.V == 1); }
+  static int Nul(H x, H y) { if (x == null || y == null) { return 0; } return Nullable.Compare(x.K, y.K); }
+  static void BadStruct(List<H> v) { Spec.Requires(v != null); T.Hits = 1; v.Sort(Nul); Spec.Assert(T.Hits == 1); }
+  static void BadCaptured(List<H> v) { Spec.Requires(v != null); var n = 0; v.Sort((a, b) => { n = 1; return 0; }); Spec.Assert(n == 0); }
+}");
+
+        /// <summary>A record's invariant holds of the element a loop is at; one that says its list is an array lets a loop over it await.</summary>
+        [Fact]
+        public void ALoopsElement_IsValid() => Verdicts(@"#nullable enable
+using System; using System.Linq; using System.Threading.Tasks; using System.Collections.Generic; using CsVerify;
+public abstract record Ev; public sealed record Num(int N) : Ev { [Invariant, Pure] private bool Pos() => N > 0; }
+public sealed record Run(int Day, IReadOnlyList<int> Ids) : Ev { [Invariant, Pure] private bool Fixed() => Ids is int[]; }
+public static class T {
+  private static async Task OkMark(IReadOnlyList<int> ids) { Spec.Requires(ids is int[]); foreach (var i in ids) { await Task.Delay(1); } }
+  static Run OkMake(List<int> v) => new Run(1, v.Where(x => x > 2).ToArray());
+  static async Task OkOf(IReadOnlyList<Ev> e) { Spec.Requires(e is Ev[]); foreach (var r in e.OfType<Run>()) { await OkMark(r.Ids); } }
+  static async Task OkCase(IReadOnlyList<Ev> e) { Spec.Requires(e is Ev[]); foreach (var x in e) { switch (x) { case Run r: await OkMark(r.Ids); break; } } }
+  static void OkList(List<Num> e) { foreach (var x in e) { Spec.Assert(x.N > 0); } }
+  static void OkWhere(List<Num> e) { foreach (var x in e.Where(y => y.N < 9)) { Spec.Assert(x.N > 0); } }
+  static async Task BadMark(IReadOnlyList<int> ids) { foreach (var i in ids) { await Task.Delay(1); } }
+  static async Task BadList(IReadOnlyList<int> ids) { Spec.Requires(ids is List<int>); foreach (var i in ids) { await Task.Delay(1); } }
+  static Run BadMake(List<int> v) => new Run(1, v.Where(x => x > 2).ToList());
+  static async Task BadCall(List<int> v) { await OkMark(v); }
+  static void BadNull(Num?[] e) { foreach (var x in e) { Spec.Assert(x!.N > 0); } }
+  static void BadMore(List<Num> e) { foreach (var x in e) { Spec.Assert(x.N > 1); } }
+  static void BadBase(List<Ev> e) { foreach (var x in e) { Spec.Assert(false); } }
+}");
     }
 }

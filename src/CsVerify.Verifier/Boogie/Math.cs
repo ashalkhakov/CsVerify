@@ -735,7 +735,7 @@ namespace CsVerify.Verifier.Boogie
         public bool Enumerates;
     }
 
-    /// <summary>Around a call of an async method: the objects of these (confined) locals, which no code can reach, are as they were.</summary>
+    /// <summary>Around a call of an async method or of code that isn't known: the objects of these (confined) locals, which no code can reach, are as they were.</summary>
     internal sealed class MKeep : MStmt, IHeapStmt
     {
         public int Id;

@@ -64,6 +64,8 @@ namespace CsVerify.Verifier
             public HashSet<string> ShadowPlain = new HashSet<string>();
             /// <summary>A reference navigation's foreign key, its columns' names (shadow ones too), as EF's model has it.</summary>
             public Dictionary<IPropertySymbol, List<string>> ReferenceColumns = new Dictionary<IPropertySymbol, List<string>>(SymbolEqualityComparer.Default);
+            /// <summary>The navigations every query of the entity loads (AutoInclude), unless it says IgnoreAutoIncludes.</summary>
+            public HashSet<string> AutoIncluded = new HashSet<string>();
             /// <summary>Whether each column is nullable, as EF's own model has it (EfRuntimeModel), where that was read.</summary>
             public Dictionary<IPropertySymbol, bool> ModelNullable = new Dictionary<IPropertySymbol, bool>(SymbolEqualityComparer.Default);
             /// <summary>
@@ -1109,6 +1111,12 @@ namespace CsVerify.Verifier
                         {
                             e.AddToken(p[0]);
                         }
+                    }
+                    break;
+                case "Navigation":
+                    if (Called("AutoInclude", out var auto, next) && !(auto.ArgumentList.Arguments.FirstOrDefault()?.Expression is LiteralExpressionSyntax off && off.IsKind(SyntaxKind.FalseLiteralExpression)))
+                    {
+                        e.AutoIncluded.Add(arg is LiteralExpressionSyntax { Token.Value: string autoName } ? autoName : Properties(argModel, arg, e)?.FirstOrDefault()?.Name ?? "");
                     }
                     break;
                 case "HasOne":

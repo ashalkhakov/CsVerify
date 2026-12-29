@@ -261,6 +261,12 @@ namespace CsVerify.Verifier.Boogie
                 return;
             }
             var (c, callee) = (call.C, call.Callee);
+            // (an iterator: its call makes a sequence. Its body runs where that is enumerated, and writes nothing then)
+            if (call.Sig.Frame == null && callee.IsIterator && callee.OriginalDefinition.DeclaringSyntaxReferences.Length > 0 && !Engine.IsOverridable(callee.OriginalDefinition) &&
+                KernelTypes.MayWriteHeap?.Invoke(callee.OriginalDefinition) == false && KernelTypes.Fields?.WritesOf(callee.OriginalDefinition) is ({ Count: 0 }, false))
+            {
+                return;
+            }
             // (what stands only where the callee may write: arrays, fields, either)
             void Unless(string kind, MExpr within, Fact from, string message)
             {
@@ -302,7 +308,7 @@ namespace CsVerify.Verifier.Boogie
             var theirs = Spec(call.Sig.Frame, out _).Substitute(call.Given);
             _facts.Clear();
             var r = new MVar("r$");
-            Unless("any", MQuant.ForAll("r$", "Ref", Implies(Sel(theirs, r), InFrame(r))), null, $"Spec.Modifies of '{callee.Name}' might not be within this method's");
+            Unless("any", MQuant.ForAll("r$", "Ref", Implies(AndAlso(NotNull(r), Sel(theirs, r)), InFrame(r))), null, $"Spec.Modifies of '{callee.Name}' might not be within this method's");
         }
 
         /// <summary>The variable that says a callee's inferred frame holds, by the frame.</summary>

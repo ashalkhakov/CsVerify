@@ -120,6 +120,7 @@ namespace CsVerify.Verifier
                 e.ForeignKeys.Clear();
                 e.CollectionKeys.Clear();
                 e.ShadowNotNull.Clear();
+                e.AutoIncluded = new HashSet<string>(r.AutoIncluded);
                 e.ShadowPlain.Clear();
                 e.ReferenceColumns.Clear();
                 e.KeyColumns = new List<(List<string>, bool)>();

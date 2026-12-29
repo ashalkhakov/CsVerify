@@ -140,6 +140,10 @@ operators, and EF's `...Async` forms awaited where they are called, are read fro
 So `Where`, `Count`, `Any` and `All` are exact, `SingleOrDefault(c => c.Email == email)` is proved to find at most one
 row when `Email` has a unique index, and a row a query gives passes its predicate.
 
+Entities compared in a query's lambda (`t.Owner == owner`, or `Contains` of a list of them) are compared by key, as the database
+compares them, whatever instances they are. A navigation a lambda goes by is where the foreign key leads in the database, also
+where the row's object, read without an `Include`, holds null.
+
 A query's lambdas are SQL, not C#: a null navigation or column there is a null, not a `NullReferenceException`. So
 `m.Card!.Provider`, `m.StartedAt!.Value` and `m.Email!.Equals(email)` in them aren't checked for null: they aren't
 verified as C#, and CSV1032 checks what EF translates. That holds in query syntax (`from m in ctx.Members join c in
@@ -202,9 +206,15 @@ a row there is of one principal: that table's keys and unique indexes hold of th
 fixes an order and a `SingleOrDefault` by its key is one row at most. Which of its rows, those of the principals the
 query keeps, isn't said.
 
+A `Join` on a key of its inner rows gives each outer row once at most, so the outer table's keys are keys of what it
+gives. Where the outer key is a navigation's key, or the foreign key that names it (`on h.PurseId equals p.Id`), the
+inner row is the one the navigation leads to: `where h.FundId == fund && p.Number == number` is one row at most, where
+`(PurseId, FundId)` is a unique index and `Number` one of purses.
+
 **Tracking.** Read with `AsNoTracking()`, the rows are new objects, and so are what EF makes with them:
 - a reference navigation not `Include`d is null; a collection not included is as the entity's constructor left it,
-  empty where its initializer is an empty list (`= new List<Order>()`), null where there is none;
+  empty where its initializer is an empty list (`= new List<Order>()`), null where there is none (even where its type
+  says it can't be: `= null!` doesn't make one, so read it only where it is included);
 - an included reference is the row its foreign key names, and not null when the key can't be null; an included
   `List` (or `IList`, or another collection interface whose initializer makes a `List`) or `HashSet` holds only rows
   whose foreign key is this row's key, no two of them alike by a key of their type (below). Each passes its type's query filters, unless the query ignores them. So does each level an
@@ -261,7 +271,7 @@ that type before it. Then an included reference is the row its foreign key names
 the types the `Include` paths load either, every level is the database's, as without tracking; after the query, whether
 the context tracks an entity of those types it didn't before isn't known. Of what else a context tracks, which EF
 fixes navigations up from, nothing is said. `Count`, `Any` and the like, and projections of columns, return no entities and are always
-exact. How many rows a query keeps doesn't depend on tracking either. Each query of one table's rows has a relational
+exact; a projection that holds the row itself (`new { Row = i }`, a record's member) gives the tracked instance, as the row alone does. How many rows a query keeps doesn't depend on tracking either. Each query of one table's rows has a relational
 type, from its operators down to the table (filters, orders, projections, pages, `Distinct` and EF's own): the
 columns that identify a row (its keys), the columns a filter fixes, and the order its rows are in. Keys follow the
 standard derivation of unique keys:
@@ -290,6 +300,9 @@ filter that a column of it `IS NOT NULL`, and for the others above only where th
 property EF's model maps, one whose value is kept in a field written by hand too (`get => number; init => number =
 value;`). An order fixes the rows' places where its columns hold a key of columns NOT
 NULL of the row itself (CSV1031).
+
+A query kept in a local (`var mine = ctx.Codes.Where(c => c.Id == id);`), of a key, has one row at most past an operator of
+the whole query too (`mine.IgnoreQueryFilters()`), where the key doesn't depend on a filter that takes away.
 
 **Not read from the definitions:** on a database, those operators on other values (strings by the database's
 collation, elsewhere than SQLite; dates and floating point, by the column's precision; entities, rows compared by every
@@ -334,6 +347,12 @@ finds the instance its context tracks. `Remove` of an entity the context tracks,
 principals (a reference with its foreign key on it), changes only that entity's state, and takes it out of their
 collections.
 
+**A navigation's own list.** EF changes a collection navigation's list as it detects changes (`Entry`, `Add`,
+`SaveChanges`) or loads rows, also one kept in a private field behind a read-only property
+(`public IReadOnlyList<Line> Lines => lines;`). So `foreach (var line in order.Lines) { ctx.Entry(line)... }` is
+reported: the loop goes over `order.Lines.ToArray()`. A helper that takes the rows says so with
+`Spec.Requires(rows is T[])`, which such a caller shows.
+
 A private method with a list parameter that each of its calls passes the rows a tracked query gives, awaited
 there (`await Remove(await db.Items.Where(...).ToListAsync())`), on a context of this object's (a `readonly` field,
 or a primary constructor's parameter its code doesn't assign), its other arguments values that run nothing (a
@@ -359,6 +378,8 @@ One that gives a sequence, `EF.CompileAsyncQuery`'s, and one declared in another
   `Where(o => o.Id == id).Select(o => o.Number).FirstOrDefault()` too). A sort key that is no column
   (`OrderByDescending(v => v.SeenAt ?? v.Made)`) sorts by what it sorts by and leaves its ties to the keys after it:
   the order is fixed where the columns among its keys hold a key (`.ThenByDescending(v => v.Id)`).
+  Nor is an order needed where the rows are all alike: a projection of columns of one row, a key of which is fixed
+  (`.Where(o => o.Customer.Id == id).Select(o => o.Customer.Name).First()`).
 - **CSV1032**, what EF can't translate to SQL: in a query's lambda, what depends on the row may read columns and
   navigations and call what EF translates (operators, string, `Math` and date members, LINQ over navigations and over
   lists passed in); a method of the program, or a property computed in C# or `[NotMapped]`, makes EF throw when the
@@ -406,12 +427,15 @@ value of its type; reading them changes nothing. Setting `CurrentValue` writes `
 tracked unchanged is modified, a key's change is CSV1033). A shadow column's is set too where it only holds a value (of no
 key, foreign key or index, and not generated by the database on an update): what was set isn't known when it is read. `Entity` is `o`, and `IsModified` is not known. `Entry` of a
 null entity throws, as EF does. A column the model hasn't isn't translated.
+A column named of an entity of a type parameter (`ctx.Entry(row).Property<DateTime>("Updated").CurrentValue = now`, `row` a `T`)
+is that of whichever entity it is: of each entity with a property of the name and type, it is written as above, and a key's
+change is CSV1033. Whether the entity has the column isn't checked (a warning, CSV1900).
 
 An entry's values are read by a constant name, at the column's type: `(string)entry.OriginalValues["P"]!` or
 `entry.CurrentValues.GetValue<int>("P")`, as `Property("P")`'s; and `entry.CurrentValues["P"] = v` sets it.
 `entry.CurrentValues.SetValues(from)` sets each column that `from` has a property of the name of, `from` an entity or
 another object of a class of the program's that no other derives from (EF reads its run-time type), and leaves the
-others; the properties must have the columns' types. A key must be equal in both, or EF throws (CSV1033).
+others; the properties must have the columns' types. `from` may be made in the call (`SetValues(new Changes { Name = name })`). A key must be equal in both, or EF throws (CSV1033).
 `SetValues` of a dictionary or of another entry's values isn't translated.
 
 `entry.Reference(x => x.Owner).Load()`, and `LoadAsync()`, load the row the foreign key names: the navigation is then as
@@ -425,7 +449,8 @@ and `IsLoaded` aren't translated.
 to track one more: by a query with tracking (and what its `Include`s load), `Find`, `Add`, `Attach`, `Update`, or a state
 set. So after one of these, nothing is known of a tracked entity's reference that was null, nor of the size of a collection
 of one, beyond that it holds what it held, where the navigation leads to a type it may have come to track, or comes from
-one; a reference that held an entity still holds one. A foreign key written links its entity again at `Entry` of it or
+one; a reference that held an entity still holds one. A row made where it is added that holds no other entity
+(`ctx.Notes.Add(new Note { OwnerId = id })`) brings none along, so only its own navigations and those to it are linked. A foreign key written links its entity again at `Entry` of it or
 `SaveChanges` (at once where it is set through the entry): each reference is as it was, null, or the tracked row its key
 names. What is removed is taken out of the navigations to it. Queries without tracking, or of columns only, link nothing;
 nor does any of it touch the references of an entity the context doesn't track, or a list only the method holds.
@@ -437,11 +462,17 @@ its principal is removed. So in a method that assigns a reference, changes a col
 itself or by what it calls, a key isn't known after one of these, unless the reference is null or holds an entity of that
 key and no collection of such entities is changed. A method that does none of these keeps every key: a row read, edited
 and saved has the one it had. It takes the entities it is given to have their navigations detected already: a caller that
-assigns `c.Owner` and leaves the save to another method is the one that forgets `c.OwnerId`, after the call.
+assigns `c.Owner` and leaves the save to another method is the one that forgets `c.OwnerId`, after the call. So with the
+navigations: a caller that has moved a line from one order to another, itself or by a method it called, and then calls one
+that detects changes, knows nothing of a navigation after it, whatever that one ensures. What such a method ensures of
+two values it read, one before the changes were detected and one after, is still taken as it is said.
 
 **Raw SQL is rejected** (`FromSql`, `SqlQuery`, `ExecuteSql` and their forms: CSV1902): the verifier doesn't read SQL.
 Write it in LINQ, or as `ExecuteUpdate` or `ExecuteDelete`; or keep it in a `[Trusted]` method whose contract says what it
 does. After a call of a method that runs `ExecuteSql`, what a context tracks may be stale, as after `ExecuteUpdate`.
+
+**`Find`.** It gives the tracked entity with the key, or else the row's. Where it gives null, the context tracks none with that
+key, so adding one with it then is no clash (`if (await ctx.Rows.FindAsync(row.Id) is null) ctx.Add(row);`).
 
 **Overflow in `ExecuteUpdate`.** `SetProperty(c => c.Attempts, c => c.Attempts + 1)` is computed by the database. SQL Server
 fails the statement where it overflows, so where that is the program's one provider (the only `Use...` it calls, or, if
@@ -552,7 +583,7 @@ project's sources, as [the build passes them](running.md).
 ## Frames of rows a method loads
 
 A method that loads a row and changes it can't name the row to its callers, who may hold it already: a context has one
-object for each key. It says so by type:
+object for each key. It says so by type (a generic helper by its type parameter, `ObjSet.Any<T>()` with `where T : class`):
 
 ```csharp
 public async Task<Parcel?> GetAsync(int id)
@@ -764,6 +795,8 @@ the caller's `await` of it gives is only its type's.
   SQLite and on SQL Server (`tests/CsVerify.EfTests`, `EfConformanceTests`): each rule above is run there, and where
   the two differ (collation, overflow in a query, overlapping operations), the model claims only what both do. Joins,
   groups and set operators are checked there against LINQ to Objects.
+- An entity whose type is a type parameter (`Set<T>().Add(e)`, `Entry(e)`) is tracked as one of an unknown table: what
+  is checked of a table's keys isn't checked of it (CSV1900).
 - Raw SQL (`FromSql`, `SqlQuery`, `ExecuteSql`) is rejected (CSV1902).
 - An `ICollection` navigation EF makes a `HashSet` (one without an initializer) has no claim: what is read through
   `ICollection` isn't followed to the set it is. Declare it `HashSet<T>` to have one.

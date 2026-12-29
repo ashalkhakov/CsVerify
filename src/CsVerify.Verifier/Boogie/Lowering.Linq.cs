@@ -301,27 +301,31 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>
         /// A map of values of a type, one for each object, nothing else known of them: each a value of its type
-        /// (ValueOfType), as one the program could hold is; of a class a column converts to, null or an object of it.
+        /// (ValueOfType), as one the program could hold is; of a class a column converts to, null or an object of it. With
+        /// other arguments than an object, those (Boogie's types; none: one value).
         /// </summary>
-        private string ValueMap(ITypeSymbol t)
+        private string ValueMap(ITypeSymbol t) => ValueMap(t, "Ref");
+
+        private string ValueMap(ITypeSymbol t, params string[] of)
         {
             // (one for each object, whichever element of a comprehension reads it: of no bound index)
             var lift = _lift;
             _lift = new List<(KVar, KExpr, KExpr)>();
             try
             {
-                var name = LinqMap("[Ref]" + TypeOf(t));
-                var v = Sel(new KVar(name), new KVar("o$"));
+                var name = LinqMap(string.Concat(of.Select(x => $"[{x}]")) + TypeOf(t));
+                var v = of.Select((_, k) => k).Aggregate((KExpr)new KVar(name), (map, k) => Sel(map, new KVar("o$" + k)));
                 if (ColumnClass(t))
                 {
                     _p.AddClassType(t.OriginalDefinition);
                 }
-                var of = ValueOfType(v, t) ?? (ColumnClass(t)
+                var typed = ValueOfType(v, t) ?? (ColumnClass(t)
                     ? OrElse(Eq(v, KLit.Null), AndAlso(Sel("$Alloc", v), new KOp("sub", new KOp("dtype", v), new KLit(TypeConst(t.WithNullableAnnotation(NullableAnnotation.None))))))
                     : null);
-                if (of != null)
+                if (typed != null)
                 {
-                    Emit(KSpecStmt.AssumedFree(KQuant.ForAll("o$", "Ref", of), _decl, argumentAt: _decl));
+                    var all = of.Select((type, k) => (type, k)).Reverse().Aggregate(typed, (fact, x) => KQuant.ForAll("o$" + x.k, x.type, fact));
+                    Emit(KSpecStmt.AssumedFree(all, _decl, argumentAt: _decl));
                 }
                 return name;
             }
@@ -380,7 +384,12 @@ namespace CsVerify.Verifier.Boogie
             {
                 return null;
             }
-            if (!Pure(body, fn, 0))
+            // (an expression tree writes nothing: what the reader has no term for in it is a value not known, Lowering.QueryLambdas)
+            if (KernelTypes.Ef != null && InSubset(body.Type) && (IsTree(arg) || IsTree(fn)))
+            {
+                _trees.Add(fn);
+            }
+            else if (!Pure(body, fn, 0))
             {
                 return null;
             }
@@ -569,6 +578,9 @@ namespace CsVerify.Verifier.Boogie
                     case IAssignmentOperation _: case IIncrementOrDecrementOperation _: case IObjectCreationOperation _: case IArrayCreationOperation _:
                     case ICollectionExpressionOperation _: case IAnonymousFunctionOperation _: case IAwaitOperation _:
                         return false;
+                    // (bound as the program runs: code that isn't known)
+                    case var unbound when IsDynamicOperation(unbound):
+                        return false;
                     case IInvocationOperation defined when _nestedReads > 0 && DefinitionOf(defined.TargetMethod) is IMethodSymbol definition && Readable(definition):
                         _nestedReads++;
                         break;
@@ -667,7 +679,9 @@ namespace CsVerify.Verifier.Boogie
             IInvocationOperation inner => QuietLibraryCall(inner),
             IParameterReferenceOperation or ILocalReferenceOperation or ILiteralOperation or IConversionOperation or IInstanceReferenceOperation or IArgumentOperation => true,
             IFieldReferenceOperation f => f.Field.DeclaringSyntaxReferences.Length > 0 || f.Field.IsConst,
-            IPropertyReferenceOperation p => (IsField(p.Property) || FieldEffects.IsStaticFixed(p.Property)) && p.Property.DeclaringSyntaxReferences.Length > 0,
+            // (and a data value's parts: a record's, an anonymous object's)
+            IPropertyReferenceOperation p => (IsField(p.Property) || FieldEffects.IsStaticFixed(p.Property)) && p.Property.DeclaringSyntaxReferences.Length > 0 ||
+                DataTypes.IsDataField(p.Property.OriginalDefinition) || p.Property.ContainingType?.IsAnonymousType == true,
             _ => o.ConstantValue.HasValue,
         });
 
@@ -675,17 +689,17 @@ namespace CsVerify.Verifier.Boogie
         /// A quiet library call's value in a selector applied to the element at an index: a value of that index, of a
         /// map made for this reading, of the call's type; its receiver and arguments are still read (they must be well-defined).
         /// </summary>
-        private KExpr QuietValue(IInvocationOperation inv, IParameterSymbol result)
+        private KExpr QuietValue(IOperation inv, IMethodSymbol member, IEnumerable<IOperation> given, IParameterSymbol result)
         {
             var values = LinqMapTerm(TypeOf(inv.Type), "int");
             // (values of the call's type: not null where the member's result isn't, as a call's is where a statement makes it)
-            if (IsNullable(inv.Type) && NotNullResult(inv.TargetMethod))
+            if (IsNullable(inv.Type) && NotNullResult(member))
             {
                 var each = "q$c" + _linq++;
                 ShapeFact(KQuant.ForAll(each, NotNull(Sel(values, new KVar(each)))), inv.Syntax);
             }
             KExpr value = Sel(values, _applyIndex);
-            foreach (var read in new[] { inv.Instance }.Concat(inv.Arguments.Select(a => a.Value)).Where(x => x != null))
+            foreach (var read in given.Where(x => x != null))
             {
                 value = KLet.Of("q$u" + _temps++, Spec(read, result), value);
             }
@@ -1153,12 +1167,15 @@ namespace CsVerify.Verifier.Boogie
                     ShapeFact(Over(KLit.Zero, n, d, Eq(new KField { Field = f, Instance = Sel(objs, d), OnThis = false, At = _decl, InstanceAt = _decl }, Default(FieldType(f)))), at);
                 }
             }
-            // (allocated: these, and no other)
+            // (allocated: these, and what was. That nothing else is isn't said: asked of any object, the one at its index
+            // would be one more, whose fields hold others, asked the same, without end)
             _p.AddModifies("$Alloc");
             _p.AddAnyWrite("$Alloc");
             var r = new KVar("r$");
             var after = LinqMapTerm("bool", "Ref");
-            ShapeFact(KQuant.ForAll("r$", "Ref", Eq(Sel(after, r), OrElse(Sel("$Alloc", r), AndAlso(AndAlso(Ne(r, KLit.Null), Between(KLit.Zero, Sel(index, r), n)), Eq(Sel(objs, Sel(index, r)), r))))), at);
+            ShapeFact(KQuant.ForAll("r$", "Ref", Implies(Sel("$Alloc", r), Sel(after, r))), at);
+            var now = Atom();
+            ShapeFact(Over(KLit.Zero, n, now, Sel(after, Sel(objs, now))), at);
             Emit(KRow.Of("$Alloc", null, after));
             var e = Atom();
             return new LSeq
@@ -1237,6 +1254,7 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>Does an expression (and the bodies of the program's methods it calls, read in its place) call a quiet library method?</summary>
         private bool HasQuietCalls(IOperation body, int depth) =>
+            body.DescendantsAndSelf().OfType<IPropertyReferenceOperation>().Any(QuietGetter) ||
             body.DescendantsAndSelf().OfType<IInvocationOperation>().Any(c => QuietLibraryCall(c) ||
                 depth < 3 && c.TargetMethod.DeclaringSyntaxReferences.Length > 0 && InlinedBody(c) is var (locals, value) &&
                 (locals.Any(x => HasQuietCalls(x.value, depth + 1)) || HasQuietCalls(value, depth + 1)));
@@ -1275,10 +1293,23 @@ namespace CsVerify.Verifier.Boogie
         }
 
         private static ITypeSymbol ElementOf(ITypeSymbol t) =>
-            t is IArrayTypeSymbol a ? a.ElementType : t is INamedTypeSymbol { TypeArguments.Length: >= 1 } n ? n.TypeArguments[n.TypeArguments.Length - 1] : null;
+            t is IArrayTypeSymbol a ? a.ElementType : IsIncluding(t) ? ((INamedTypeSymbol)t).TypeArguments[0] : t is INamedTypeSymbol { TypeArguments.Length: >= 1 } n ? n.TypeArguments[n.TypeArguments.Length - 1] : null;
 
         /// <summary>EF's operators of the whole query met past others (Sequence), each with the table operation it applies to.</summary>
         private readonly List<(IOperation root, IInvocationOperation mod)> _deferred = new List<(IOperation, IInvocationOperation)>();
+
+        /// <summary>A table as the operators met past others, applied to it, read it.</summary>
+        private DbTable Deferred(IOperation root, DbTable table)
+        {
+            for (int k = _deferred.Count - 1; k >= 0; k--)
+            {
+                if (_deferred[k].root == root)
+                {
+                    table = ModifiedTable(_deferred[k].mod, table) ?? throw new NotTranslated("'" + _deferred[k].mod.TargetMethod.Name + "' past a query's operators");
+                }
+            }
+            return table;
+        }
 
         /// <summary>
         /// The table operation (TableOf's) an EF operator's query reads, through a filter, an order, a page and EF's
@@ -1291,11 +1322,11 @@ namespace CsVerify.Verifier.Boogie
             {
                 op = Unconverted(op);
                 while (op is IFlowCaptureReferenceOperation r && _captured.TryGetValue(r.Id, out var v) ||
-                       SourceHelper(op) != null)
+                       HelperSource(op) != null)
                 {
                     op = Unconverted(op is IFlowCaptureReferenceOperation fc ? _captured[fc.Id] : HelperSource(op));
                 }
-                if (TableOf(op) != null)
+                if (TableOf(op) != null || op is IInvocationOperation through && NavigatedTable(through) != null)
                 {
                     return op;
                 }
@@ -1309,17 +1340,6 @@ namespace CsVerify.Verifier.Boogie
             return null;
         }
 
-        /// <summary>A query on a query parameter (not an inlined helper's), through Queryable's and EF's operators.</summary>
-        private bool GivenQuery(IInvocationOperation q)
-        {
-            IOperation op = q;
-            for (int depth = 0; depth < 64 && op is IInvocationOperation c && (IsQueryableMethod(c.TargetMethod) || IsEfMethod(c.TargetMethod)) && c.Arguments.Length > 0; depth++)
-            {
-                op = Unconverted(c.Arguments.OrderBy(a => a.Parameter.Ordinal).First().Value);
-            }
-            return op is IParameterReferenceOperation p && IsQueryHandle(p.Type);
-        }
-
         /// <summary>
         /// Is a captured value one its evaluation gave (an object made, a collection, what a method returned)? It is read
         /// from its capture: evaluated again, it would be another, and what was done to it since not done to that. A query
@@ -1330,7 +1350,7 @@ namespace CsVerify.Verifier.Boogie
             captured = Unconverted(captured);
             return captured.Type is ITypeSymbol t && InSubset(t) && (IsArray(t) || IsCollection(t) || IsSequence(t)) && !IsLinqGroup(t) && SourceHelper(captured) == null &&
                    TableOf(captured) == null && !(KernelTypes.Ef != null && IsLocalView(captured)) &&
-                   (IsArray(t) || IsCollection(t) || !(captured is ITranslatedQueryOperation || captured is ILocalReferenceOperation l && _lazyQueries.ContainsKey(l.Local) ||
+                   (IsArray(t) || IsCollection(t) || !(captured is ILocalReferenceOperation l && _lazyQueries.ContainsKey(l.Local) ||
                        captured is IInvocationOperation q && (IsEnumerableCall(q.TargetMethod) || IsQueryableMethod(q.TargetMethod) || IsEfMethod(q.TargetMethod) || DefinitionOf(q.TargetMethod) != null)));
         }
 
@@ -1339,13 +1359,11 @@ namespace CsVerify.Verifier.Boogie
         {
             var src = Unconverted(op);
             // (a query the control flow graph captured: what it captured)
-            // (and query syntax: the calls it is)
-            while (src is IFlowCaptureReferenceOperation r && _captured.TryGetValue(r.Id, out var v) && !MadeAlready(v) || src is ITranslatedQueryOperation ||
+            while (src is IFlowCaptureReferenceOperation r && _captured.TryGetValue(r.Id, out var v) && !MadeAlready(v) ||
                    src is ILocalReferenceOperation lq && _lazyQueries.ContainsKey(lq.Local) ||
-                   SourceHelper(src) != null)
+                   HelperSource(src) != null)
             {
                 src = HelperSource(src) is IOperation helped ? helped
-                    : src is ITranslatedQueryOperation tq ? Unconverted(tq.Operation)
                     : src is ILocalReferenceOperation lazy ? Unconverted(_lazyQueries[lazy.Local])
                     : Unconverted(_captured[((IFlowCaptureReferenceOperation)src).Id]);
             }
@@ -1386,21 +1404,25 @@ namespace CsVerify.Verifier.Boogie
             // (and of a query passed in, whose rows nothing is known of: its source's)
             if (src is IInvocationOperation onGiven && IsEfMethod(onGiven.TargetMethod) && onGiven.Arguments.Length >= 1 && TableOf(src) == null &&
                 onGiven.TargetMethod.Name is "AsNoTracking" or "AsNoTrackingWithIdentityResolution" or "AsTracking" or "IgnoreQueryFilters" or "AsSplitQuery" or
-                    "AsSingleQuery" or "TagWith" or "TagWithCallSite" or "Include" or "ThenInclude" && GivenQuery(onGiven))
+                    "AsSingleQuery" or "TagWith" or "TagWithCallSite" or "Include" or "ThenInclude" && DatabaseRoot(onGiven, out _) == null)
             {
                 return Sequence(onGiven.Arguments.OrderBy(a => a.Parameter.Ordinal).First().Value);
             }
             // (a table, as the query reads it; Queryable's operators, LINQ to Objects')
             if (TableOf(src) is DbTable table)
             {
-                for (int k = _deferred.Count - 1; k >= 0; k--)
+                table = Deferred(src, table);
+                if (table.Kept == null)
                 {
-                    if (_deferred[k].root == src)
-                    {
-                        table = ModifiedTable(_deferred[k].mod, table) ?? throw new NotTranslated("'" + _deferred[k].mod.TargetMethod.Name + "' past a query's operators");
-                    }
+                    return ReadTable(table);
                 }
-                return table.Kept != null ? ReadKept(table) : ReadTable(table);
+                // (a query kept in a local, past an operator of the whole query: its own filters still fix a key)
+                var kept = ReadKept(table);
+                if (RelOf(src) is { AtMostOne: true })
+                {
+                    ShapeFact(Le(kept.Length, KLit.One), src.Syntax);
+                }
+                return kept;
             }
             // (a context's local view: what it tracks of a type)
             if (KernelTypes.Ef != null && IsLocalView(src))
@@ -1523,11 +1545,40 @@ namespace CsVerify.Verifier.Boogie
                     Type = elem,
                 }, src.Syntax);
             }
+            // (a dictionary's pairs, in some order: as many as its Size, each a key it has and the value it has for it, no two keys the same)
+            if (CollectionKind(type) == "Dictionary" && IsCollection(type) && type is INamedTypeSymbol { TypeArguments: { Length: 2 } of2 } pairsOf &&
+                type.AllInterfaces.FirstOrDefault(i => i.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_IEnumerable_T)?.TypeArguments[0] is ITypeSymbol pair && IsPair(pair))
+            {
+                var d = new KVar(SourceObject(src, type, $"'{src.Syntax}' might be null: LINQ would throw ArgumentNullException").Name);
+                _ofCollection = true;
+                foreach (var m in ModelsOf(pairsOf))
+                {
+                    _p.Models[m.Name] = m;
+                }
+                var n = Sel(SizeMap, d);
+                var pairs = LinqMapTerm(TypeOf(pair), "int");
+                KExpr KeyAt(KExpr i) => Key(Pair(Sel(pairs, i), pair, "Key"), of2[0]);
+                void Each(System.Func<KExpr, KExpr> of)
+                {
+                    var i = Atom();
+                    ShapeFact(Over(KLit.Zero, n, i, of(i)), src.Syntax);
+                }
+                Each(i => AndAlso(NotNull(Sel(pairs, i)), AndAlso(Sel(ModelOf("Domain", pairsOf).Name, d, KeyAt(i)),
+                    Eq(FromItem(Sel(ModelOf("Entries", pairsOf).Name, d, KeyAt(i)), of2[1]), Pair(Sel(pairs, i), pair, "Value")))));
+                Each(i =>
+                {
+                    var j = Atom();
+                    return Over(KLit.Zero, i, j, Ne(KeyAt(j), KeyAt(i)));
+                });
+                var at = Atom();
+                return OfElementType(new LSeq { Length = n, Elem = KAbs.Of(at, Sel(pairs, at)), Type = pair }, src.Syntax);
+            }
             // (a sequence that is some value, not a query read here: one this method is given, one another method
             // returned, a field's, one of two as the flow graph keeps it. Some elements, not known)
             // (a lambda's group of a GroupJoin; a query passed in, #126: rows of which only what the caller's
             // specification says is known)
-            if (elem != null && InSubset(elem) && (IsSequence(type) || (IsLinqGroup(type) || IsQueryHandle(type) && src is IParameterReferenceOperation) &&
+            // (or one from elsewhere: a library's property, what a method returns)
+            if (elem != null && InSubset(elem) && (IsSequence(type) || IsQueryHandle(type) || IsLinqGroup(type) &&
                                                                        src is IParameterReferenceOperation or ILocalReferenceOperation))
             {
                 // (a dictionary's keys or values: the dictionary read, which mustn't be null; the view itself never is)
@@ -1710,6 +1761,10 @@ namespace CsVerify.Verifier.Boogie
             {
                 _quietCalls -= _inDatabase == 0 ? 1 : 0;
             }
+            if (TreeValue(arg) is { } tree)
+            {
+                return tree;
+            }
             // (the lambda as written, on one line and cut short: which one, of a query with several)
             var written = string.Join(" ", arg.Syntax.ToString().Split((char[])null, StringSplitOptions.RemoveEmptyEntries));
             throw new NotTranslated("a LINQ lambda that isn't pure: " + (written.Length > 80 ? written.Substring(0, 80) + "..." : written));
@@ -1822,7 +1877,7 @@ namespace CsVerify.Verifier.Boogie
                 if (!free)
                 {
                     Emit(KCheck.Of(
-                        new KOp(DelegateFunction(FunctionKind.DelegateTotal, key), d),
+                        AcceptsAll(d, args[1].Value),
                         "CSV1029",
                         args[1].Syntax,
                         $"'{m.Name}' may call this with anything (its query runs later), but its precondition might not hold for them all"));
@@ -2148,7 +2203,9 @@ namespace CsVerify.Verifier.Boogie
                         if (!(Unconverted(SourceOf(at)) is IInvocationOperation inner && (IsEnumerableCall(inner.TargetMethod) || IsQueryableMethod(inner.TargetMethod)) &&
                               inner.TargetMethod.Name is "OrderBy" or "OrderByDescending" or "ThenBy" or "ThenByDescending"))
                         {
-                            throw new NotTranslated("a ThenBy of an order not made here");
+                            // (an order not made here, by keys not known: a permutation, of which nothing more is said)
+                            keys.Insert(0, (default, null, false));
+                            return Sort(Sequence(SourceOf(at)), keys, q.Syntax);
                         }
                         at = inner;
                     }
@@ -2166,7 +2223,7 @@ namespace CsVerify.Verifier.Boogie
                     Sequence(args[0].Value);
                     var keep = LinqMapTerm("bool", "int");
                     var j = Atom();
-                    return FilterAt(ReadTable(held), KAbs.Of(j, Sel(keep, j)), q.Syntax);
+                    return FilterAt(ReadTable(Deferred(q, held)), KAbs.Of(j, Sel(keep, j)), q.Syntax);
                 }
                 case "SelectMany" when args.Count is 2 or 3:
                 {
@@ -2524,6 +2581,14 @@ namespace CsVerify.Verifier.Boogie
                     Type = elem,
                 }, _defining.Count > 0 ? _defining.Peek().At : null);
             }
+            // (one the database makes for each row, a subquery's or a navigation's: rows not known)
+            if (_inDatabase > 0 && elem != null && InSubset(elem))
+            {
+                var lengths = new KVar(ValueMap(KernelTypes.Compilation.GetSpecialType(SpecialType.System_Int32), TypeOf(type)));
+                var items = new KVar(ValueMap(elem, TypeOf(type), "int"));
+                var i = Atom();
+                return new LSeq { Length = Ite(Le(KLit.Zero, Sel(lengths, value)), Sel(lengths, value), KLit.Zero), Elem = KAbs.Of(i, Sel(Sel(items, value), i)), Type = elem };
+            }
             throw new NotTranslated("an inner sequence of " + type);
         }
 
@@ -2594,8 +2659,8 @@ namespace CsVerify.Verifier.Boogie
                 ? AndAlso(AndAlso(NotNull(a), NotNull(b)), SameValue(a, b, t))
                 : SameValue(a, b, t);
 
-        /// <summary>Elements equal as EqualityComparer&lt;T&gt;.Default has them.</summary>
-        private static KExpr SameValue(KExpr a, KExpr b, ITypeSymbol t) => EqualAs(a, b, t);
+        /// <summary>Elements equal as EqualityComparer&lt;T&gt;.Default has them; entities in a database query, as it has them.</summary>
+        private KExpr SameValue(KExpr a, KExpr b, ITypeSymbol t) => ComparedByKey(t) is { } entity ? SameByKey(a, b, entity) : EqualAs(a, b, t);
 
         /// <summary>
         /// Whether no element before j is the same as it (Q.Unseen: each first occurrence), as a map of its own: where it
@@ -3299,6 +3364,12 @@ namespace CsVerify.Verifier.Boogie
             var src = Sequence(args[0].Value);
             if (!withPredicate || args.Count == 1)
             {
+                // (of a tracking query, what joins its filtered rows is known only where the context tracked none; how
+                // many there are at most, always)
+                if (withPredicate && KernelTypes.Ef != null)
+                {
+                    AtMostOneRow(RelOf(args[0].Value), src, at);
+                }
                 return src;
             }
             var f = LambdaArg(call, 1);
@@ -3420,7 +3491,15 @@ namespace CsVerify.Verifier.Boogie
         private void AtMostOneRow(IInvocationOperation call, LSeq s, SyntaxNode at)
         {
             var args = call.Arguments.OrderBy(a => a.Parameter.Ordinal).ToList();
-            if (KernelTypes.Ef == null || args.Count < 2 || Filtered(RelOf(args[0].Value), args[1].Value) is not Rel rows)
+            if (KernelTypes.Ef != null && args.Count >= 2)
+            {
+                AtMostOneRow(Filtered(RelOf(args[0].Value), args[1].Value), s, at);
+            }
+        }
+
+        private void AtMostOneRow(Rel rows, LSeq s, SyntaxNode at)
+        {
+            if (rows == null)
             {
                 return;
             }

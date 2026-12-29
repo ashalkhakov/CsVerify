@@ -376,6 +376,60 @@ namespace CsVerify.Verifier.Boogie
         }
 
         /// <summary>
+        /// The type parameters of a generic method whose objects, or arrays, its contract speaks of (ObjSet.Any&lt;T&gt;(), x is
+        /// T[]): which type each is, the caller says. Of a method that is called as itself: an override's type parameters aren't its base's.
+        /// </summary>
+        internal static IEnumerable<ITypeParameterSymbol> TypeInputs(IMethodSymbol m, Contract contract)
+        {
+            if (!m.IsGenericMethod || m.MethodKind != MethodKind.Ordinary || m.IsVirtual || m.IsAbstract || m.IsOverride || m.DeclaringSyntaxReferences.Length == 0 || contract == null ||
+                m.ContainingType.AllInterfaces.SelectMany(i => i.GetMembers().OfType<IMethodSymbol>())
+                    .Any(i => SymbolEqualityComparer.Default.Equals(m.ContainingType.FindImplementationForInterfaceMember(i)?.OriginalDefinition, m.OriginalDefinition)))
+            {
+                return Enumerable.Empty<ITypeParameterSymbol>();
+            }
+            return m.OriginalDefinition.TypeParameters.Where(t => IsRefParameter(t) && (NamesEvery(contract, t) || TestsForArrayOf(contract, t)));
+        }
+
+        private static IEnumerable<IOperation> Clauses(Contract contract) =>
+            contract.Requires.Concat(contract.Ensures.Select(e => e.Expr)).Append(contract.Modifies).Where(x => x != null).SelectMany(x => x.DescendantsAndSelf());
+
+        /// <summary>ObjSet.Any&lt;T&gt;() of a type parameter.</summary>
+        private static bool NamesEvery(Contract contract, ITypeParameterSymbol t) => Clauses(contract).OfType<IInvocationOperation>()
+            .Any(o => IsObjSet(o.TargetMethod.ContainingType) && o.TargetMethod.Name == "Any" && SymbolEqualityComparer.Default.Equals(o.TargetMethod.TypeArguments[0], t));
+
+        /// <summary>x is T[], of a type parameter.</summary>
+        private static bool TestsForArrayOf(Contract contract, ITypeParameterSymbol t) => Clauses(contract)
+            .Select(o => o is IIsTypeOperation i ? i.TypeOperand : o is IDeclarationPatternOperation d ? d.MatchedType : o is ITypePatternOperation p ? p.MatchedType : null)
+            .Any(x => x is IArrayTypeSymbol { IsSZArray: true } a && SymbolEqualityComparer.Default.Equals(a.ElementType, t));
+
+        internal static string TypeInput(ITypeParameterSymbol t) => "$ty$" + t.Name;
+
+        /// <summary>The type a call gives a type parameter its callee's contract speaks of the objects of.</summary>
+        private KExpr TypeArgument(ITypeParameterSymbol of, ITypeSymbol given, Contract contract)
+        {
+            given = given.WithNullableAnnotation(NullableAnnotation.None);
+            if (given is ITypeParameterSymbol own && _p.TypeInputs.FirstOrDefault(t => SymbolEqualityComparer.Default.Equals(t, own)) is { } mine)
+            {
+                return new KVar(TypeInput(mine));
+            }
+            if (!HasInstances(given))
+            {
+                // (named by a test alone: a type not known, which nothing here is of)
+                if (!NamesEvery(contract, of))
+                {
+                    var unknown = "t$" + _temps++;
+                    _p.AddLocal(KLocal.Of(unknown, "Ty"));
+                    Emit(KHavoc.Of(unknown));
+                    return new KVar(unknown);
+                }
+                throw new NotTranslated($"a call with {given} for {of.Name}, whose every object the contract speaks of (ObjSet.Any<{of.Name}>)");
+            }
+            _p.AddClassType(((INamedTypeSymbol)given).OriginalDefinition);
+            NoCollection(given);
+            return new KLit(TypeConst(given));
+        }
+
+        /// <summary>
         /// Dafny's dynamic frames: what the method may write (Spec.Modifies, or its default). A constructor's own object is
         /// allocated before it runs, and is always one it writes: its callers may not take that object to be as it was.
         /// </summary>
@@ -619,7 +673,9 @@ namespace CsVerify.Verifier.Boogie
             }
             foreach (var op in c.Requires.Concat(c.Ensures.Select(e => e.Expr)).Where(x => x != null).SelectMany(x => x.DescendantsAndSelf()).OfType<IInvocationOperation>())
             {
-                if (SpecSymbols.IsSpecClass(op.TargetMethod.ContainingType) && op.Arguments.Length > 0 && Unconverted(op.Arguments[0].Value) is IParameterReferenceOperation pr)
+                if (SpecSymbols.IsSpecClass(op.TargetMethod.ContainingType) && op.Arguments.Length > 0 && Unconverted(op.Arguments[0].Value) is IParameterReferenceOperation pr &&
+                    // (its own: not the result an Ensures' lambda names)
+                    pr.Parameter.ContainingSymbol is IMethodSymbol { MethodKind: not MethodKind.AnonymousFunction })
                 {
                     switch (op.TargetMethod.Name)
                     {

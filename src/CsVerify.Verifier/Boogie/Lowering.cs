@@ -66,6 +66,7 @@ namespace CsVerify.Verifier.Boogie
                 ListCtor = m.MethodKind == MethodKind.Constructor && IsCollection(m.ContainingType) || MakesLibraryObject(m),
                 ThisIsView = !m.IsStatic && SpecSymbols.IsOwned(m.ContainingType) && (m.MethodKind == MethodKind.Constructor || !contract.IsPure),
             };
+            _p.TypeInputs.AddRange(TypeInputs(m, contract));
             // (nor names a method of its object without calling it: a delegate of it keeps this)
             _p.OwnTillHanded = _p.IsCtor && m.ContainingType.BaseType?.SpecialType == SpecialType.System_Object && model != null &&
                                decl is ConstructorDeclarationSyntax { Initializer: null } own &&
@@ -502,9 +503,9 @@ namespace CsVerify.Verifier.Boogie
                             notAssumedAfter: true,
                             message: $"{_m.ContainingType.Name} is [Owned]: its objects are changed through their views, not by Spec.Modifies"));
                     }
-                    foreach (var cl in Confined())
+                    foreach (var own in Unreached())
                     {
-                        Emit(KAssign.Of(Declare(cl, cl.Type), KLit.Null));
+                        Emit(KAssign.Of(own, KLit.Null));
                     }
                 }
                 // (the delegates it takes to be steady are: its callers prove it)
@@ -567,7 +568,8 @@ namespace CsVerify.Verifier.Boogie
             // (the confined locals, for the loops' frames: none once code of its own was started, which may reach anything)
             if (!_opaque)
             {
-                _p.Confined = Confined().Select(l => Declare(l, l.Type)).ToList();
+                _p.Confined = Unreached().ToList();
+                _p.LoopCopies = LoopCopies().ToList();
             }
             if (_exitUsed)
             {
@@ -721,6 +723,13 @@ namespace CsVerify.Verifier.Boogie
             {
                 OtherCollections(call);
             }
+            // (code that isn't known can't reach what only this method has, as other code can't at an await)
+            var own = s is KHavocAll { Callers: false } or KInvoke && !_opaque ? Unreached().ToList() : new List<string>();
+            int keep = own.Count > 0 ? _keeps++ : 0;
+            if (own.Count > 0)
+            {
+                _block.AddStmt(new KKeep { Id = keep, Keep = own });
+            }
             var known = _p.Cells.Count > 0 && RunsOtherCode(s) ? StillKnown().Select(c => (c.variable, c.same, was: Kept(c.variable, c.type))).ToList() : null;
             if (s is KHavocAll { Callers: false } or KInvoke)
             {
@@ -731,6 +740,10 @@ namespace CsVerify.Verifier.Boogie
                 _block.AddStmt(s);
             }
             Track(s);
+            if (own.Count > 0)
+            {
+                _block.AddStmt(new KKeep { Id = keep, Keep = own, After = true });
+            }
             foreach (var (variable, same, was) in known ?? Enumerable.Empty<(string, bool, KVar)>().ToList())
             {
                 _block.AddStmt(KAssume.Of(Still(variable, was, same), Why.Unchanged));
@@ -931,6 +944,10 @@ namespace CsVerify.Verifier.Boogie
                 {
                     case IConversionOperation c when c.IsImplicit && !UserConversion(c.OperatorMethod):
                         op = c.Operand;
+                        continue;
+                    // (query syntax: the calls it is)
+                    case ITranslatedQueryOperation query:
+                        op = query.Operation;
                         continue;
                     // (a query's AsQueryable: that query)
                     case IInvocationOperation { TargetMethod: { Name: "AsQueryable", IsGenericMethod: var extension } } q when KernelTypes.Ef != null &&

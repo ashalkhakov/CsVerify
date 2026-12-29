@@ -72,7 +72,8 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         private void ThrownBy(IAnonymousFunctionOperation lambda, bool quiet)
         {
-            if (!quiet || lambda == null ? _p.UsesPerm : Throws(lambda.Body))
+            // (a method named: it isn't looked into)
+            if (quiet && lambda == null || (!quiet || lambda == null ? _p.UsesPerm : Throws(lambda.Body)))
             {
                 MayThrow();
             }

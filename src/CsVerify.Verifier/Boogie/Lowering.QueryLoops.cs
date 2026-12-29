@@ -113,7 +113,7 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>A collection the loop enumerates (or a sequence that may be one).</summary>
         private void Enumerates(KExpr source, ITypeSymbol type, IOperation of = null, ForEach fe = null)
         {
-            if (_enumerating == null || IsArray(type) || IsString(type) || IsLinqGroup(type) || IsQueryHandle(type))
+            if (_enumerating == null || IsArray(type) || IsSomeArray(type) || IsArrayOfParameter(type) || IsString(type) || IsLinqGroup(type) || IsQueryHandle(type))
             {
                 return;
             }
@@ -122,6 +122,11 @@ namespace CsVerify.Verifier.Boogie
             if ((IsSequence(type) || IsCollectionInterface(type)) && Unconverted(of) is IInvocationOperation or IPropertyReferenceOperation or ILocalReferenceOperation && KernelTypes.Enumerated.ReadBy(of) is { } read)
             {
                 fe.InnerOf.AddRange(read);
+                // (an array, wherever it was made: what changes a list doesn't change it)
+                if (read.Count == 0 && !IsArray(type) && KernelTypes.Enumerated.IsArray(of))
+                {
+                    Emit(KAssume.Of(OrElse(IsNull(source), new KOp("$arr", source)), Why.Made));
+                }
                 if (read.Count > 0)
                 {
                     // (it reads collections, so QueryLoops.Changed asks whether the loop changes any)
@@ -147,6 +152,8 @@ namespace CsVerify.Verifier.Boogie
             if (!IsCollection(type))
             {
                 fe.InnerOf.Add(type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Collections_Generic_IEnumerable_T } ? KernelTypes.Compilation.GetSpecialType(SpecialType.System_Object) : type);
+                KExpr alone = OrElse(new KOp("$coll", source), new KOp("$arr", source));
+                fe.Views.Add(isHanded == null ? alone : OrElse(Not(new KVar(isHanded)), alone));
             }
             var seen = new Enumerated { Object = source, Type = type, Of = new List<ITypeSymbol> { type }, Only = isHanded, Version = Declare("fe$v" + _temps++, _model.Compilation.GetSpecialType(SpecialType.System_Int32)) };
             Versioned();
@@ -217,6 +224,11 @@ namespace CsVerify.Verifier.Boogie
                 if (c.Only != null)
                 {
                     same = Implies(new KVar(c.Only), same);
+                }
+                // (a list or an array reads itself alone: where each sequence is one, there is no other)
+                if (c.Type == null && fe.Views.Count == fe.InnerOf.Count)
+                {
+                    same = Implies(Not(AndAll(fe.Views)), same);
                 }
                 edge.AddStmt(KCheck.Of(
                     IsCollection(c.Type) ? same : Implies(new KOp("$coll", c.Object), same),
@@ -296,20 +308,33 @@ namespace CsVerify.Verifier.Boogie
         /// </summary>
         private void OtherCollections(KCall call)
         {
-            if (call.At == null || _forEachAt.Values.All(f => f.Collections.Count == 0))
+            if (call.At == null || _forEachAt.Count == 0)
             {
                 return;
             }
             var given = call.Callee.Parameters.Select((p, k) => (value: k < call.Args.Length ? call.Args[k] : null, p.Type)).Append((value: call.Receiver, Type: call.Callee.ContainingType))
                 .Where(x => x.value != null && (IsCollection(x.Type) || IsCollectionInterface(x.Type))).ToList();
-            foreach (var fe in _forEachAt.Values.Where(f => f.At.SyntaxTree == call.At.SyntaxTree && f.At.Parent.Span.Contains(call.At.Span)))
+            foreach (var (collection, types) in EnumeratedAround(call.At))
             {
+                foreach (var (value, type) in given.Where(g => types.All(t => !MayBeOne(g.Type, t))))
+                {
+                    Emit(KSpecStmt.AssumedFree(Ne(value, collection), call.At));
+                }
+            }
+        }
+
+        /// <summary>The collections the loops around some code enumerate, each with the types it may be of; not one that may be of any.</summary>
+        private IEnumerable<(KExpr collection, List<ITypeSymbol> types)> EnumeratedAround(SyntaxNode at)
+        {
+            foreach (var fe in _forEachAt.Values.Where(f => f.At.SyntaxTree == at.SyntaxTree && f.At.Parent.Span.Contains(at.Span)))
+            {
+                if (fe.Version != null && fe.Collection != null && fe.View == null)
+                {
+                    yield return (new KVar(fe.Array), new List<ITypeSymbol> { fe.Collection });
+                }
                 foreach (var c in fe.Collections.Where(c => c.Of != null))
                 {
-                    foreach (var (value, type) in given.Where(g => c.Of.All(t => !MayBeOne(g.Type, t))))
-                    {
-                        Emit(KSpecStmt.AssumedFree(Ne(value, c.Object), call.At));
-                    }
+                    yield return (c.Object, c.Of);
                 }
             }
         }

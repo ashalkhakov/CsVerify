@@ -487,5 +487,26 @@ public sealed class EarlyOf
             foreach (var bad in new[] { "Early..ctor", "EarlyOf..ctor" })
                 Assert.Equal(new[] { "CSV1004", "CSV1012" }, r.Errors(bad));
         }
+
+        /// <summary>A contract written as the member's expression is one, as in a block.</summary>
+        [Fact]
+        public void AContractOfOneClause_MayBeTheMembersExpression()
+        {
+            var r = Harness.Verify(@"using System; using CsVerify;
+public interface IStore { void Put(int[] a, int i); }
+[ContractClassFor(typeof(IStore))]
+internal abstract class StoreContract : IStore { public void Put(int[] a, int i) => Spec.Requires(a != null && 0 <= i && i < a.Length); }
+public sealed class Store : IStore { public void Put(int[] a, int i) { var x = a[i]; } }
+public static class T
+{
+    static void Good(IStore s) { Spec.Requires(s != null); s.Put(new int[2], 1); }
+    static void Bad(IStore s) { Spec.Requires(s != null); s.Put(new int[2], 5); }
+    static void Ensures(int x) => Spec.Ensures(x > 0);
+}");
+            Assert.Empty(r.Errors("Store.Put"));
+            Assert.Empty(r.Errors("T.Good"));
+            Assert.Contains("CSV1001", r.Errors("T.Bad"));
+            Assert.Contains("CSV1002", r.Errors("T.Ensures"));
+        }
     }
 }

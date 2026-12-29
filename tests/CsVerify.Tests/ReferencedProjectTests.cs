@@ -30,8 +30,10 @@ public static class Parcels
             {
                 Assert.True(r.Errors(m).Length == 0, r.Explain(m));
             }
-            // (from its assembly alone, it is a library's struct)
-            Assert.Equal(new[] { "CSV1902" }, Harness.VerifyWithLibrary(library, source).Errors("Plain"));
+            // (from its assembly alone, it is a library's struct: a value of which nothing is known)
+            var alone = Harness.VerifyWithLibrary(library, source);
+            Assert.True(alone.Errors("Plain").Length == 0, alone.Explain("Plain"));
+            Assert.NotEmpty(alone.Errors("Same"));
         }
 
         [Fact]

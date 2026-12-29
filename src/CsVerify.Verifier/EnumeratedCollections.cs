@@ -33,6 +33,19 @@ namespace CsVerify.Verifier
             return Reads(sequence, Scope.None, types) ? types.ToList() : null;
         }
 
+        /// <summary>Is a sequence an array (or null), whichever of the expressions it may be of made it?</summary>
+        public bool IsArray(IOperation sequence)
+        {
+            _steps = 0;
+            return Arrays(sequence, Scope.None);
+        }
+
+        private bool Arrays(IOperation value, Scope scope)
+        {
+            value = Unwrapped(value);
+            return value?.Type != null && (KernelTypes.IsArray(value.Type) || !KernelTypes.IsCollection(value.Type) && From(value, scope) is { } values && values.All(v => Arrays(v.value, v.of)));
+        }
+
         /// <summary>What a member's code is run with: its parameters' arguments and its receiver, each with the scope it is of.</summary>
         private sealed class Scope
         {
@@ -131,6 +144,56 @@ namespace CsVerify.Verifier
             }
             return use is IConversionOperation { OperatorMethod: null, Type: INamedTypeSymbol { TypeKind: TypeKind.Interface, Name: "IEnumerable" or "IReadOnlyCollection" or "IReadOnlyList" or "IReadOnlySet" or "IReadOnlyDictionary" } };
         }
+
+        private readonly Dictionary<ISymbol, List<IOperation>> _constants = new Dictionary<ISymbol, List<IOperation>>(SymbolEqualityComparer.Default);
+
+        /// <summary>
+        /// The constants a static member holds for good: set once, by its initializer, to a new array or collection
+        /// expression of constants, as an IReadOnlyList or an IReadOnlyCollection, which the program casts to nothing
+        /// that could change it. Else null.
+        /// </summary>
+        public List<IOperation> Constants(ISymbol member)
+        {
+            member = member.OriginalDefinition;
+            if (!_constants.TryGetValue(member, out var known))
+            {
+                _constants[member] = known = Fixed(member);
+            }
+            return known;
+        }
+
+        // (what each fact costs a proof: a longer one is a table, not a named set)
+        private const int MostConstants = 32;
+
+        private List<IOperation> Fixed(ISymbol member)
+        {
+            if (!FieldEffects.IsStaticFixed(member) || member.DeclaringSyntaxReferences.Length != 1 ||
+                (member is IFieldSymbol f ? f.Type : ((IPropertySymbol)member).Type) is not INamedTypeSymbol { TypeKind: TypeKind.Interface, Name: "IReadOnlyList" or "IReadOnlyCollection", TypeArguments: [var element] } ||
+                !KernelTypes.IsIntegral(element) ||
+                member.ContainingType.DeclaringSyntaxReferences.Any(r => KernelTypes.Written(member, r.GetSyntax())) || ChangeableAs(element))
+            {
+                return null;
+            }
+            var value = member.DeclaringSyntaxReferences[0].GetSyntax() switch
+            {
+                Microsoft.CodeAnalysis.CSharp.Syntax.VariableDeclaratorSyntax v => v.Initializer?.Value,
+                Microsoft.CodeAnalysis.CSharp.Syntax.PropertyDeclarationSyntax p => p.Initializer?.Value,
+                _ => null,
+            };
+            var elements = value == null ? null : KernelTypes.Compilation.ModelOf(value.SyntaxTree).GetOperation(value) switch
+            {
+                IArrayCreationOperation { Initializer: { } init, DimensionSizes.Length: 1 } => init.ElementValues.ToList(),
+                ICollectionExpressionOperation c => c.Elements.ToList(),
+                _ => null,
+            };
+            return elements is { Count: <= MostConstants } && elements.All(e => e.ConstantValue is { HasValue: true, Value: not null }) ? elements : null;
+        }
+
+        /// <summary>Does the program cast (or test, or match) something to a type through which an array or a list of these could be changed?</summary>
+        private bool ChangeableAs(ITypeSymbol element) =>
+            CastBack(KernelTypes.Compilation.GetTypeByMetadataName("System.Collections.Generic.List`1").Construct(element)) ||
+            // (an array of enums is one of their integers, or of another enum's: any of integers)
+            _castTo.Any(t => t.SpecialType == SpecialType.System_Array || t is IArrayTypeSymbol a && (a.ElementType is ITypeParameterSymbol || KernelTypes.IsIntegral(a.ElementType)));
 
         private List<ITypeSymbol> _castTo;
 
@@ -245,7 +308,8 @@ namespace CsVerify.Verifier
         private IEnumerable<ITypeSymbol> CastsIn(SyntaxTree tree)
         {
             var model = _engine.ModelOf(tree);
-            foreach (var node in tree.GetRoot().DescendantNodes())
+            // (a specification's isn't run)
+            foreach (var node in tree.GetRoot().DescendantNodes(n => !(n is Microsoft.CodeAnalysis.CSharp.Syntax.InvocationExpressionSyntax call && IsSpecCall(call, model))))
             {
                 switch (node)
                 {
@@ -279,6 +343,28 @@ namespace CsVerify.Verifier
                         break;
                 }
             }
+        }
+
+        private static bool IsSpecCall(Microsoft.CodeAnalysis.CSharp.Syntax.InvocationExpressionSyntax call, SemanticModel model) =>
+            model.GetSymbolInfo(call).Symbol is IMethodSymbol m && SpecSymbols.IsSpecClass(m.ContainingType);
+
+        private HashSet<string> _tested;
+        private const string ArrayOfAny = "[]";
+
+        /// <summary>Does the program, its specifications too, test whether something is of this type?</summary>
+        public bool IsTested(ITypeSymbol type)
+        {
+            _tested ??= _engine.UserTrees.SelectMany(t => t.GetRoot().DescendantNodes().Select(n => n switch
+            {
+                Microsoft.CodeAnalysis.CSharp.Syntax.BinaryExpressionSyntax b when b.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.IsExpression) => b.Right,
+                Microsoft.CodeAnalysis.CSharp.Syntax.DeclarationPatternSyntax d => d.Type,
+                Microsoft.CodeAnalysis.CSharp.Syntax.TypePatternSyntax p => p.Type,
+                Microsoft.CodeAnalysis.CSharp.Syntax.RecursivePatternSyntax { Type: { } r } => r,
+                _ => null,
+            }).Where(n => n != null).Select(n => _engine.ModelOf(t).GetTypeInfo(n).Type)
+                // (an array of a type parameter's: of whatever type it is given)
+                .Select(x => x is IArrayTypeSymbol { ElementType: ITypeParameterSymbol } ? ArrayOfAny : x?.ToDisplayString(KernelTypes.Unannotated))).Where(n => n != null).ToHashSet();
+            return _tested.Contains(type.ToDisplayString(KernelTypes.Unannotated)) || type is IArrayTypeSymbol && _tested.Contains(ArrayOfAny);
         }
 
         /// <summary>The type cast to, where what is cast may be a collection held as something else. (As dynamic, it is what it is used as.)</summary>
@@ -805,6 +891,11 @@ namespace CsVerify.Verifier
             return value is IObjectCreationOperation or ICollectionExpressionOperation or IDefaultValueOperation or ILiteralOperation ||
                    value is IInvocationOperation call && IsLinq(call.TargetMethod) && KernelTypes.IsCollection(call.TargetMethod.OriginalDefinition.ReturnType);
         }
+
+        /// <summary>A list or an array LINQ makes of a sequence: ToList, ToArray.</summary>
+        internal static bool IsCopy(IOperation value) =>
+            Unwrapped(value) is IInvocationOperation { TargetMethod: { } made } && IsLinq(made) &&
+            (KernelTypes.IsCollection(made.OriginalDefinition.ReturnType) || KernelTypes.IsArray(made.OriginalDefinition.ReturnType));
 
         // ------------------------------------------------------------------ what a call changes
 

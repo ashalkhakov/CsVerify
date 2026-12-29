@@ -828,6 +828,35 @@ namespace CsVerify.Verifier.Boogie
         private void NotNullHere(KExpr v, IOperation op, SyntaxNode at) =>
             Emit(KCheck.Of(Ne(v, Null), "CSV1013", op.Syntax, $"'{op.Syntax}' might be null in '{at}'"));
 
+        /// <summary>A set kept in a local nothing assigns after, of a context that is the same one wherever it is read: that set; else the operation.</summary>
+        private static IOperation SetKept(IOperation op)
+        {
+            if (op is not ILocalReferenceOperation local || Initializer(local) is not { } value)
+            {
+                return op;
+            }
+            var set = Unconverted(value);
+            var context = set is IPropertyReferenceOperation p ? p.Instance : set is IInvocationOperation { TargetMethod.Name: "Set" } call ? call.Instance : null;
+            if (context == null || !KernelTypes.Ef.IsContextType(context.Type))
+            {
+                return op;
+            }
+            bool same = Unconverted(context) switch
+            {
+                IInstanceReferenceOperation => true,
+                // (a parameter or a local nothing writes after)
+                IParameterReferenceOperation { Parameter: { RefKind: RefKind.None } handed } => NeverWrittenIn(handed.ContainingSymbol.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(), handed),
+                ILocalReferenceOperation l => Initializer(l) != null,
+                _ => SteadyContext(context) != null,
+            };
+            return same ? set : op;
+        }
+
+        /// <summary>The context of Set&lt;T&gt;() of a type parameter, a set of an entity not known here; null for any other.</summary>
+        private static IOperation AnySet(IOperation op) =>
+            op is IInvocationOperation { TargetMethod: { Name: "Set", TypeArguments: [var any] }, Arguments.Length: 0, Instance: { } context } && IsRefParameter(any) &&
+            KernelTypes.Ef.IsContextType(context.Type) ? context : null;
+
         /// <summary>The context a receiver stands for (a context, or a DbSet of one), with the DbSet's entity.</summary>
         private KExpr ContextOf(IOperation receiver, out EfModel.Entity setEntity)
         {
@@ -841,6 +870,14 @@ namespace CsVerify.Verifier.Boogie
             {
                 var c = Once(receiver);
                 NotNullHere(c, receiver, receiver.Syntax.Parent ?? receiver.Syntax);
+                return c;
+            }
+            receiver = SetKept(receiver);
+            // (the set of a type parameter: of an entity not known here)
+            if (AnySet(receiver) is { } context)
+            {
+                var c = Once(context);
+                NotNullHere(c, context, receiver.Syntax);
                 return c;
             }
             if (TableOf(receiver) is DbTable t && !t.NoTracking && !t.IgnoreFilters && (receiver is IPropertyReferenceOperation || receiver is IInvocationOperation { TargetMethod.Name: "Set" }))
@@ -882,6 +919,11 @@ namespace CsVerify.Verifier.Boogie
                 if (!h)
                 {
                     return (false, null);
+                }
+                // (a ValueTask is a value, of which nothing is known)
+                if (inv.Type.IsValueType)
+                {
+                    return (true, Unknown(inv.Type));
                 }
                 var task = "t$" + _temps++;
                 _p.AddLocal(KLocal.Of(task, "Ref"));
@@ -940,6 +982,23 @@ namespace CsVerify.Verifier.Boogie
             {
                 LoadReference(reference, at);
                 return (true, null);
+            }
+            if (name == "Load" && NavigationLoaded(inv) is { } navigation)
+            {
+                LoadNavigation(navigation, at);
+                return (true, null);
+            }
+            // (the values in a new object of the entity's class, which nothing tracks)
+            if (name == "ToObject" && EntryValues(inv.Instance) is var (valuesOf, _))
+            {
+                var (vc, vo) = EntryPartsOfValues(inv.Instance, valuesOf);
+                var of = RefOnce(vo);
+                UsableContext(RefOnce(vc), at);
+                var made = LibraryObject();
+                Emit(KAssume.Of(AndAll(new KExpr[] { Sel(AllocMap, made), new KOp("sub", new KOp("dtype", made), new KOp("dtype", of)), Ne(made, of) }), Why.Library));
+                ShapeFact(KQuant.ForAll("c$", "Ref", Eq(State(new KVar("c$"), made), I(EfDetached))), at);
+                MayThrow();
+                return (true, made);
             }
             if (name == "SetValues" && EntryValues(inv.Instance) != null)
             {
@@ -1016,6 +1075,11 @@ namespace CsVerify.Verifier.Boogie
                 }
                 return (false, null);
             }
+            if (receiver != null && IsTransactionType(receiver.Type) && args.Count == 0 && name is "Commit" or "Rollback" or "Dispose")
+            {
+                EndTransaction(name, receiver, at);
+                return (true, null);
+            }
             var ctx = ContextOf(receiver, out var setEntity);
             if (ctx == null)
             {
@@ -1027,14 +1091,22 @@ namespace CsVerify.Verifier.Boogie
                 {
                     var arg = args[0].Value;
                     var e = KernelTypes.Ef.EntityOf(arg.Type is ITypeParameterSymbol ? m.TypeArguments.FirstOrDefault() ?? arg.Type : Unconverted(arg).Type) ?? setEntity;
-                    if (e == null)
+                    if (e == null && !IsRefParameter(Unconverted(arg).Type) && !IsRefParameter(arg.Type))
                     {
                         throw new NotTranslated("EF's " + m.Name + " of what isn't an entity");
                     }
-                    var o = Once(Unconverted(arg));
+                    var o = Once(IsRefParameter(arg.Type) ? arg : Unconverted(arg));
                     NotNullHere(o, arg, at);
-                    Track(name, ctx, o, e, at);
-                    return (true, null);
+                    if (e == null)
+                    {
+                        TrackAny(name, ctx, o, at);
+                    }
+                    else
+                    {
+                        Track(name, ctx, o, e, at);
+                    }
+                    // (what it gives, where it is used: the entity's entry)
+                    return (true, Discarded(inv) ? null : new KOp("$entry", ctx, o));
                 }
                 // (AddRange(xs), AddRangeAsync(xs): Add of each element of a sequence the kernel reads, in order)
                 case "AddRange" when args.Count == 1 && !(args[0].Parameter.IsParams && Unconverted(args[0].Value) is IArrayCreationOperation):
@@ -1046,6 +1118,25 @@ namespace CsVerify.Verifier.Boogie
                         throw new NotTranslated("EF's " + m.Name + " of what isn't an entity");
                     }
                     AddEach(ctx, Sequence(given), e, at);
+                    return (true, null);
+                }
+                case "RemoveRange" when args.Count == 1 && !(args[0].Parameter.IsParams && Unconverted(args[0].Value) is IArrayCreationOperation):
+                {
+                    var given = Unconverted(args[0].Value);
+                    var e = setEntity ?? KernelTypes.Ef.EntityOf(ElementOf(given.Type)) ?? throw new NotTranslated("EF's " + m.Name + " of what isn't an entity");
+                    RemoveEach(ctx, Sequence(given), e, at);
+                    return (true, null);
+                }
+                // (each of those written out)
+                case "AddRange" or "RemoveRange" when args.Count == 1 && Unconverted(args[0].Value) is IArrayCreationOperation { Initializer: { } each }:
+                {
+                    foreach (var one in each.ElementValues.Select(Unconverted))
+                    {
+                        var e = setEntity ?? KernelTypes.Ef.EntityOf(one.Type) ?? throw new NotTranslated("EF's " + m.Name + " of what isn't an entity");
+                        var o = Once(one);
+                        NotNullHere(o, one, at);
+                        Track(name == "AddRange" ? "Add" : "Remove", ctx, o, e, at);
+                    }
                     return (true, null);
                 }
                 case "SaveChanges" when args.Count == 0 || args.Count == 1 && args[0].Parameter.Type.SpecialType == SpecialType.System_Boolean:
@@ -1095,7 +1186,8 @@ namespace CsVerify.Verifier.Boogie
             }
             var arg = Unconverted(entry.Arguments[0].Value);
             var e = KernelTypes.Ef.EntityOf(arg.Type);
-            if (e == null)
+            // (of a type parameter: whichever entity it is called with)
+            if (e == null && !IsRefParameter(arg.Type))
             {
                 return null;
             }
@@ -1103,9 +1195,38 @@ namespace CsVerify.Verifier.Boogie
             NotNullHere(c, entry.Instance, entry.Syntax);
             var o = Once(arg);
             NotNullHere(o, arg, entry.Syntax);
+            if (e == null)
+            {
+                LinksDetected(c, entry.Syntax);
+                return (c, o, null);
+            }
             // (Entry detects the entity's changes: a foreign key written, and it is linked by it)
             Relinked(c, o, e, entry.Syntax, OrElse(Written(o, c), Eq(State(c, o), I(Deleted))));
             return (c, o, e);
+        }
+
+        /// <summary>
+        /// Commit, Rollback or Dispose of a transaction whose context isn't known here (a field's, a parameter's, one a
+        /// method gave): some context has none open now, and may be past use, after a rollback or a commit that failed.
+        /// Whether that context had changes not saved isn't checked: a warning says so.
+        /// </summary>
+        private void EndTransaction(string name, IOperation receiver, SyntaxNode at)
+        {
+            NotNullHere(Expr(receiver), receiver, at);
+            var (open, broken) = (new KVar(LinqMap("[Ref]bool")), new KVar(LinqMap("[Ref]bool")));
+            var c = new KVar("c$");
+            ShapeFact(KQuant.ForAll("c$", "Ref", AndAlso(Implies(Sel(open, c), InTx(c)), Implies(Failed(c), Sel(broken, c)))), at);
+            void Broken() => Emit(KAssign.Of(_failed, broken));
+            if (name == "Commit")
+            {
+                _p.AddWarning(new VerificationDiagnostic("CSV1900", false, $"'{at}': which context's transaction it commits isn't known here, so whether that context has changes it hasn't saved isn't checked", at.GetLocation().GetLineSpan()));
+                MayThrow(Broken);
+            }
+            else
+            {
+                Broken();
+            }
+            Emit(KRow.Of(InTxMap, null, open));
         }
 
         /// <summary>
@@ -1241,7 +1362,9 @@ namespace CsVerify.Verifier.Boogie
             TracksAllocated(others, at);
             var before = StatesNow(c);
             SetStates(c, Store(Ite(new KVar(empty), States(c), others), o, next));
-            TouchedWhere(y => Ne(State(c, y), Sel(before, y)), Changed(how, e), handedTo: c);
+            // (one made right here that holds no other entity brings no graph along: EF links it alone)
+            var graph = how == "Add" && MadeAlone(at) ? new List<EfModel.Entity> { e } : null;
+            TouchedWhere(y => Ne(State(c, y), Sel(before, y)), graph ?? Changed(how, e), handedTo: c);
             SetUnsaved(c, how == "Attach" ? OrElse(OrElse(Unsaved(c), new KVar(unsetNow)), Not(new KVar(empty))) : KLit.True);
             KeysMayFollow(c, at);
             // (EF links what it came to track with the rest; of what is deleted, it clears the links)
@@ -1251,9 +1374,78 @@ namespace CsVerify.Verifier.Boogie
             }
             else
             {
-                NavigationsMayLink(c, Reached(new[] { e }), at, when: OrElse(Eq(Sel(before, o), I(EfDetached)), Not(new KVar(empty))));
+                NavigationsMayLink(c, graph ?? Reached(new[] { e }), at, when: OrElse(Eq(Sel(before, o), I(EfDetached)), Not(new KVar(empty))));
             }
             Generate(c, before, Graph(e), at);
+        }
+
+        /// <summary>
+        /// Is what a call is given an object made in it (<c>rows.Add(new Row { ... })</c>) that holds no other entity: its
+        /// classes have no constructor of their own, and what they and the call set are plain values, or empty collections?
+        /// </summary>
+        private bool MadeAlone(SyntaxNode at)
+        {
+            if (at is not Microsoft.CodeAnalysis.CSharp.Syntax.InvocationExpressionSyntax { ArgumentList.Arguments: { Count: 1 } given } ||
+                given[0].Expression is not Microsoft.CodeAnalysis.CSharp.Syntax.BaseObjectCreationExpressionSyntax made ||
+                !KernelTypes.Compilation.HoldsTree(at.SyntaxTree) || ModelAt(at).GetTypeInfo(made).Type is not INamedTypeSymbol type)
+            {
+                return false;
+            }
+            static bool Plain(ITypeSymbol t) => t is { IsUnmanagedType: true } or { SpecialType: SpecialType.System_String };
+            foreach (var set in made.Initializer?.Expressions ?? default)
+            {
+                if (set is not Microsoft.CodeAnalysis.CSharp.Syntax.AssignmentExpressionSyntax { Left: Microsoft.CodeAnalysis.CSharp.Syntax.IdentifierNameSyntax name } ||
+                    ModelAt(at).GetSymbolInfo(name).Symbol is not ISymbol member || !IsField(member.OriginalDefinition) || !Plain(FieldType(member)))
+                {
+                    return false;
+                }
+            }
+            for (var b = type; b.SpecialType != SpecialType.System_Object; b = b.BaseType)
+            {
+                if (b.DeclaringSyntaxReferences.Length == 0 || b.InstanceConstructors.Any(k => !k.IsImplicitlyDeclared) ||
+                    b.GetMembers().Any(x => !x.IsStatic && x switch
+                    {
+                        IPropertySymbol p => !Plain(p.Type) && EmptyListInitializer(p) == null,
+                        IFieldSymbol { IsImplicitlyDeclared: false } f => !Plain(f.Type),
+                        _ => false,
+                    }))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// Track of an object of a type parameter, whichever entity it is called with: the context may come to track
+        /// anything its graph holds, and generate any key. What EF would throw for (another instance of its row, a key not
+        /// set, a graph marked modified) isn't checked: a warning says so.
+        /// </summary>
+        private void TrackAny(string how, KExpr c, KExpr o, SyntaxNode at)
+        {
+            UsableContext(c, at);
+            _p.AddWarning(new VerificationDiagnostic("CSV1900", false,
+                $"'{at}': which entity this is isn't known here, so whether the context tracks another with its key already isn't checked", at.GetLocation().GetLineSpan()));
+            MayThrow();
+            var before = StatesNow(c);
+            var next = new KVar(LinqMap("[Ref]int"));
+            TracksAllocated(next, at);
+            ShapeFact(how switch
+            {
+                "Add" => Eq(Sel(next, o), I(Added)),
+                "Remove" => OrElse(Eq(Sel(next, o), I(Deleted)), Eq(Sel(next, o), I(EfDetached))),
+                "Modified" => Eq(Sel(next, o), I(Modified)),
+                "Unchanged" => Eq(Sel(next, o), I(Unchanged)),
+                "Detached" => Eq(Sel(next, o), I(EfDetached)),
+                "Any" => KLit.True,
+                _ => Ne(Sel(next, o), I(EfDetached)),
+            }, at);
+            SetStates(c, next);
+            TouchedWhere(y => Ne(State(c, y), Sel(before, y)), null, handedTo: c);
+            SetUnsaved(c, KLit.True);
+            KeysMayFollow(c, at);
+            NavigationsMayChange(null, at, (y, _) => Ne(State(c, y), I(EfDetached)), _ => KLit.True, c, linksOnly: false);
+            Generate(c, before, KernelTypes.Ef.Entities, at);
         }
 
         /// <summary>
@@ -1308,6 +1500,49 @@ namespace CsVerify.Verifier.Boogie
             TouchedWhere(y => Ne(State(c, y), Sel(before, y)), Changed("Add", e), handedTo: c);
             KeysMayFollow(c, at);
             NavigationsMayLink(c, Reached(new[] { e }), at);
+            Generate(c, before, Graph(e), at);
+        }
+
+        /// <summary>
+        /// Remove of each element of a sequence (RemoveRange): each is deleted (one added, not tracked any more), the
+        /// others as they were where none brings a graph along (<see cref="Track"/>).
+        /// </summary>
+        private void RemoveEach(KExpr c, LSeq xs, EfModel.Entity e, SyntaxNode at)
+        {
+            UsableContext(c, at);
+            var count = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Int32));
+            Emit(KAssign.Of(count, xs.Length));
+            var n = new KVar(count);
+            KExpr Each(System.Func<KExpr, KExpr> of)
+            {
+                var i = Atom();
+                return Named(Over(KLit.Zero, n, i, of(xs.Elem.At(i))));
+            }
+            Emit(KSpecStmt.AssumedFree(Each(x => OfType(x, e)), at, argumentAt: at));
+            if (IsNullable(xs.Type) && !NotNullable(xs.Type))
+            {
+                TrackerCheck(Each(NotNull), "CSV1013", at, $"an element might be null in '{at}'");
+            }
+            TrackerCheck(Each(x => OrElse(Ne(State(c, x), I(EfDetached)), NoOtherWithAKey(c, x, e, generated: true))), "CSV1033", at,
+                $"'{at}' may meet another {e.Type.Name} with {SameKey(e)} that the context already tracks, and EF throws: use the tracked one, or a context that tracks none");
+            var temporary = e.Key.Where(p => Generated(e, p) && IsField(p) && IsIntegral(p.Type)).ToList();
+            TrackerCheck(Each(x => OrElse(Ne(State(c, x), I(EfDetached)), Not(OrAny(temporary.Select(p => NotSet(p, Column(p, x))))))), "CSV1033", at,
+                $"'{at}' removes a {e.Type.Name} the context doesn't track with its key not set, and EF throws (attached first, its key is a temporary value): remove the ones read");
+            bool toPrincipals = e.Collections.Count == 0 && e.References.All(r => e.ForeignKeys.ContainsKey(r));
+            var plain = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Boolean));
+            Emit(KAssign.Of(plain, Each(x => toPrincipals ? OrElse(Ne(State(c, x), I(EfDetached)), NavigationsEmpty(x, e)) : NavigationsEmpty(x, e))));
+            var next = new KVar(LinqMap("[Ref]int"));
+            TracksAllocated(next, at);
+            Emit(KSpecStmt.AssumedFree(Each(x => Eq(Sel(next, x), Ite(Eq(State(c, x), I(Added)), I(EfDetached), I(Deleted)))), at, argumentAt: at));
+            var other = new KVar("y$");
+            Emit(KSpecStmt.AssumedFree(Named(Implies(new KVar(plain),
+                KQuant.ForAll("y$", "Ref", Implies(Each(x => Ne(x, other)), Eq(Sel(next, other), State(c, other)))))), at, argumentAt: at));
+            SetUnsaved(c, OrElse(Unsaved(c), Gt(n, KLit.Zero)));
+            var before = StatesNow(c);
+            SetStates(c, next);
+            TouchedWhere(y => Ne(State(c, y), Sel(before, y)), Changed("Remove", e), handedTo: c);
+            KeysMayFollow(c, at);
+            NavigationsMayChange(Changed("Remove", e), at, (y, _) => Ne(State(c, y), I(EfDetached)), _ => KLit.True, c, linksOnly: false);
             Generate(c, before, Graph(e), at);
         }
 
@@ -1640,9 +1875,10 @@ namespace CsVerify.Verifier.Boogie
             {
                 throw new NotTranslated("EF's Find of " + e.Type.Name);
             }
-            var keyArg = args[0].Value;
+            var keyArg = Unconverted(args[0].Value);
             var parts = keyArg is IArrayCreationOperation arr && arr.Initializer != null
                 ? arr.Initializer.ElementValues.Select(v => Unconverted(v)).ToList()
+                : keyArg is ICollectionExpressionOperation made && !made.Elements.Any(v => v is ISpreadOperation) ? made.Elements.Select(v => Unconverted(v)).ToList()
                 : e.Key.Count == 1 ? new List<IOperation> { Unconverted(keyArg) } : null;
             if (parts == null || parts.Count != e.Key.Count)
             {
@@ -1669,6 +1905,13 @@ namespace CsVerify.Verifier.Boogie
             }
             var match = AndAll(e.Key.Select((p, j) => IsString(p.Type) ? new KOp("streq", ColumnOf(p, rv), ks[j]) : (KExpr)Eq(ColumnOf(p, rv), ks[j])));
             Emit(KAssume.Of(OrElse(Eq(rv, Null), AndAlso(Isa(rv, e), match)), Why.Library));
+            // (null: it looked among the tracked first, so the context tracks none with the key)
+            if (Compared(e.Key))
+            {
+                var y = new KVar("y$");
+                var same = AndAll(e.Key.Select((p, j) => ValuesEqual(Column(p, y), ks[j], p.Type, _decl, 0)));
+                ShapeFact(KQuant.ForAll("y$", "Ref", Not(AndAll(new[] { Eq(rv, Null), Ne(State(c, y), I(EfDetached)), Isa(y, e), same }))), inv.Syntax);
+            }
             EntityThere(rv, e);
             // (the tracked one as the program left it, or the row the database gave)
             RowValid(rv, e, Eq(State(c, rv), I(EfDetached)), inv.Syntax);
@@ -1747,6 +1990,11 @@ namespace CsVerify.Verifier.Boogie
                         return (pr.Instance, e);
                     case IInvocationOperation set when set.TargetMethod.Name == "Set" && set.Instance != null && DbSetEntity(set.Type) is EfModel.Entity se:
                         return (set.Instance, se);
+                    case ILocalReferenceOperation l when Initializer(l) is IOperation init:
+                        op = init;
+                        continue;
+                    case ILocalReferenceOperation or IInvocationOperation when KeptQuery(op) is { Context: { } context } kept:
+                        return (context, kept.Entity);
                     case IInvocationOperation q:
                         op = q.Instance ?? q.Arguments.OrderBy(a => a.Parameter.Ordinal).FirstOrDefault()?.Value;
                         continue;
@@ -1916,18 +2164,34 @@ namespace CsVerify.Verifier.Boogie
                 ColumnWritten(row, new[] { hidden.e });
                 return true;
             }
+            if (pr.Property.Name == "CurrentValue" && value != null && ColumnOfParameter(held) is var (column1, type1) && SymbolEqualityComparer.Default.Equals(pr.Type, type1))
+            {
+                WriteColumnOfAny(column1, type1, RefOnce(EntryParts(held, null, spec: false).o), value, target.Syntax);
+                return true;
+            }
             if (pr.Property.Name != "State" || IsPropertyEntry(held.Type))
             {
                 throw new NotTranslated("EF's " + pr.Property.Name + " of an entry, set");
             }
             var (c0, o0, e) = EntryParts(held, null, spec: false);
-            if (e == null)
-            {
-                throw new NotTranslated("EF's State of an entry of what isn't an entity, set");
-            }
             var c = RefOnce(c0);
             var o = RefOnce(o0);
             var at = target.Parent?.Syntax ?? target.Syntax;
+            // (of a type parameter, or an entry that doesn't say of what)
+            if (e == null)
+            {
+                TrackAny(target.Parent is ISimpleAssignmentOperation { Value.ConstantValue: { HasValue: true, Value: int to } } ? to switch
+                {
+                    Modified => "Modified",
+                    Added => "Add",
+                    Deleted => "Remove",
+                    Unchanged => "Unchanged",
+                    EfDetached => "Detached",
+                    _ => "Any",
+                }
+                : "Any", c, o, at);
+                return true;
+            }
             if (target.Parent is ISimpleAssignmentOperation a && a.Value.ConstantValue.HasValue && a.Value.ConstantValue.Value is int s)
             {
                 switch (s)
@@ -2282,6 +2546,11 @@ namespace CsVerify.Verifier.Boogie
                         continue;
                     }
                     var type = model.GetTypeInfo(x).Type;
+                    // (what a dynamic runs is found as the program runs: any of it)
+                    if (type is IDynamicTypeSymbol)
+                    {
+                        e.Operates = e.Saves = e.BulkUpdates = e.Breaks = e.SetsColumns = e.SetsForeignKeys = true;
+                    }
                     if (OfEf(type))
                     {
                         e.Operates = true;
@@ -2385,7 +2654,7 @@ namespace CsVerify.Verifier.Boogie
             SavedValid(null, at, $"'{callee.Name}' may save");
         }
 
-        private void TrackerCallEffects(IMethodSymbol callee)
+        private void TrackerCallEffects(IMethodSymbol callee, SyntaxNode at)
         {
             if (_failed == null || callee == null || callee.DeclaringSyntaxReferences.Length == 0)
             {
@@ -2397,6 +2666,12 @@ namespace CsVerify.Verifier.Boogie
             if (e.Operates)
             {
                 KeysMayFollow(null, _decl);
+                // (the callee takes the navigations it is given to be detected: what it says of them isn't so where this
+                // method left a change of one)
+                if ((LinksBefore(at) & (Links.References | Links.Collections)) != 0)
+                {
+                    NavigationsMayChange(null, _decl, (_, _) => KLit.True, _ => KLit.True, null, linksOnly: false);
+                }
             }
             if (e.Breaks)
             {

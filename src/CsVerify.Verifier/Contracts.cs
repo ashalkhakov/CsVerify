@@ -297,6 +297,11 @@ namespace CsVerify.Verifier
             }
             c.Declaration = syntax;
             c.Model = compilation.ModelOf(syntax.SyntaxTree);
+            // (void M() => Spec.Requires(...): a contract of one clause)
+            if (exprBody != null && c.ReadClause(exprBody))
+            {
+                return c;
+            }
             if (exprBody != null)
             {
                 if (isStub)
@@ -314,42 +319,7 @@ namespace CsVerify.Verifier
             {
                 return c;
             }
-            var rest = new List<StatementSyntax>();
-            foreach (var stmt in statements)
-            {
-                if (stmt is ExpressionStatementSyntax es && es.Expression is InvocationExpressionSyntax inv &&
-                    c.Model.GetOperation(inv) is IInvocationOperation op && SpecSymbols.IsSpecClass(op.TargetMethod.ContainingType))
-                {
-                    var arg = op.Arguments.Length > 0 ? op.Arguments[0].Value : null;
-                    if (SpecSymbols.ContractNames.Contains(op.TargetMethod.Name))
-                    {
-                        c.BodyLocal ??= SpecSymbols.BodyLocalIn(op, stmt)?.Name;
-                    }
-                    switch (op.TargetMethod.Name)
-                    {
-                        case "Requires":
-                            c.Requires.Add(arg);
-                            c.OwnRequires.Add(arg);
-                            continue;
-                        case "Decreases":
-                            c.Decreases = op.Arguments.Select(a => a.Value).ToList();
-                            continue;
-                        case "Ensures":
-                            c.Ensures.Add(ReadEnsures(arg, inv));
-                            continue;
-                        case "EnsuresOnThrow":
-                            c.ThrowEnsures.Add((op.TargetMethod.TypeArguments[0], arg, inv));
-                            continue;
-                        case "Modifies":
-                            c.Modifies = arg;
-                            continue;
-                        case "Reads":
-                            c.Reads = arg;
-                            continue;
-                    }
-                }
-                rest.Add(stmt);
-            }
+            var rest = statements.Where(stmt => !(stmt is ExpressionStatementSyntax es && c.ReadClause(es.Expression))).ToList();
             // (Spec.Unfold statements before the return only give the definition's checks the predicate's facts)
             if (isStub)
             {
@@ -371,6 +341,44 @@ namespace CsVerify.Verifier
                 c.PureStatements = rest.Select(st => c.Model.GetOperation(st)).ToList();
             }
             return c;
+        }
+
+        /// <summary>A clause of the contract (Spec.Requires(...), ...), added to it; false for any other expression.</summary>
+        private bool ReadClause(ExpressionSyntax e)
+        {
+            if (!(e is InvocationExpressionSyntax inv && Model.GetOperation(inv) is IInvocationOperation op && SpecSymbols.IsSpecClass(op.TargetMethod.ContainingType)))
+            {
+                return false;
+            }
+            var arg = op.Arguments.Length > 0 ? op.Arguments[0].Value : null;
+            if (SpecSymbols.ContractNames.Contains(op.TargetMethod.Name))
+            {
+                BodyLocal ??= SpecSymbols.BodyLocalIn(op, e.Parent is StatementSyntax ? e.Parent : e)?.Name;
+            }
+            switch (op.TargetMethod.Name)
+            {
+                case "Requires":
+                    Requires.Add(arg);
+                    OwnRequires.Add(arg);
+                    return true;
+                case "Decreases":
+                    Decreases = op.Arguments.Select(a => a.Value).ToList();
+                    return true;
+                case "Ensures":
+                    Ensures.Add(ReadEnsures(arg, inv));
+                    return true;
+                case "EnsuresOnThrow":
+                    ThrowEnsures.Add((op.TargetMethod.TypeArguments[0], arg, inv));
+                    return true;
+                case "Modifies":
+                    Modifies = arg;
+                    return true;
+                case "Reads":
+                    Reads = arg;
+                    return true;
+                default:
+                    return false;
+            }
         }
 
         /// <summary>

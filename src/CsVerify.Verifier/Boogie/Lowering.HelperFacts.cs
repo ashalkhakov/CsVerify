@@ -76,6 +76,8 @@ namespace CsVerify.Verifier.Boogie
             }
             bool isNew = Unconverted(returned) is ILocalReferenceOperation l && Confined().Contains(l.Local, SymbolEqualityComparer.Default) ||
                          returned.Syntax is ExpressionSyntax made && Fresh(made);
+            // (of a list, its own count: through the interface it is given as, it is the same, but a value of the whole state)
+            t = Unconverted(returned).Type is ITypeSymbol made0 && IsList(made0) ? made0 : t;
             foreach (var p in _m.Parameters.Where(p => IsQueryHandle(p.Type)))
             {
                 KExpr fact = isNew ? Implies(new KVar(OneRow(p)), AndAlso(NotNull(new KVar("result")), Le(CountOf(new KVar("result"), t), KLit.One))) : KLit.False;
@@ -211,7 +213,7 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>
         /// A member that returns a list through an interface (public IReadOnlyList&lt;Part&gt; Parts => parts): what each
-        /// expression it returns is by its type, an array ("$arr") or a modeled collection ("$coll"), where they are all
+        /// expression it returns is by its type, an array ("$arr") or a modeled collection ("$seq", "$coll": KindBehind), where they are all
         /// one; else null. What a collection behind an interface is goes with it where it is converted, in the member:
         /// that its result is one is a candidate postcondition, as a computed list's count is, so that a caller reads
         /// the list, not a collection it knows nothing of.
@@ -238,7 +240,7 @@ namespace CsVerify.Verifier.Boogie
             var returned = body is ExpressionSyntax one ? new List<ExpressionSyntax> { one }
                 : body.DescendantNodes(n => !(n is AnonymousFunctionExpressionSyntax || n is LocalFunctionStatementSyntax)).OfType<ReturnStatementSyntax>().Select(r => r.Expression).ToList();
             var model = CsVerify.Analyzers.Compilations.ModelOf(KernelTypes.Compilation, body.SyntaxTree);
-            var kinds = returned.Select(e => e == null ? null : model.GetTypeInfo(e).Type is ITypeSymbol t ? (IsArray(t) ? "$arr" : IsCollection(t) ? "$coll" : null) : null).Distinct().ToList();
+            var kinds = returned.Select(e => e == null ? null : model.GetTypeInfo(e).Type is ITypeSymbol t ? KindBehind(t) : null).Distinct().ToList();
             return kinds.Count == 1 ? kinds[0] : null;
         });
 

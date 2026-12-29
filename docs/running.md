@@ -117,7 +117,7 @@ csverify: 21 of 21 methods verified, 1004/1004 obligations proved; checks: null,
 | `overflow` | arithmetic and conversions (CSV1010), and division by zero (CSV1009) |
 | `contracts` | the rest of the specifications: preconditions (library ones too, such as a format's arguments), postconditions, assertions, invariants, measures, frames, well-definedness, and switch expressions that cover what they get (CSV1022) |
 
-Obligations of the other kinds are assumed, so a result holds only where they do. The summary line counts them.
+Obligations of the other kinds are assumed (the solver isn't asked them), so a result holds only where they do. The summary line counts them.
 Some diagnostics are reported whatever the profile, because the verifier's own soundness depends on them: the ghost
 analyzer (CSV0010–CSV0014), aliased by-reference arguments (CSV1020), and ill-formed stubs (CSV1021).
 

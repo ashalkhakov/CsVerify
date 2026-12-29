@@ -261,7 +261,7 @@ namespace CsVerify.Bcl
     }
 
     /// <summary>
-    /// Contracts for <see cref="Math"/>'s integer functions beyond Min, Max and Abs (which the verifier builds in:
+    /// Contracts for <see cref="Math"/>'s functions of integers and decimals beyond Min, Max and Abs (which the verifier builds in:
     /// it must see their definitions everywhere, inside the definitions of [Pure] functions too).
     /// </summary>
     [ContractsFor(typeof(Math))]
@@ -294,6 +294,153 @@ namespace CsVerify.Bcl
         public static int Sign(long value)
         {
             Spec.Ensures<int>(r => r == (value < 0 ? -1 : value > 0 ? 1 : 0));
+            throw null!;
+        }
+
+        // A decimal rounded: its sign, how near it is, and the side its mode rounds to.
+
+        [Pure]
+        public static decimal Round(decimal d)
+        {
+            Spec.Ensures<decimal>(r => d >= 0m ? r >= 0m : r <= 0m);
+            Spec.Ensures<decimal>(r => r - d <= 1m && d - r <= 1m);
+            Spec.Ensures<decimal>(r => r % 1m == 0m);
+            throw null!;
+        }
+
+        [Pure]
+        public static decimal Round(decimal d, int decimals)
+        {
+            Spec.Requires(0 <= decimals && decimals <= 28);
+            Spec.Ensures<decimal>(r => d >= 0m ? r >= 0m : r <= 0m);
+            Spec.Ensures<decimal>(r => r - d <= 1m && d - r <= 1m);
+            Spec.Ensures<decimal>(r => decimals < 1 || (r - d <= 0.1m && d - r <= 0.1m));
+            Spec.Ensures<decimal>(r => decimals < 2 || (r - d <= 0.01m && d - r <= 0.01m));
+            Spec.Ensures<decimal>(r => decimals < 4 || (r - d <= 0.0001m && d - r <= 0.0001m));
+            throw null!;
+        }
+
+        [Pure]
+        public static decimal Round(decimal d, MidpointRounding mode)
+        {
+            Spec.Requires(mode >= MidpointRounding.ToEven && mode <= MidpointRounding.ToPositiveInfinity);
+            Spec.Ensures<decimal>(r => d >= 0m ? r >= 0m : r <= 0m);
+            Spec.Ensures<decimal>(r => r - d <= 1m && d - r <= 1m);
+            Spec.Ensures<decimal>(r => r % 1m == 0m);
+            Spec.Ensures<decimal>(r => (mode != MidpointRounding.ToZero || (d >= 0m ? r <= d : r >= d)) && (mode != MidpointRounding.ToNegativeInfinity || r <= d) && (mode != MidpointRounding.ToPositiveInfinity || r >= d));
+            throw null!;
+        }
+
+        [Pure]
+        public static decimal Round(decimal d, int decimals, MidpointRounding mode)
+        {
+            Spec.Requires(0 <= decimals && decimals <= 28);
+            Spec.Requires(mode >= MidpointRounding.ToEven && mode <= MidpointRounding.ToPositiveInfinity);
+            Spec.Ensures<decimal>(r => d >= 0m ? r >= 0m : r <= 0m);
+            Spec.Ensures<decimal>(r => r - d <= 1m && d - r <= 1m);
+            Spec.Ensures<decimal>(r => decimals < 1 || (r - d <= 0.1m && d - r <= 0.1m));
+            Spec.Ensures<decimal>(r => decimals < 2 || (r - d <= 0.01m && d - r <= 0.01m));
+            Spec.Ensures<decimal>(r => decimals < 4 || (r - d <= 0.0001m && d - r <= 0.0001m));
+            Spec.Ensures<decimal>(r => (mode != MidpointRounding.ToZero || (d >= 0m ? r <= d : r >= d)) && (mode != MidpointRounding.ToNegativeInfinity || r <= d) && (mode != MidpointRounding.ToPositiveInfinity || r >= d));
+            throw null!;
+        }
+
+        [Pure]
+        public static decimal Ceiling(decimal d)
+        {
+            Spec.Ensures<decimal>(r => r >= d && r - d < 1m);
+            Spec.Ensures<decimal>(r => r % 1m == 0m);
+            throw null!;
+        }
+
+        [Pure]
+        public static decimal Floor(decimal d)
+        {
+            Spec.Ensures<decimal>(r => r <= d && d - r < 1m);
+            Spec.Ensures<decimal>(r => r % 1m == 0m);
+            throw null!;
+        }
+
+        [Pure]
+        public static decimal Truncate(decimal d)
+        {
+            Spec.Ensures<decimal>(r => d >= 0m ? 0m <= r && r <= d && d - r < 1m : d <= r && r <= 0m && r - d < 1m);
+            Spec.Ensures<decimal>(r => r % 1m == 0m);
+            throw null!;
+        }
+    }
+
+    /// <summary>Contracts for <see cref="decimal"/>'s own rounding: <see cref="Math"/>'s.</summary>
+    [ContractsFor(typeof(decimal))]
+    public static class DecimalContracts
+    {
+        [Pure]
+        public static decimal Round(decimal d)
+        {
+            Spec.Ensures<decimal>(r => d >= 0m ? r >= 0m : r <= 0m);
+            Spec.Ensures<decimal>(r => r - d <= 1m && d - r <= 1m);
+            Spec.Ensures<decimal>(r => r % 1m == 0m);
+            throw null!;
+        }
+
+        [Pure]
+        public static decimal Round(decimal d, int decimals)
+        {
+            Spec.Requires(0 <= decimals && decimals <= 28);
+            Spec.Ensures<decimal>(r => d >= 0m ? r >= 0m : r <= 0m);
+            Spec.Ensures<decimal>(r => r - d <= 1m && d - r <= 1m);
+            Spec.Ensures<decimal>(r => decimals < 1 || (r - d <= 0.1m && d - r <= 0.1m));
+            Spec.Ensures<decimal>(r => decimals < 2 || (r - d <= 0.01m && d - r <= 0.01m));
+            Spec.Ensures<decimal>(r => decimals < 4 || (r - d <= 0.0001m && d - r <= 0.0001m));
+            throw null!;
+        }
+
+        [Pure]
+        public static decimal Round(decimal d, MidpointRounding mode)
+        {
+            Spec.Requires(mode >= MidpointRounding.ToEven && mode <= MidpointRounding.ToPositiveInfinity);
+            Spec.Ensures<decimal>(r => d >= 0m ? r >= 0m : r <= 0m);
+            Spec.Ensures<decimal>(r => r - d <= 1m && d - r <= 1m);
+            Spec.Ensures<decimal>(r => r % 1m == 0m);
+            Spec.Ensures<decimal>(r => (mode != MidpointRounding.ToZero || (d >= 0m ? r <= d : r >= d)) && (mode != MidpointRounding.ToNegativeInfinity || r <= d) && (mode != MidpointRounding.ToPositiveInfinity || r >= d));
+            throw null!;
+        }
+
+        [Pure]
+        public static decimal Round(decimal d, int decimals, MidpointRounding mode)
+        {
+            Spec.Requires(0 <= decimals && decimals <= 28);
+            Spec.Requires(mode >= MidpointRounding.ToEven && mode <= MidpointRounding.ToPositiveInfinity);
+            Spec.Ensures<decimal>(r => d >= 0m ? r >= 0m : r <= 0m);
+            Spec.Ensures<decimal>(r => r - d <= 1m && d - r <= 1m);
+            Spec.Ensures<decimal>(r => decimals < 1 || (r - d <= 0.1m && d - r <= 0.1m));
+            Spec.Ensures<decimal>(r => decimals < 2 || (r - d <= 0.01m && d - r <= 0.01m));
+            Spec.Ensures<decimal>(r => decimals < 4 || (r - d <= 0.0001m && d - r <= 0.0001m));
+            Spec.Ensures<decimal>(r => (mode != MidpointRounding.ToZero || (d >= 0m ? r <= d : r >= d)) && (mode != MidpointRounding.ToNegativeInfinity || r <= d) && (mode != MidpointRounding.ToPositiveInfinity || r >= d));
+            throw null!;
+        }
+
+        [Pure]
+        public static decimal Ceiling(decimal d)
+        {
+            Spec.Ensures<decimal>(r => r >= d && r - d < 1m);
+            Spec.Ensures<decimal>(r => r % 1m == 0m);
+            throw null!;
+        }
+
+        [Pure]
+        public static decimal Floor(decimal d)
+        {
+            Spec.Ensures<decimal>(r => r <= d && d - r < 1m);
+            Spec.Ensures<decimal>(r => r % 1m == 0m);
+            throw null!;
+        }
+
+        [Pure]
+        public static decimal Truncate(decimal d)
+        {
+            Spec.Ensures<decimal>(r => d >= 0m ? 0m <= r && r <= d && d - r < 1m : d <= r && r <= 0m && r - d < 1m);
+            Spec.Ensures<decimal>(r => r % 1m == 0m);
             throw null!;
         }
     }

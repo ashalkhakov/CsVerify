@@ -384,13 +384,13 @@ namespace CsVerify.Verifier.Boogie
         private static bool NonNullField(ISymbol field) => (!field.IsStatic || StaticStartsWithObject(field)) && MathTypes.SaysNotNull(FieldType(field));
 
         /// <summary>
-        /// A field read as never null: one whose type says so (NonNullField), but an entity's reference navigation. EF
-        /// sets that one, to the row it loads or to nothing where the query doesn't include it, whatever its type
-        /// says: what it holds is what the query read.
+        /// A field read as never null: one whose type says so (NonNullField), but an entity's navigation. EF sets a
+        /// reference, to the row it loads or to nothing where the query doesn't include it, whatever its type says, and
+        /// leaves a collection as its class makes it, null where nothing does (`= null!`): what it holds is what the query read.
         /// </summary>
         private static bool ReadNonNull(ISymbol field) =>
             NonNullField(field) &&
-            !(KernelTypes.Ef?.EntityOf(field.ContainingType) is { } entity && entity.References.Any(r => SymbolEqualityComparer.Default.Equals(r.OriginalDefinition, field.OriginalDefinition)));
+            !(KernelTypes.Ef?.EntityOf(field.ContainingType) is { } entity && entity.References.Concat(entity.Collections.Where(c => Lowering.EmptyListInitializer(c) == false)).Any(r => SymbolEqualityComparer.Default.Equals(r.OriginalDefinition, field.OriginalDefinition)));
 
         private static MExpr And(IEnumerable<MExpr> xs)
         {

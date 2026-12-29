@@ -211,7 +211,7 @@ public sealed class Db(DbContextOptions<Db> options) : DbContext(options)
         foreach (var s in sizes) q = q.Where(i => i.Size != s);
         return await q.ToListAsync();
     }")]
-        [InlineData("WrittenByRef", "CSV1902", @"private static void Set(ref IQueryable<Item> q, Db db) { q = db.Items.IgnoreQueryFilters().AsNoTracking(); }
+        [InlineData("WrittenByRef", "CSV1002", @"private static void Set(ref IQueryable<Item> q, Db db) { q = db.Items.IgnoreQueryFilters().AsNoTracking(); }
     public async Task<List<Item>> M()
     {
         Spec.Ensures<List<Item>>(r => Spec.Forall(0, r.Count, i => !r[i].IsDeleted));

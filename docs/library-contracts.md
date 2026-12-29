@@ -120,11 +120,11 @@ public static class ListContracts<T>
   ([Object-oriented code](objects.md#object-oriented-code)). The library's own overrides (`StreamWriter.Write`) keep
   the contract of the member they override: trusted, like the rest.
 - **A library's class as a base.** Your class may derive from one (`class B : Abs`). Its overrides inherit the contracts
-  of the members they override, as above. Its constructor calls the base's, which must be known to run no code of yours:
-  a constructor that calls a virtual member runs your override before your constructor's body does. The library's
-  [spec assembly](#a-librarys-own-contracts-spec-assemblies) says whether it may. Where it may, or there is no spec assembly, a
-  constructor of your class is not verified (CSV1902), nor is a method that makes an object of a class whose
-  constructor you didn't write.
+  of the members they override, as above. Its constructor calls the base's, which may run code of yours: a constructor
+  that calls a virtual member runs your override before your constructor's body does. The library's
+  [spec assembly](#a-librarys-own-contracts-spec-assemblies) says whether it may. Where it may, or there is no spec
+  assembly, the base's constructor is taken to change anything, your new object too, unless your class overrides
+  nothing and implements nothing that changes state and the constructor is handed nothing that does.
 - **Async stubs.** A stub declared `async` (`public static async Task<int> ReadAsync(Stream @this, ...)`) specifies
   what awaiting the member gives: `Spec.Ensures<int>(r => r <= count)` is of the awaited value. A call of the member
   that is not awaited at once gets no contract. The conformance tests wait for the task.
@@ -399,7 +399,7 @@ normal build, and the analyzers, see the model functions), and the verifier comp
 
 | type | models | members |
 |---|---|---|
-| `List<T>` | `Items()`: `Seq<T>`, `Size()` | constructors, `Count`, the indexer (get and set), `Add`, `Insert`, `AddRange` (keeps the elements, grows), `RemoveAt`, `RemoveRange`, `Clear`, `Reverse`, `Sort` (frame and count), `ToArray`, `GetRange`, `IndexOf`, `Contains`, `Remove(T)` (by `Spec.Equal`: below), `GetEnumerator`; `foreach` (below) |
+| `List<T>` | `Items()`: `Seq<T>`, `Size()` | constructors, `Count`, the indexer (get and set), `Add`, `Insert`, `AddRange` (keeps the elements, and adds those of an array, a `List` or a list interface in order; of another sequence, grows), `RemoveAt`, `RemoveRange`, `Clear`, `Reverse`, `Sort` (frame and count), `ToArray`, `GetRange`, `IndexOf`, `Contains`, `Remove(T)` (by `Spec.Equal`: below), `GetEnumerator`; `foreach` (below) |
 | `Array` | the arrays' contents (built in) | `Empty`, `Fill` (whole and a range), `Reverse<T>`, `Copy` (bounds, the frame, and the destination's other elements), `Resize` (the new length), `IndexOf<T>` (its range), `Sort<T>` (the frame) |
 | `Dictionary<K, V>` | `Domain()`: `Map<K, bool>`, `Entries()`: `Map<K, V>`, `Size()` | constructors (with a capacity too), `Count`, `ContainsKey`, the indexer (get and set), `Add`, `TryAdd`, `Remove` (and with the value out), `TryGetValue`: keys compare as the dictionary does (below) |
 | `IReadOnlyList<T>`, `IList<T>`, `IReadOnlyCollection<T>`, `ICollection<T>` | a `List`'s, an array's (built in) | `Count`, the indexer (get and set), `Contains`, `IndexOf`, `Add`, `Insert`, `RemoveAt`, `Remove`, `Clear`, and `foreach`: by what the object is (below) |
@@ -447,6 +447,7 @@ A dictionary's `Keys` and `Values` are views of it: their enumerators check the 
 **Lists through their interfaces.** `Count` and the indexer of `IReadOnlyList<T>`, `IList<T>`,
 `IReadOnlyCollection<T>` and `ICollection<T>` read what the object is. For a `List<T>` they read its models, so a list
 passed as an `IReadOnlyList<T>` keeps its facts, and a change made through the list is seen through the interface.
+A `Queue<T>` is read in its order too; of a `Stack<T>`, a set or a dictionary the count is known, and not the order.
 For an array they read its length and cells. For anything else (a library wrapper, a collection the verifier does not
 model) they read a function of the heap and the model state, which is the same between two reads and changes whenever
 those might. The indexer's range is checked as the list's (CSV1003). If a class of the program implements one of these
@@ -646,7 +647,8 @@ These make views too, read the same way:
 - `Distinct()`: the first occurrence of each value, in order, by `EqualityComparer<T>.Default` (as `Spec.Equal`).
 - `OrderBy` and `OrderByDescending`, then `ThenBy` and `ThenByDescending`: a permutation of the source, stable, in
   the keys' order (the first key, then the next among equal ones) where the keys are integers, chars or enums. From
-  the first key of another type (strings, which order by culture) on, only the keys before it are known.
+  the first key of another type (strings, which order by culture) on, only the keys before it are known. A `ThenBy` of an
+  order made elsewhere (a helper's `IOrderedQueryable<T>`) is a permutation too, in an order not known.
 - `Zip(other, (x, y) => ...)`: the selector's values on the pairs at each index, as many as the shorter source has.
 - `Join(inner, x => key, y => key, (x, y) => ...)`: for each outer element in order, the inner elements with an equal
   key (by `EqualityComparer<TKey>.Default`; a null key matches none), in order. It is a filter over all the pairs, the
@@ -726,7 +728,10 @@ it goes through the enumerator instead: `GetEnumerator` and `MoveNext` are calls
 
 `Math.Min`, `Max` and `Abs` stay built into the verifier. Their definitions are needed inside the definitions of
 `[Pure]` functions, which unfold only one level, and `Abs(int.MinValue)` throws `OverflowException`, which is not a
-precondition. The floating-point functions are built in too (see [Floating point](semantics.md#floating-point)).
+precondition. They take decimals as well as integers. `Round`, `Ceiling`, `Floor` and `Truncate` of a decimal
+(`Math`'s and `decimal`'s own) are stubs. They say that the result keeps its sign, how near it is (`Round(d, 2)` within
+0.01) and on which side for a mode that has one, but not which way a tie goes. Without a number of places the result
+is whole. The floating-point functions are built in too (see [Floating point](semantics.md#floating-point)).
 
 ## Conformance tests
 

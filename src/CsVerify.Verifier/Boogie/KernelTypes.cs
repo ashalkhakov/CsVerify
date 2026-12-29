@@ -395,7 +395,7 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>Objects: arrays (and spans of them), classes and interfaces of the program's, object, strings, exceptions, delegates.</summary>
         private static bool IsObjectType(ITypeSymbol t) =>
-            IsArray(t) || IsMultiArray(t) || IsSpan(t) || IsClass(t) || IsInterface(t) || t?.SpecialType == SpecialType.System_Object || IsString(t) || IsException(t) || IsDelegate(t);
+            IsArray(t) || IsMultiArray(t) || IsSpan(t) || IsClass(t) || IsInterface(t) || t?.SpecialType is SpecialType.System_Object or SpecialType.System_Array || t is IDynamicTypeSymbol || IsString(t) || IsException(t) || IsDelegate(t);
 
         /// <summary>Collections, as their models: the BCL's, their interfaces, a dictionary's pairs, sequences, LINQ's groups and queries.</summary>
         private static bool IsCollectionType(ITypeSymbol t) =>
@@ -560,7 +560,7 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>A task one is given (Task, Task&lt;T&gt; of any value): a reference to work running elsewhere.</summary>
         public static bool IsGivenTask(ITypeSymbol t) =>
             t is INamedTypeSymbol n && n.ContainingNamespace?.ToDisplayString() == "System.Threading.Tasks" && n.Name == "Task" &&
-            (n.Arity == 0 || n.Arity == 1 && IsAnyValue(n.TypeArguments[0]));
+            (n.Arity == 0 || n.Arity == 1 && (IsAnyValue(n.TypeArguments[0]) || IsEfTransaction(n.TypeArguments[0])));
 
         /// <summary>
         /// ATS's manual memory: a pointer (Ptr&lt;T&gt;), a view (PointsTo, ArrayView, ArrayHole) or a token (FreeGc) of
@@ -789,9 +789,9 @@ namespace CsVerify.Verifier.Boogie
 
         private static string Ranged(ITypeSymbol t) => IsDecimal(t) || t?.ToDisplayString() is "System.DateTime" or "System.TimeSpan" ? t.Name : null;
 
-        /// <summary>A delegate of the subset's values: a Func or an Action, or a non-generic delegate type of the program's.</summary>
+        /// <summary>A delegate of the subset's values: a Func or an Action, or a non-generic delegate type.</summary>
         public static bool IsDelegate(ITypeSymbol t) =>
-            IsFunc(t) || t is INamedTypeSymbol { TypeKind: TypeKind.Delegate, Arity: 0 } d && d.DeclaringSyntaxReferences.Length > 0 &&
+            IsFunc(t) || t is INamedTypeSymbol { TypeKind: TypeKind.Delegate, Arity: 0 } d &&
             d.DelegateInvokeMethod is IMethodSymbol inv && inv.Parameters.All(p => p.RefKind == RefKind.None && DelegateValue(p.Type)) && (inv.ReturnsVoid || DelegateValue(inv.ReturnType));
 
         /// <summary>
@@ -879,7 +879,7 @@ namespace CsVerify.Verifier.Boogie
         /// anonymous type with a member of either is one type too, though its symbol where it is made and where a
         /// lambda takes it show the member differently.
         /// </summary>
-        private static readonly SymbolDisplayFormat Unannotated = SymbolDisplayFormat.CSharpErrorMessageFormat.WithMiscellaneousOptions(
+        internal static readonly SymbolDisplayFormat Unannotated = SymbolDisplayFormat.CSharpErrorMessageFormat.WithMiscellaneousOptions(
             SymbolDisplayFormat.CSharpErrorMessageFormat.MiscellaneousOptions & ~SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
 
         /// <summary>What may be null: a reference or a string.</summary>
@@ -1006,7 +1006,11 @@ namespace CsVerify.Verifier.Boogie
         public static bool IsQueryHandle(ITypeSymbol t) =>
             Ef != null && t is INamedTypeSymbol n && n.Arity == 1 &&
             (n.Name == "DbSet" && n.ContainingNamespace?.ToDisplayString() == "Microsoft.EntityFrameworkCore" ||
-             n.Name is "IQueryable" or "IOrderedQueryable" && n.ContainingNamespace?.ToDisplayString() == "System.Linq");
+             n.Name is "IQueryable" or "IOrderedQueryable" && n.ContainingNamespace?.ToDisplayString() == "System.Linq") || IsIncluding(t);
+
+        /// <summary>A query with an Include last, which ThenInclude continues: of the rows of its first type argument.</summary>
+        public static bool IsIncluding(ITypeSymbol t) =>
+            Ef != null && t is INamedTypeSymbol { Name: "IIncludableQueryable", Arity: 2 } n && n.ContainingNamespace?.ToDisplayString() == "Microsoft.EntityFrameworkCore.Query";
 
         /// <summary>
         /// A value of the library's the kernel keeps but doesn't compute with (DateTime, a Guid): an int, its ticks' or its
@@ -1124,14 +1128,19 @@ namespace CsVerify.Verifier.Boogie
         [System.ThreadStatic] public static System.Func<INamedTypeSymbol, bool> StubbedStruct;
 
         /// <summary>
-        /// A struct of a library's that the program has a stub class for: a value of which the kernel knows what the stubs
-        /// say. Its members are the library's, whose stubs are functions of the value (its models), of it and the state
+        /// A struct of a library's that the program has a stub class for, or one not generic: a value of which the kernel
+        /// knows what the stubs say, if anything (EventId, TransactionOptions). Its members are the library's, whose stubs are functions of the value (its models), of it and the state
         /// (a [Pure] member, as it may hold an object's reference), or calls, which give a new value where @this is by ref.
         /// </summary>
         public static bool IsLibraryStruct(ITypeSymbol t) =>
-            t is INamedTypeSymbol { TypeKind: TypeKind.Struct } n && n.DeclaringSyntaxReferences.Length == 0 && StubbedStruct?.Invoke(n) == true &&
+            t is INamedTypeSymbol { TypeKind: TypeKind.Struct } n && n.DeclaringSyntaxReferences.Length == 0 && (StubbedStruct?.Invoke(n) == true || UnstubbedStruct(n)) &&
             !IsOpaqueValue(n) && !IsToken(n) && !IsPair(n) && !IsMemValue(n) && !IsGivenTask(n) && !IsCollection(n) && n.ContainingNamespace?.ToDisplayString().StartsWith("CsVerify") != true &&
             n.OriginalDefinition.TypeParameters.Zip(n.TypeArguments).All(x => Instantiates(x.First, x.Second) || IsQuiet(x.Second));
+
+        /// <summary>A library's struct on its own: not a number or another of C#'s own, not generic, not on the stack alone, not an enumerator or an awaiter.</summary>
+        private static bool UnstubbedStruct(INamedTypeSymbol n) =>
+            n.SpecialType == SpecialType.None && n.Arity == 0 && n.ContainingType == null && !n.IsRefLikeType && !n.IsTupleType && !Scalar(n) && !IsFloating(n) && !IsDecimal(n) &&
+            n.ContainingNamespace?.ToDisplayString() is not ("System.Threading" or "System.Threading.Tasks" or "System.Runtime.CompilerServices");
 
         /// <summary>
         /// The constructor of a library object, called for the object it makes by its stub's contract: a procedure that
@@ -1150,7 +1159,16 @@ namespace CsVerify.Verifier.Boogie
             n.ContainingNamespace?.ToDisplayString() is string ns && !ns.StartsWith("CsVerify") && !ns.StartsWith("System.Collections") && !ns.StartsWith("System.Linq") &&
             // (a generic one of a library outside System, ILogger<T>: its type arguments say nothing of what it is)
             (!n.IsGenericType || ns != "System" && !ns.StartsWith("System.") && !ns.StartsWith("Microsoft.EntityFrameworkCore")) &&
-            !IsEfTransaction(n) || IsReadOnlyDictionary(t);
+            !IsEfTransaction(n) || IsDictionaryInterface(t);
+
+        /// <summary>
+        /// IReadOnlyDictionary, or IDictionary, of the subset's keys and values. A call on an IDictionary may change what
+        /// is behind it, a dictionary the kernel models: it may write anything (FieldEffects.HandsOver).
+        /// </summary>
+        public static bool IsDictionaryInterface(ITypeSymbol t) =>
+            IsReadOnlyDictionary(t) ||
+            t is INamedTypeSymbol { TypeKind: TypeKind.Interface, Arity: 2, Name: "IDictionary" } d && d.ContainingNamespace?.ToDisplayString() == "System.Collections.Generic" &&
+            d.TypeArguments.All(InSubset);
 
         /// <summary>
         /// IReadOnlyDictionary of the subset's keys and values: a reference to something that maps keys, which its members
@@ -1409,7 +1427,17 @@ namespace CsVerify.Verifier.Boogie
         /// <summary>The locks of the program (LockGuards: what guards what, the locks' invariants), for the run this thread is in.</summary>
         [System.ThreadStatic] public static LockGuards Locks;
 
-        public static bool IsRef(ITypeSymbol t) => IsArray(t) || IsMultiArray(t) || IsClass(t) || IsSealedValue(t) || IsInterface(t) || IsRefParameter(t) || IsCollection(t) || IsCollectionInterface(t) || IsLibraryObject(t) || IsLibraryInterface(t) || IsSequence(t) || IsGenericCollection(t) || t?.SpecialType == SpecialType.System_Object;
+        /// <summary>System.Array: an array, whose elements' type isn't known here. It is an object, of which nothing is known but that it is one.</summary>
+        public static bool IsSomeArray(ITypeSymbol t) => t?.SpecialType == SpecialType.System_Array;
+
+        /// <summary>An IEnumerable&lt;T&gt; of a type parameter whose values are references.</summary>
+        public static bool IsSequenceOfParameter(ITypeSymbol t) =>
+            t is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Collections_Generic_IEnumerable_T } n && IsRefParameter(n.TypeArguments[0]);
+
+        /// <summary>An array of such a type parameter.</summary>
+        public static bool IsArrayOfParameter(ITypeSymbol t) => t is IArrayTypeSymbol { IsSZArray: true } a && IsRefParameter(a.ElementType);
+
+        public static bool IsRef(ITypeSymbol t) => t is IDynamicTypeSymbol || IsArray(t) || IsMultiArray(t) || IsClass(t) || IsSealedValue(t) || IsInterface(t) || IsRefParameter(t) || IsCollection(t) || IsCollectionInterface(t) || IsLibraryObject(t) || IsLibraryInterface(t) || IsSequence(t) || IsGenericCollection(t) || t?.SpecialType is SpecialType.System_Object or SpecialType.System_Array;
 
         /// <summary>
         /// An array, a sequence or a collection interface of a type parameter (a params T[], an IReadOnlyList&lt;T&gt;
@@ -1507,7 +1535,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 return Ite(new KOp("$arr", x), Length(x), Ite(new KOp("$coll", x), Sel(SizeMap, x), new KOp("$ocount", x, new KOp("$state"))));
             }
-            var other = Ite(new KOp("$coll", x), FromItem(Sel(ModelOf("Items", list).Name, x, index), element), new KOp("$oitem." + kind, x, index, new KOp("$state")));
+            var other = Ite(new KOp("$seq", x), FromItem(Sel(ModelOf("Items", list).Name, x, index), element), new KOp("$oitem." + kind, x, index, new KOp("$state")));
             // (an array of Guids has no element map: what it holds is the state's, as any other object's)
             return IsOpaqueKind(kind) && !BoxStored(element) ? other : Ite(new KOp("$arr", x), FromItem(Sel(Elements((IArrayTypeSymbol)Compilation.CreateArrayTypeSymbol(element)), x, index), element), other);
         }
@@ -1528,6 +1556,17 @@ namespace CsVerify.Verifier.Boogie
             t is INamedTypeSymbol n && n.IsGenericType && Collections.Contains(n.OriginalDefinition.ToDisplayString()) ? n.Name :
             // (a builder, its length its model; a writer, of no model: their members' stubs as a list's are)
             t is INamedTypeSymbol { IsGenericType: false } b && b.ToDisplayString() is "System.Text.StringBuilder" or "System.IO.TextWriter" ? b.Name : null;
+
+        /// <summary>
+        /// What an object of a type is behind a collection interface: an array ("$arr"); a modeled collection whose Items
+        /// are its elements in the order they are enumerated ("$seq", a list, a queue); one that enumerates its elements
+        /// otherwise ("$coll": a stack, a set, a dictionary), of which its Count is known, and its elements are the state's;
+        /// null of another.
+        /// </summary>
+        public static string KindBehind(ITypeSymbol t) => IsArray(t) ? "$arr" : !IsCollection(t) ? null : CollectionKind(t) is "List" or "Queue" ? "$seq" : "$coll";
+
+        /// <summary>That an object is of its type's kind behind an interface, and of no other.</summary>
+        public static KExpr OfKind(KExpr x, ITypeSymbol t) => KindBehind(t) is "$coll" ? AndAlso(new KOp("$coll", x), Not(new KOp("$seq", x))) : new KOp(KindBehind(t), x);
 
         /// <summary>A class no array and no modeled collection is an instance of: it derives from none of them, and none of them from it.</summary>
         public static bool IsNoCollection(ITypeSymbol t)
@@ -1606,7 +1645,7 @@ namespace CsVerify.Verifier.Boogie
         /// an object; a library's class or interface, which says nothing of its Equals (a Uri's compares what it is of).
         /// </summary>
         public static bool CustomEquality(ITypeSymbol t) =>
-            t != null && (ProgramEquality(t) || t.SpecialType == SpecialType.System_Object || IsLibraryObject(t) || IsLibraryInterface(t) || t.TypeKind == TypeKind.Interface && t.DeclaringSyntaxReferences.Length == 0);
+            t != null && (ProgramEquality(t) || t.SpecialType == SpecialType.System_Object || t is IDynamicTypeSymbol || IsLibraryObject(t) || IsLibraryInterface(t) || t.TypeKind == TypeKind.Interface && t.DeclaringSyntaxReferences.Length == 0);
 
         /// <summary>Is an object of this type maybe one of a type of the program's that has an Equals of its own (or a value's: a record's, a struct's)?</summary>
         public static bool ProgramEquality(ITypeSymbol t) =>
@@ -2428,7 +2467,7 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>A non-nullable reference type, in an enabled nullable context (an oblivious one promises nothing).</summary>
         /// (Not a type parameter's: where T : class may be instantiated with K?.)
-        public static bool NotNullable(ITypeSymbol t) => IsGhost(t) ? NotNullable(GhostOf(t)) : t.IsReferenceType && t.NullableAnnotation == NullableAnnotation.NotAnnotated && !(t is ITypeParameterSymbol);
+        public static bool NotNullable(ITypeSymbol t) => IsGhost(t) ? NotNullable(GhostOf(t)) : t is not IDynamicTypeSymbol && t.IsReferenceType && t.NullableAnnotation == NullableAnnotation.NotAnnotated && !(t is ITypeParameterSymbol);
 
         /// <summary>A member whose result is never null: by its type, or a type parameter's by its type argument (Dictionary&lt;string, Item&gt;'s GetOrAdd gives an Item).</summary>
         public static bool NotNullResult(IMethodSymbol m) =>
@@ -2616,7 +2655,7 @@ namespace CsVerify.Verifier.Boogie
         }
 
         /// <summary>Is the field assigned, or passed by reference, in this code (its type's)?</summary>
-        private static bool Written(IFieldSymbol f, SyntaxNode code)
+        public static bool Written(ISymbol f, SyntaxNode code)
         {
             var model = Compilation.ModelOf(code.SyntaxTree);
             foreach (var name in code.DescendantNodes().OfType<IdentifierNameSyntax>().Where(n => n.Identifier.Text == f.Name))

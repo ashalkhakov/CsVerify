@@ -26,6 +26,7 @@ public static class Q
     public static async Task Twice(Db db, int a, int b) { var x = await Over(db, a).Select(c => c.N).ToListAsync(); var y = await Over(db, b).Select(c => c.N).ToListAsync(); if (y.Count > 0) Spec.Assert(y[0] > a); }
     public static async Task Written(Db db, int k) { var q = Over(db, k); k = 9; var l = await q.Select(c => c.N).ToListAsync(); if (l.Count > 0) Spec.Assert(l[0] > 9); }
     public static async Task Loops() { var l = await Loop(1).ToListAsync(); }
+    public static async Task LoopsFalse() { var l = await Loop(1).ToListAsync(); Spec.Assert(l.Count == 0); }
 }", overflow: false);
             Assert.Empty(r.Errors("Q.Ok"));
             Assert.Empty(r.Errors("Q.Const"));
@@ -33,8 +34,10 @@ public static class Q
             // (an argument written after the call: some rows of the table, not which)
             Assert.Equal(new[] { "CSV1004" }, r.Errors("Q.Written"));
             // (another at a second call: not read)
-            foreach (var m in new[] { "Q.Twice", "Q.Loops" })
-                Assert.Equal(new[] { "CSV1902" }, r.Errors(m));
+            Assert.Equal(new[] { "CSV1902" }, r.Errors("Q.Twice"));
+            // (one that only calls itself: some rows, nothing known of them)
+            Assert.Empty(r.Errors("Q.Loops"));
+            Assert.Equal(new[] { "CSV1004" }, r.Errors("Q.LoopsFalse"));
         }
 
         [Fact]
@@ -213,6 +216,32 @@ public static class Bad2
                 Assert.Contains("CSV1004", r.Errors(m));
             foreach (var m in new[] { "Columns", "NoTracking", "Projection", "StaysSet", "Untracked", "Grows", "SaveUnchanged", "Own", "Adds" })
                 Assert.Empty(r.Errors("Good." + m));
+        }
+
+        /// <summary>
+        /// A loop that adds an entity for each element: EF puts it in navigations' lists, which a list of what is no entity
+        /// isn't. A loop over a list that may be a navigation's, or a query that may read one, is reported.
+        /// </summary>
+        [Fact]
+        public void ALoopThatAdds_ChangesNavigationsListsAlone()
+        {
+            var r = EfHarness.VerifyEf(Linked + @"
+public sealed class Note { public int N { get; set; } }
+public static class Good
+{
+    public static void Notes(Db db, IReadOnlyList<Note> ns) { foreach (var n in ns) { db.Codes.Add(new Code { N = n.N }); } }
+    public static void List(Db db, List<Note> ns) { foreach (var n in ns) { db.Codes.Add(new Code { N = n.N }); } }
+    public static void Array(Db db, IReadOnlyList<Code> cs) { Spec.Requires(cs is Code[]); foreach (var c in cs) { db.Codes.Add(new Code { N = c.N }); } }
+}
+public static class Bad
+{
+    public static void Own(Db db, Owner o) { Spec.Requires(db.Entry(o).State != EntityState.Detached); foreach (var c in o.Codes) { db.Codes.Add(new Code { Owner = o }); } }
+    public static void Codes(Db db, List<Code> cs) { foreach (var c in cs) { db.Codes.Add(new Code { N = c.N }); } }
+    public static void Query(Db db, IEnumerable<Note> ns) { foreach (var n in ns) { db.Codes.Add(new Code { N = n.N }); } }
+    public static void Object(Db db, IEnumerable<object> xs) { Spec.Requires(xs is List<Code>); foreach (var x in xs) { db.Codes.Add(new Code()); } }
+}", overflow: false);
+            Assert.Equal("", string.Join("; ", new[] { "Notes", "List", "Array" }.Where(m => r.Errors("Good." + m).Length > 0)));
+            Assert.Equal("", string.Join("; ", new[] { "Own", "Codes", "Query", "Object" }.Where(m => !r.Errors("Bad." + m).Contains("CSV1001"))));
         }
 
         /// <summary>

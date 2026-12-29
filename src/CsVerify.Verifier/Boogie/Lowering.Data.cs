@@ -598,16 +598,38 @@ namespace CsVerify.Verifier.Boogie
 
         private KExpr IsInstance(KExpr o, ITypeSymbol t)
         {
-            var name = "$isa." + Ident(t.ToDisplayString());
+            // (an array of a class's objects, or of those of a type the caller gives: one function of the array and the type)
+            if (t is IArrayTypeSymbol { IsSZArray: true, ElementType: var element })
+            {
+                KExpr of = element is ITypeParameterSymbol && _p.TypeInputs.FirstOrDefault(x => SymbolEqualityComparer.Default.Equals(x, element)) is { } given ? new KVar(TypeInput(given))
+                         : HasInstances(element) ? new KLit(TypeConst(element)) : null;
+                if (of != null)
+                {
+                    if (of is KLit)
+                    {
+                        _p.AddClassType(((INamedTypeSymbol)element).OriginalDefinition);
+                    }
+                    _p.AddFunction("function $isa.array(o: Ref, t: Ty): bool;");
+                    _p.AddFunction("axiom (forall t: Ty :: { $isa.array(null, t) } !$isa.array(null, t));");
+                    _p.AddFunction("axiom (forall o: Ref, t: Ty :: { $isa.array(o, t) } $isa.array(o, t) ==> $arr(o));", "$arr", "$coll");
+                    return new KOp("$isa.array", o, of);
+                }
+            }
+            var name = "$isa." + Ident(t.ToDisplayString(Unannotated));
             _p.AddFunction($"function {name}(o: Ref): bool;");
             _p.AddFunction($"axiom !{name}(null);");
+            // (an array of a type parameter's too)
+            if (t is IArrayTypeSymbol || IsCollection(t))
+            {
+                _p.AddFunction($"axiom (forall o: Ref :: {{ {name}(o) }} {name}(o) ==> {(t is IArrayTypeSymbol ? "$arr" : KindBehind(t))}(o));", "$arr", "$coll", "$seq");
+            }
             return new KOp(name, o);
         }
 
         /// <summary>A reference seen as an object or an interface: it is an instance of the type it was of, which a cast back asks.</summary>
         private KExpr Upcast(IConversionOperation up, KExpr v, bool inSpec)
         {
-            if (v != null && !inSpec && _cfgBlock != null && up.Conversion.IsReference && up.Conversion.IsImplicit && IsTestedByName(up.Operand.Type) && !IsTestedByName(up.Type) && CastTo(up.Operand.Type))
+            if (v != null && !inSpec && _cfgBlock != null && up.Conversion.IsReference && up.Conversion.IsImplicit && IsTestedByName(up.Operand.Type) && (CastTo(up.Operand.Type) || KernelTypes.Enumerated.IsTested(up.Operand.Type)))
             {
                 var o = Declare("t$" + _temps++, up.Type);
                 Emit(KAssign.Of(o, v));
@@ -875,6 +897,11 @@ namespace CsVerify.Verifier.Boogie
                 case IIsTypeOperation it when IsData(it.TypeOperand) && !it.IsNegated:
                     Data(it.TypeOperand);
                     return IsCase(Operand(it.ValueOperand, mode), it.TypeOperand);
+                case IIsTypeOperation rt when IsTestedByName(rt.TypeOperand) && Unconverted(rt.ValueOperand).Type is { IsReferenceType: true } of && !(of is ITypeParameterSymbol) && !IsData(of):
+                {
+                    var test = InstanceOf(Operand(rt.ValueOperand, mode), of, rt.TypeOperand);
+                    return rt.IsNegated ? Not(test) : test;
+                }
                 default: return DataExprCoreOther(e, mode);
             }
         }
@@ -1282,6 +1309,13 @@ namespace CsVerify.Verifier.Boogie
                 var nn = Hoisted(read, dp.Type);
                 Emit(KAssume.Of(NoNulls(nn, dp.Type), Why.Invariant));
                 read = nn;
+            }
+            // (an object a value holds is there: one made later is another)
+            if (!mode.InSpec && IsRef(dp.Type))
+            {
+                var held = Hoisted(read, dp.Type);
+                Emit(KAssume.Of(OrElse(IsNull(held), Sel(AllocMap, held)), Why.Typed));
+                read = held;
             }
             if (mode.InSpec || !HasInvariants(dp.Type))
             {

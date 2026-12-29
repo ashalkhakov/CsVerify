@@ -561,6 +561,11 @@ namespace CsVerify.Verifier.Boogie
                             }
                         }
                     }
+                    // (what may write any array or list doesn't write these)
+                    foreach (var c in confined.Where(p.Source.LoopCopies.Contains))
+                    {
+                        cf.Locals[c] = new HashSet<string>();
+                    }
                     if (cf.Locals.Count > 0)
                     {
                         hEntry.InsertStmt(0, cf);

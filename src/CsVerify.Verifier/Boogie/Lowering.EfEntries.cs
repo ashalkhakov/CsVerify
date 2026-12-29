@@ -47,7 +47,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 case IInvocationOperation { TargetMethod.Name: "Entry", Instance: { } ctx, Arguments: [var arg] } entry when KernelTypes.Ef.IsContextType(ctx.Type):
                 {
-                    if (KernelTypes.Ef.EntityOf(Unconverted(arg.Value).Type) == null)
+                    if (KernelTypes.Ef.EntityOf(Unconverted(arg.Value).Type) == null && !IsRefParameter(Unconverted(arg.Value).Type))
                     {
                         throw new NotTranslated("EF's Entry of what isn't an entity");
                     }
@@ -172,6 +172,61 @@ namespace CsVerify.Verifier.Boogie
             }
         }
 
+        /// <summary>
+        /// The column a property entry of a type parameter's entity is of, by its name and type, followed as
+        /// <see cref="StaticColumn"/> follows one: which entity's isn't known. Else null.
+        /// </summary>
+        private (string name, ITypeSymbol type)? ColumnOfParameter(IOperation op, int depth = 0)
+        {
+            op = Unconverted(op);
+            return op switch
+            {
+                IInvocationOperation { TargetMethod.Name: "Property", Instance: { } of, Arguments: [{ Value.ConstantValue: { HasValue: true, Value: string name } }], TargetMethod.TypeArguments: [var type] }
+                    when IsEntryType(of.Type) && (of.Type as INamedTypeSymbol)?.TypeArguments.FirstOrDefault() is ITypeParameterSymbol => (name, type),
+                ILocalReferenceOperation l when depth < 8 && Initializer(l) is IOperation init => ColumnOfParameter(init, depth + 1),
+                IFlowCaptureReferenceOperation c when depth < 8 && _captured.TryGetValue(c.Id, out var cv) => ColumnOfParameter(cv, depth + 1),
+                IInvocationOperation call when depth < 8 && call.TargetMethod.DeclaringSyntaxReferences.Length > 0 && InlinedBody(call) is var (_, value) => ColumnOfParameter(value, depth + 1),
+                _ => null,
+            };
+        }
+
+        /// <summary>
+        /// A column of a name and a type set, of an entity whose type isn't known here: the property written, of an
+        /// entity whose class has it; what tracks it told, of any that has the column. One that has none makes EF throw.
+        /// </summary>
+        private void WriteColumnOfAny(string name, ITypeSymbol type, KExpr o, KExpr value, SyntaxNode at)
+        {
+            var having = KernelTypes.Ef.Entities.Select(e => (e, column: NamedColumn(e, name)))
+                .Where(x => x.column is var (_, t) && SymbolEqualityComparer.Default.Equals(t, type)).Select(x => (x.e, x.column.Value.p)).ToList();
+            if (having.FirstOrDefault(x => x.p == null ? !x.e.ShadowPlain.Contains(name) : x.e.ForeignKeys.Values.Any(k => SymbolEqualityComparer.Default.Equals(k.OriginalDefinition, x.p.OriginalDefinition))) is { e: { } linked })
+            {
+                throw new NotTranslated($"EF's CurrentValue of {name}, set, of an entity that may be {linked.Type.Name}, whose {name} is a key or a foreign key");
+            }
+            value = Hoisted(value, type);
+            _p.AddWarning(new VerificationDiagnostic("CSV1900", false, $"'{at}': whether the entity has a column {name} of this type isn't checked, as its type isn't known", at.GetLocation().GetLineSpan()));
+            MayThrow();
+            foreach (var group in having.GroupBy(x => x.p?.OriginalDefinition, SymbolEqualityComparer.Default))
+            {
+                var entities = group.Select(x => x.e).ToList();
+                var required = group.Where(x => IsNullable(type) && (x.p != null ? NotNullable(x.p.Type) : x.e.ShadowNotNull.Contains(name))).Select(x => Isa(o, x.e)).ToList();
+                if (required.Count > 0)
+                {
+                    Emit(KCheck.Of(OrElse(NotNull(value), Not(required.Aggregate(OrElse))), "CSV1014", at, $"'{at}' is set to a value that might be null, and the column {name} may not be nullable"));
+                }
+                var one = If(entities.Select(e => Isa(o, e)).Aggregate(OrElse));
+                if (group.Key is IPropertySymbol property)
+                {
+                    WriteColumn(property, null, o, entities[0], value, at);
+                }
+                else
+                {
+                    ColumnWritten(o, entities);
+                }
+                Else(one);
+                EndIf(one);
+            }
+        }
+
         /// <summary>A reference, evaluated once: itself, or a variable of its value.</summary>
         private KExpr RefOnce(KExpr e)
         {
@@ -258,15 +313,30 @@ namespace CsVerify.Verifier.Boogie
         // ------------------------------------------------------------------ an entry's values by name
 
         /// <summary>Entry(o).CurrentValues or Entry(o).OriginalValues: the entry, and which; null for anything else.</summary>
-        private static (IOperation entry, bool current)? EntryValues(IOperation op) =>
-            op != null && Unconverted(op) is IPropertyReferenceOperation { Property.Name: "CurrentValues" or "OriginalValues", Instance: { } entry } pr &&
+        private (IOperation entry, bool current)? EntryValues(IOperation op) =>
+            op != null && TrackerReceiverOf(op) is IPropertyReferenceOperation { Property.Name: "CurrentValues" or "OriginalValues", Instance: { } entry } pr &&
             IsEntryType(entry.Type) && !IsPropertyEntry(entry.Type) ? (entry, pr.Property.Name == "CurrentValues") : null;
+
+        /// <summary>
+        /// The parts of the entry whose values an operation is: kept by the flow graph, where a later argument branches or
+        /// has an initializer, of the entry as it was read there (StatementOfFlowCapture).
+        /// </summary>
+        private (KExpr c, KExpr o) EntryPartsOfValues(IOperation values, IOperation entry)
+        {
+            if (Unconverted(values) is IFlowCaptureReferenceOperation r)
+            {
+                var kept = new KVar(Capture(r.Id, r.Type));
+                return (new KOp("$ectx", kept), new KOp("$eobj", kept));
+            }
+            var (c, o, _) = EntryParts(entry, null, spec: false);
+            return (c, o);
+        }
 
         /// <summary>
         /// The column one of an entry's values is of, by a constant name: Entry(o).OriginalValues["P"], or
         /// .GetValue&lt;T&gt;("P"). Null for anything else, and for a name the model hasn't.
         /// </summary>
-        private static (IOperation entry, bool current, EfModel.Entity e, IPropertySymbol p, ITypeSymbol type)? NamedValue(IOperation op)
+        private (IOperation entry, bool current, EfModel.Entity e, IPropertySymbol p, ITypeSymbol type)? NamedValue(IOperation op)
         {
             var (of, name) = Unconverted(op) switch
             {
@@ -329,7 +399,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 throw new NotTranslated($"'{a.Syntax}': a write of a value that isn't a property's of the class, or of another type than it");
             }
-            var (by, of, _) = EntryParts(entry, null, spec: false);
+            var (by, of) = EntryPartsOfValues(((IPropertyReferenceOperation)a.Target).Instance, entry);
             var c = RefOnce(by);
             var o = RefOnce(of);
             WriteColumn(p, c, o, e, Expr(given), a.Target.Syntax);
@@ -395,22 +465,40 @@ namespace CsVerify.Verifier.Boogie
                 throw new NotTranslated($"EF's SetValues of a {source.Name}: its {unread} sets a column {e.Type.Name} doesn't declare");
             }
             var columns = own.Values.Where(q => !e.References.Contains(q) && !e.Collections.Contains(q) && given.ContainsKey(q.Name)).ToList();
-            var (ec0, eo0, _) = EntryParts(entry, null, spec: false);
+            var (ec0, eo0) = EntryPartsOfValues(inv.Instance, entry);
             var c = RefOnce(ec0);
             var o = RefOnce(eo0);
             var x = Once(from);
             NotNullHere(x, from, at);
             // (every value is read, then each is set)
             var values = new List<(IPropertySymbol column, KExpr value)>();
+            // (a column with accessors of its own: what they keep it in, some field that is no column, isn't known after)
+            bool computed = false;
             foreach (var column in columns)
             {
                 var q = given[column.Name];
+                if (!IsField(column))
+                {
+                    computed = true;
+                    continue;
+                }
                 if (!IsField(column) || !IsField(q) || !SymbolEqualityComparer.Default.Equals(q.Type, column.Type))
                 {
                     throw new NotTranslated($"EF's SetValues of {column.Name}, of {column.Type}, from {source.Name}'s {q.Name}, of {q.Type}");
                 }
                 _p.AddField(q.OriginalDefinition);
                 values.Add((column, Once(Column(q, x), q.Type)));
+            }
+            if (computed)
+            {
+                foreach (var kept in WholeFields(e.Type).Where(f => f is not IPropertySymbol p || !Mapped(p, e)))
+                {
+                    _p.AddField(kept.OriginalDefinition);
+                    Emit(new KFieldStore { Field = kept.OriginalDefinition, Instance = o, Value = Unknown(FieldType(kept)), At = at, InstanceAt = at });
+                }
+                // (a write of a tracked entity: not saved yet, Lowering.EfTracker's TrackerFieldWrite)
+                SetUnsaved(c, OrElse(Unsaved(c), Ne(State(c, o), I(EfDetached))));
+                MayThrow();
             }
             foreach (var (column, value) in values)
             {
@@ -499,6 +587,37 @@ namespace CsVerify.Verifier.Boogie
         }
 
         /// <summary>
+        /// Entry(o).Collection(...).Load() or .Reference(...).Load(), or LoadAsync(): the entry's operation and the entity
+        /// the navigation leads to; null for anything else.
+        /// </summary>
+        private static (IOperation entry, EfModel.Entity of)? NavigationLoaded(IInvocationOperation load) =>
+            load.TargetMethod.Name is "Load" or "LoadAsync" && load.Arguments.All(a => IsToken(a.Parameter.Type)) && load.Instance != null &&
+            Unconverted(load.Instance) is IInvocationOperation { TargetMethod.Name: "Collection" or "Reference", Instance: { } entry } nav && IsEntryType(entry.Type) &&
+            nav.Type is INamedTypeSymbol { Name: "CollectionEntry" or "ReferenceEntry", TypeArguments: [_, var row] } && KernelTypes.Ef.EntityOf(row) is EfModel.Entity of ? (entry, of) : null;
+
+        /// <summary>
+        /// Loads a navigation not known as a field (LoadReference's): rows of the entity it leads to are tracked from here
+        /// on, unchanged, and EF links them; which ones isn't known.
+        /// </summary>
+        private void LoadNavigation((IOperation entry, EfModel.Entity of) load, SyntaxNode at)
+        {
+            var (ec, eo, _) = EntryParts(load.entry, null, spec: false);
+            var (c, o) = (RefOnce(ec), RefOnce(eo));
+            UsableContext(c, at);
+            if (!KernelTypes.Ef.LoadsUntracked)
+            {
+                TrackerCheck(Ne(State(c, o), I(EfDetached)), "CSV1001", at,
+                    $"'{at}' may load a navigation of an entity the context doesn't track, and EF throws: load one it read with tracking, or attach it first");
+            }
+            var next = new KVar(LinqMap("[Ref]int"));
+            var y = new KVar("y$");
+            ShapeFact(KQuant.ForAll("y$", "Ref", OrElse(Eq(Sel(next, y), State(c, y)), AndAlso(Isa(y, load.of), AndAlso(Eq(State(c, y), I(EfDetached)), Eq(Sel(next, y), I(Unchanged)))))), at);
+            SetStates(c, next);
+            NavigationsMayLink(c, new[] { load.of }, at);
+            MayThrow();
+        }
+
+        /// <summary>
         /// The context may have come to track rows of these types (where <paramref name="when"/>, if given): of the entities
         /// it tracks, the navigations to one of them, and their own, aren't known from here on. EF sets references, and
         /// adds to collections, whose keys match: a reference that held an entity still holds one, and what was in a
@@ -511,7 +630,7 @@ namespace CsVerify.Verifier.Boogie
         /// EF may change the navigations of these entity types, and those that lead to them (types null: any): a reference
         /// of an entity <paramref name="of"/> holds of, and where <paramref name="lists"/>, the collections of those the
         /// context tracks (each given the type the navigation leads to). Only linking what matches (linksOnly), or
-        /// taking out too.
+        /// taking out too. (c null: tracked by any context, one a call may have reached.)
         /// </summary>
         private void NavigationsMayChange(List<EfModel.Entity> types, SyntaxNode at, System.Func<KExpr, ITypeSymbol, KExpr> of, System.Func<ITypeSymbol, KExpr> lists, KExpr c, bool linksOnly)
         {
@@ -521,34 +640,41 @@ namespace CsVerify.Verifier.Boogie
             }
             bool Related(ITypeSymbol t) => t != null && (types == null || types.Any(e => Inherits(t, e.Type) || Inherits(e.Type, t)));
             IEnumerable<IPropertySymbol> Each(System.Func<EfModel.Entity, IEnumerable<IPropertySymbol>> navigations) =>
-                KernelTypes.Ef.Entities.SelectMany(navigations).Where(IsField).GroupBy(n => n.OriginalDefinition, SymbolEqualityComparer.Default).Select(g => g.First())
+                KernelTypes.Ef.Entities.SelectMany(navigations).GroupBy(n => n.OriginalDefinition, SymbolEqualityComparer.Default).Select(g => g.First())
                     .Where(n => Related(n.ContainingType) || Related(EfModel.NavigationTarget(n.Type, out _) ?? n.Type)).OrderBy(n => n.ToDisplayString(), System.StringComparer.Ordinal);
             var y = new KVar("y$");
-            foreach (var nav in Each(x => x.References))
+            foreach (var (nav, field) in Each(x => x.References).SelectMany(n => KeptIn(n).Select(f => (n, f))))
             {
-                _p.AddField(nav.OriginalDefinition);
-                var map = FieldMap(nav.OriginalDefinition);
-                var other = new KVar(ValueMap(nav.Type.WithNullableAnnotation(NullableAnnotation.Annotated)));
+                _p.AddField(field);
+                var map = FieldMap(field);
+                var other = new KVar(ValueMap(FieldType(field).WithNullableAnnotation(NullableAnnotation.Annotated)));
                 if (linksOnly)
                 {
                     Emit(KSpecStmt.AssumedFree(Said(y, Implies(Ne(Sel(map, y), Null), Ne(Sel(other, y), Null)), Sel(other, y)), at, argumentAt: at));
                 }
                 Emit(KRow.Of(map, null, MapLambda("y$", "Ref", Ite(of(y, nav.Type), Sel(other, y), Sel(map, y)))));
             }
-            foreach (var nav in Each(x => x.Collections))
+            KExpr Tracked(IPropertySymbol nav) => AndAlso(lists(EfModel.NavigationTarget(nav.Type, out _)), c == null ? KLit.True : Ne(State(c, y), I(EfDetached)));
+            var collections = Each(x => x.Collections).ToList();
+            foreach (var (nav, field) in collections.SelectMany(n => KeptIn(n).Select(f => (n, f))))
             {
-                var tracked = AndAlso(lists(EfModel.NavigationTarget(nav.Type, out _)), Ne(State(c, y), I(EfDetached)));
-                _p.AddField(nav.OriginalDefinition);
-                var map = FieldMap(nav.OriginalDefinition);
+                _p.AddField(field);
+                var map = FieldMap(field);
                 // (one that is null, EF makes; one its class makes, and says is never null, isn't)
-                if (nav.NullableAnnotation != NullableAnnotation.NotAnnotated || !MadeByItsClass(nav))
+                if (FieldType(field).NullableAnnotation != NullableAnnotation.NotAnnotated || !MadeByItsClass(field))
                 {
-                    var other = new KVar(ValueMap(nav.Type.WithNullableAnnotation(NullableAnnotation.Annotated)));
-                    Emit(KRow.Of(map, null, MapLambda("y$", "Ref", Ite(AndAlso(tracked, Eq(Sel(map, y), Null)), Sel(other, y), Sel(map, y)))));
+                    var other = new KVar(ValueMap(FieldType(field).WithNullableAnnotation(NullableAnnotation.Annotated)));
+                    Emit(KRow.Of(map, null, MapLambda("y$", "Ref", Ite(AndAlso(Tracked(nav), Eq(Sel(map, y), Null)), Sel(other, y), Sel(map, y)))));
                 }
-                if ((MadeAsList(nav) ?? MadeAsSet(nav)) is not INamedTypeSymbol made)
+            }
+            // (by the type of the collections: the navigations whose entities may hold one)
+            foreach (var group in collections.SelectMany(n => MayBeMadeAs(n).Select(m => (nav: n, made: m))).GroupBy(x => (ISymbol)x.made, x => x.nav, SymbolEqualityComparer.Default))
+            {
+                var made = (INamedTypeSymbol)group.Key;
+                KExpr Holds(IPropertySymbol nav)
                 {
-                    continue;
+                    var isOne = OrAny(KernelTypes.Ef.Entities.Where(x => x.Collections.Any(n => SymbolEqualityComparer.Default.Equals(n.OriginalDefinition, nav.OriginalDefinition))).Select(x => Isa(y, x)));
+                    return IsField(nav) ? AndAll(new[] { Tracked(nav), isOne, Ne(Sel(FieldMap(nav.OriginalDefinition), y), Null) }) : AndAlso(Tracked(nav), isOne);
                 }
                 var l = new KVar("l$");
                 var mayBe = new KVar(LinqMap("[Ref]bool"));
@@ -556,12 +682,26 @@ namespace CsVerify.Verifier.Boogie
                 // of each list would name an entity for every list the solver reads, with its own lists, at each step)
                 var any = Declare("t$" + _temps++, KernelTypes.Compilation.GetSpecialType(SpecialType.System_Boolean));
                 Emit(KHavoc.Of(any));
-                Emit(KSpecStmt.AssumedFree(Implies(new KVar(any), KQuant.Exists("y$", "Ref", AndAll(new[] { tracked, OrAny(KernelTypes.Ef.Entities.Where(x => x.Collections.Any(n => SymbolEqualityComparer.Default.Equals(n.OriginalDefinition, nav.OriginalDefinition))).Select(x => Isa(y, x))), Ne(Sel(map, y), Null) }))), at, argumentAt: at));
+                Emit(KSpecStmt.AssumedFree(Implies(new KVar(any), KQuant.Exists("y$", "Ref", OrAny(group.Select(Holds)))), at, argumentAt: at));
                 Emit(KSpecStmt.AssumedFree(Said(l, Implies(Sel(mayBe, l), new KVar(any)), Sel(mayBe, l)), at, argumentAt: at));
                 // (a list only the method holds is no entity's)
-                foreach (var own in ListsOfItsOwn(made))
+                foreach (var own in ListsOfItsOwn().Select(Local).Union(_opaque ? Enumerable.Empty<string>() : Unreached()))
                 {
-                    Emit(KSpecStmt.AssumedFree(Not(Sel(mayBe, new KVar(Local(own)))), at, argumentAt: at));
+                    Emit(KSpecStmt.AssumedFree(Not(Sel(mayBe, new KVar(own))), at, argumentAt: at));
+                }
+                foreach (var copy in _opaque ? Enumerable.Empty<string>() : LoopCopies())
+                {
+                    Emit(KSpecStmt.AssumedFree(Not(Sel(mayBe, new KVar(copy))), at, argumentAt: at));
+                }
+                // (nor is what a loop around enumerates, where it can't be of the navigation's type)
+                foreach (var (enumerated, _) in EnumeratedAround(at).Where(e => e.types.All(t => !MayBeOne(t, made) && !group.Any(n => MayBeOne(t, n.Type)))))
+                {
+                    Emit(KSpecStmt.AssumedFree(Not(Sel(mayBe, enumerated)), at, argumentAt: at));
+                }
+                // (and one of navigations declared of that very type is of it, where the program asks what is)
+                if (KernelTypes.Enumerated.IsTested(made) && group.All(n => KeptIn(n) is { Count: > 0 } kept && kept.All(f => SymbolEqualityComparer.Default.Equals(FieldType(f), made))))
+                {
+                    Emit(KSpecStmt.AssumedFree(Said(l, Implies(Sel(mayBe, l), IsInstance(l, made)), Sel(mayBe, l)), at, argumentAt: at));
                 }
                 var size = ModelOf("Size", made);
                 var sizes = "t$" + _temps++;
@@ -588,12 +728,50 @@ namespace CsVerify.Verifier.Boogie
             }
         }
 
-        /// <summary>Does the navigation's declaration make its collection: = new(), or []?</summary>
-        private static bool MadeByItsClass(IPropertySymbol nav) =>
-            nav.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is Microsoft.CodeAnalysis.CSharp.Syntax.PropertyDeclarationSyntax
+        /// <summary>
+        /// The fields a navigation is kept in: its own, an auto-property's; or those of its class that may hold what it
+        /// leads to, whichever of them EF writes (by name, or as configured). None: a class read without its fields.
+        /// </summary>
+        private static List<ISymbol> KeptIn(IPropertySymbol nav)
+        {
+            if (IsField(nav))
             {
-                Initializer.Value: Microsoft.CodeAnalysis.CSharp.Syntax.BaseObjectCreationExpressionSyntax or Microsoft.CodeAnalysis.CSharp.Syntax.CollectionExpressionSyntax
-            };
+                return new List<ISymbol> { nav.OriginalDefinition };
+            }
+            var fields = new List<ISymbol>();
+            var target = EfModel.NavigationTarget(nav.Type, out bool many);
+            for (var b = nav.ContainingType; b != null && target != null; b = b.BaseType)
+            {
+                fields.AddRange(b.GetMembers().OfType<IFieldSymbol>().Where(f => !f.IsStatic && !f.IsImplicitlyDeclared && IsField(f) &&
+                    EfModel.NavigationTarget(f.Type, out bool several) is { } to && several == many && (Inherits(to, target) || Inherits(target, to))).Select(f => f.OriginalDefinition));
+            }
+            return fields;
+        }
+
+        /// <summary>The types of collection a navigation's may be, of those modeled: the one it is declared or made as, or where that isn't known, a list or a set.</summary>
+        private IEnumerable<INamedTypeSymbol> MayBeMadeAs(IPropertySymbol nav)
+        {
+            if ((MadeAsList(nav) ?? MadeAsSet(nav)) is INamedTypeSymbol made)
+            {
+                return new[] { made };
+            }
+            var kept = KeptIn(nav);
+            if (kept.Count > 0 && kept.All(f => IsCollection(FieldType(f))))
+            {
+                return kept.Select(f => (INamedTypeSymbol)FieldType(f).WithNullableAnnotation(NullableAnnotation.None)).Distinct<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+            }
+            return EfModel.NavigationTarget(nav.Type, out _) is not INamedTypeSymbol target ? Enumerable.Empty<INamedTypeSymbol>()
+                : new[] { "System.Collections.Generic.List`1", "System.Collections.Generic.HashSet`1" }.Select(n => KernelTypes.Compilation.GetTypeByMetadataName(n).Construct(target)).Where(IsCollection);
+        }
+
+        /// <summary>Does the declaration of a navigation, or of the field it is kept in, make its collection: = new(), or []?</summary>
+        private static bool MadeByItsClass(ISymbol kept) =>
+            kept.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() switch
+            {
+                Microsoft.CodeAnalysis.CSharp.Syntax.PropertyDeclarationSyntax p => p.Initializer?.Value,
+                Microsoft.CodeAnalysis.CSharp.Syntax.VariableDeclaratorSyntax v => v.Initializer?.Value,
+                _ => null,
+            } is Microsoft.CodeAnalysis.CSharp.Syntax.BaseObjectCreationExpressionSyntax or Microsoft.CodeAnalysis.CSharp.Syntax.CollectionExpressionSyntax;
 
         /// <summary>
         /// EF detects changes, for a save: it links an entity by the foreign key written since, and clears the links to and
@@ -662,24 +840,26 @@ namespace CsVerify.Verifier.Boogie
             }
         }
 
-        /// <summary>The method's locals of a list type set once, to a list a query or the method made, which nothing else comes to hold: enumerated, or a receiver only.</summary>
-        private IEnumerable<ILocalSymbol> ListsOfItsOwn(INamedTypeSymbol type)
+        /// <summary>The method's locals of a collection type set once, to a list a query or the method made, which nothing else comes to hold before it returns: enumerated, read by LINQ, a receiver, or returned.</summary>
+        private IEnumerable<ILocalSymbol> ListsOfItsOwn()
         {
             var uses = _decl.DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.IdentifierNameSyntax>()
-                .Select(x => (x, local: OperationAt(x) is ILocalReferenceOperation r ? r.Local : null)).Where(u => u.local != null && !u.local.IsRef && SymbolEqualityComparer.Default.Equals(u.local.Type, type));
+                .Select(x => (x, local: OperationAt(x) is ILocalReferenceOperation r ? r.Local : null)).Where(u => u.local != null && !u.local.IsRef && IsCollection(u.local.Type));
             return uses.GroupBy(u => u.local, SymbolEqualityComparer.Default).Where(g => g.All(u => u.x.Parent switch
             {
                 Microsoft.CodeAnalysis.CSharp.Syntax.MemberAccessExpressionSyntax m => m.Expression == u.x &&
                     (m.Parent is not Microsoft.CodeAnalysis.CSharp.Syntax.InvocationExpressionSyntax call || KeepsNoList(call)),
                 Microsoft.CodeAnalysis.CSharp.Syntax.ElementAccessExpressionSyntax a => a.Expression == u.x,
                 Microsoft.CodeAnalysis.CSharp.Syntax.ForEachStatementSyntax f => f.Expression == u.x,
+                Microsoft.CodeAnalysis.CSharp.Syntax.ReturnStatementSyntax r => r.FirstAncestorOrSelf<SyntaxNode>(n => n == _decl || n is Microsoft.CodeAnalysis.CSharp.Syntax.AnonymousFunctionExpressionSyntax or Microsoft.CodeAnalysis.CSharp.Syntax.LocalFunctionStatementSyntax) == _decl,
                 _ => false,
             }) && (QueryList(OperationAt(g.First().x)) || DeclaredNew((ILocalSymbol)g.Key))).Select(g => (ILocalSymbol)g.Key);
         }
 
-        /// <summary>A call of one of List's own methods that hands the list itself to nothing.</summary>
+        /// <summary>A call of one of List's own methods, or of a LINQ operator, that hands the list itself to nothing (AsEnumerable, Cast and OfType may give it back).</summary>
         private bool KeepsNoList(Microsoft.CodeAnalysis.CSharp.Syntax.InvocationExpressionSyntax call) =>
-            OperationAt(call) is IInvocationOperation { TargetMethod: { IsStatic: false, Name: "Add" or "AddRange" or "Insert" or "Remove" or "RemoveAt" or "Clear" or "Contains" or "IndexOf" or "ToArray" } };
+            OperationAt(call) is IInvocationOperation { TargetMethod: { IsStatic: false, Name: "Add" or "AddRange" or "Insert" or "Remove" or "RemoveAt" or "Clear" or "Contains" or "IndexOf" or "ToArray" } } or
+                IInvocationOperation { TargetMethod: { IsStatic: true, ContainingType: { Name: "Enumerable", ContainingNamespace: { Name: "Linq", ContainingNamespace.Name: "System" } }, Name: not ("AsEnumerable" or "Cast" or "OfType") } };
 
         /// <summary>A local its declaration sets to a new object, and nothing else sets (nor takes by reference).</summary>
         private bool DeclaredNew(ILocalSymbol local) =>

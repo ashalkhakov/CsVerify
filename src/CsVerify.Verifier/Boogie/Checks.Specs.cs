@@ -441,7 +441,7 @@ namespace CsVerify.Verifier.Boogie
                         var sv = Sel(FieldMap(fd.Field), MLit.Null);
                         if (ReadNonNull(fd.Field))
                         {
-                            _facts.Add(NotNull(sv));
+                            _facts.Add(MathTypes.NoNulls(sv, FieldType(fd.Field)));
                         }
                         return sv;
                     }
@@ -454,12 +454,12 @@ namespace CsVerify.Verifier.Boogie
                     if (ReadNonNull(fd.Field) && !(_p.IsCtor && fd.OnThis))
                     {
                         // (of a quantifier's variable: a fact of each value of it, stated where its quantifier closes)
-                        (o.Mentions(_bound) ? _boundFacts : _facts).Add(Implies(NotNull(o), NotNull(v)));
+                        (o.Mentions(_bound) ? _boundFacts : _facts).Add(Implies(NotNull(o), MathTypes.NoNulls(v, FieldType(fd.Field))));
                     }
                     // (this constructor's object, where it is built already: in the body, whose state the flag is of)
                     else if (ReadNonNull(fd.Field) && _p.ThisEscapes && _inBody)
                     {
-                        _facts.Add(Implies(new MVar(BuiltFlag), NotNull(v)));
+                        _facts.Add(Implies(new MVar(BuiltFlag), MathTypes.NoNulls(v, FieldType(fd.Field))));
                     }
                     if (IsRef(FieldType(fd.Field)) && !o.Mentions(_bound))
                     {
