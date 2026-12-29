@@ -1535,7 +1535,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 return Ite(new KOp("$arr", x), Length(x), Ite(new KOp("$coll", x), Sel(SizeMap, x), new KOp("$ocount", x, new KOp("$state"))));
             }
-            var other = Ite(new KOp("$coll", x), FromItem(Sel(ModelOf("Items", list).Name, x, index), element), new KOp("$oitem." + kind, x, index, new KOp("$state")));
+            var other = Ite(new KOp("$seq", x), FromItem(Sel(ModelOf("Items", list).Name, x, index), element), new KOp("$oitem." + kind, x, index, new KOp("$state")));
             // (an array of Guids has no element map: what it holds is the state's, as any other object's)
             return IsOpaqueKind(kind) && !BoxStored(element) ? other : Ite(new KOp("$arr", x), FromItem(Sel(Elements((IArrayTypeSymbol)Compilation.CreateArrayTypeSymbol(element)), x, index), element), other);
         }
@@ -1556,6 +1556,17 @@ namespace CsVerify.Verifier.Boogie
             t is INamedTypeSymbol n && n.IsGenericType && Collections.Contains(n.OriginalDefinition.ToDisplayString()) ? n.Name :
             // (a builder, its length its model; a writer, of no model: their members' stubs as a list's are)
             t is INamedTypeSymbol { IsGenericType: false } b && b.ToDisplayString() is "System.Text.StringBuilder" or "System.IO.TextWriter" ? b.Name : null;
+
+        /// <summary>
+        /// What an object of a type is behind a collection interface: an array ("$arr"); a modeled collection whose Items
+        /// are its elements in the order they are enumerated ("$seq", a list, a queue); one that enumerates its elements
+        /// otherwise ("$coll": a stack, a set, a dictionary), of which its Count is known, and its elements are the state's;
+        /// null of another.
+        /// </summary>
+        public static string KindBehind(ITypeSymbol t) => IsArray(t) ? "$arr" : !IsCollection(t) ? null : CollectionKind(t) is "List" or "Queue" ? "$seq" : "$coll";
+
+        /// <summary>That an object is of its type's kind behind an interface, and of no other.</summary>
+        public static KExpr OfKind(KExpr x, ITypeSymbol t) => KindBehind(t) is "$coll" ? AndAlso(new KOp("$coll", x), Not(new KOp("$seq", x))) : new KOp(KindBehind(t), x);
 
         /// <summary>A class no array and no modeled collection is an instance of: it derives from none of them, and none of them from it.</summary>
         public static bool IsNoCollection(ITypeSymbol t)
@@ -2644,7 +2655,7 @@ namespace CsVerify.Verifier.Boogie
         }
 
         /// <summary>Is the field assigned, or passed by reference, in this code (its type's)?</summary>
-        private static bool Written(IFieldSymbol f, SyntaxNode code)
+        public static bool Written(ISymbol f, SyntaxNode code)
         {
             var model = Compilation.ModelOf(code.SyntaxTree);
             foreach (var name in code.DescendantNodes().OfType<IdentifierNameSyntax>().Where(n => n.Identifier.Text == f.Name))

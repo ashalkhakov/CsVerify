@@ -792,12 +792,15 @@ namespace CsVerify.Verifier.Boogie
             Optional(new[] { "$entry", "$ectx", "$eobj", "$pentry", "$pof" }, "function $pof(p: Ref): Ref;");
             Optional(new[] { "$entry", "$ectx", "$eobj", "$pentry", "$pof" }, "axiom (forall c: Ref, o: Ref :: { $entry(c, o) } $entry(c, o) != null && $ectx($entry(c, o)) == c && $eobj($entry(c, o)) == o);");
             Optional(new[] { "$entry", "$ectx", "$eobj", "$pentry", "$pof" }, "axiom (forall e: Ref, k: int :: { $pentry(e, k) } $pentry(e, k) != null && $pof($pentry(e, k)) == e);");
-            Optional(new[] { "$arr", "$coll", "$aempty" }, "// what a collection behind an interface is: an array, or a modeled collection (List, Dictionary, ...), never both");
-            Optional(new[] { "$arr", "$coll", "$aempty" }, "function $arr(r: Ref): bool;");
-            Optional(new[] { "$arr", "$coll", "$aempty" }, "function $coll(r: Ref): bool;");
+            Optional(new[] { "$arr", "$coll", "$seq", "$aempty" }, "// what a collection behind an interface is: an array, or a modeled collection (List, Dictionary, ...), never both");
+            Optional(new[] { "$arr", "$coll", "$seq", "$aempty" }, "function $arr(r: Ref): bool;");
+            Optional(new[] { "$arr", "$coll", "$seq", "$aempty" }, "function $coll(r: Ref): bool;");
+            Optional("$seq", "// a modeled collection whose items are its elements in the order they are enumerated (a list, a queue; not a stack, a set)");
+            Optional("$seq", "function $seq(r: Ref): bool;");
+            Optional("$seq", "axiom (forall r: Ref :: { $seq(r) } $seq(r) ==> $coll(r));");
             Optional("$ek", "// the element kind of a collection kept as boxes: collections of two kinds are two objects");
             Optional("$ek", "function $ek(r: Ref): int;");
-            Optional(new[] { "$arr", "$coll", "$aempty" }, "axiom (forall r: Ref :: { $arr(r) } { $coll(r) } !($arr(r) && $coll(r)));");
+            Optional(new[] { "$arr", "$coll", "$seq", "$aempty" }, "axiom (forall r: Ref :: { $arr(r) } { $coll(r) } !($arr(r) && $coll(r)));");
             Optional("$aempty", "// Array.Empty<T>(): an array of none");
             Optional("$aempty", "function $aempty(): Ref;");
             Optional("$aempty", "axiom $aempty() != null && $arr($aempty()) && len($aempty()) == 0;");
@@ -1635,14 +1638,14 @@ namespace CsVerify.Verifier.Boogie
             {
                 Line(Axiom($"{pre} ==> {E(e, cx)}", ps, bound, app));
             }
-            // (trusted for its annotations: a non-nullable result isn't null; an integer one is in its type's range)
+            // (trusted for its annotations: a non-nullable result isn't null; one of a type with a range, and each part of it, is within that)
             if (MathTypes.SaysNotNull(m.ReturnType))
             {
                 Line(Axiom(E(MathTypes.NoNulls(new MLit(app), m.ReturnType), InProcedure), ps, bound, app));
             }
-            if (IsIntegral(m.ReturnType))
+            foreach (var within in MathTypes.InTypesRange(new MLit(app), m.ReturnType))
             {
-                Line(Axiom(E(MathTypes.InRange(new MLit(app), m.ReturnType), InProcedure), ps, bound, app));
+                Line(Axiom(E(within, InProcedure), ps, bound, app));
             }
         }
 
@@ -2613,9 +2616,9 @@ namespace CsVerify.Verifier.Boogie
             Line($"function {name}(s: int{ps}): {TypeOf(m.ReturnType)};");
             Line($"function {name}{Checks.BeingProved}(s: int{ps}): {TypeOf(m.ReturnType)};");
             var app = $"{name}(s{string.Join("", m.Parameters.Select(x => ", " + Local(x)))})";
-            if (!p.Source.Ghost && IsIntegral(m.ReturnType))
+            foreach (var ranged in p.Source.Ghost ? Enumerable.Empty<MExpr>() : MathTypes.InTypesRange(new MLit(app), m.ReturnType))
             {
-                Line($"axiom (forall s: int{ps} :: {{ {app} }} {E(MathTypes.InRange(new MLit(app), m.ReturnType), InProcedure)});");
+                Line($"axiom (forall s: int{ps} :: {{ {app} }} {E(ranged, InProcedure)});");
             }
             // where it is defined: its arguments of its parameters' types, s a snapshot of the instance, its precondition
             // and (one that may throw) its domain, all read in the snapshot's state
@@ -2838,9 +2841,9 @@ namespace CsVerify.Verifier.Boogie
                 var typed = m.Parameters.Select(x => MathTypes.OfType(new MVar(Local(x)), x.Type)).Where(g => g != null).Select(g => ByTag(g, cx)).ToList();
                 Line($"axiom (forall {bound} :: {{ {FunctionAt("ly", name, memoryArgs, args)} }} {(typed.Count == 0 ? "" : string.Join(" && ", typed) + " ==> ")}{result});");
             }
-            if (!p.Source.Ghost && IsIntegral(m.ReturnType))
+            foreach (var ranged in p.Source.Ghost ? Enumerable.Empty<MExpr>() : MathTypes.InTypesRange(new MLit(FunctionAt("ly", name, memoryArgs, args)), m.ReturnType))
             {
-                Line($"axiom (forall {bound} :: {{ {FunctionAt("ly", name, memoryArgs, args)} }} {E(MathTypes.InRange(new MLit(FunctionAt("ly", name, memoryArgs, args)), m.ReturnType), cx)});");
+                Line($"axiom (forall {bound} :: {{ {FunctionAt("ly", name, memoryArgs, args)} }} {E(ranged, cx)});");
             }
         }
 
@@ -3923,7 +3926,7 @@ namespace CsVerify.Verifier.Boogie
         /// so is each of its parts (MathTypes.PartsWithin).
         /// </summary>
         /// <summary>What an object of this type is, where a collection interface reads it: an array, a modeled collection (null: neither known).</summary>
-        private static string Kind(ITypeSymbol t) => IsArray(t) ? "$arr" : IsCollection(t) ? "$coll" : null;
+        private static string Kind(ITypeSymbol t) => KernelTypes.KindBehind(t);
 
         /// <remarks>
         /// instance: and it is an instance of its static type. Not said of a field's map: a fact of every object's

@@ -273,7 +273,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 return known;
             }
-            if (t.TracksMaybe && (_dbResult == null || Mentions(_dbResult, t.Entity.Type)))
+            if (t.TracksMaybe && (_dbResult == null || MayGive(_dbResult, t.Entity.Type)))
             {
                 throw new NotTranslated("a query tracked on some paths and not on others: " + (t.Kept ?? (object)t.At));
             }
@@ -302,7 +302,7 @@ namespace CsVerify.Verifier.Boogie
                                            "(EF throws when it runs): track the query, or use AsNoTrackingWithIdentityResolution"));
             }
             // (its rows tracked from here on, and what its paths load: linked to what the context tracked before)
-            if (!t.NoTracking && (_dbResult == null || Mentions(_dbResult, e.Type)))
+            if (!t.NoTracking && (_dbResult == null || MayGive(_dbResult, e.Type)))
             {
                 NavigationsMayLink(t.Context, t.IncludePaths.SelectMany(x => x).Select(nav => KernelTypes.Ef.EntityOf(EfModel.NavigationTarget(nav.Type, out _))).Where(x => x != null).Append(e).Distinct(), at);
             }
@@ -361,7 +361,7 @@ namespace CsVerify.Verifier.Boogie
             var y = new KVar("y$");
             var isRow = Sel(member, y);
             // (a query that gives no entity of the type, Count, Any, a projection of columns: the database's values, no objects)
-            if (_dbResult != null && !Mentions(_dbResult, e.Type))
+            if (_dbResult != null && !MayGive(_dbResult, e.Type))
             {
                 var i = Atom();
                 if (ColumnsValid(e, Sel(rows, i), new HashSet<ISymbol>(SymbolEqualityComparer.Default), at) is KExpr valid)
@@ -642,6 +642,12 @@ namespace CsVerify.Verifier.Boogie
                 }
                 Loaded(t, top, t.IncludePaths, made, at);
             }
+            // (one included is the database's)
+            foreach (var nav in e.References.Where(n => IsField(n) && t.Includes.Contains(n.OriginalDefinition) && _dbNamed?.Contains(n.OriginalDefinition) == true))
+            {
+                var x = Atom();
+                LinqFact(All(top, x, Eq(Sel(NavigationMap(nav), x), Column(nav, x))), at);
+            }
             // (allocated now: the rows, and what was made for them; no other object)
             var before = Allocate(made, null, at);
             // (no other code reaches them, if the method lets none out: an await leaves their columns as they were)
@@ -892,7 +898,7 @@ namespace CsVerify.Verifier.Boogie
 
         /// <summary>A new List, not yet allocated.</summary>
         private static KExpr ListMade(KExpr l) =>
-            AndAlso(AndAlso(NotNull(l), Not(Sel("$Alloc", l))), AndAlso(new KOp("$coll", l), Not(new KOp("$arr", l))));
+            AndAlso(AndAlso(NotNull(l), Not(Sel("$Alloc", l))), AndAlso(new KOp("$seq", l), Not(new KOp("$arr", l))));
 
         private static List<List<IPropertySymbol>> PathsAfter(List<List<IPropertySymbol>> paths, IPropertySymbol nav) =>
             paths.Where(p => p.Count > 1 && SymbolEqualityComparer.Default.Equals(p[0], nav)).Select(p => p.Skip(1).ToList()).ToList();
@@ -1400,7 +1406,7 @@ namespace CsVerify.Verifier.Boogie
                 IsEntityType(s is ILocalSymbol l ? l.Type : ((IParameterSymbol)s).Type) && !s.DeclaringSyntaxReferences.Any(r => lambda.Span.Contains(r.Span)));
 
         /// <summary>A type that is, or holds, one of the model's entities.</summary>
-        private bool IsEntityType(ITypeSymbol t) => t != null && KernelTypes.Ef.Entities.Any(e => Mentions(t, e.Type));
+        private bool IsEntityType(ITypeSymbol t) => t != null && KernelTypes.Ef.Entities.Any(e => MayGive(t, e.Type));
 
         /// <summary>A member that takes entities without letting other code reach them: EF's, a context's, LINQ's.</summary>
         private static bool EntitySafe(IMethodSymbol m) => IsEfMethod(m) || KernelTypes.Ef.IsContextType(m.ContainingType) || m.ContainingNamespace?.ToDisplayString() == "System.Linq";
@@ -1635,20 +1641,6 @@ namespace CsVerify.Verifier.Boogie
                     }
                 }
             }
-            // (what the query gives, at its last operator: rows of an entity, of which more is known than their columns)
-            IOperation up = inv.Parent;
-            while (up is IConversionOperation or IArgumentOperation)
-            {
-                up = up.Parent;
-            }
-            if (up is IInvocationOperation outer && DatabaseRoot(outer, out _) != null)
-            {
-                return null;
-            }
-            var result = inv.Type is INamedTypeSymbol { Name: "Task" or "ValueTask", Arity: 1 } task ? task.TypeArguments[0] : inv.Type;
-            foreach (var e in KernelTypes.Ef.Entities.Where(e => Mentions(result, e.Type)))
-            {
-            }
             return null;
         }
 
@@ -1830,31 +1822,35 @@ namespace CsVerify.Verifier.Boogie
                 SpecialType.System_UInt16 or SpecialType.System_Int32 or SpecialType.System_UInt32 or SpecialType.System_Int64 or SpecialType.System_UInt64 ||
             t.ToDisplayString() == "System.Guid");
 
-        private static bool Mentions(ITypeSymbol t, ITypeSymbol entity) =>
-            t != null && (SymbolEqualityComparer.Default.Equals(t.OriginalDefinition, entity.OriginalDefinition) ||
-                          t is INamedTypeSymbol n && n.TypeArguments.Any(a => Mentions(a, entity)) || t is IArrayTypeSymbol a && Mentions(a.ElementType, entity));
-
         /// <summary>May a value of a type hold an entity: be one, or have one in its type arguments or, of the program's or an anonymous type, its members.</summary>
-        private static bool MayHold(ITypeSymbol t, ITypeSymbol entity, HashSet<ITypeSymbol> seen = null)
+        private static bool MayHold(ITypeSymbol t, ITypeSymbol entity, HashSet<ITypeSymbol> seen = null) => MayHold(t, entity, seen, throughEntities: true);
+
+        /// <summary>
+        /// May a query's result of a type have been given one of the query's rows: hold one (MayHold), but for what only
+        /// another entity's navigations lead to.
+        /// </summary>
+        private static bool MayGive(ITypeSymbol t, ITypeSymbol entity) => MayHold(t, entity, null, throughEntities: false);
+
+        private static bool MayHold(ITypeSymbol t, ITypeSymbol entity, HashSet<ITypeSymbol> seen, bool throughEntities)
         {
             seen ??= new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
             return t != null && seen.Add(t) && t switch
             {
-                IArrayTypeSymbol a => MayHold(a.ElementType, entity, seen),
+                IArrayTypeSymbol a => MayHold(a.ElementType, entity, seen, throughEntities),
                 INamedTypeSymbol n => n.SpecialType == SpecialType.System_Object || Inherits(entity, n) || Inherits(n, entity) || entity.AllInterfaces.Any(i => SymbolEqualityComparer.Default.Equals(i.OriginalDefinition, n.OriginalDefinition)) ||
-                                      n.TypeArguments.Any(a => MayHold(a, entity, seen)) ||
-                                      (n.IsAnonymousType || n.DeclaringSyntaxReferences.Length > 0) && n.GetMembers().Any(m => m switch
+                                      n.TypeArguments.Any(a => MayHold(a, entity, seen, throughEntities)) ||
+                                      (throughEntities || KernelTypes.Ef.EntityOf(n) == null) && (n.IsAnonymousType || n.DeclaringSyntaxReferences.Length > 0) && n.GetMembers().Any(m => m switch
                                       {
-                                          IFieldSymbol { IsStatic: false } f => MayHold(f.Type, entity, seen),
-                                          IPropertySymbol { IsStatic: false } x => MayHold(x.Type, entity, seen),
+                                          IFieldSymbol { IsStatic: false } f => MayHold(f.Type, entity, seen, throughEntities),
+                                          IPropertySymbol { IsStatic: false } x => MayHold(x.Type, entity, seen, throughEntities),
                                           _ => false,
-                                      }) || n.BaseType != null && MayHoldBase(n, entity, seen),
+                                      }) || n.BaseType != null && MayHoldBase(n, entity, seen, throughEntities),
                 _ => true,
             };
         }
 
-        private static bool MayHoldBase(INamedTypeSymbol n, ITypeSymbol entity, HashSet<ITypeSymbol> seen) =>
-            n.DeclaringSyntaxReferences.Length > 0 && n.BaseType.SpecialType is not (SpecialType.System_Object or SpecialType.System_ValueType or SpecialType.System_Enum) && MayHold(n.BaseType, entity, seen);
+        private static bool MayHoldBase(INamedTypeSymbol n, ITypeSymbol entity, HashSet<ITypeSymbol> seen, bool throughEntities) =>
+            n.DeclaringSyntaxReferences.Length > 0 && n.BaseType.SpecialType is not (SpecialType.System_Object or SpecialType.System_ValueType or SpecialType.System_Enum) && MayHold(n.BaseType, entity, seen, throughEntities);
 
         /// <summary>The entity of the table a query reads (through its first sources), or null; whether it's read without tracking.</summary>
         /// <summary>
@@ -2387,6 +2383,60 @@ namespace CsVerify.Verifier.Boogie
             {
                 _inDatabase--;
             }
+        }
+
+        /// <summary>
+        /// The entity whose values a comparison in a database query's lambda is of, or null: the database compares two by
+        /// their keys, whatever instances they are, and whatever == the class has.
+        /// </summary>
+        private EfModel.Entity ComparedByKey(ITypeSymbol t) => _inDatabase > 0 && t != null ? KernelTypes.Ef?.EntityOf(t) : null;
+
+        private EfModel.Entity ComparedByKey(Operator b) =>
+            b.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals ? ComparedByKey(Unconverted(b.LeftOperand).Type) ?? ComparedByKey(Unconverted(b.RightOperand).Type) : null;
+
+        /// <summary>Two entities the same, as the database compares them: both none, or of one key (not known, of a key that isn't the class's properties).</summary>
+        private KExpr SameByKey(KExpr a, KExpr b, EfModel.Entity e)
+        {
+            foreach (var p in e.Key.Where(IsField))
+            {
+                _p.AddField(p.OriginalDefinition);
+            }
+            var alike = e.Key.Count > 0 && e.Key.All(IsField) ? AndAll(e.Key.Select(p => SameColumn(p, Column(p, a), Column(p, b)))) : Sel(new KVar(LinqMap("[Ref][Ref]bool")), a, b);
+            return Ite(OrElse(IsNull(a), IsNull(b)), AndAlso(IsNull(a), IsNull(b)), alike);
+        }
+
+        /// <summary>The navigations the database goes by, of each query (its _dbNamed): the row each leads to from a row.</summary>
+        private readonly Dictionary<(HashSet<ISymbol> query, string nav), KVar> _navigationMaps = new Dictionary<(HashSet<ISymbol>, string), KVar>();
+
+        private KVar NavigationMap(IPropertySymbol nav)
+        {
+            var key = (_dbNamed, nav.OriginalDefinition.ToDisplayString());
+            if (!_navigationMaps.TryGetValue(key, out var map))
+            {
+                _navigationMaps[key] = map = new KVar(LinqMap("[Ref]Ref"));
+            }
+            return map;
+        }
+
+        /// <summary>
+        /// A navigation a query's lambda goes by, of a row the query gives as an object: where the database's foreign key
+        /// leads, not what the object made of the row holds (null, of one not included). Null for any other read.
+        /// </summary>
+        private KExpr DatabaseNavigation(IPropertyReferenceOperation read, System.Func<IOperation, KExpr> value)
+        {
+            if (_inDatabase == 0 || _dbNamed == null || read.Instance == null || KernelTypes.Ef?.EntityOf(read.Instance.Type) is not { } entity ||
+                !entity.References.Concat(entity.Collections).Any(n => SymbolEqualityComparer.Default.Equals(n.OriginalDefinition, read.Property.OriginalDefinition)) ||
+                _dbResult != null && !MayGive(_dbResult, entity.Type))
+            {
+                return null;
+            }
+            // (of an object the query captures, the program's value is sent)
+            var of = Unconverted(read.Instance);
+            while (of is IPropertyReferenceOperation { Instance: { } inner })
+            {
+                of = Unconverted(inner);
+            }
+            return of is IParameterReferenceOperation { Parameter.ContainingSymbol: IMethodSymbol { MethodKind: MethodKind.AnonymousFunction } } ? Sel(NavigationMap(read.Property), value(read.Instance)) : null;
         }
 
         /// <summary>A column of a row: the entity's property, as a field.</summary>

@@ -316,7 +316,7 @@ namespace CsVerify.Verifier.Boogie
             {
                 return Ite(new MOp("$arr", x), Length(x), Ite(new MOp("$coll", x), Sel(SizeMap, x), new MOp("$ocount", x, new MOp("$state"))));
             }
-            var other = Ite(new MOp("$coll", x), FromItem(Sel(ModelOf("Items", list).Name, x, index), element), new MOp("$oitem." + kind, x, index, new MOp("$state")));
+            var other = Ite(new MOp("$seq", x), FromItem(Sel(ModelOf("Items", list).Name, x, index), element), new MOp("$oitem." + kind, x, index, new MOp("$state")));
             // (an array of Guids has no element map: what it holds is the state's, as any other object's)
             return KernelTypes.IsOpaqueKind(kind) && !BoxStored(element) ? other : Ite(new MOp("$arr", x), FromItem(Sel(Elements((IArrayTypeSymbol)KernelTypes.Compilation.CreateArrayTypeSymbol(element)), x, index), element), other);
         }

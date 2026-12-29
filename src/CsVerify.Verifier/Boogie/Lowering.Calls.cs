@@ -1420,7 +1420,7 @@ namespace CsVerify.Verifier.Boogie
                 return;
             }
             var unboxed = Unbox(Sel(BoxItems, list, j), parameter, element);
-            foreach (var (map, type, mine) in new[] { (cells, cells == null ? null : "[int]" + ElementValue(cells), (KExpr)new KOp("$arr", list)), (items, "[int]" + BoogieOf(Kind(element)), new KOp("$coll", list)) })
+            foreach (var (map, type, mine) in new[] { (cells, cells == null ? null : "[int]" + ElementValue(cells), (KExpr)new KOp("$arr", list)), (items, "[int]" + BoogieOf(Kind(element)), new KOp("$seq", list)) })
             {
                 if (map == null)
                 {
@@ -2200,6 +2200,7 @@ namespace CsVerify.Verifier.Boogie
                     _operandOf[place.Key] = place.Value;
                 }
             }
+            var added = list && _phase == 0 && callee.Name == "AddRange" ? AddedRange(callee, receiver, args[0], ordered[0].Value) : null;
             Emit(new KCall
             {
                 Callee = callee,
@@ -2218,6 +2219,10 @@ namespace CsVerify.Verifier.Boogie
                 RefOuts = refOuts,
             });
             Back();
+            if (added != null)
+            {
+                Emit(KAssume.Of(added, Why.Library));
+            }
             if (list)
             {
                 KeysWritten(callee, receiver, args);

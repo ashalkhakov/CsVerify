@@ -14,6 +14,34 @@ namespace CsVerify.Verifier.Boogie
     /// </summary>
     internal sealed partial class Lowering
     {
+        /// <summary>
+        /// What List.AddRange adds, said of the list after it: the elements, as they are now, of an array, a List or what
+        /// is read as one. Null of another collection (a query, a set), of which its stub says that the list keeps its
+        /// elements and grows.
+        /// </summary>
+        private KExpr AddedRange(IMethodSymbol callee, KExpr list, KExpr given, IOperation argument)
+        {
+            var type = Unconverted(argument).Type;
+            var element = callee.ContainingType.TypeArguments[0];
+            if (type == null || !(IsArray(type) || IsList(type) || IsCollectionInterface(type)) || !SymbolEqualityComparer.Default.Equals(ElementOf(type), element) || !InSubset(element))
+            {
+                return null;
+            }
+            _p.UsesState |= IsCollectionInterface(type);
+            var integer = KernelTypes.Compilation.GetSpecialType(SpecialType.System_Int32);
+            var items = ModelOf("Items", callee.ContainingType).Name;
+            KExpr At(KExpr i) => IsArray(type) ? FromItem(Sel(Elements(type), given, i), element) : IsList(type) ? FromItem(Sel(items, given, i), element) : IfcRead(given, i, element);
+            var before = Hoisted(Sel(SizeMap, list), integer);
+            var count = Hoisted(IsArray(type) ? Length(given) : IsList(type) ? Sel(SizeMap, given) : IfcRead(given, null, element), integer);
+            var elements = LinqMapTerm(TypeOf(element), "int");
+            var j = Atom();
+            ShapeFact(Over(KLit.Zero, count, j, Eq(Sel(elements, j), At(j))), argument.Syntax);
+            var k = Atom();
+            var end = Plus(before, count);
+            return AndAlso(Eq(Sel(SizeMap, list), end),
+                Over(before, end, k, Eq(FromItem(Sel(items, list, k), element), Sel(elements, Minus(k, before)))));
+        }
+
         private static bool IsListInterface(ITypeSymbol t) =>
             t is INamedTypeSymbol { Arity: 1 } n && n.ContainingNamespace?.ToDisplayString() == "System.Collections.Generic" && n.Name is "IList" or "ICollection";
 
@@ -115,7 +143,7 @@ namespace CsVerify.Verifier.Boogie
             FixedSize();
             Else(isArray);
             // (a List: its own member)
-            var isList = If(new KOp("$coll", receiver));
+            var isList = If(new KOp("$seq", receiver));
             foreach (var md in ModelsOf(list))
             {
                 _p.Models[md.Name] = md;
@@ -191,7 +219,7 @@ namespace CsVerify.Verifier.Boogie
             }
             Else(isArray);
             // (a List: its setter)
-            var isList = If(new KOp("$coll", receiver));
+            var isList = If(new KOp("$seq", receiver));
             foreach (var md in ModelsOf(list))
             {
                 _p.Models[md.Name] = md;

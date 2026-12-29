@@ -233,7 +233,7 @@ namespace CsVerify.Verifier.Boogie
                 case IParameterReferenceOperation: return SpecOfParameterReference(e, result);
                 case ILocalReferenceOperation: return SpecOfLocalReference(e, result);
                 case IInstanceReferenceOperation: return SpecOfInstanceReference(e, result);
-                case IPropertyReferenceOperation: return SpecOfPropertyReference(e, result);
+                case IPropertyReferenceOperation pr: return DatabaseNavigation(pr, x => Spec(x, result)) ?? SpecOfPropertyReference(e, result);
                 case IFieldReferenceOperation: return SpecOfFieldReference(e, result);
                 case IParenthesizedOperation: return SpecOfParenthesized(e, result);
                 case IConversionOperation: return SpecOfConversion(e, result);
@@ -575,6 +575,11 @@ namespace CsVerify.Verifier.Boogie
         {
             switch (e)
             {
+                case IBinaryOperation en when ComparedByKey(Operator.Of(en)) is { } entity:
+                {
+                    var same = SameByKey(Spec(en.LeftOperand, result), Spec(en.RightOperand, result), entity);
+                    return en.OperatorKind == BinaryOperatorKind.Equals ? same : Not(same);
+                }
                 // (a type parameter's value and null: is it the box of a null reference?)
                 case IBinaryOperation nt when nt.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals && nt.OperatorMethod == null && ComparedToNull(nt) is IOperation compared &&
                                               IsTypeParameter(Unconverted(compared).Type):

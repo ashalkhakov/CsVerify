@@ -125,7 +125,7 @@ namespace CsVerify.Bcl
             throw null!;
         }
 
-        // (what the collection holds is not known: the list keeps its elements and grows)
+        // (what it adds, where the collection is an array, a List or read as one, is the lowering's, AddedRange)
         public static void AddRange(List<T> @this, IEnumerable<T> collection)
         {
             Spec.Modifies(ObjSet.Of(@this));

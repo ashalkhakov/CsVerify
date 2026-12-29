@@ -2659,8 +2659,8 @@ namespace CsVerify.Verifier.Boogie
                 ? AndAlso(AndAlso(NotNull(a), NotNull(b)), SameValue(a, b, t))
                 : SameValue(a, b, t);
 
-        /// <summary>Elements equal as EqualityComparer&lt;T&gt;.Default has them.</summary>
-        private static KExpr SameValue(KExpr a, KExpr b, ITypeSymbol t) => EqualAs(a, b, t);
+        /// <summary>Elements equal as EqualityComparer&lt;T&gt;.Default has them; entities in a database query, as it has them.</summary>
+        private KExpr SameValue(KExpr a, KExpr b, ITypeSymbol t) => ComparedByKey(t) is { } entity ? SameByKey(a, b, entity) : EqualAs(a, b, t);
 
         /// <summary>
         /// Whether no element before j is the same as it (Q.Unseen: each first occurrence), as a map of its own: where it
@@ -3364,6 +3364,12 @@ namespace CsVerify.Verifier.Boogie
             var src = Sequence(args[0].Value);
             if (!withPredicate || args.Count == 1)
             {
+                // (of a tracking query, what joins its filtered rows is known only where the context tracked none; how
+                // many there are at most, always)
+                if (withPredicate && KernelTypes.Ef != null)
+                {
+                    AtMostOneRow(RelOf(args[0].Value), src, at);
+                }
                 return src;
             }
             var f = LambdaArg(call, 1);
@@ -3485,7 +3491,15 @@ namespace CsVerify.Verifier.Boogie
         private void AtMostOneRow(IInvocationOperation call, LSeq s, SyntaxNode at)
         {
             var args = call.Arguments.OrderBy(a => a.Parameter.Ordinal).ToList();
-            if (KernelTypes.Ef == null || args.Count < 2 || Filtered(RelOf(args[0].Value), args[1].Value) is not Rel rows)
+            if (KernelTypes.Ef != null && args.Count >= 2)
+            {
+                AtMostOneRow(Filtered(RelOf(args[0].Value), args[1].Value), s, at);
+            }
+        }
+
+        private void AtMostOneRow(Rel rows, LSeq s, SyntaxNode at)
+        {
+            if (rows == null)
             {
                 return;
             }

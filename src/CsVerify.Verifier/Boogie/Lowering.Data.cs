@@ -621,7 +621,7 @@ namespace CsVerify.Verifier.Boogie
             // (an array of a type parameter's too)
             if (t is IArrayTypeSymbol || IsCollection(t))
             {
-                _p.AddFunction($"axiom (forall o: Ref :: {{ {name}(o) }} {name}(o) ==> {(t is IArrayTypeSymbol ? "$arr" : "$coll")}(o));", "$arr", "$coll");
+                _p.AddFunction($"axiom (forall o: Ref :: {{ {name}(o) }} {name}(o) ==> {(t is IArrayTypeSymbol ? "$arr" : KindBehind(t))}(o));", "$arr", "$coll", "$seq");
             }
             return new KOp(name, o);
         }

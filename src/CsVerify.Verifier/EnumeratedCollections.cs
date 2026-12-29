@@ -145,6 +145,56 @@ namespace CsVerify.Verifier
             return use is IConversionOperation { OperatorMethod: null, Type: INamedTypeSymbol { TypeKind: TypeKind.Interface, Name: "IEnumerable" or "IReadOnlyCollection" or "IReadOnlyList" or "IReadOnlySet" or "IReadOnlyDictionary" } };
         }
 
+        private readonly Dictionary<ISymbol, List<IOperation>> _constants = new Dictionary<ISymbol, List<IOperation>>(SymbolEqualityComparer.Default);
+
+        /// <summary>
+        /// The constants a static member holds for good: set once, by its initializer, to a new array or collection
+        /// expression of constants, as an IReadOnlyList or an IReadOnlyCollection, which the program casts to nothing
+        /// that could change it. Else null.
+        /// </summary>
+        public List<IOperation> Constants(ISymbol member)
+        {
+            member = member.OriginalDefinition;
+            if (!_constants.TryGetValue(member, out var known))
+            {
+                _constants[member] = known = Fixed(member);
+            }
+            return known;
+        }
+
+        // (what each fact costs a proof: a longer one is a table, not a named set)
+        private const int MostConstants = 32;
+
+        private List<IOperation> Fixed(ISymbol member)
+        {
+            if (!FieldEffects.IsStaticFixed(member) || member.DeclaringSyntaxReferences.Length != 1 ||
+                (member is IFieldSymbol f ? f.Type : ((IPropertySymbol)member).Type) is not INamedTypeSymbol { TypeKind: TypeKind.Interface, Name: "IReadOnlyList" or "IReadOnlyCollection", TypeArguments: [var element] } ||
+                !KernelTypes.IsIntegral(element) ||
+                member.ContainingType.DeclaringSyntaxReferences.Any(r => KernelTypes.Written(member, r.GetSyntax())) || ChangeableAs(element))
+            {
+                return null;
+            }
+            var value = member.DeclaringSyntaxReferences[0].GetSyntax() switch
+            {
+                Microsoft.CodeAnalysis.CSharp.Syntax.VariableDeclaratorSyntax v => v.Initializer?.Value,
+                Microsoft.CodeAnalysis.CSharp.Syntax.PropertyDeclarationSyntax p => p.Initializer?.Value,
+                _ => null,
+            };
+            var elements = value == null ? null : KernelTypes.Compilation.ModelOf(value.SyntaxTree).GetOperation(value) switch
+            {
+                IArrayCreationOperation { Initializer: { } init, DimensionSizes.Length: 1 } => init.ElementValues.ToList(),
+                ICollectionExpressionOperation c => c.Elements.ToList(),
+                _ => null,
+            };
+            return elements is { Count: <= MostConstants } && elements.All(e => e.ConstantValue is { HasValue: true, Value: not null }) ? elements : null;
+        }
+
+        /// <summary>Does the program cast (or test, or match) something to a type through which an array or a list of these could be changed?</summary>
+        private bool ChangeableAs(ITypeSymbol element) =>
+            CastBack(KernelTypes.Compilation.GetTypeByMetadataName("System.Collections.Generic.List`1").Construct(element)) ||
+            // (an array of enums is one of their integers, or of another enum's: any of integers)
+            _castTo.Any(t => t.SpecialType == SpecialType.System_Array || t is IArrayTypeSymbol a && (a.ElementType is ITypeParameterSymbol || KernelTypes.IsIntegral(a.ElementType)));
+
         private List<ITypeSymbol> _castTo;
 
         /// <summary>Does the program cast (or test, or match) something to a type that lets it change a collection of this type?</summary>

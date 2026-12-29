@@ -140,6 +140,10 @@ operators, and EF's `...Async` forms awaited where they are called, are read fro
 So `Where`, `Count`, `Any` and `All` are exact, `SingleOrDefault(c => c.Email == email)` is proved to find at most one
 row when `Email` has a unique index, and a row a query gives passes its predicate.
 
+Entities compared in a query's lambda (`t.Owner == owner`, or `Contains` of a list of them) are compared by key, as the database
+compares them, whatever instances they are. A navigation a lambda goes by is where the foreign key leads in the database, also
+where the row's object, read without an `Include`, holds null.
+
 A query's lambdas are SQL, not C#: a null navigation or column there is a null, not a `NullReferenceException`. So
 `m.Card!.Provider`, `m.StartedAt!.Value` and `m.Email!.Equals(email)` in them aren't checked for null: they aren't
 verified as C#, and CSV1032 checks what EF translates. That holds in query syntax (`from m in ctx.Members join c in
@@ -267,7 +271,7 @@ that type before it. Then an included reference is the row its foreign key names
 the types the `Include` paths load either, every level is the database's, as without tracking; after the query, whether
 the context tracks an entity of those types it didn't before isn't known. Of what else a context tracks, which EF
 fixes navigations up from, nothing is said. `Count`, `Any` and the like, and projections of columns, return no entities and are always
-exact. How many rows a query keeps doesn't depend on tracking either. Each query of one table's rows has a relational
+exact; a projection that holds the row itself (`new { Row = i }`, a record's member) gives the tracked instance, as the row alone does. How many rows a query keeps doesn't depend on tracking either. Each query of one table's rows has a relational
 type, from its operators down to the table (filters, orders, projections, pages, `Distinct` and EF's own): the
 columns that identify a row (its keys), the columns a filter fixes, and the order its rows are in. Keys follow the
 standard derivation of unique keys:

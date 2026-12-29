@@ -53,6 +53,68 @@ public static class T
 ");
 
         [Fact]
+        public void ATrackedRow_IsWhatItsInstanceHolds_ProjectedToo() => Claims(@"public sealed class Item { public long Id { get; set; } public int N { get; set; } }
+public sealed class Db(DbContextOptions<Db> o) : DbContext(o) { public DbSet<Item> Items => Set<Item>(); }
+public static class T
+{
+    public static async Task<Item?> GoodUntracked(Db db, int n) { Spec.Ensures<Item?>(r => r == null || r.N == n); return await db.Items.AsNoTracking().Where(i => i.N == n).OrderBy(i => i.Id).FirstOrDefaultAsync(); }
+    public static async Task<Item?> GoodInRow(Db db, int n) { Spec.Ensures<Item?>(r => r == null || r.N == n); var x = await db.Items.AsNoTracking().Where(i => i.N == n).OrderBy(i => i.Id).Select(i => new { Row = i }).FirstOrDefaultAsync(); return x is null ? null : x.Row; }
+    public static async Task<Item?> BadTracked(Db db, int n) { Spec.Ensures<Item?>(r => r == null || r.N == n); return await db.Items.Where(i => i.N == n).OrderBy(i => i.Id).FirstOrDefaultAsync(); }
+    public static async Task<Item?> BadInRow(Db db, int n) { Spec.Ensures<Item?>(r => r == null || r.N == n); var x = await db.Items.Where(i => i.N == n).OrderBy(i => i.Id).Select(i => new { Row = i }).FirstOrDefaultAsync(); return x is null ? null : x.Row; }
+    public static async Task<Item?> BadInRowOther(Db db, int n) { Spec.Ensures<Item?>(r => r == null || r.N == n); var x = await db.Items.Where(i => i.N == n).OrderBy(i => i.Id).Select(i => new { Row = i, Twice = i.N * 2L }).FirstOrDefaultAsync(); if (x is null) return null; return x.Row; }
+    public static async Task<List<Item>> BadInRows(Db db, int n) { Spec.Ensures<List<Item>>(r => Spec.Forall(0, r.Count, k => r[k].N == n)); var xs = await db.Items.Where(i => i.N == n).Select(i => new { Row = i }).ToListAsync(); return xs.Select(x => x.Row).ToList(); }
+    static readonly List<Held> kept = new();
+    static void Keep(Held h) { Spec.Modifies(ObjSet.Any<object>()); kept.Add(h); }
+    public static async Task GoodKept(Db db) { var i = await db.Items.AsNoTracking().OrderBy(x => x.Id).FirstOrDefaultAsync(); if (i is null) return; var n = i.N; await Task.Delay(1); Spec.Assert(i.N == n); }
+    public static async Task BadLetOut(Db db) { var i = await db.Items.AsNoTracking().OrderBy(x => x.Id).FirstOrDefaultAsync(); if (i is null) return; Keep(new Held(i)); var n = i.N; await Task.Delay(1); Spec.Assert(i.N == n); }
+}
+public sealed record Held(Item Row);
+");
+
+        [Fact]
+        public void EntitiesInAQuery_AreComparedByKey() => Claims(@"public sealed class Owner { public long Id { get; set; } public int Code { get; set; } }
+public sealed class Item { public long Id { get; set; } public long? OwnerId { get; set; } public Owner? Owner { get; set; } }
+public sealed class Db(DbContextOptions<Db> o) : DbContext(o) { public DbSet<Item> Items => Set<Item>(); public DbSet<Owner> Owners => Set<Owner>(); }
+public static class T
+{
+    public static async Task GoodFalse(Db db, long id) { var xs = await db.Items.AsNoTracking().Where(i => i.Owner == null).ToListAsync(); Spec.Assert(xs.Count >= 0); }
+    public static async Task BadNone(Db db, Owner w) { var xs = await db.Items.AsNoTracking().Where(i => i.Owner == w).ToListAsync(); Spec.Assert(xs.Count == 0); }
+    public static async Task BadNoneTracked(Db db, Owner w) { var xs = await db.Items.Where(i => i.Owner == w).ToListAsync(); Spec.Assert(xs.Count == 0); }
+    public static async Task BadNoneOther(Db db, Owner w) { var n = await db.Items.AsNoTracking().CountAsync(i => i.Owner == w); Spec.Assert(n == 0); }
+    public static async Task BadAll(Db db, Owner w) { var n = await db.Items.AsNoTracking().CountAsync(i => i.Owner != w); var m = await db.Items.AsNoTracking().CountAsync(); Spec.Assert(n == m); }
+    public static async Task BadRow(Db db, Item w) { var n = await db.Items.AsNoTracking().CountAsync(i => i == w); Spec.Assert(n == 0); }
+    public static async Task BadListed(Db db, List<Owner> ws) { var xs = await db.Items.AsNoTracking().Where(i => ws.Contains(i.Owner!)).ToListAsync(); Spec.Assert(xs.Count == 0); }
+    public static async Task BadInside(Db db, Owner w) { var n = await db.Owners.AsNoTracking().CountAsync(o => db.Items.Any(i => i.Owner == w && i.Id == o.Id)); Spec.Assert(n == 0); }
+    public static async Task BadEquals(Db db, Owner w) { var xs = await db.Items.AsNoTracking().Where(i => i.Owner!.Equals(w)).ToListAsync(); Spec.Assert(xs.Count == 0); }
+    public static async Task BadNavigated(Db db) { var xs = await db.Items.AsNoTracking().Where(i => i.Owner != null).ToListAsync(); Spec.Assert(xs.Count == 0); }
+    public static async Task BadNavigatedColumn(Db db, int n) { var xs = await db.Items.AsNoTracking().Where(i => i.Owner!.Code == n).ToListAsync(); var ys = await db.Items.AsNoTracking().ToListAsync(); Spec.Assert(xs.Count == 0 || xs.Count == ys.Count); }
+    public static async Task BadNavigatedKey(Db db, long id) { var xs = await db.Items.AsNoTracking().Where(i => i.Owner!.Id == id).ToListAsync(); Spec.Assert(xs.Count == 0); }
+    public static async Task BadLoaded(Db db, int n) { var x = await db.Items.AsNoTracking().OrderBy(i => i.Id).Where(i => i.Owner!.Code == n).FirstOrDefaultAsync(); if (x != null) Spec.Assert(x.Owner != null); }
+    public static async Task GoodNotLoaded(Db db, int n) { var x = await db.Items.AsNoTracking().OrderBy(i => i.Id).Where(i => i.Owner!.Code == n).FirstOrDefaultAsync(); if (x != null) Spec.Assert(x.Owner == null); }
+    public static async Task GoodLoaded(Db db, int n) { var x = await db.Items.AsNoTracking().Include(i => i.Owner).OrderBy(i => i.Id).Where(i => i.Owner != null && i.Owner.Code == n).FirstOrDefaultAsync(); if (x != null) Spec.Assert(x.Owner != null && x.Owner.Code == n); }
+    public static async Task BadObjectEquals(Db db, Owner w) { var xs = await db.Items.AsNoTracking().Where(i => object.Equals(i.Owner, w)).ToListAsync(); Spec.Assert(xs.Count == 0); }
+}
+");
+
+        [Fact]
+        public void ATrackedRowJoined_IsOneAtMost() => Claims(@"public enum Stage { A, B, C, D }
+public static class Stages { public static readonly IReadOnlyList<Stage> Open = new[] { Stage.A, Stage.B }; }
+public sealed class Owner { public long Id { get; set; } public int Code { get; set; } }
+public sealed class Item { public long Id { get; set; } public long OwnerId { get; set; } public int N { get; set; } public Stage Stage { get; set; } public DateTime At { get; set; } }
+public sealed class Db(DbContextOptions<Db> o) : DbContext(o) { public DbSet<Item> Items => Set<Item>(); public DbSet<Owner> Owners => Set<Owner>(); }
+public static class T
+{
+    public static async Task GoodJoined(Db db, long id) { var x = await db.Items.Where(i => i.Id == id).Join(db.Owners, i => i.OwnerId, w => w.Id, (i, w) => new { Row = i, w.Code }).SingleOrDefaultAsync(); }
+    public static async Task BadJoined(Db db, int n) { var x = await db.Items.Where(i => i.N == n).Join(db.Owners, i => i.OwnerId, w => w.Id, (i, w) => new { Row = i, w.Code }).SingleOrDefaultAsync(); }
+    public static async Task BadJoinedMany(Db db, long id) { var x = await db.Items.Where(i => i.Id == id).Join(db.Owners, i => i.N, w => w.Code, (i, w) => new { Row = i, w.Code }).SingleOrDefaultAsync(); }
+
+    public static async Task<IReadOnlyList<Item>> BadListed(Db db, DateTime by) { Spec.Ensures<IReadOnlyList<Item>>(r => Spec.Forall(0, r.Count, i => Spec.Exists(0, Stages.Open.Count, k => Stages.Open[k] == r[i].Stage))); return await db.Items.AsNoTracking().Where(i => i.At <= by).ToListAsync(); }
+    public static async Task<IReadOnlyList<Item>> BadListedOther(Db db, DateTime by) { Spec.Ensures<IReadOnlyList<Item>>(r => Spec.Forall(0, r.Count, i => r[i].Stage == Stage.A)); var open = Stages.Open; return await db.Items.AsNoTracking().Where(i => open.Contains(i.Stage) && i.At > by).ToListAsync(); }
+    public static async Task<IReadOnlyList<Item>> BadListedTracked(Db db, DateTime by) { Spec.Ensures<IReadOnlyList<Item>>(r => Spec.Forall(0, r.Count, i => Spec.Exists(0, Stages.Open.Count, k => Stages.Open[k] == r[i].Stage))); var open = Stages.Open; return await db.Items.Where(i => open.Contains(i.Stage) && i.At > by).ToListAsync(); }
+}
+");
+
+        [Fact]
         public void ACallOnIDictionary_MayWriteTheDictionaryBehindIt() => Claims(@"public static class D
 {
     public static void Put(IDictionary<string, int> d) { d[""a""] = 1; }

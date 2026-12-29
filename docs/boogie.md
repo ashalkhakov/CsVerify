@@ -318,7 +318,7 @@ and an `out` or `ref` parameter by a `free ensures`, a local by a `where` clause
 havocs it too). The same holds of every type with a range (a `decimal`, a `DateTime`'s or a `TimeSpan`'s ticks), and
 of each part of a struct or a tuple at any depth: one definition (`MathTypes.Within`) says what the range is, and
 each of those places states it, as a record's member's function does of its value and its parts, and an axiom of
-each static readonly field's constant (a nullable struct's parts are its value's, where it has one). A record's
+each static readonly field's constant and of each `[Pure]` function's result (a nullable struct's parts are its value's, where it has one). A record's
 constructor function is defined on values of its members' types, so a record made of a value whose range weren't
 known wouldn't be known to exist (CSV1014 where it is returned). A float cast to an integer in a specification must fit (CSV1012), as a divisor mustn't be zero. As
 [the semantics](semantics.md#bounded-integers) says, `+ - *`, `++`, compound assignments, unary minus and explicit
@@ -946,7 +946,14 @@ depends on the exact result alone, and within `decimal`'s range where the exact 
 integer is within its type's. A sum or a difference that isn't zero doesn't round to zero (a whole number of
 units under 2^96 is representable), so `total - fee > 0m` where `total > fee`; `(total - fee) + fee == total` isn't
 known, as either may round. Past `MaxValue` they throw an `OverflowException`. `%` is exact (`cs#remI` of the
-units), and `/` or `%` by zero is CSV1009, as for integers. An integer converts exactly.
+units), and `/` or `%` by zero is CSV1009, as for integers. An integer converts exactly. `Math.Max`, `Min` and `Abs`
+are the integers' (`Abs` can't overflow: the range is symmetric).
+
+**Static lists of constants.** A `static readonly` field or get-only property of type `IReadOnlyList<T>` or
+`IReadOnlyCollection<T>`, whose initializer makes an array of at most 32 constants of an integer type or an enum,
+holds them for good, if nothing else assigns it and no code in the program casts, tests or matches anything to a type
+that could change it (an array of integers or enums, `List<T>`, `IList<T>`). Each read then assumes its count and its
+elements, so `Early.Contains(state)` says which states those are.
 
 **Record structs.** A positional `record struct` of the subset (`readonly record struct OrderId(Guid Value)`) is a
 struct: its primary constructor gives the struct of its arguments, and its `==` compares its fields, each as
@@ -1665,7 +1672,8 @@ a reference of one of three kinds: an array (`$arr`), a modeled collection (`$co
 or a modeled collection's type is one wherever it comes from: one made, a parameter, a result, a field (its map's
 `where`), so a getter that gives a list field as `IReadOnlyList<T>` reads that list in a specification too. `Count` is
 `if $arr(x) then len(x) else if $coll(x) then Size[x] else $ocount(x, $st(...))`, and `x[i]` the array's cell, the
-list's `Items`, or `$oitem(x, i, $st(...))`: a value of the whole state, so the same until something changes (an
+`Items` of one that enumerates them in their order (`$seq`, a `List` or a `Queue`: `$seq(x) ==> $coll(x)`), or
+`$oitem(x, i, $st(...))`, a `Stack`'s, a set's and a dictionary's too: a value of the whole state, so the same until something changes (an
 `l.Clear()` of a list that `x` may be changes `x.Count`). A collection of the library's that has no model
 (`Collection<T>`, `ObservableCollection<T>`) is "anything else" too, and a method of the library's that is handed one,
 as its object or an argument, may change it: its `Version`, a map of the state, is another after, so every such value

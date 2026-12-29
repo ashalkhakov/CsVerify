@@ -1539,7 +1539,7 @@ namespace CsVerify.Verifier.Boogie
             }
             var one = NewOfEach(at);
             given["result"] = one;
-            ShapeFact(AndAlso(new KOp("$coll", one), Not(new KOp("$arr", one))), at);
+            ShapeFact(AndAlso(OfKind(one, type), Not(new KOp("$arr", one))), at);
             KExpr Here(KExpr clause) => clause.Rewrite(x => x is KVar v && given.TryGetValue(v.Name, out var held) ? held : null);
             foreach (var requires in signature.Requires)
             {

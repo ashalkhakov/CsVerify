@@ -85,9 +85,9 @@ namespace CsVerify.Verifier.Boogie
              AnonymousAsObject(b.RightOperand) && Unconverted(b.LeftOperand).ConstantValue is { HasValue: true, Value: null } ? Unconverted(b.RightOperand) : null) is IOperation a
                 ? (a, b.OperatorKind == BinaryOperatorKind.Equals) : null;
 
-        /// <summary>Math.Max, Math.Min (two arguments) and Math.Abs (one) of an integral type.</summary>
+        /// <summary>Math.Max, Math.Min (two arguments) and Math.Abs (one) of an integral type, or of decimals (integers in their unit).</summary>
         private static bool IntegerMath(IInvocationOperation inv) =>
-            inv.TargetMethod.ContainingType?.ToDisplayString() == "System.Math" && IsIntegral(inv.Type) &&
+            inv.TargetMethod.ContainingType?.ToDisplayString() == "System.Math" && (IsIntegral(inv.Type) || IsDecimal(inv.Type)) &&
             (inv.TargetMethod.Name is "Max" or "Min" && inv.Arguments.Length == 2 || inv.TargetMethod.Name == "Abs" && inv.Arguments.Length == 1);
 
         private static KExpr MinMax(string name, KExpr a, KExpr b) => Ite(new KOp(name == "Max" ? ">=" : "<=", a, b), a, b);
@@ -527,7 +527,7 @@ namespace CsVerify.Verifier.Boogie
             }
             switch (e)
             {
-                case IPropertyReferenceOperation: return ExprOfPropertyReference(e);
+                case IPropertyReferenceOperation pr: return DatabaseNavigation(pr, Expr) ?? ExprOfPropertyReference(e);
                 case IFieldReferenceOperation: return ExprOfFieldReference(e);
                 case IDefaultValueOperation: return ExprOfDefaultValue(e);
                 case IInvocationOperation: return ExprOfInvocation(e);
@@ -580,6 +580,7 @@ namespace CsVerify.Verifier.Boogie
                     {
                         Emit(KAssume.Of(InRange(spv, spr.Type), Why.Typed));
                     }
+                    HeldConstants(fixedOnce, spv);
                     return spv;
                 }
                 // (a cancellation token's state: cancelled may change at any moment, so each read is a value of its own; whether it
@@ -698,6 +699,7 @@ namespace CsVerify.Verifier.Boogie
                     {
                         Emit(KAssume.Of(AndAlso(NotNull(srv), Eq(Length(srv), KLit.Of(length))), Why.Made));
                     }
+                    HeldConstants(srr, srv);
                     return srv;
                 }
                 // (a library's static field without a model, ValidateOptionsResult.Success: a value not known)
@@ -1309,6 +1311,12 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
         {
             switch (x)
             {
+                case { } en when ComparedByKey(en) is { } entity:
+                {
+                    var v = Operands(en.LeftOperand, en.RightOperand);
+                    var same = SameByKey(v[0], v[1], entity);
+                    return en.OperatorKind == BinaryOperatorKind.Equals ? same : Not(same);
+                }
                 case { } bo when UserOperator(bo.OperatorMethod) && !bo.IsLifted:
                     return OperatorCall(bo.OperatorMethod, bo.Syntax, bo.LeftOperand, bo.RightOperand);
                 case { } b when b.OperatorMethod == null && !(IsString(b.Type) && b.OperatorKind == BinaryOperatorKind.Add) && (InSubset(b.LeftOperand.Type) && InSubset(b.RightOperand.Type) ||
@@ -1904,7 +1912,7 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
         {
             var t = Declare("t$" + _temps++, ci.Type);
             Emit(KAssign.Of(t, Expr(ci.Operand)));
-            Emit(KAssume.Of(OrElse(IsNull(new KVar(t)), new KOp(IsArray(ci.Operand.Type) ? "$arr" : "$coll", new KVar(t))), Why.Typed));
+            Emit(KAssume.Of(OrElse(IsNull(new KVar(t)), OfKind(new KVar(t), ci.Operand.Type)), Why.Typed));
             return new KVar(t);
         }
 
@@ -2437,7 +2445,8 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
         {
             var v = Operands(im.Arguments.OrderBy(a => a.Parameter.Ordinal).Select(a => a.Value).ToArray());
             return im.TargetMethod.Name == "Abs"
-                ? Ite(Ge(v[0], KLit.Zero), v[0], Arith("-", KLit.Zero, v[0], im.Type, im.Syntax, isChecked: true))
+                // (a decimal's range is the same on both sides of zero)
+                ? Ite(Ge(v[0], KLit.Zero), v[0], IsDecimal(im.Type) ? Minus(KLit.Zero, v[0]) : Arith("-", KLit.Zero, v[0], im.Type, im.Syntax, isChecked: true))
                 : MinMax(im.TargetMethod.Name, v[0], v[1]);
         }
 
@@ -2456,6 +2465,23 @@ AndAlso(Eq(Sel(r, new KVar(t)), Sel(r, instance)), Ne(Sel(r, new KVar(t)), new K
             IsGivenTask(conv.Operand.Type) && conv.Type.SpecialType == SpecialType.System_Object || conv.Operand.ConstantValue is { HasValue: true, Value: null };
 
         private static bool RefOperand(IOperation op) => IsRef(op.Type) || op is IConversionOperation c && Upcast(c) && IsRef(c.Operand.Type);
+
+        /// <summary>A static member's collection that holds the same constants for good (EnumeratedCollections.Constants): how many, and each.</summary>
+        private void HeldConstants(ISymbol member, KExpr value)
+        {
+            if (KernelTypes.Enumerated?.Constants(member) is not { } constants)
+            {
+                return;
+            }
+            var element = ((INamedTypeSymbol)(member is IFieldSymbol f ? f.Type : ((IPropertySymbol)member).Type)).TypeArguments[0];
+            foreach (var m in ModelsOf((INamedTypeSymbol)KernelTypes.Compilation.GetTypeByMetadataName("System.Collections.Generic.List`1").Construct(element)))
+            {
+                _p.Models[m.Name] = m;
+            }
+            _p.UsesState = true;
+            Emit(KAssume.Of(AndAll(new[] { NotNull(value), Eq(IfcRead(value, null, element), KLit.Of(constants.Count)) }
+                .Concat(constants.Select((c, i) => Eq(IfcRead(value, KLit.Of(i), element), Constant(c.ConstantValue.Value, element)))).ToArray()), Why.Made));
+        }
 
         private KExpr Constant(object v, ITypeSymbol type)
         {
