@@ -51,6 +51,7 @@ namespace CsVerify.Tests
         [InlineData("axiom (forall x: int :: { $box.int(x) } $box.int(x) == $box.Ref(null));")]
         [InlineData("axiom (forall o: Ref :: { $eqc(o) } $eqc(o) == o);")]
         [InlineData("axiom (forall r: Ref :: { $arr(r) } $arr(r) ==> len(r) == 0);")]
+        [InlineData("axiom (forall r: Ref :: { $coll(r) } $coll(r) ==> $seq(r));")]
         [InlineData("axiom (forall t: int, b: Box :: { $ofarg(t, b) } $ofarg(t, b));")]
         public void AnAxiomThatProvesTooMuch_DoesNot(string axiom)
         {

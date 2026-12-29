@@ -16,8 +16,8 @@
 
 datatype Ref {
   nul(),
-  // an object: whether its class has an Equals of its own, and its class of equals there; whether it is a collection
-  object(id: int, own: bool, equals: int, collection: bool),
+  // an object: whether its class has an Equals of its own, and its class of equals there; whether it is a collection, and one in order (a list)
+  object(id: int, own: bool, equals: int, collection: bool, ordered: bool),
   array(aid: int, length: int, dims: [int]int),
   // a string: its length and its characters (canonical: 0 outside it, so that one content is one string)
   text(n: int, chars: [int]int),
@@ -85,7 +85,7 @@ function {:inline} $guid.id(o: Ref): int { if o is guid then o->number else 0 }
 // ---------------------------------------------------------------- equality, order
 
 // an object whose class has an Equals of its own is in a class of equals, which one of them stands for
-function {:inline} $eqc(o: Ref): Ref { if o is object && o->own then object(o->equals, true, o->equals, false) else o }
+function {:inline} $eqc(o: Ref): Ref { if o is object && o->own then object(o->equals, true, o->equals, false, false) else o }
 function {:inline} $refkey(o: Ref): Ref { o }
 // ($refkey is applied to a key whose class keeps object's Equals: Lowering's Key says which)
 //@ where $refkey(o) == o : !(o is object && o->own)
@@ -115,8 +115,9 @@ function {:inline} $dim(a: Ref, d: int): int { if a is array && fits(a->dims[d])
 function {:inline} len(a: Ref): int { if a is array && fits(a->length) then a->length else 0 }
 function {:inline} $arr(r: Ref): bool { r is array }
 function {:inline} $coll(r: Ref): bool { r is object && r->collection }
+function {:inline} $seq(r: Ref): bool { $coll(r) && r->ordered }
 function {:inline} $aempty(): Ref { array(0, 0, (lambda k: int :: 0)) }
-function {:inline} $qempty(): Ref { object(0, false, 0, true) }
+function {:inline} $qempty(): Ref { object(0, false, 0, true, true) }
 function {:inline} $held.int(m: [Ref][int]Ref, a: [Ref]bool): bool { (forall o: Ref, j: int :: { m[o][j] } a[o] ==> m[o][j] == null || a[m[o][j]]) }
 
 // multisets: of r[0..n), counted one by one (primitive recursion: there is one such function)
